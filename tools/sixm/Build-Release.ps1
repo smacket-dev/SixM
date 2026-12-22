@@ -91,7 +91,7 @@ Copy-Item (Find-Built 'sixm-relay.exe' $rel) "$dir\server\sixm-relay.exe"  # Six
 Copy-Item (Find-Built 'revived-launcher.exe' $lrel) "$dir\SixM-Launcher.exe"
 Copy-Item 'tools\sixm\kit\locations.tsv' "$dir\presets\"
 Copy-Item -LiteralPath 'LICENSE', 'LEGAL.md', 'launcher\NOTICE.md' -Destination $dir
-Copy-Item -LiteralPath 'CHANGELOG.md','docs\sixm\KNOWN-ISSUES.md','tools\sixm\UPGRADE.md' -Destination $dir
+Copy-Item -LiteralPath 'CHANGELOG.md','tools\sixm\UPGRADE.md' -Destination $dir
 Copy-Item -LiteralPath 'tools\sixm\sixm-server.example.toml' -Destination "$dir\server"
 # Editor typings for script authors (docs/sixm/scripting.md#editor-typings).
 New-Item -ItemType Directory -Force "$dir\server\types" | Out-Null
@@ -117,12 +117,16 @@ if ($LASTEXITCODE) { throw 'Cannot determine source revision' }
 # SixM $ver-sixm.$Sixm source
 
 Corresponding source, license notices and locked dependency revisions are available
-to release recipients at https://github.com/smacket-dev/SixM/tree/$commit .
+at https://github.com/smacket-dev/SixM/tree/$commit .
 Download https://github.com/smacket-dev/SixM/archive/$commit.zip for a copy without Git.
 See client/Cargo.toml for VIper and both Cargo.lock files for exact dependencies.
 On Windows x64 with Rust MSVC and Visual Studio C++ tools, run
 tools/sixm/Build-Candidate.ps1 -Sixm $Sixm from a clean checkout.
 "@ | Set-Content -Encoding utf8 "$dir\SOURCE.md"
+# Relative links only work inside the repository, so the packed copy's point at this commit.
+$issues = [IO.File]::ReadAllText("$root\docs\sixm\KNOWN-ISSUES.md") -replace '\]\((?!https?://|#)([^)]+)\)',
+    "](https://github.com/smacket-dev/SixM/blob/$commit/docs/sixm/`$1)"
+[IO.File]::WriteAllText("$dir\KNOWN-ISSUES.md", $issues)
 if ($TestResults) {
     Copy-Item -LiteralPath $TestResults -Destination "$dir\TEST-RESULTS.md"
 } else {
@@ -164,21 +168,34 @@ if ($UpdateKey) {
     if ($LASTEXITCODE) { throw 'Signing the update list failed' }
 }
 
+# This version's part of a file: its first "## " section, without the heading, up to a "### " one. GitHub shows line
+# breaks in release notes, so wrapped lines are joined.
+function Get-NotesSection([string]$Path) {
+    $lines = [IO.File]::ReadAllText($Path) -split '\r?\n'
+    $from = 0
+    while ($lines[$from] -notlike '## *') { $from++ }
+    $part = foreach ($line in $lines[($from + 1)..($lines.Count - 1)]) { if ($line -match '^##') { break }; $line }
+    ($part -join "`n").Trim() -replace '(?<=\S)\n *(?=[^\s\-#|])', ' '
+}
 # The release notes. The updater reads "Launcher x.y.z" from them, so keep that line.
 @"
 SixM $ver-sixm.$Sixm - Launcher $lver
 
-Extract **$name.zip** into a new folder and start **SixM-Launcher.exe**. See START-HERE.md for VODKA setup.
+$(Get-NotesSection "$dir\CHANGELOG.md")
 
-Experimental build. Two-PC VODKA play, clean installation and automatic rollback are unverified.
-Read UPGRADE.md before replacing a build. See LEGAL.md, NOTICE.md and LICENSE for credits.
-[Corresponding source](https://github.com/smacket-dev/SixM/tree/$commit)
+## Get started
 
-$([IO.File]::ReadAllText("$dir\CHANGELOG.md"))
+You need Windows, VODKA and your own copy of the game. Extract **$name.zip** into a new folder, start **SixM-Launcher.exe** and follow START-HERE.md. Read UPGRADE.md before replacing a build.
 
-$([IO.File]::ReadAllText("$dir\TEST-RESULTS.md"))
+[Every change](https://github.com/smacket-dev/SixM/blob/$commit/CHANGELOG.md) - [Source of this build](https://github.com/smacket-dev/SixM/tree/$commit) - Credits are in LEGAL.md, NOTICE.md and LICENSE.
 
-$([IO.File]::ReadAllText("$dir\KNOWN-ISSUES.md"))
+## Known issues
+
+$(Get-NotesSection "$dir\KNOWN-ISSUES.md")
+
+## Automated checks
+
+$(([IO.File]::ReadAllText("$dir\TEST-RESULTS.md") -replace '(?m)^# .*\r?\n', '').Trim())
 
 SHA-256 of the zip: ``$zsum``
 "@ | Set-Content -Encoding utf8 "$Out\$name-release-notes.md"

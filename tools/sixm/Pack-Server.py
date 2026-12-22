@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pack a built Linux server as a SixM update archive (docs/sixm/updates.md).
 
-    cargo build --release --locked -p revived-server -p sixm-directory
+    cargo build --release --locked -p revived-server -p sixm-directory -p sixm-relay
     python3 tools/sixm/Pack-Server.py --revision 3 --out out
 
 writes out/server/ and out/SixM-<version>-sixm.<revision>-linux-<arch>.zip (here sixm.3) with the same server/ folder. Sign it with
@@ -38,7 +38,8 @@ def main() -> int:
     if server.exists() or archive.exists():
         ap.error("the output already exists; choose a new folder")
     server.mkdir(parents=True)
-    for built, shipped in (("revived-server", "sixm-server"), ("sixm-directory", "sixm-directory")):
+    for built, shipped in (("revived-server", "sixm-server"), ("sixm-directory", "sixm-directory"),
+                           ("sixm-relay", "sixm-relay")):
         shutil.copyfile(a.bin / built, server / shipped)
         (server / shipped).chmod(0o755)
     for f in ("LICENSE", "LEGAL.md", "tools/sixm/sixm-server.example.toml"):

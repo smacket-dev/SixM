@@ -1,13 +1,25 @@
 # SixM known issues
 
-## Unreleased main
+## Experimental 0.0.92-sixm.6
 
-- **Matching builds.** Use a server, client and bots built from the same commit. Every
-  [protocol change](../protocol.md) refuses older builds, but the workspace version still reads
-  0.0.91, so refusals and logs can't tell those builds apart by version.
-- **Not verified in game.** Features added since 0.0.91-sixm.4 pass automated tests with encoded
-  sessions, bots and mock games. Most have not been watched in GTA VI. Each guide lists what
-  to check, and the [feature comparison](FEATURE-PARITY.md) gives the evidence per feature.
+- **Not verified in game.** This build has not been played in GTA VI. Features added since
+  0.0.91-sixm.4 pass automated tests with encoded sessions, bots and mock games. Most have not been
+  watched in GTA VI. Each guide lists what to check, and the [feature comparison](FEATURE-PARITY.md)
+  gives the evidence per feature.
+- **Two PCs.** Two people on two PCs, a clean-machine install and long sessions with real players are untested.
+- **Updating from an older launcher.** Launchers up to 3.0.7 refuse this archive ("unexpected executable"). Download the
+  ZIP by hand once and extract it into a new folder.
+- **Matching builds.** Use a server, client and bots from the same release or commit. Every
+  [protocol change](../protocol.md) refuses other builds.
+- **Unsigned programs.** The programs have no Windows code signature, so SmartScreen or an antivirus may
+  warn about them. Compare the ZIP's SHA-256 with the release page before you run anything.
+- **Updates.** This is a prerelease: the launcher offers builds like it only under **Settings > Updates >
+  Test builds**. There is no signed [server update](updates.md) list yet, so update servers by hand.
+- **Resources.** The ZIPs hold no [stock resources](stock-resources.md) or examples. Copy `resources` from the
+  release's source code download.
+- **Overlay.** The launcher starts the game with SixM's overlay off, so scripts' markers and drawn text don't show
+  unless you add `SIXM_OVERLAY=1` to the launcher's extra settings.
+- **Linux server.** Its archive has no C# host. Lua and JavaScript resources work.
 - **World sync.** Client-requested ownership, culling of entities and state bags by distance,
   and state that persists across restarts are open. Clients have no entity state bags.
 - **Sounds.** Synced script sounds reach clients but don't play: no audio function is
