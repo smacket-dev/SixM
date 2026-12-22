@@ -253,3 +253,16 @@ Pull request numbers and commits from here on refer to this repository.
 - SHA-256: `10010bd81749e193488b5e52f2ce191b50168fd579d0eeca7bd71a78cfea3305` (Windows),
   `9ccd2b4ba621aa6b79689c265c99dea3c09b81510ea6368083ffca887adbfb2c` (Linux).
 - Not verified in game, on two PCs or on a clean Windows machine.
+
+## 2026-12-22 — 0.0.92-sixm.6
+
+- [v0.0.92-sixm.6](https://github.com/smacket-dev/SixM/releases/tag/v0.0.92-sixm.6), a prerelease with launcher 3.0.8 and
+  protocol 22, built from `fc9a9b41` by the
+  [release workflow](https://github.com/smacket-dev/SixM/actions/runs/51195355312). It fixes the launcher's updater.
+- Windows: 1,108 workspace and 71 launcher tests passed, 5 launcher tests ignored. The three bot sessions, the package and
+  tamper checks passed, and the launcher's own code installed the finished archive.
+- Downloaded from the public release page on Linux: both archives match GitHub's digests, and the launcher's release
+  list, download, check and install code accepted the Windows one.
+- SHA-256: `a8fcf0c7d4cebbe022dd996934498d2926e00a5cc45b7d210d266effabab8fa9` (Windows),
+  `fedc40c2fe9546ed67c888df5c3e5eae850005afe8d5c6f311567830dbfa4f71` (Linux).
+- Not verified: an update from inside the launcher window, a clean Windows machine, two PCs or anything in game.
