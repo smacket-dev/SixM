@@ -8,14 +8,18 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn check(path: &str, want: &str) {
+fn check(path: &str, from: &str, want: &str) {
     let file = root().join(path);
     if std::env::var_os("SIXM_UPDATE_GENERATED").is_some() {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, want).unwrap();
     }
     let have = std::fs::read_to_string(&file).unwrap_or_default().replace("\r\n", "\n");
-    assert!(have == want.replace("\r\n", "\n"), "{path} is out of date: run SIXM_UPDATE_GENERATED=1 cargo test -p sixm-natives");
+    assert!(
+        have == want.replace("\r\n", "\n"),
+        "{path} is out of date. It is generated from {from}, so a change there has to update it: run \
+         `SIXM_UPDATE_GENERATED=1 cargo test -p sixm-natives` and commit the result."
+    );
 }
 
 fn client_calls() -> Vec<parity::Call> {
@@ -40,7 +44,7 @@ fn client_calls() -> Vec<parity::Call> {
 #[test]
 fn lua_typings_are_up_to_date() {
     for side in &lua::SIDES {
-        check(&format!("crates/sixm-lua-core/types/{}.lua", side.name), &lua::generate(side));
+        check(&format!("crates/sixm-lua-core/types/{}.lua", side.name), "crates/sixm-js/types and crates/sixm-natives/src/lua", &lua::generate(side));
     }
 }
 
@@ -48,7 +52,8 @@ fn lua_typings_are_up_to_date() {
 fn the_parity_list_is_up_to_date() {
     let calls = client_calls();
     assert!(calls.len() > 100, "{}", calls.len());
-    check("docs/sixm/natives.md", &parity::generate(&database(), &fivem(), &calls));
+    let from = "the script typings, crates/sixm-natives/data and the native hashes (`N_...`) in client/src";
+    check("docs/sixm/natives.md", from, &parity::generate(&database(), &fivem(), &calls));
 }
 
 #[test]
@@ -61,8 +66,16 @@ fn natives_have_one_name_and_no_address() {
         assert!(ids.insert(n.hash()), "{} is there twice", n.id);
         assert!(names.insert(sixm_natives::plain(&n.name)), "{} is there twice", n.name);
     }
-    // Addresses belong to one build of the game: the data must not carry any.
-    assert!(!include_str!("../data/gta6-natives.json").contains("rva"));
+    // Addresses belong to one build of the game: the data must not carry any. The ids are its only hex numbers, and none
+    // is as small as an address in the game's image (0x14xxxxxxx) or an offset in it.
+    let text = include_str!("../data/gta6-natives.json").to_ascii_lowercase();
+    assert!(!text.contains("\"rva"));
+    let (_, natives) = text.split_once("\"natives\"").unwrap();
+    assert_eq!(natives.matches("0x").count(), db.natives.len(), "a hex number besides the ids");
+    for n in &db.natives {
+        assert!(n.id.starts_with("0x") && n.hash() > 0xFFFF_FFFF_FFFF, "{} looks like an address: {}", n.name, n.id);
+    }
+    assert!(!include_str!("../data/fivem-functions.json").to_ascii_lowercase().contains("0x"));
 }
 
 #[test]

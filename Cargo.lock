@@ -1380,6 +1380,7 @@ dependencies = [
  "sixm-http",
  "sixm-js",
  "sixm-lua-core",
+ "sixm-natives",
  "sixm-resources",
 ]
 
@@ -1394,6 +1395,7 @@ dependencies = [
  "sixm-crash",
  "sixm-js",
  "sixm-lua-core",
+ "sixm-natives",
  "sixm-nui",
  "sixm-resources",
  "sixm-voice",

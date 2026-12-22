@@ -250,13 +250,7 @@ fn the_lua_typings_match_the_client_natives() {
     deliver(&mut c, "d", &[("c.lua", "")]);
     let natives = c.engine().host().natives("d");
     let types = concat!(include_str!("../../sixm-lua-core/types/shared.lua"), include_str!("../../sixm-lua-core/types/client.lua"));
-    let defined: Vec<&str> = types.lines().filter_map(|l| l.strip_prefix("function ")?.split('(').next()).collect();
-    let untyped: Vec<&String> = natives.iter().filter(|n| !defined.contains(&n.as_str())).collect();
-    let missing: Vec<&&str> = defined
-        .iter()
-        .filter(|n| n.starts_with(|c: char| c.is_ascii_uppercase()) && !n.contains(':') && !natives.iter().any(|h| h == *n))
-        .collect();
-    assert!(untyped.is_empty() && missing.is_empty(), "untyped {untyped:?}, typed but missing {missing:?}: see crates/sixm-natives/src/lua.rs");
+    assert_eq!(sixm_natives::lua::gaps(&natives, types), (vec![], vec![]), "(untyped, typed but missing): see crates/sixm-natives/src/lua.rs");
 }
 
 /// SixM v0.3 (protocol 9): voice natives change the shared controls, and the voice engine turns them into what

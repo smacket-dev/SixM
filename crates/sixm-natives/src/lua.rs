@@ -47,13 +47,28 @@ pub fn defined(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// Natives of a script engine that `typings` lack, and functions `typings` have that the engine lacks. By name: an
+/// engine doesn't tell a function's arguments.
+pub fn gaps(natives: &[String], typings: &str) -> (Vec<String>, Vec<String>) {
+    let natives: BTreeSet<String> = natives.iter().cloned().collect();
+    // Methods (`Player:Name`) aren't natives, and lower-case names are the language's own.
+    let functions = typings.lines().filter_map(|l| l.strip_prefix("function ")?.split('(').next());
+    let typed: BTreeSet<String> = functions.filter(|n| !n.contains(':')).map(str::to_string).collect();
+    let extra = typed.difference(&natives).filter(|n| n.starts_with(|c: char| c.is_ascii_uppercase()));
+    (natives.difference(&typed).cloned().collect(), extra.cloned().collect())
+}
+
 /// Splits at top-level occurrences of `at`.
 fn split(text: &str, at: char) -> Vec<&str> {
-    let (mut out, mut depth, mut start, mut before, mut quoted) = (Vec::new(), 0, 0, ' ', false);
+    let (mut out, mut depth, mut start, mut before, mut quote) = (Vec::new(), 0, 0, ' ', None);
     for (i, c) in text.char_indices() {
         match c {
-            '\'' => quoted = !quoted,
-            _ if quoted => {}
+            _ if quote.is_some() => {
+                if quote == Some(c) {
+                    quote = None;
+                }
+            }
+            '\'' | '"' => quote = Some(c),
             '(' | '{' | '[' | '<' => depth += 1,
             ')' | '}' | ']' => depth -= 1,
             '>' if before != '=' => depth -= 1,
@@ -102,7 +117,8 @@ fn ty(ts: &str) -> String {
         });
         return format!("{{ {} }}", fields.collect::<Vec<_>>().join(", "));
     }
-    let literal = ts.parse::<i64>().is_ok() || (ts.len() > 1 && ts.starts_with('\'') && ts.ends_with('\''));
+    let quoted = |q: char| ts.len() > 1 && ts.starts_with(q) && ts.ends_with(q);
+    let literal = ts.parse::<i64>().is_ok() || quoted('\'') || quoted('"');
     match ts {
         "number" | "string" | "boolean" | "any" | "true" | "false" => ts.into(),
         "null" | "undefined" => "nil".into(),
@@ -209,6 +225,7 @@ mod tests {
         assert_eq!(ty("string | null"), "string|nil");
         assert_eq!(ty("ModelHash | null"), "number|string|nil");
         assert_eq!(ty("'a|b' | 'c'"), "'a|b'|'c'");
+        assert_eq!(ty("\"a|b'\" | 'c\"' | null"), "\"a|b'\"|'c\"'|nil");
         assert_eq!(ty("Record<string, boolean>"), "table<string, boolean>");
         assert_eq!(ty("{ sent: number; note?: string } | null"), "{ sent: number, note?: string }|nil");
         assert_eq!(results("[boolean, Vector3]"), ["boolean", "vector3"]);

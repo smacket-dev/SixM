@@ -458,14 +458,6 @@ fn the_typescript_typings_declare_every_server_native() {
     assert!(missing.is_empty(), "add these to crates/sixm-js/types/server.d.ts (or shared.d.ts): {missing:?}");
 }
 
-/// Functions the Lua typings define (`Name`, `Table.Name`) that `natives` lacks, and the other way round.
-fn lua_typings_gaps(natives: &[String], typings: &str) -> (Vec<String>, Vec<String>) {
-    let defined: std::collections::BTreeSet<&str> = typings.lines().filter_map(|l| l.strip_prefix("function ")?.split('(').next()).collect();
-    let upper = |n: &&&str| n.starts_with(|c: char| c.is_ascii_uppercase()) && !n.contains(':');
-    let extra = defined.iter().filter(upper).filter(|n| !natives.iter().any(|h| h == **n)).map(|n| n.to_string()).collect();
-    (natives.iter().filter(|n| !defined.contains(n.as_str())).cloned().collect(), extra)
-}
-
 #[test]
 fn the_lua_typings_match_the_server_natives() {
     let dir = folder(&[("d", "", &[("main.lua", "")])]);
@@ -474,7 +466,7 @@ fn the_lua_typings_match_the_server_natives() {
     let mut natives = m.runtime_mut().engine().host().natives("d");
     natives.push("Entity".into()); // Lua's own: not forwarded to other languages.
     let types = concat!(include_str!("../../sixm-lua-core/types/shared.lua"), include_str!("../../sixm-lua-core/types/server.lua"));
-    assert_eq!(lua_typings_gaps(&natives, types), (vec![], vec![]), "(untyped, typed but missing): see crates/sixm-natives/src/lua.rs");
+    assert_eq!(sixm_natives::lua::gaps(&natives, types), (vec![], vec![]), "(untyped, typed but missing): see crates/sixm-natives/src/lua.rs");
 }
 
 #[test]

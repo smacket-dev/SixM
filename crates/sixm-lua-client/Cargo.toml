@@ -19,4 +19,5 @@ sixm-crash = { path = "../sixm-crash" } # SixM v0.6: client crash reports
 jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+sixm-natives = { path = "../sixm-natives" }
 sixm-assets = { path = "../sixm-assets" }
