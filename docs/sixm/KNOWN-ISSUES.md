@@ -1,6 +1,6 @@
 # SixM known issues
 
-## Experimental 0.0.91-sixm.5
+## Unreleased main
 
 - **Matching builds.** Use a server, client and bots built from the same commit. Every
   [protocol change](../protocol.md) refuses older builds, but the workspace version still reads
