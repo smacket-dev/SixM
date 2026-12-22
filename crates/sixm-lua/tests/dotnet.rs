@@ -162,6 +162,9 @@ fn csharp_runs_handlers_exports_commands_ticks_and_natives_beside_lua() {
     assert!(l.len() == 1 && l[0].starts_with("race: ERROR command /boom: System.InvalidOperationException: kaboom"), "{l:?}");
     m.runtime_mut().run_command(0, "console", &[], "console").unwrap();
     assert_eq!(log(&mut m), ["race: via console"]);
+    m.runtime_mut().run_command(0, "latent", &[], "latent").unwrap();
+    assert_eq!(log(&mut m), ["race: latent 1 0 2000006 True True"]);
+    assert_eq!(m.runtime_mut().take_client_events()[0].latent, Some(sixm_lua::Latent { id: 1, bps: 9000 }));
     m.runtime_mut().run_command(0, "async", &[], "async").unwrap();
     m.runtime_mut().tick(1200);
     let l = log(&mut m);

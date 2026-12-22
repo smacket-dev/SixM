@@ -25,13 +25,14 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
 
+use revived_net::latent::{LatentReceiver, LatentSender, LATENT_WINDOW};
 use revived_net::proto::netevent::{pack, split, unpack, Arg, Reassembly, AMBIENT_REMOVE_EVENT, MAX_EVENT_PAYLOAD};
 use revived_net::proto::{BagId, Event, Value as Wire};
 use revived_net::resources::{ClientResources, ResourceAction};
 use revived_net::statebag::{StateChange, StateView};
 use revived_net::LinkEvent;
 use sixm_lua_core::mlua::{self, Lua, MultiValue, Table, Value};
-use sixm_lua_core::{script_error as lua_err, Bag, Engine, Extension, ResHandle, ScriptValue, Side, SERVER_SOURCE};
+use sixm_lua_core::{latent, script_error as lua_err, Bag, Engine, Extension, ResHandle, ScriptValue, Side, SERVER_SOURCE};
 
 pub use sixm_lua_core::{FileSource, Limits, LogLine, ResourceStats};
 
@@ -39,19 +40,21 @@ const CLIENT_PRELUDE: &str = include_str!("client.lua");
 
 pub mod captures; // SixM v0.6: screenshots and crash reports
 mod voice; // SixM v0.3: voice natives (protocol 9)
+mod effects; // SixM v0.2: explosions, fires and particle effects (protocol 18)
 mod game;
 mod nui; // SixM v0.5: browser UI natives
 mod host;
 pub mod map; // SixM v0.2 (protocol 12): the server's map state for the player's routing bucket
 pub mod keys;
 
+pub use effects::{DEFAULT_PTFX_ASSET, MAX_TRACKED as MAX_TRACKED_EFFECTS};
 pub use game::{hash_key, MAX_BLIPS, MAX_DRAWS};
 pub use nui::{CALLBACK_EVENT_PREFIX, NUI_JSON};
 pub use sixm_nui;
 pub use host::{
     remote_ped, remote_player, AnimPlay, AttachTo, ScenarioPlay, BONE_TAG, REMOTE_PED_BASE,
-    Align, Anchor, Blip, BlipAt, BlipInfo, ClearArea, Density, Draw, Entity, EntityInfo, EntityKind, Feature, Frame, GameHost, HostError, HostResult, Key, Mapper, Marker,
-    MockArms, MockHost, ModelInfo, SoundHandle, SoundSource, SoundSpec, TextStyle, VehicleControl, Weather, FIRST_BLIP, LOCAL_PED,
+    Align, Anchor, Blip, BlipAt, BlipInfo, ClearArea, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, Frame, FxAt, GameHost, HostError, HostResult, Key, Mapper, Marker,
+    MockArms, MockHost, ModelInfo, Ptfx, SoundHandle, SoundSource, SoundSpec, TextStyle, VehicleControl, Weather, FIRST_BLIP, LOCAL_PED,
 };
 pub use keys::{Device, KeyMapping, Rebind};
 pub use map::MapSync;
@@ -100,6 +103,10 @@ pub(crate) struct ClientSide {
     players: RefCell<BTreeMap<u8, String>>,
     /// `TriggerServerEvent` calls: (resource, name, packed arguments).
     server_events: RefCell<Vec<(String, String, Vec<u8>)>>,
+    /// SixM v0.4 (protocol 21): `TriggerLatentServerEvent` calls (id, name, bytes a second, packed arguments), and
+    /// the latent events on their way.
+    latent_events: RefCell<Vec<(u32, String, u32, Vec<u8>)>>,
+    latent: Rc<RefCell<latent::Book>>,
     /// Entities each resource created (deleted when it stops).
     owned: RefCell<BTreeMap<String, BTreeSet<Entity>>>,
     /// Models each resource asked for (released when it stops).
@@ -121,6 +128,8 @@ pub(crate) struct ClientSide {
     sounds: RefCell<game::sound::Sounds>,
     /// The game client finished (or skipped) its asset sync: loading screens may close once resources start.
     assets_ready: Cell<bool>,
+    /// SixM v0.2 (protocol 18): fires and particle effects scripts started, and others' (effects.rs).
+    fx: RefCell<effects::Fx>,
     /// SixM v0.2 (protocol 13): animations, scenarios, props and attachments (game/anim.rs).
     anims: RefCell<game::anim::Book>,
     /// SixM v0.2 (protocol 17): other players' wanted levels as the server relays them, the wanted rules of this
@@ -153,6 +162,7 @@ impl Extension for ClientExt {
     fn natives(&self, res: &ResHandle, lua: &Lua, n: &Table) -> mlua::Result<()> {
         client_natives(&self.0, res, lua, n)?;
         voice::install(&self.0, res, lua, n)?; // SixM v0.3: voice targets, channels, ranges, volumes
+        effects::install(&self.0, res, lua, n)?; // SixM v0.2 (protocol 18): explosions, fires, particle effects
         game::natives(&self.0, res, lua, n)?;
         nui::natives(&self.0, res, lua, n)
     }
@@ -198,6 +208,19 @@ fn client_natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Table) 
         let payload = sixm_lua_core::pack_event(&event, &args).map_err(|e| lua_err(format!("TriggerServerEvent {event}: {e}")))?;
         side.server_events.borrow_mut().push((res.name().to_string(), event, payload));
         Ok(())
+    })?)?;
+
+    // SixM v0.4 (protocol 21): TriggerLatentServerEvent(name, bps, ...).
+    latent::install(n, lua, &side.latent, res)?;
+    let c = ctx.clone();
+    n.set("trigger_latent_server", lua.create_function(move |_, (event, bps, args): (String, Value, MultiValue)| {
+        let (side, res) = c()?;
+        let what = |e: String| lua_err(format!("TriggerLatentServerEvent {event}: {e}"));
+        let bps = latent::rate_arg(&bps).map_err(what)?;
+        let payload = sixm_lua_core::pack_latent_event(&event, &args).map_err(what)?;
+        let id = side.latent.borrow_mut().start(res.name(), payload.len()).map_err(what)?;
+        side.latent_events.borrow_mut().push((id, event, bps, payload));
+        Ok(id)
     })?)?;
 
     let c = ctx.clone();
@@ -259,6 +282,11 @@ fn client_natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Table) 
     Ok(())
 }
 
+/// SixM v0.4 (protocol 21): latent events client scripts may have on their way at once, and their payload bytes
+/// together.
+pub const MAX_LATENT_EVENTS: usize = 64;
+pub const MAX_LATENT_BYTES: usize = 16 << 20;
+
 /// The most a screenshot may be, whatever the server says (`sixm_assets::upload::HARD_MAX`).
 const MAX_UPLOAD: usize = 16 << 20;
 
@@ -271,6 +299,8 @@ pub struct ClientScriptStats {
     pub malformed_events: u64,
     /// `TriggerServerEvent` calls sent.
     pub sent_events: u64,
+    /// SixM v0.4: `TriggerLatentServerEvent` calls accepted.
+    pub latent_events: u64,
     /// SixM v0.2: ambient spawns the server's scripts canceled and asked this game to delete.
     pub ambient_removed: u64,
 }
@@ -281,6 +311,10 @@ pub struct ClientScripts {
     side: Rc<ClientSide>,
     downloads: ClientResources,
     reassembly: Reassembly,
+    /// SixM v0.4 (protocol 21): latent events both ways, and how many reliable events wait in the connection.
+    latent_in: LatentReceiver,
+    latent_out: LatentSender,
+    backlog: usize,
     state: StateView,
     changes: mpsc::Receiver<StateChange>,
     outbox: Vec<Event>,
@@ -307,6 +341,8 @@ impl ClientScripts {
             me: Cell::new(None),
             players: RefCell::default(),
             server_events: RefCell::default(),
+            latent_events: RefCell::default(),
+            latent: Rc::new(RefCell::new(latent::Book::new(MAX_LATENT_EVENTS, MAX_LATENT_BYTES))),
             owned: RefCell::default(),
             models: RefCell::default(),
             blips: RefCell::default(),
@@ -318,6 +354,7 @@ impl ClientScripts {
             nui: RefCell::new(sixm_nui::Nui::new()),
             sounds: RefCell::default(),
             assets_ready: Cell::new(false),
+            fx: RefCell::default(),
             anims: RefCell::default(),
             wanted_seen: RefCell::new(BTreeMap::new()),
             wanted_server: Cell::new((revived_net::proto::MAX_WANTED_LEVEL, 0)),
@@ -344,6 +381,9 @@ impl ClientScripts {
             side,
             downloads,
             reassembly: Reassembly::default(),
+            latent_in: LatentReceiver::default(),
+            latent_out: LatentSender::client(),
+            backlog: 0,
             state,
             changes: rx,
             outbox: Vec::new(),
@@ -566,19 +606,27 @@ impl ClientScripts {
                 self.state.clear();
                 self.state.me = Some(*player_id);
                 self.reassembly.reset();
+                self.latent_reset();
+                effects::reset(&self.side); // SixM v0.2 (protocol 18)
                 self.crash_on_join();
                 game::anim::reset(&self.side);
                 game::sound::reset_remote(&self.side);
                 self.side.wanted_reset();
             }
             LinkEvent::Closed(_) => {
+                self.latent_reset();
                 self.side.wanted_reset();
                 game::anim::reset(&self.side);
                 game::sound::reset_remote(&self.side);
                 self.side.me.set(None);
                 self.side.players.borrow_mut().clear();
                 self.side.nui.borrow_mut().shutdown();
+                effects::reset(&self.side);
             }
+            // SixM v0.2 (protocol 18): others' and the server's explosions, fires and particle effects.
+            LinkEvent::Event(
+                e @ (Event::Explosion { .. } | Event::Fire { .. } | Event::FireOut { .. } | Event::FireClear { .. } | Event::Ptfx { .. } | Event::PtfxStop { .. }),
+            ) => effects::on_event(&self.side, e),
             LinkEvent::Event(Event::Join { id, name }) => {
                 self.side.players.borrow_mut().insert(*id, name.clone());
             }
@@ -603,6 +651,12 @@ impl ClientScripts {
             LinkEvent::Event(ev @ (Event::SoundPlay { .. } | Event::SoundStop { .. })) => game::sound::on_event(&self.side, ev),
             LinkEvent::Event(Event::ScriptEvent { head, data }) => {
                 if let Some((name, payload)) = self.reassembly.push(head.clone(), data.clone()) {
+                    self.server_event(&name, &payload);
+                }
+            }
+            // SixM v0.4 (protocol 21): a part of a latent event; whole, it is an event like any other.
+            LinkEvent::Event(Event::Latent { id, part, data }) => {
+                if let Some((name, payload)) = self.latent_in.push(*id, part.clone(), data) {
                     self.server_event(&name, &payload);
                 }
             }
@@ -632,9 +686,11 @@ impl ClientScripts {
                         self.side.nui.borrow_mut().resource_stopped(&name);
                         self.drain_log();
                         let c = game::cleanup(&self.side, &name);
-                        if c.entities + c.models + c.blips > 0 {
+                        let fx = effects::cleanup(&self.side, &name);
+                        if c.entities + c.models + c.blips + fx > 0 {
+                            let fx = if fx > 0 { format!(", {fx} fires and effects ended") } else { String::new() };
                             self.log.push(format!(
-                                "[{name}] cleanup: {} entities deleted, {} model requests released, {} blips removed",
+                                "[{name}] cleanup: {} entities deleted, {} model requests released, {} blips removed{fx}",
                                 c.entities, c.models, c.blips
                             ));
                         }
@@ -719,7 +775,51 @@ impl ClientScripts {
         }
         let draws = std::mem::take(&mut *self.side.draws.borrow_mut());
         self.side.host.borrow_mut().draw(&draws);
+        self.latent_tick(now_ms);
         std::mem::take(&mut self.outbox)
+    }
+
+    /// SixM v0.4 (protocol 21): how many reliable events wait in the connection (`ClientLink::unacked_events`).
+    /// Tell it before every [`ClientScripts::tick`]: latent events only use the room ordinary ones leave.
+    pub fn set_backlog(&mut self, events: usize) {
+        self.backlog = events;
+    }
+
+    /// Chunks and latent parts from the server that made no sense.
+    pub fn broken_events(&self) -> u64 {
+        self.reassembly.broken + self.latent_in.broken
+    }
+
+    /// The parts of latent events due this tick, behind what the tick already sends.
+    fn latent_tick(&mut self, now_ms: u64) {
+        if self.side.me.get().is_none() {
+            return;
+        }
+        for (id, name, bps, payload) in std::mem::take(&mut *self.side.latent_events.borrow_mut()) {
+            self.side.latent.borrow_mut().taken(id);
+            match self.latent_out.push(id, &name, payload.into(), bps) {
+                Ok(()) => self.stats.latent_events += 1,
+                Err(e) => self.log.push(format!("TriggerLatentServerEvent {name}: {e}")),
+            }
+        }
+        let cancels = self.side.latent.borrow_mut().take_cancels();
+        for id in cancels {
+            self.outbox.extend(self.latent_out.cancel(id).1);
+        }
+        let room = LATENT_WINDOW.saturating_sub(self.backlog + self.outbox.len());
+        self.outbox.extend(self.latent_out.poll(now_ms.saturating_mul(1000), room));
+        let mut book = self.side.latent.borrow_mut();
+        if !book.is_empty() {
+            book.sync(&self.latent_out.progress().map(|(id, sent, _)| (id, latent::Progress { sent, receivers: 1 })).collect());
+        }
+    }
+
+    /// The session ended or started over: latent events of the last one are gone, both ways.
+    fn latent_reset(&mut self) {
+        self.latent_in.reset();
+        self.latent_out.clear();
+        self.side.latent_events.borrow_mut().clear();
+        self.side.latent.borrow_mut().clear();
     }
 
     /// Reads the keys of every key mapping and runs the commands of those pressed (and the `-` twins of
@@ -905,6 +1005,12 @@ impl ClientScripts {
                     }
                     Err(e) => self.log.push(format!("[{res}] TriggerServerEvent {name}: {e}")),
                 }
+            }
+            // SixM v0.2 (protocol 18): explosions, fires and effects for the server.
+            let fx = std::mem::take(&mut self.side.fx.borrow_mut().out);
+            if !fx.is_empty() {
+                busy = true;
+                self.outbox.extend(fx);
             }
             if !busy {
                 break;

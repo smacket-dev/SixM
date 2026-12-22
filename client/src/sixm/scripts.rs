@@ -17,8 +17,8 @@ use revived_net::proto::{Event, PlayerState};
 use revived_net::LinkEvent;
 use sixm_lua_client::{
     remote_player, AnimPlay, AttachTo, ScenarioPlay,
-    Blip, BlipAt, BlipInfo, ClearArea, ClientScripts, Density, Draw, Entity, EntityInfo, EntityKind, Feature, GameHost, HostError, HostResult, Key, KeyMapping,
-    Limits, Mapper, ModelInfo, SoundHandle, SoundSpec, Weather, LOCAL_PED,
+    Blip, BlipAt, BlipInfo, ClearArea, ClientScripts, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, GameHost, HostError, HostResult, Key, KeyMapping,
+    Limits, Mapper, ModelInfo, Ptfx, SoundHandle, SoundSpec, Weather, LOCAL_PED,
 };
 
 use crate::game::Camera;
@@ -606,6 +606,39 @@ impl GameHost for TickHost {
     fn remove_blip(&mut self, id: Blip) {
         self.0.borrow_mut().send(Op::RemoveBlip(id));
     }
+    // SixM v0.2 (protocol 18): explosions and fire clears through the game's natives; script fires and particle
+    // effects stay off until their natives are mapped for this build (the game side says why).
+    fn add_explosion(&mut self, e: &Explosion) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on_or_queue(Feature::Explosions)?;
+        if !e.pos.iter().all(|c| c.is_finite()) {
+            return Err(HostError::failed("the explosion's place isn't a number"));
+        }
+        s.send(Op::Explosion(e.clone()));
+        Ok(())
+    }
+    fn stop_fire_in_range(&mut self, pos: [f64; 3], radius: f32) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on_or_queue(Feature::FireClear)?;
+        s.send(Op::StopFireInRange(pos, radius));
+        Ok(())
+    }
+    fn start_fire(&mut self, _pos: [f64; 3], _children: u8, _gas: bool) -> HostResult<u32> {
+        self.0.borrow().on_or_queue(Feature::Fire)?;
+        Err(HostError::unsupported("START_SCRIPT_FIRE isn't mapped for build 1.0.2.1 yet"))
+    }
+    fn request_ptfx_asset(&mut self, _asset: u32) -> HostResult<()> {
+        self.0.borrow().on_or_queue(Feature::Particles)?;
+        Err(HostError::unsupported("particle effect natives aren't mapped for build 1.0.2.1 yet"))
+    }
+    fn ptfx_asset_loaded(&self, _asset: u32) -> HostResult<bool> {
+        self.0.borrow().on_or_queue(Feature::Particles)?;
+        Err(HostError::unsupported("particle effect natives aren't mapped for build 1.0.2.1 yet"))
+    }
+    fn start_ptfx(&mut self, _fx: &Ptfx) -> HostResult<u32> {
+        self.0.borrow().on_or_queue(Feature::Particles)?;
+        Err(HostError::unsupported("particle effect natives aren't mapped for build 1.0.2.1 yet"))
+    }
     fn draw(&mut self, items: &[Draw]) {
         if !self.0.borrow().overlay {
             return;
@@ -678,6 +711,10 @@ impl GameHost for TickHost {
 /// SixM v0.2 (protocol 15): why sounds don't play in this game build.
 const NO_AUDIO: &str = "GTA VI's audio natives aren't mapped for this build yet";
 
+/// SixM v0.4 (protocol 21): reliable events waiting in the connection, as the net thread last saw it. Latent events
+/// only use the room that leaves.
+pub static NET_BACKLOG: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// The client script runtime as the session holds it.
 pub struct Scripts {
     rt: ClientScripts,
@@ -694,6 +731,9 @@ pub struct Scripts {
     nui: Option<crate::sixm::nui::Link>,
     nui_tried: bool,
     nui_log: Arc<Mutex<Vec<String>>>,
+    /// SixM v0.2 (protocol 18): the server sent an explosion, fire or effect this session: the game side runs even
+    /// without client resources, so the game shows it.
+    fx_seen: bool,
     /// SixM v0.6: what the upload threads said.
     upload_log: Arc<Mutex<Vec<String>>>,
     crash_reports: Option<sixm_crash::Reports>,
@@ -724,6 +764,7 @@ impl Scripts {
             ui: None,
             nui: None,
             nui_tried: false,
+            fx_seen: false,
             nui_log: Arc::default(),
             upload_log: Arc::default(),
             crash_reports: None,
@@ -763,6 +804,11 @@ impl Scripts {
 
     /// One link event the net thread passed on.
     pub fn on_link_event(&mut self, ev: &LinkEvent) {
+        match ev {
+            LinkEvent::Event(Event::Explosion { .. } | Event::Fire { .. } | Event::FireClear { .. } | Event::Ptfx { .. }) => self.fx_seen = true,
+            LinkEvent::Closed(_) => self.fx_seen = false,
+            _ => {}
+        }
         self.rt.on_link_event(ev);
     }
 
@@ -781,6 +827,7 @@ impl Scripts {
         }
         self.take_assets();
         self.nui_before_tick();
+        self.rt.set_backlog(NET_BACKLOG.load(Relaxed));
         let out = self.rt.tick(now_us / 1000);
         self.nui_after_tick();
         self.send_uploads();
@@ -797,7 +844,7 @@ impl Scripts {
             s.pending.extend(ops.iter().cloned());
             (s.teleport.take(), std::mem::take(&mut s.chat), ops)
         };
-        bridge::ACTIVE.store(!self.rt.resources().is_empty(), Relaxed);
+        bridge::ACTIVE.store(!self.rt.resources().is_empty() || self.fx_seen, Relaxed);
         if !ops.is_empty() {
             if let Ok(mut q) = bridge::OPS.lock() {
                 q.extend(ops);

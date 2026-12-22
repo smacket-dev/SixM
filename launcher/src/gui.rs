@@ -254,6 +254,9 @@ struct App {
     presets: Option<PathBuf>,
     server_exe: Option<PathBuf>,
     password: String,
+    /// SixM: the relay of the server being joined (from its code or listing): (host, port, relay). Used only while
+    /// the Play page still names that host and port.
+    relay: (String, u16, String),
     entries: Vec<SaveEntry>,
     current: Vec<saves::Slot>,
     notes: Vec<(Color32, String)>,
@@ -329,6 +332,7 @@ impl App {
             release,
             larp: larp::LarpCheck::default(),
             password: String::new(),
+            relay: Default::default(),
             entries: Vec::new(),
             current: Vec::new(),
             notes: Vec::new(),
@@ -462,6 +466,7 @@ impl App {
             dll: self.dll.clone(),
             presets: self.presets.clone(),
             extra: self.s.extra.clone(),
+            relay: if (self.relay.0.as_str(), self.relay.1) == (self.s.host.as_str(), self.s.port) { self.relay.2.clone() } else { String::new() },
         }
     }
 }

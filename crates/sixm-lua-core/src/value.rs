@@ -50,8 +50,14 @@ impl ScriptValue {
     /// Copies a value out of a Lua state, turning each function in it into what `func` makes of it
     /// (SixM: function references for exports).
     pub fn from_lua_with(v: &Value, func: &mut dyn FnMut(&mlua::Function) -> Result<Self, String>) -> Result<Self, String> {
-        let mut budget = MAX_ENTRIES;
-        copy_out(v, 0, &mut budget, func)
+        copy_out(v, 0, &mut CopyBudget::new(usize::MAX), func)
+    }
+
+    /// Copies plain data out of a Lua state, taking its entries and bytes from `budget` (shared by several
+    /// values, so a string referred to many times can't be copied without end).
+    pub fn from_lua_within(v: &Value, budget: &mut CopyBudget) -> Result<Self, String> {
+        budget.entry()?;
+        copy_out(v, 0, budget, &mut |f| Err(format!("a {} can't be sent", Value::Function(f.clone()).type_name())))
     }
 
     /// Makes the value in a Lua state; `special` may make a table itself (SixM: function references).
@@ -88,13 +94,41 @@ impl ScriptValue {
     }
 }
 
-fn copy_out(v: &Value, depth: usize, budget: &mut usize, func: &mut dyn FnMut(&mlua::Function) -> Result<ScriptValue, String>) -> Result<ScriptValue, String> {
+/// What copying may still take.
+#[derive(Debug)]
+pub struct CopyBudget {
+    entries: usize,
+    bytes: usize,
+    max_bytes: usize,
+}
+
+impl CopyBudget {
+    /// [`MAX_ENTRIES`] entries and `max_bytes` bytes of strings.
+    pub fn new(max_bytes: usize) -> Self {
+        Self { entries: MAX_ENTRIES, bytes: max_bytes, max_bytes }
+    }
+
+    fn entry(&mut self) -> Result<(), String> {
+        self.entries = self.entries.checked_sub(1).ok_or_else(|| format!("tables hold more than {MAX_ENTRIES} entries in all"))?;
+        Ok(())
+    }
+
+    fn string(&mut self, n: usize) -> Result<(), String> {
+        self.bytes = self.bytes.checked_sub(n).ok_or_else(|| format!("strings take more than {} bytes in all", self.max_bytes))?;
+        Ok(())
+    }
+}
+
+fn copy_out(v: &Value, depth: usize, budget: &mut CopyBudget, func: &mut dyn FnMut(&mlua::Function) -> Result<ScriptValue, String>) -> Result<ScriptValue, String> {
     Ok(match v {
         Value::Nil => ScriptValue::Nil,
         Value::Boolean(b) => ScriptValue::Bool(*b),
         Value::Integer(i) => ScriptValue::Int(*i),
         Value::Number(n) => ScriptValue::Num(*n),
-        Value::String(s) => ScriptValue::Str(s.as_bytes().to_vec()),
+        Value::String(s) => {
+            budget.string(s.as_bytes().len())?;
+            ScriptValue::Str(s.as_bytes().to_vec())
+        }
         Value::Table(t) => {
             if depth >= MAX_DEPTH {
                 return Err(format!("tables nest deeper than {MAX_DEPTH} levels (or refer to themselves)"));
@@ -102,10 +136,7 @@ fn copy_out(v: &Value, depth: usize, budget: &mut usize, func: &mut dyn FnMut(&m
             let mut items = Vec::new();
             for pair in t.pairs::<Value, Value>() {
                 let (k, v) = pair.map_err(|e| e.to_string())?;
-                if *budget == 0 {
-                    return Err(format!("tables hold more than {MAX_ENTRIES} entries in all"));
-                }
-                *budget -= 1;
+                budget.entry()?;
                 items.push((copy_out(&k, depth + 1, budget, func)?, copy_out(&v, depth + 1, budget, func)?));
             }
             ScriptValue::Table(items)

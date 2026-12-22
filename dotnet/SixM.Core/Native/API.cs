@@ -30,9 +30,10 @@ namespace CitizenFX.Core.Native
         public static void TriggerClientEvent(string eventName, object target, params object?[] args)
             => Native.InvokeVoid("TriggerClientEvent", Native.Concat(new object?[] { eventName, target }, args));
 
-        /// <summary>Not in SixM yet: throws.</summary>
-        public static void TriggerLatentClientEvent(string eventName, object target, int bytesPerSecond, params object?[] args)
-            => throw new NotSupportedException("latent events are not in SixM yet; use TriggerClientEvent");
+        /// <summary>Sends up to 4 MiB of arguments little by little, <paramref name="bytesPerSecond"/> to each player (0: as fast
+        /// as it goes). Returns the event's id, for <see cref="SixM.GetLatentEventProgress"/> and <see cref="SixM.CancelLatentEvent"/>.</summary>
+        public static int TriggerLatentClientEvent(string eventName, object target, int bytesPerSecond, params object?[] args)
+            => Native.Invoke<int>("TriggerLatentClientEvent", Native.Concat(new object?[] { eventName, target, bytesPerSecond }, args));
 
         /// <summary>Runs every handler of the event on this side (as <see cref="BaseScript.TriggerEvent"/>).</summary>
         public static void TriggerEvent(string eventName, params object?[] args) => BaseScript.TriggerEvent(eventName, args);

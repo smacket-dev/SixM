@@ -17,9 +17,12 @@ use super::session::{FromNet, ToNet};
 /// `epoch` is the clock both threads count µs from. `log` gets one line per event worth one.
 /// With `parting`, a ready Bye is kept in `core::parting` while joined, for `DllMain` to send when
 /// the process ends (B92 clean leave); only the DLL's one net thread sets it.
+/// SixM: with `relay`, the link first tries a hole-punched direct path to `server` and joins through the relay
+/// if that stays silent (`revived_net::route`, docs/sixm/hosting.md).
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     server: SocketAddr,
+    relay: Option<SocketAddr>,
     cfg: ClientConfig,
     epoch: Instant,
     to_tick: Sender<FromNet>,
@@ -38,10 +41,16 @@ pub fn run(
             return;
         }
     };
-    log(format!("net: connecting to {server} as {:?}", cfg.name));
+    log(match relay {
+        Some(r) => format!("net: connecting to {server} as {:?} (relay {r} if the direct path stays silent)", cfg.name),
+        None => format!("net: connecting to {server} as {:?}", cfg.name),
+    });
     let mut link = ClientLink::new(cfg);
+    let route = std::cell::RefCell::new(revived_net::route::Route::new(server, relay));
+    let mut path_logged = None;
     let send = |sock: &Socket, p: &Packet| {
-        if let Err(e) = sock.send(p, server) {
+        let to = route.borrow_mut().target(now());
+        if let Err(e) = sock.send(p, to) {
             log(format!("net: send failed: {e}"));
         }
     };
@@ -49,6 +58,7 @@ pub fn run(
     // SixM v0.3: state bags as this player holds them, logged so a player can see server state arrive.
     let mut state = revived_net::statebag::StateLog::default();
     let mut armed = false;
+    let mut mods = crate::sixm::mods::Reporter::default(); // SixM v0.5 (protocol 19)
     let mut next_refresh = Instant::now();
     // SixM v0.3 (protocol 9): proximity voice (sixm/voice.rs), unless SIXM_VOICE=0.
     let mut voice = (!crate::sixm::voice::disabled()).then(crate::sixm::voice::NetVoice::new);
@@ -64,13 +74,16 @@ pub fn run(
             log("net: left (shutting down)".into());
             return;
         }
+        for (b, to) in route.borrow_mut().extra(now()) {
+            let _ = sock.send_raw(&b, to);
+        }
         let mut events = Vec::new();
         let (out, ev) = link.poll(now());
         out.iter().for_each(|p| send(&sock, p));
         events.extend(ev);
         loop {
             match sock.recv() {
-                Ok(Some((p, from))) if from == server => {
+                Ok(Some((p, from))) if route.borrow_mut().heard(from) => {
                     let (out, ev) = link.receive(p, now());
                     out.iter().for_each(|p| send(&sock, p));
                     events.extend(ev);
@@ -83,6 +96,24 @@ pub fn run(
                 }
             }
         }
+        for (b, from) in std::mem::take(&mut sock.relay_msgs) {
+            route.borrow_mut().relay_datagram(&b, from);
+        }
+        if let Some(r) = relay {
+            let p = route.borrow().path();
+            if p != revived_net::route::Path::Trying && path_logged != Some(p) {
+                path_logged = Some(p);
+                log(match p {
+                    revived_net::route::Path::Direct => "net: path: direct".to_string(),
+                    _ => format!("net: path: through the relay {r}"),
+                });
+            }
+        }
+        if let Some(list) = mods.poll() {
+            let names: Vec<&str> = list.iter().map(|m| m.name.as_str()).collect();
+            log(format!("net: this server checks client mods; told it the names and checksums of {}: {}", names.len(), names.join(", ")));
+            link.set_mods(list).iter().for_each(|p| send(&sock, p));
+        }
         let mut closed = false;
         for e in events {
             if let Some(v) = &mut voice {
@@ -91,6 +122,9 @@ pub fn run(
             let m = match e {
                 LinkEvent::Joined { player_id, players } => {
                     last_clock = None;
+                    // SixM v0.3 (protocol 22): for the session's player count line.
+                    crate::core::session::WELCOME_MAX_PLAYERS.store(link.max_players(), std::sync::atomic::Ordering::Relaxed);
+                    crate::core::session::WELCOME_MORE.store(link.roster_pending(), std::sync::atomic::Ordering::Relaxed);
                     state.joined(player_id);
                     if let Some(id) = link.server_identifier() {
                         log(format!("net: this server knows you as {id}")); // SixM v0.3: for the owner's role lines
@@ -98,6 +132,13 @@ pub fn run(
                     FromNet::Joined { player_id, players }
                 }
                 LinkEvent::Connecting { text, position, queued } => FromNet::Connecting { text, position, queued },
+                // SixM v0.5 (protocol 19): list our mods in the background; the answer goes out above.
+                LinkEvent::ModsWanted => {
+                    if !mods.wanted() {
+                        continue;
+                    }
+                    FromNet::Connecting { text: "The server is checking your mods...".into(), position: 0, queued: 0 }
+                }
                 LinkEvent::Refused { reason, text } => {
                     closed = true;
                     FromNet::Refused { reason, text }
@@ -149,7 +190,8 @@ pub fn run(
                 if armed {
                     super::parting::refresh(&bye);
                 } else if let Ok(clone) = sock.try_clone_std() {
-                    super::parting::arm(clone, server, &bye);
+                    let to = route.borrow_mut().target(now());
+                    super::parting::arm(clone, to, &bye);
                     armed = true;
                 }
             }
@@ -202,6 +244,7 @@ pub fn run(
                 }
             }
         }
+        crate::sixm::scripts::NET_BACKLOG.store(link.unacked_events(), Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(2));
     }
 }
@@ -252,12 +295,12 @@ mod tests {
         let (bot_in_tx, _bot_in_rx) = channel();
         let (bot_out_tx, bot_out_rx) = channel();
         let bstop = stop.clone();
-        let bot = std::thread::spawn(move || run(addr, cfg("bot"), epoch, bot_in_tx, bot_out_rx, bstop, false, |_| {}));
+        let bot = std::thread::spawn(move || run(addr, None, cfg("bot"), epoch, bot_in_tx, bot_out_rx, bstop, false, |_| {}));
         // Our client.
         let (in_tx, in_rx) = channel();
         let (out_tx, out_rx) = channel();
         let nstop = stop.clone();
-        let net = std::thread::spawn(move || run(addr, cfg("me"), epoch, in_tx, out_rx, nstop, false, |_| {}));
+        let net = std::thread::spawn(move || run(addr, None, cfg("me"), epoch, in_tx, out_rx, nstop, false, |_| {}));
         let mut s = Session::new();
         let mut g = MockGame::new();
         let mut seen = false;
@@ -283,6 +326,37 @@ mod tests {
         assert!(seen, "no ghost: {}", s.summary());
         assert_eq!(max_players, 2);
         assert!(s.states_sent > 0 && s.rtt_us.is_some());
+    }
+
+    /// SixM v0.5 (protocol 19): the net thread answers a server with a mod policy, and says so in the log.
+    #[test]
+    fn a_server_with_a_mod_policy_gets_our_mod_list() {
+        let mut srv_sock = Socket::bind("127.0.0.1:0").unwrap();
+        let addr = srv_sock.local_addr().unwrap();
+        let config = revived_server::Config::parse("mods_refuse = \"trainer.asi\"").unwrap();
+        let mut server = revived_server::Server::new(config, [0, 0, 1]);
+        let stop = Arc::new(AtomicBool::new(false));
+        let cfg = ClientConfig { name: "me".into(), password: String::new(), version: [0, 0, 1], exe_sha256: [0; 32], identity: revived_net::Identity::for_bot("me") };
+        let (in_tx, in_rx) = channel();
+        let (_out_tx, out_rx) = channel();
+        let (log_tx, log_rx) = channel();
+        let nstop = stop.clone();
+        let net = std::thread::spawn(move || run(addr, None, cfg, Instant::now(), in_tx, out_rx, nstop, false, move |l| drop(log_tx.send(l))));
+        let start = Instant::now();
+        while server.player_count() == 0 && start.elapsed() < Duration::from_secs(5) {
+            let t = start.elapsed().as_micros() as u64;
+            while let Ok(Some((p, from))) = srv_sock.recv() {
+                for (q, to) in server.handle(p, from, t) {
+                    let _ = srv_sock.send(&q, to);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(server.player_count(), 1);
+        stop.store(true, Ordering::Relaxed);
+        net.join().unwrap();
+        assert!(in_rx.try_iter().any(|m| matches!(m, FromNet::Connecting { text, .. } if text.contains("checking your mods"))));
+        assert!(log_rx.try_iter().any(|l| l.contains("this server checks client mods")));
     }
 
     /// B92 clean leave, end to end on loopback: our net thread (parting on) joins the real server;
@@ -328,11 +402,11 @@ mod tests {
         let (other_tx, other_rx) = channel();
         let (_other_out, other_out_rx) = channel::<ToNet>();
         let ostop = stop.clone();
-        let other = std::thread::spawn(move || run(addr, cfg("other"), epoch, other_tx, other_out_rx, ostop, false, |_| {}));
+        let other = std::thread::spawn(move || run(addr, None, cfg("other"), epoch, other_tx, other_out_rx, ostop, false, |_| {}));
         let (me_tx, _me_rx) = channel();
         let (me_out, me_out_rx) = channel::<ToNet>();
         let mstop = stop.clone();
-        let me = std::thread::spawn(move || run(addr, cfg("me"), epoch, me_tx, me_out_rx, mstop, true, |_| {}));
+        let me = std::thread::spawn(move || run(addr, None, cfg("me"), epoch, me_tx, me_out_rx, mstop, true, |_| {}));
         let wait = Instant::now();
         while !crate::core::parting::is_armed() && wait.elapsed() < Duration::from_secs(3) {
             let _ = me_out.send(ToNet::State(PlayerState::default()));

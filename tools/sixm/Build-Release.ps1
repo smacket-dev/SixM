@@ -2,7 +2,7 @@
 #   SixM-<workspace version>-sixm.<n>.zip
 #     SixM-<...>/SixM-Launcher.exe      the launcher (its updater swaps in any top-level .exe, so the name is free)
 #     SixM-<...>/mods/sixm-<v>-sixm.<n>-lan.dll  built as revived.dll; the launcher finds it by its sixm- prefix and reads -sixm.<n> (launcher/src/sixm_version.rs)
-#     SixM-<...>/server/sixm-server.exe (built as revived-server.exe), sixm-directory.exe, presets/, SHA256SUMS.txt
+#     SixM-<...>/server/sixm-server.exe (built as revived-server.exe), sixm-directory.exe, sixm-relay.exe, presets/, SHA256SUMS.txt
 #     SixM-<...>/server/dotnet/SixM.DotNetHost.dll and SixM.Core.dll: C# resources (needs the .NET 10 SDK to build;
 #       without it the archive has no C# support and C# resources say so when they start)
 #     SixM-<...>/the kit scripts: tools/sixm/kit ones, with SixM's names put in as they're copied
@@ -10,14 +10,19 @@
 # plus SixM-<...>-release-notes.md, a start for the GitHub release notes.
 #
 # Build first (from the repo root):
-#   cargo build --release -p revived -p revived-server -p sixm-directory
+#   cargo build --release -p revived -p revived-server -p sixm-directory -p sixm-relay
 #   cargo build --release --manifest-path launcher/Cargo.toml
 # Then: powershell -File tools/sixm/Build-Release.ps1 -Sixm 1 [-Out target\sixm-release]
 param(
     [Parameter(Mandatory)][ValidateRange(1,65535)][int]$Sixm,
     [string]$TestResults,
     [switch]$Native,
-    [string]$Out = 'target\sixm-release'
+    [string]$Out = 'target\sixm-release',
+    # SixM v0.6: a key from `sixm-server --make-update-key`: also writes the signed list for servers' update_source
+    # (docs/sixm/updates.md). Never commit it.
+    [string]$UpdateKey,
+    # With -UpdateKey: this release's Linux archive (Pack-Server.py or the Dockerfile), to sign both in one list.
+    [string]$LinuxArchive
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
@@ -80,7 +85,9 @@ if ((Test-Path -LiteralPath $dir) -or (Test-Path -LiteralPath "$dir.zip") -or
 New-Item -ItemType Directory -Force "$dir\mods", "$dir\server", "$dir\presets" | Out-Null
 Copy-Item (Find-Built 'revived.dll' $rel) "$dir\mods\sixm-$ver-sixm.$Sixm-lan.dll"  # SixM: -sixm.<n> in the name, so the updater knows the installed build
 Copy-Item (Find-Built 'revived-server.exe' $rel) "$dir\server\sixm-server.exe"
+[IO.File]::WriteAllText("$dir\server\BUILD.txt", "$ver-sixm.$Sixm`n")  # SixM v0.6: the server compares updates with this
 Copy-Item (Find-Built 'sixm-directory.exe' $rel) "$dir\server\sixm-directory.exe"  # SixM v0.3: self-hosted directory
+Copy-Item (Find-Built 'sixm-relay.exe' $rel) "$dir\server\sixm-relay.exe"  # SixM: self-hosted relay (docs/sixm/hosting.md)
 Copy-Item (Find-Built 'revived-launcher.exe' $lrel) "$dir\SixM-Launcher.exe"
 Copy-Item 'tools\sixm\kit\locations.tsv' "$dir\presets\"
 Copy-Item -LiteralPath 'LICENSE', 'LEGAL.md', 'launcher\NOTICE.md' -Destination $dir
@@ -88,8 +95,11 @@ Copy-Item -LiteralPath 'CHANGELOG.md','docs\sixm\KNOWN-ISSUES.md','tools\sixm\UP
 Copy-Item -LiteralPath 'tools\sixm\sixm-server.example.toml' -Destination "$dir\server"
 # SixM v0.4: the C# runtime's managed host, beside the server (crates/sixm-dotnet finds it in server\dotnet).
 if (Get-Command dotnet -ErrorAction SilentlyContinue) {
-    dotnet publish 'dotnet\SixM.DotNetHost' -c Release --nologo -o "$dir\server\dotnet"
+    # The .NET 10 SDK on Windows rejects an -o folder named "dotnet" (MSB1008: it passes the path as a
+    # second project), so publish beside it and rename. Seen on the Azure test VM, SDK 10.0.405.
+    dotnet publish 'dotnet\SixM.DotNetHost' -c Release --nologo -o "$dir\server\dotnet-publish"
     if ($LASTEXITCODE) { throw 'dotnet publish of SixM.DotNetHost failed' }
+    Rename-Item -LiteralPath "$dir\server\dotnet-publish" 'dotnet'
     Remove-Item -Path "$dir\server\dotnet\*.pdb" -ErrorAction SilentlyContinue
 } else {
     Write-Warning 'No .NET SDK: this archive has no C# runtime (server\dotnet is missing).'
@@ -138,6 +148,17 @@ try {
     }
 } finally { $archive.Dispose() }
 $zsum = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+if ($UpdateKey) {
+    $archives = @("windows-x86_64=$name.zip")
+    if ($LinuxArchive) {
+        $leaf = Split-Path -Leaf $LinuxArchive
+        if ($leaf -cnotmatch "^$([regex]::Escape($name))-(linux-[a-z0-9_]+)\.zip$") { throw "-LinuxArchive must be named $name-linux-<arch>.zip" }
+        $archives += "$($Matches[1])=$leaf"
+        if ([IO.Path]::GetFullPath($LinuxArchive) -ne [IO.Path]::GetFullPath((Join-Path $Out $leaf))) { Copy-Item -LiteralPath $LinuxArchive -Destination $Out }
+    }
+    & "$dir\server\sixm-server.exe" --sign-update $UpdateKey $Out "$ver-sixm.$Sixm" @archives
+    if ($LASTEXITCODE) { throw 'Signing the update list failed' }
+}
 
 # The release notes. The updater reads "Launcher x.y.z" from them, so keep that line.
 @"

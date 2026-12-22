@@ -98,6 +98,14 @@ namespace Fixture
         [Command("console")]
         private void ConsoleOut() => Console.WriteLine("via console");
 
+        [Command("latent")]
+        private void Latent()
+        {
+            var id = TriggerLatentClientEvent("race:replay", 9000, new string('x', 2_000_000));
+            var p = API.SixM.GetLatentEventProgress(id);
+            Debug.WriteLine($"latent {id} {p.sent} {p.total} {API.SixM.CancelLatentEvent(id)} {API.SixM.GetLatentEventProgress(id) == null}");
+        }
+
         [Command("async")]
         private async void AsyncCommand()
         {

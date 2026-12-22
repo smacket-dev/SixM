@@ -45,10 +45,13 @@ pub enum Check {
     Weapons,
     Entities,
     Events,
+    /// SixM v0.2 (protocol 18): explosions, fires and networked particle effects out of range, too fast, past
+    /// the server's caps, or of a type `ac_blocked_explosions` names.
+    Explosions,
 }
 
 impl Check {
-    pub const ALL: [Check; 6] = [Check::Speed, Check::Teleport, Check::Health, Check::Weapons, Check::Entities, Check::Events];
+    pub const ALL: [Check; 7] = [Check::Speed, Check::Teleport, Check::Health, Check::Weapons, Check::Entities, Check::Events, Check::Explosions];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -58,6 +61,7 @@ impl Check {
             Check::Weapons => "weapons",
             Check::Entities => "entities",
             Check::Events => "events",
+            Check::Explosions => "explosions",
         }
     }
 
@@ -107,7 +111,7 @@ pub struct Settings {
     pub on: bool,
     /// Per check, in [`Check::ALL`] order. Weapons is off by default: it needs a server whose scripts hand out
     /// every weapon (`GiveWeaponToPed`).
-    pub actions: [Action; 6],
+    pub actions: [Action; 7],
     /// Findings of one check within `window_s` before `kick` or `ban` acts.
     pub strikes: u32,
     pub window_s: u32,
@@ -127,6 +131,9 @@ pub struct Settings {
     /// Entities a player may network: this many a second on average, bursts up to `entity_burst`.
     pub entity_rate: f64,
     pub entity_burst: f64,
+    /// SixM v0.2 (protocol 18): explosion types players' games may never cause (`ac_blocked_explosions`, decimal
+    /// numbers as `AddExplosion` takes them). Refused while `anticheat` is on, whatever `ac_explosions` says.
+    pub blocked_explosions: Vec<u16>,
 }
 
 impl Default for Settings {
@@ -134,7 +141,7 @@ impl Default for Settings {
         use Action::*;
         Self {
             on: true,
-            actions: [Log, Log, Log, Off, Log, Log],
+            actions: [Log, Log, Log, Off, Log, Log, Log],
             strikes: 3,
             window_s: 60,
             ban_secs: Some(7 * 86_400),
@@ -146,6 +153,7 @@ impl Default for Settings {
             blocked_models: Vec::new(),
             entity_rate: 5.0,
             entity_burst: 30.0,
+            blocked_explosions: Vec::new(),
         }
     }
 }
@@ -192,6 +200,14 @@ impl Settings {
             "ac_entity_burst" => self.entity_burst = positive("entities")?.max(1.0),
             "ac_allowed_weapons" => self.allowed_weapons = hashes(text).map_err(|e| format!("ac_allowed_weapons: {e}"))?,
             "ac_blocked_models" => self.blocked_models = hashes(text).map_err(|e| format!("ac_blocked_models: {e}"))?,
+            "ac_blocked_explosions" => {
+                self.blocked_explosions = text
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(|t| t.parse::<u16>().map_err(|_| format!("ac_blocked_explosions: {t:?} is not an explosion type (0..65535)")))
+                    .collect::<Result<_, _>>()?
+            }
             _ => {
                 let name = k.strip_prefix("ac_").unwrap_or_default();
                 let Some(c) = Check::ALL.iter().find(|c| c.name() == name) else { return Err(format!("unknown key {k:?}")) };
@@ -228,8 +244,8 @@ pub struct Watch {
     vehicle_until_us: u64,
     /// SixM v0.2 (protocol 11): counts as flying until then.
     aircraft_until_us: u64,
-    last_report: [Option<u64>; 6],
-    held_back: [u32; 6],
+    last_report: [Option<u64>; 7],
+    held_back: [u32; 7],
     creates: Bucket,
     /// SixM v0.6: a server script moves the player on purpose until then (an admin menu's noclip or teleport,
     /// `SixM.ExemptPlayerMovement`): no speed or teleport findings, and movement starts afresh after it.
@@ -238,7 +254,7 @@ pub struct Watch {
 
 impl Default for Watch {
     fn default() -> Self {
-        Self { fix: None, excess_m: 0.0, vehicle_until_us: 0, aircraft_until_us: 0, last_report: [None; 6], held_back: [0; 6], creates: Bucket::new(f64::MAX), free_until_us: 0 }
+        Self { fix: None, excess_m: 0.0, vehicle_until_us: 0, aircraft_until_us: 0, last_report: [None; 7], held_back: [0; 7], creates: Bucket::new(f64::MAX), free_until_us: 0 }
     }
 }
 
@@ -378,12 +394,12 @@ pub struct Enforcer {
     recent: VecDeque<Detection>,
     clock: Box<dyn Fn() -> u64 + Send>,
     /// Detections made, by check.
-    pub counts: [u64; 6],
+    pub counts: [u64; 7],
 }
 
 impl Default for Enforcer {
     fn default() -> Self {
-        Self { strikes: BTreeMap::new(), recent: VecDeque::new(), clock: Box::new(unix_now), counts: [0; 6] }
+        Self { strikes: BTreeMap::new(), recent: VecDeque::new(), clock: Box::new(unix_now), counts: [0; 7] }
     }
 }
 
@@ -627,7 +643,12 @@ mod tests {
     #[test]
     fn parses_settings() {
         let mut s = Settings::default();
-        assert_eq!(s.summary(), "speed=log teleport=log health=log weapons=off entities=log events=log");
+        assert_eq!(s.summary(), "speed=log teleport=log health=log weapons=off entities=log events=log explosions=log");
+        s.set("ac_blocked_explosions", "\"0, 38\"").unwrap();
+        assert_eq!(s.blocked_explosions, [0, 38]);
+        assert!(s.set("ac_blocked_explosions", "grenade").is_err());
+        s.set("ac_explosions", "kick").unwrap();
+        assert_eq!(s.action(Check::Explosions), Action::Kick);
         s.set("ac_speed", "\"kick\"").unwrap();
         s.set("ac_weapons", "ban").unwrap();
         s.set("ac_ban", "\"perm\"").unwrap();

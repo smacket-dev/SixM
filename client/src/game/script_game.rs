@@ -24,6 +24,15 @@ use std::sync::Arc;
 /// SHVI names (tools/shvi), as the F8 menu's armour row uses them: `(ped) -> i32`, `(ped, i32 slot, i32)`.
 const N_GET_PED_ARMOUR: u64 = 0x6FC6_758E_4241_EB7C;
 const N_SET_PED_ARMOUR_IN_SLOT: u64 = 0xC335_7AF4_A6E5_DEC9;
+/// SixM v0.2 (protocol 18): SHVI names (tools/shvi), signatures as GTA V's: `ADD_EXPLOSION(x, y, z, type, scale,
+/// audible, invisible, shake, noDamage)`, `ADD_OWNED_EXPLOSION(ped, x, y, z, type, scale, audible, invisible,
+/// shake)`, `STOP_FIRE_IN_RANGE(x, y, z, radius)`. Not verified in game: the groups are off when a name isn't
+/// in the running game. `START_SCRIPT_FIRE` and the particle effect natives aren't in the SHVI list, so script
+/// fires and particle effects are off with that reason (the server still syncs them).
+const N_ADD_EXPLOSION: u64 = 0x6256_DACF_8290_A709;
+const N_ADD_OWNED_EXPLOSION: u64 = 0x9B2B_2FE9_27B5_6E85;
+const N_STOP_FIRE_IN_RANGE: u64 = 0x42BD_E8F7_24C7_0DB8;
+
 /// SixM v0.2 (protocol 13): SHVI names (tools/shvi) for animations, scenarios and attachments, found in the
 /// running game by name hash like the armour pair and called with GTA V's argument layouts (entity handles as the
 /// game's 16-byte handles, strings as NUL-terminated pointers that outlive the call). NOT verified in game.
@@ -210,6 +219,15 @@ impl World {
         if self.native(N_GET_PED_ARMOUR).is_none() || self.native(N_SET_PED_ARMOUR_IN_SLOT).is_none() {
             off.insert(Feature::Armour, "GET_PED_ARMOUR or SET_PED_ARMOUR_IN_SLOT isn't in this game".into());
         }
+        // SixM v0.2 (protocol 18).
+        if self.native(N_ADD_EXPLOSION).is_none() {
+            off.insert(Feature::Explosions, "ADD_EXPLOSION isn't in this game".into());
+        }
+        if self.native(N_STOP_FIRE_IN_RANGE).is_none() {
+            off.insert(Feature::FireClear, "STOP_FIRE_IN_RANGE isn't in this game".into());
+        }
+        off.insert(Feature::Fire, "START_SCRIPT_FIRE isn't mapped for build 1.0.2.1 yet".into());
+        off.insert(Feature::Particles, "GTA VI's particle effect natives aren't mapped for build 1.0.2.1 yet".into());
         if self.script.models.as_ref().is_some_and(|m| m.kinds.is_empty()) {
             off.insert(Feature::Models, "the game's model list read empty".into());
             off.insert(Feature::Spawning, "the game's model list read empty".into());
@@ -435,6 +453,23 @@ impl World {
                 let (ptr, _) = ent(self, *e)?;
                 // (entity, health, source, flag, as_damage): written directly, no damage event.
                 cmd::call(&g::SET_ENTITY_HEALTH, Args::new().handle(Handle(engine::script_handle(ptr))).i32(*h).handle(Handle([0, 0])).bool(false).bool(false), 0);
+            }
+            Op::Explosion(e) => {
+                let at = Vec3::new(e.pos[0] as f32, e.pos[1] as f32, e.pos[2] as f32);
+                let owner = e.owner.and_then(|o| ent(self, o).ok()).map(|(ptr, _)| ptr);
+                match (owner, self.native(N_ADD_OWNED_EXPLOSION)) {
+                    (Some(ptr), Some(n)) if !e.no_damage => {
+                        cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).vec3(at).i32(i32::from(e.kind)).f32(e.scale).bool(e.audible).bool(e.invisible).f32(e.shake), 0);
+                    }
+                    _ => {
+                        let n = self.native(N_ADD_EXPLOSION).ok_or("ADD_EXPLOSION missing")?;
+                        cmd::invoke(n, Args::new().vec3(at).i32(i32::from(e.kind)).f32(e.scale).bool(e.audible).bool(e.invisible).f32(e.shake).bool(e.no_damage), 0);
+                    }
+                }
+            }
+            Op::StopFireInRange(p, r) => {
+                let n = self.native(N_STOP_FIRE_IN_RANGE).ok_or("STOP_FIRE_IN_RANGE missing")?;
+                cmd::invoke(n, Args::new().vec3(Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32)).f32(*r), 0);
             }
             Op::SetArmour(e, a) => {
                 let (ptr, _) = ent(self, *e)?;
@@ -1035,6 +1070,8 @@ fn op_group(op: &Op) -> Option<Feature> {
         Op::SetClock(..) => Feature::Clock,
         Op::SetWeather(..) => Feature::Weather,
         Op::Notify(..) | Op::Help(..) | Op::Subtitle(..) => Feature::Text,
+        Op::Explosion(..) => Feature::Explosions,
+        Op::StopFireInRange(..) => Feature::FireClear,
         Op::SetBlip(_, b) if matches!(b.at, BlipAt::Radius(..)) => Feature::RadiusBlips,
         Op::SetBlip(..) => Feature::Blips,
         Op::RequestAnimDict(..) | Op::PlayAnim(..) | Op::StopAnim { .. } | Op::ClearTasks(..) => Feature::Animations,

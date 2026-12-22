@@ -14,7 +14,7 @@ fn joined() -> (ClientLink, Connection) {
     let welcome = Packet {
         header: Header { session: SESSION, ..Default::default() },
         events: Vec::new(),
-        msg: Message::Welcome { player_id: 0, tick_rate: 20, server_time_us: 0, players: Vec::new() },
+        msg: Message::Welcome { player_id: 0, tick_rate: 20, server_time_us: 0, players: Vec::new(), max_players: 16, more: 0 },
     };
     let (_, evs) = c.receive(welcome, 0);
     assert!(matches!(evs[..], [LinkEvent::Joined { player_id: 0, .. }]), "{evs:?}");
@@ -28,7 +28,7 @@ fn entry(id: u8) -> SnapshotEntry {
 /// One tick's snapshot for `ids`, in batches of 7 like server/src/lib.rs.
 fn batches(server: &mut Connection, t: u64, ids: &[u8]) -> Vec<Packet> {
     let players: Vec<_> = ids.iter().map(|&i| entry(i)).collect();
-    players.chunks(7).map(|b| server.build(Message::Snapshot { server_time_us: t, players: b.to_vec() })).collect()
+    players.chunks(7).map(|b| server.build(Message::Snapshot { server_time_us: t, players: b.iter().map(|e| (*e).into()).collect() })).collect()
 }
 
 /// Wire round trip, then into the link; returns (player id, server time) passed on.
@@ -149,7 +149,7 @@ fn new_session_discards_old_clock_and_ambient_history_and_ignores_retired_welcom
     let welcome = |session| Packet {
         header: Header { session, ..Default::default() },
         events: vec![],
-        msg: Message::Welcome { player_id: 1, tick_rate: 20, server_time_us: 0, players: vec![] },
+        msg: Message::Welcome { player_id: 1, tick_rate: 20, server_time_us: 0, players: vec![], max_players: 16, more: 0 },
     };
     c.receive(s.build(Message::Pong { t0: 1, t1: 1000 }), 3);
     c.receive(s.build(Message::Ambient { time_us: 1000, entities: vec![] }), 4);

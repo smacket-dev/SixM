@@ -4,8 +4,8 @@
 /** Sends `eventName` to the server. */
 declare function emitNet(eventName: string, ...args: SixMValue[]): void;
 declare function TriggerServerEvent(eventName: string, ...args: SixMValue[]): void;
-/** Not in SixM yet: throws. */
-declare function TriggerLatentServerEvent(eventName: string, bps: number, ...args: SixMValue[]): void;
+/** Sends up to 4 MiB of arguments little by little, `bps` bytes a second (0: as fast as it goes, at most 64 KiB). Returns the event's id. */
+declare function TriggerLatentServerEvent(eventName: string, bps: number, ...args: SixMValue[]): number;
 
 /** The local player's state bag (writable; replicated writes go to the server). */
 declare var LocalPlayer: { state: StateBag };
@@ -239,6 +239,10 @@ declare function ShutdownLoadingScreenNui(): void;
 declare function SixMNuiReplyJson(request: number, jsonText: string): boolean;
 
 declare namespace SixM {
+    /** How far a latent event of this side is: the slowest receiver's bytes, the payload's size and how many players still get it. Null once it is over (sent, cancelled or its receivers left). */
+    function GetLatentEventProgress(id: number): { sent: number; total: number; players: number } | null;
+    /** Stops one of this resource's latent events; receivers drop what they have. False if it was already over. */
+    function CancelLatentEvent(id: number): boolean;
     /** A line in the game's chat box, seen by this player only. */
     function ChatLine(text: string): void;
     /** SixM v0.6: watch another player (server ID) through the camera. False where the game can't. */
@@ -301,6 +305,46 @@ declare function IsEntityPositionFrozen(entity: number): boolean;
 /** SixM: only `false` (stop) works; use SixM.SpectatePlayer to start. */
 declare function NetworkSetInSpectatorMode(toggle: boolean, ped: number): void;
 declare function NetworkIsInSpectatorMode(): boolean;
+// SixM v0.2 (protocol 18): explosions, fires and particle effects. The game shows them at once and the server
+// relays them (explosionEvent, fireEvent, ptFxEvent). Explosion types are GTA VI's own numbers.
+declare function AddExplosion(x: number, y: number, z: number, explosionType: number, damageScale: number, isAudible: boolean, isInvisible: boolean, cameraShake: number, noDamage?: boolean): void;
+declare function AddOwnedExplosion(ped: number, x: number, y: number, z: number, explosionType: number, damageScale: number, isAudible: boolean, isInvisible: boolean, cameraShake: number): void;
+/** Returns a fire handle for RemoveScriptFire. The server shows the fire to everyone in the routing bucket. */
+declare function StartScriptFire(x: number, y: number, z: number, maxChildren: number, isGasFire: boolean): number;
+declare function RemoveScriptFire(fireHandle: number): void;
+declare function StopFireInRange(x: number, y: number, z: number, radius: number): void;
+/** SixM: counts the script fires SixM knows of, not the game's own. */
+declare function GetNumberOfFiresInRange(x: number, y: number, z: number, radius: number): number;
+declare function GetClosestFirePos(x: number, y: number, z: number): [boolean, [number, number, number]];
+declare function RequestNamedPtfxAsset(fxName: string): void;
+declare function HasNamedPtfxAssetLoaded(fxName: string): boolean;
+declare function RemoveNamedPtfxAsset(fxName: string): void;
+declare function UseParticleFxAsset(name: string): void;
+declare function UseParticleFxAssetNextCall(name: string): void;
+declare function StartParticleFxNonLoopedAtCoord(effectName: string, x: number, y: number, z: number, xRot: number, yRot: number, zRot: number, scale: number, xAxis: boolean, yAxis: boolean, zAxis: boolean): boolean;
+declare function StartNetworkedParticleFxNonLoopedAtCoord(effectName: string, x: number, y: number, z: number, xRot: number, yRot: number, zRot: number, scale: number, xAxis: boolean, yAxis: boolean, zAxis: boolean): boolean;
+declare function StartParticleFxLoopedAtCoord(effectName: string, x: number, y: number, z: number, xRot: number, yRot: number, zRot: number, scale: number, xAxis: boolean, yAxis: boolean, zAxis: boolean): number;
+declare function StartNetworkedParticleFxLoopedAtCoord(effectName: string, x: number, y: number, z: number, xRot: number, yRot: number, zRot: number, scale: number, xAxis: boolean, yAxis: boolean, zAxis: boolean): number;
+declare function StartParticleFxNonLoopedOnEntity(effectName: string, entity: number, offsetX: number, offsetY: number, offsetZ: number, rotX: number, rotY: number, rotZ: number, scale: number, axisX: boolean, axisY: boolean, axisZ: boolean): boolean;
+/** SixM: others see it only on the player's own ped (PlayerPedId). */
+declare function StartNetworkedParticleFxNonLoopedOnEntity(effectName: string, entity: number, offsetX: number, offsetY: number, offsetZ: number, rotX: number, rotY: number, rotZ: number, scale: number, axisX: boolean, axisY: boolean, axisZ: boolean): boolean;
+declare function StartParticleFxLoopedOnEntity(effectName: string, entity: number, xOffset: number, yOffset: number, zOffset: number, xRot: number, yRot: number, zRot: number, scale: number, xAxis: boolean, yAxis: boolean, zAxis: boolean): number;
+declare function StartNetworkedParticleFxLoopedOnEntity(effectName: string, entity: number, xOffset: number, yOffset: number, zOffset: number, xRot: number, yRot: number, zRot: number, scale: number, xAxis: boolean, yAxis: boolean, zAxis: boolean): number;
+/** SixM: bones aren't mapped for GTA VI yet; these play on the ped itself, at the offset. */
+declare function StartParticleFxNonLoopedOnPedBone(effectName: string, ped: number, offsetX: number, offsetY: number, offsetZ: number, rotX: number, rotY: number, rotZ: number, boneIndex: number, scale: number, axisX: boolean, axisY: boolean, axisZ: boolean): boolean;
+declare function StartNetworkedParticleFxNonLoopedOnPedBone(effectName: string, ped: number, offsetX: number, offsetY: number, offsetZ: number, rotX: number, rotY: number, rotZ: number, boneIndex: number, scale: number, axisX: boolean, axisY: boolean, axisZ: boolean): boolean;
+declare function StartParticleFxLoopedOnPedBone(effectName: string, ped: number, xOffset: number, yOffset: number, zOffset: number, xRot: number, yRot: number, zRot: number, boneIndex: number, scale: number, xAxis: boolean, yAxis: boolean, zAxis: boolean): number;
+declare function StartNetworkedParticleFxLoopedOnEntityBone(effectName: string, entity: number, xOffset: number, yOffset: number, zOffset: number, xRot: number, yRot: number, zRot: number, boneIndex: number, scale: number, xAxis: boolean, yAxis: boolean, zAxis: boolean): number;
+declare function StopParticleFxLooped(ptfxHandle: number, p1: boolean): void;
+declare function RemoveParticleFx(ptfxHandle: number, p1: boolean): void;
+declare function DoesParticleFxLoopedExist(ptfxHandle: number): boolean;
+/** SixM: accepted and ignored until GTA VI's effect colours are mapped. */
+declare function SetParticleFxNonLoopedColour(r: number, g: number, b: number): void;
+declare function SetParticleFxNonLoopedAlpha(alpha: number): void;
+declare function SetParticleFxLoopedColour(ptfxHandle: number, r: number, g: number, b: number, p4: boolean): void;
+declare function SetParticleFxLoopedAlpha(ptfxHandle: number, alpha: number): void;
+declare function SetParticleFxLoopedScale(ptfxHandle: number, scale: number): void;
+declare function SetParticleFxLoopedEvolution(ptfxHandle: number, propertyName: string, amount: number, noNetwork: boolean): void;
 
 // SixM v0.2 (protocol 13): animations, scenarios, props and attachments. What a script does to the player's own
 // ped, and props attached to it, every other player sees too.

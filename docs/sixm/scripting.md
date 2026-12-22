@@ -76,7 +76,7 @@ the server log as `[hello] ...`.
 | --- | --- |
 | Vectors | `vector2`, `vector3`, `vector4` (`vec2`..`vec4`): `.x .y .z .w`, `+ - * /` with vectors or numbers, unary `-`, `==`, `tostring`, `table.unpack(v)`, `vector_length(v)` |
 | Threads | `Citizen.CreateThread`/`CreateThread`, `Citizen.Wait`/`Wait`, `Citizen.SetTimeout`/`SetTimeout`, `Citizen.Trace`, `GetGameTimer` |
-| Events | `AddEventHandler` (returns a handle), `RemoveEventHandler`, `RegisterNetEvent`/`RegisterServerEvent`, `TriggerEvent`, `TriggerClientEvent(name, playerId or -1, ...)`, `CancelEvent`, `WasEventCanceled`, the `source` global |
+| Events | `AddEventHandler` (returns a handle), `RemoveEventHandler`, `RegisterNetEvent`/`RegisterServerEvent`, `TriggerEvent`, `TriggerClientEvent(name, playerId or -1, ...)`, `TriggerLatentClientEvent(name, playerId or -1, bps, ...)`, SixM's `SixM.GetLatentEventProgress(id)` and `SixM.CancelLatentEvent(id)`, `CancelEvent`, `WasEventCanceled`, the `source` global |
 | Exports | `exports('name', fn)` to offer one, `exports.resource:name(...)` or `exports['resource'].name(...)` to call one |
 | Commands | `RegisterCommand(name, fn(source, args, rawCommand), restricted)`, `ExecuteCommand(line)` |
 | Convars | `GetConvar(name, default)`, `GetConvarInt(name, default)` |
@@ -91,7 +91,7 @@ the server log as `[hello] ...`.
 | Resource KVP | `SetResourceKvp`, `SetResourceKvpInt`, `SetResourceKvpFloat`, their `NoSync` forms, `GetResourceKvpString`/`Int`/`Float`, `DeleteResourceKvp`, `DeleteResourceKvpNoSync`, `FlushResourceKvp`, `StartFindKvp`, `FindKvp`, `EndFindKvp` (see [below](#resource-kvp)) |
 | Resource files | `LoadResourceFile` (server and client), `SaveResourceFile` (server, own resource only); see [assets.md](assets.md#resource-files-from-scripts) |
 | Joining | `playerConnecting(name, setKickReason, deferrals)` with `deferrals.defer`, `update`, `presentCard` (as text), `done([reason])`, `handover`; `GetPlayerHandoverData` (SixM's own); see [joining.md](joining.md) |
-| Built-in events | `playerConnecting`, `playerJoining(oldId)` and `playerDropped(reason)` with `source` set, `onResourceStart`, `onServerResourceStart`, `onResourceStop`, `onServerResourceStop`; `weaponDamageEvent`, `explosionEvent` and `startProjectileEvent` `(sender, data)`, cancelable; SixM's `sixm:playerDied(killer, weapon)` with `source` the dead player ([weapons.md](weapons.md)); `entityCreating(handle)` for hosts' ambient NPCs and cars, cancelable, with `GetEntityPopulationType` ([population.md](population.md)) |
+| Built-in events | `playerConnecting`, `playerJoining(oldId)` and `playerDropped(reason)` with `source` set, `onResourceStart`, `onServerResourceStart`, `onResourceStop`, `onServerResourceStop`; `weaponDamageEvent`, `explosionEvent`, `startProjectileEvent`, `fireEvent` and `ptFxEvent` `(sender, data)`, cancelable ([effects.md](effects.md)); SixM's `sixm:playerDied(killer, weapon)` with `source` the dead player ([weapons.md](weapons.md)); `entityCreating(handle)` for hosts' ambient NPCs and cars, cancelable, with `GetEntityPopulationType` ([population.md](population.md)) |
 
 How SixM applies them:
 
@@ -116,6 +116,31 @@ How SixM applies them:
   take 16 KiB packed. A bad target, name or argument, or more than 16 KiB, is an error in the
   calling script. The game client doesn't run scripts yet, so players' games ignore these
   events; bots log them (`revived-bot --listen NAME`) and send them (`--net-event NAME=TEXT`).
+- **`TriggerLatentClientEvent(name, playerId or -1, bps, ...)`** (protocol 21) is for data too large
+  for `TriggerClientEvent`: up to 4 MiB packed and 65,536 table entries, sent `bps` bytes a second
+  to each player (0: as fast as it goes) without holding up other events. Handlers get it like any
+  net event, once it is whole. Unlike FiveM's it returns an id. `SixM.GetLatentEventProgress(id)`
+  gives `{ sent, total, players }`: the bytes handed to the slowest player's connection, the
+  payload's size and how many players still get it, or nil once it is over.
+  `SixM.CancelLatentEvent(id)` stops one of the resource's own events and answers whether it was
+  still on its way. A player who leaves loses the rest; stopping the resource doesn't end it.
+  Events up to 64 KiB don't wait for larger ones. A connection carries roughly 19 KB/s at best
+  today, and less with a high ping, so 1 MiB takes about a minute. The server forgets a player's
+  event when nothing of it came for a minute. See
+  [the protocol](../protocol.md#latent-events-sixm-v04-protocol-21-revived_protonetevent-revived_netlatent-serversrcneteventrs)
+  for the limits.
+
+  ```lua
+  local id = TriggerLatentClientEvent('shop:stock', source, 50000, stock)
+  CreateThread(function()
+      while true do
+          local p = SixM.GetLatentEventProgress(id)
+          if not p then break end
+          print(('%d%%'):format(p.sent * 100 // p.total))
+          Wait(1000)
+      end
+  end)
+  ```
 - **Commands.** The console runs them as source 0, players from chat as `/name` with their
   ID. A command is open to everyone unless it was registered as restricted; then it needs
   the ACE `command.<name>`. Built-in console commands can't be replaced, and a name another
@@ -225,7 +250,9 @@ What runs where, and how:
 - **Events.** `TriggerServerEvent(name, ...)` reaches server handlers registered with
   `RegisterNetEvent`, with `source` set to the player. Server events reach client handlers of
   resources that called `RegisterNetEvent`, with `source` 65535 ([FiveM's server-security page](https://docs.fivem.net/docs/developers/server-security/)).
-  Others are dropped and counted. `TriggerLatentServerEvent` is an error for now.
+  Others are dropped and counted. `TriggerLatentServerEvent(name, bps, ...)` sends up to 4 MiB
+  little by little, at most 64 KiB and 10 new events a second in all, with the same id, progress and cancel functions
+  as the server's.
 - **State bags.** `LocalPlayer.state` reads and writes this player's bag; replicated writes go to
   the server, which may refuse them. `Player(serverId).state` and `GlobalState` are read-only here.
 - **Players.** SixM names players by their server ID on the client too: `PlayerId()` and
@@ -701,7 +728,7 @@ most, 512 KiB of stack, calls between resources 32 deep. Stopping the resource f
 everything in it.
 
 **Not yet.** Node's built-ins, `require` and `node_modules` (FiveM's server Node and `yarn`
-resource), raw event listeners (`addRawEventListener` throws), latent events, function references
+resource), raw event listeners (`addRawEventListener` throws), function references
 from JavaScript, NUI, `Citizen.invokeNative` and natives that only exist in FiveM's JavaScript
 runtime. Not verified in game yet.
 
@@ -767,7 +794,8 @@ it. [`tests/dotnet/Fixture`](../../crates/sixm-lua/tests/dotnet/Fixture) is a wo
 (`EventHandlers["name"] += new Action<...>(...)`, `-=` to remove), `Exports` (`Exports.Add(name, fn)`;
 `Exports["other"].name(args)` calls any resource's export, Lua, JavaScript or C#), `Players`, the
 `Tick` event, `Delay(ms)`, `TriggerEvent`, `TriggerClientEvent(name, args)` (everyone) and
-`TriggerClientEvent(player, name, args)`, `GlobalState`, `RegisterScript` and `UnregisterScript`.
+`TriggerClientEvent(player, name, args)`, `TriggerLatentClientEvent` in both forms with the bytes per
+second after the name, `GlobalState`, `RegisterScript` and `UnregisterScript`.
 Attributes: `[EventHandler("name")]`, `[Tick]`, `[Command("name", Restricted = true)]`,
 `[FromSource]` on a parameter (a `Player`, or the server ID as `int` or `string`), and SixM's
 `[Export("name")]`. `Player` has `Handle`, `Name`, `Identifiers` (`player.Identifiers["license"]`),
@@ -807,7 +835,7 @@ the `dotnet/` folder of a release beside the server executable. `SIXM_DOTNET` ov
 executable and `SIXM_DOTNET_HOST` the path to `SixM.DotNetHost.dll`. Without them, a C# resource fails
 to start with a message saying what is missing; nothing else changes.
 
-**Not yet.** Client and shared C#, function references, latent events, `PerformHttpRequest` and
+**Not yet.** Client and shared C#, function references, `PerformHttpRequest` and
 `SetHttpHandler` from C# (use them from Lua or JavaScript), entity state writes, `Function.Call`,
 FiveM's client entity classes (`Ped`, `Vehicle`, `World`). Assemblies built against FiveM's own
 `CitizenFX.Core` are pointed at SixM.Core, which works only where the members they use match:
@@ -815,7 +843,6 @@ rebuild against SixM.Core. Not verified in game yet.
 
 ## Not supported yet
 
-- Latent events (`TriggerLatentClientEvent`, `TriggerLatentServerEvent`; an error says so).
 - JavaScript's and C#'s own gaps are listed in [their](#javascript) [sections](#c).
 - `#v` on a vector is its number of components (so `table.unpack` works), not its length as in
   FiveM: use `vector_length(v)`. No `quat`; vectors travel between resources and over the network

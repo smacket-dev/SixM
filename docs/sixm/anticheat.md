@@ -20,6 +20,7 @@ Implementation: [`server/src/anticheat.rs`](../../server/src/anticheat.rs). Test
 | `weapons` | Holding, firing or reporting a weapon no script gave (`GiveWeaponToPed`) and since took away. Fists (`ac_allowed_weapons`) are always allowed. Turn it on only when scripts hand out every weapon. | `off` |
 | `entities` | Networking more than `ac_entity_rate` (5) entities a second (bursts up to `ac_entity_burst`, 30), a model in `ac_blocked_models`, trying to own more than 256 entities, a bad position, or creating any entity in a locked-down routing bucket. | `log` |
 | `events` | Network events over the budget (20 a second, 8 KiB a second), chunks that don't fit together, events no resource registered with `RegisterNetEvent`, and events whose arguments don't unpack. | `log` |
+| `explosions` | SixM v0.2 (protocol 18): explosions more than 1000 m away or over 10 a second, fires more than 300 m away, over 2 a second or past 16 burning, particle effects more than 500 m away, over 10 a second or past 32 looping, and explosion types listed in `ac_blocked_explosions` (decimal, always refused while `anticheat` is on). See [effects.md](effects.md). | `log` |
 
 None of these checks applies while a player is dead. They start over after a respawn, after a script moves
 the player to another routing bucket, and when the player's game restarts. A server-side teleport can call
@@ -46,6 +47,7 @@ ac_health = "log"
 ac_weapons = "off"        # only for servers whose scripts give every weapon
 ac_entities = "log"
 ac_events = "log"
+ac_explosions = "log"
 ac_strikes = 3            # findings of one check within ac_window before kick or ban act
 ac_window = 60            # seconds
 ac_ban = "7d"             # "perm", "30m", "12h", "7d"
@@ -57,6 +59,7 @@ ac_entity_rate = 5        # entities a second
 ac_entity_burst = 30
 ac_allowed_weapons = "a2719263"   # hex hashes anyone may hold (fists)
 ac_blocked_models = ""            # hex model hashes players may never network
+ac_blocked_explosions = ""        # explosion types players' games may never cause, e.g. "38, 59"
 ```
 
 `kick` and `ban` act on a player's `ac_strikes`-th finding from the same check within `ac_window`. A single

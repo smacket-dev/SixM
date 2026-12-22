@@ -164,6 +164,16 @@ pub enum Feature {
     Freeze,
     /// SixM v0.6: watching another player through the game's camera (`SixM.SpectatePlayer`).
     Spectate,
+    /// SixM v0.2 (protocol 18): `AddExplosion`, `AddOwnedExplosion`, and other players' and the server's
+    /// explosions.
+    Explosions,
+    /// SixM v0.2 (protocol 18): `StartScriptFire`, `RemoveScriptFire`, and fires others started.
+    Fire,
+    /// SixM v0.2 (protocol 18): `StopFireInRange`.
+    FireClear,
+    /// SixM v0.2 (protocol 18): particle effects (`UseParticleFxAsset`, `StartParticleFx*`, their networked
+    /// forms, and others' networked effects).
+    Particles,
     /// SixM v0.2: `RequestAnimDict`, `TaskPlayAnim`, `StopAnimTask`, `ClearPedTasks`.
     Animations,
     /// SixM v0.2: `TaskStartScenarioInPlace`, `TaskStartScenarioAtPosition`.
@@ -198,7 +208,7 @@ pub enum Feature {
 }
 
 impl Feature {
-    pub const ALL: [Feature; 32] = [
+    pub const ALL: [Feature; 36] = [
         Feature::Entities,
         Feature::Health,
         Feature::Armour,
@@ -218,6 +228,10 @@ impl Feature {
         Feature::Scenarios,
         Feature::Freeze,
         Feature::Spectate,
+        Feature::Explosions,
+        Feature::Fire,
+        Feature::FireClear,
+        Feature::Particles,
         Feature::Animations,
         Feature::ScenarioTasks,
         Feature::Attachments,
@@ -254,6 +268,10 @@ impl Feature {
             Feature::Scenarios => "scenarios",
             Feature::Freeze => "freeze",
             Feature::Spectate => "spectate",
+            Feature::Explosions => "explosions",
+            Feature::Fire => "fire",
+            Feature::FireClear => "fire-clear",
+            Feature::Particles => "particles",
             Feature::Screenshot => "screenshot",
             Feature::Animations => "animations",
             Feature::ScenarioTasks => "scenario-tasks",
@@ -331,6 +349,51 @@ impl VehicleControl {
             VehicleControl::TrainSpeed(_) | VehicleControl::TrainCruise(_) | VehicleControl::TrainStops(_) => Feature::Trains,
         }
     }
+}
+
+/// SixM v0.2 (protocol 18): an explosion for the game to make.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Explosion {
+    /// The game's explosion type (`AddExplosion`'s `explosionType`).
+    pub kind: u16,
+    pub pos: [f64; 3],
+    pub scale: f32,
+    pub audible: bool,
+    pub invisible: bool,
+    pub shake: f32,
+    /// Shown and heard only: another player's explosion, whose damage that player's game deals and reports.
+    pub no_damage: bool,
+    /// `AddOwnedExplosion`: the ped it is blamed on (a script entity or [`LOCAL_PED`]).
+    pub owner: Option<Entity>,
+}
+
+/// SixM v0.2 (protocol 18): where a particle effect plays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FxAt {
+    /// At a world position.
+    World,
+    /// On an entity scripts know ([`LOCAL_PED`] or one they made), offset by the effect's `pos`.
+    Entity(Entity),
+    /// On another player's ped (a networked effect from that player), offset by `pos`.
+    Player(u8),
+}
+
+/// SixM v0.2 (protocol 18): a particle effect for the game to play.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ptfx {
+    /// joaat hashes of the effect asset (`UseParticleFxAsset`) and the effect name.
+    pub asset: u32,
+    pub effect: u32,
+    pub at: FxAt,
+    /// The world position, or the offset from the entity.
+    pub pos: [f64; 3],
+    /// Degrees.
+    pub rot: [f32; 3],
+    pub scale: f32,
+    /// Mirrored axes, as [`revived_net::proto::effects::ptfx_axis`].
+    pub axis: u8,
+    /// Plays until stopped (`StartParticleFxLooped*`); else once.
+    pub looped: bool,
 }
 
 /// Why a host didn't do what a script asked.
@@ -807,6 +870,44 @@ pub trait GameHost {
         Err(HostError::unsupported("this game host doesn't read input"))
     }
 
+    /// SixM v0.2 (protocol 18): makes an explosion ([`Feature::Explosions`]).
+    fn add_explosion(&mut self, _e: &Explosion) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// Starts a script fire ([`Feature::Fire`]) and returns the host's number for it.
+    fn start_fire(&mut self, _pos: [f64; 3], _children: u8, _gas: bool) -> HostResult<u32> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// Puts out a fire [`GameHost::start_fire`] started. Unknown numbers are ignored.
+    fn remove_fire(&mut self, _fire: u32) {}
+
+    /// Puts out every fire within `radius` of `pos`, the game's own too ([`Feature::FireClear`]).
+    fn stop_fire_in_range(&mut self, _pos: [f64; 3], _radius: f32) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// Starts loading a particle effect asset ([`Feature::Particles`]).
+    fn request_ptfx_asset(&mut self, _asset: u32) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    fn ptfx_asset_loaded(&self, _asset: u32) -> HostResult<bool> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    fn release_ptfx_asset(&mut self, _asset: u32) {}
+
+    /// Plays a particle effect; a looped one returns the host's number for [`GameHost::stop_ptfx`] (a one-shot
+    /// returns 0).
+    fn start_ptfx(&mut self, _fx: &Ptfx) -> HostResult<u32> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// Stops a looped effect. Unknown numbers are ignored.
+    fn stop_ptfx(&mut self, _fx: u32) {}
+
     /// SixM v0.2 (protocol 15): plays a sound under `id` (a handle not playing now).
     fn play_sound(&mut self, _id: SoundHandle, _sound: &SoundSpec) -> HostResult<()> {
         Err(HostError::unsupported("this game host doesn't play sounds"))
@@ -1023,6 +1124,16 @@ pub struct MockHost {
     pub frozen: BTreeSet<Entity>,
     /// SixM v0.6: the player the camera watches.
     pub spectating: Option<u8>,
+    /// SixM v0.2 (protocol 18): explosions made, fires burning (host number -> place, children, gas), fire
+    /// clears, particle assets (requested load at the next frame), one-shot effects played, looped ones playing.
+    pub explosions: Vec<Explosion>,
+    pub fires: BTreeMap<u32, ([f64; 3], u8, bool)>,
+    pub fire_clears: Vec<([f64; 3], f32)>,
+    pub ptfx_requested: BTreeSet<u32>,
+    pub ptfx_loaded: BTreeSet<u32>,
+    pub ptfx_shots: Vec<Ptfx>,
+    pub ptfx_loops: BTreeMap<u32, Ptfx>,
+    pub next_fx: u32,
     /// SixM v0.6: screens captured.
     pub captures: u64,
     /// SixM v0.2: animation dictionaries asked for (loading at the next frame) and in memory.
@@ -1102,6 +1213,14 @@ impl Default for MockHost {
             ambient_removed: Vec::new(),
             frozen: BTreeSet::new(),
             spectating: None,
+            explosions: Vec::new(),
+            fires: BTreeMap::new(),
+            fire_clears: Vec::new(),
+            ptfx_requested: BTreeSet::new(),
+            ptfx_loaded: BTreeSet::new(),
+            ptfx_shots: Vec::new(),
+            ptfx_loops: BTreeMap::new(),
+            next_fx: 1,
             captures: 0,
             dicts_requested: BTreeSet::new(),
             dicts: BTreeSet::new(),
@@ -1182,6 +1301,8 @@ impl GameHost for MockHost {
         self.frames += 1;
         let ready = std::mem::take(&mut self.requested);
         self.loaded.extend(ready);
+        let ready = std::mem::take(&mut self.ptfx_requested);
+        self.ptfx_loaded.extend(ready);
         let dicts = std::mem::take(&mut self.dicts_requested);
         self.dicts.extend(dicts);
     }
@@ -1498,6 +1619,59 @@ impl GameHost for MockHost {
         }
         Ok(self.held.contains(&format!("{}:{}", key.mapper.name(), key.name)))
     }
+    fn add_explosion(&mut self, e: &Explosion) -> HostResult<()> {
+        self.on(Feature::Explosions)?;
+        self.explosions.push(e.clone());
+        Ok(())
+    }
+    fn start_fire(&mut self, pos: [f64; 3], children: u8, gas: bool) -> HostResult<u32> {
+        self.on(Feature::Fire)?;
+        let h = self.next_fx;
+        self.next_fx += 1;
+        self.fires.insert(h, (pos, children, gas));
+        Ok(h)
+    }
+    fn remove_fire(&mut self, fire: u32) {
+        self.fires.remove(&fire);
+    }
+    fn stop_fire_in_range(&mut self, pos: [f64; 3], radius: f32) -> HostResult<()> {
+        self.on(Feature::FireClear)?;
+        let r = f64::from(radius);
+        self.fires.retain(|_, (p, _, _)| (0..3).map(|i| (p[i] - pos[i]).powi(2)).sum::<f64>().sqrt() > r);
+        self.fire_clears.push((pos, radius));
+        Ok(())
+    }
+    fn request_ptfx_asset(&mut self, asset: u32) -> HostResult<()> {
+        self.on(Feature::Particles)?;
+        if !self.ptfx_loaded.contains(&asset) {
+            self.ptfx_requested.insert(asset);
+        }
+        Ok(())
+    }
+    fn ptfx_asset_loaded(&self, asset: u32) -> HostResult<bool> {
+        self.on(Feature::Particles)?;
+        Ok(self.ptfx_loaded.contains(&asset))
+    }
+    fn release_ptfx_asset(&mut self, asset: u32) {
+        self.ptfx_loaded.remove(&asset);
+    }
+    fn start_ptfx(&mut self, fx: &Ptfx) -> HostResult<u32> {
+        self.on(Feature::Particles)?;
+        if !self.ptfx_loaded.contains(&fx.asset) {
+            return Err(HostError::failed(format!("particle asset {:#010x} isn't loaded (RequestNamedPtfxAsset, then wait for HasNamedPtfxAssetLoaded)", fx.asset)));
+        }
+        if !fx.looped {
+            self.ptfx_shots.push(fx.clone());
+            return Ok(0);
+        }
+        let h = self.next_fx;
+        self.next_fx += 1;
+        self.ptfx_loops.insert(h, fx.clone());
+        Ok(h)
+    }
+    fn stop_ptfx(&mut self, fx: u32) {
+        self.ptfx_loops.remove(&fx);
+    }
     fn request_anim_dict(&mut self, dict: &str) -> HostResult<()> {
         self.on(Feature::Animations)?;
         if !self.dicts.contains(dict) {
@@ -1772,6 +1946,7 @@ forward! {
     key_down(&self, key: &Key) -> HostResult<bool>;
     frozen(&self, e: Entity) -> bool;
     spectating(&self) -> Option<u8>;
+    ptfx_asset_loaded(&self, asset: u32) -> HostResult<bool>;
     anim_dict_loaded(&self, dict: &str) -> HostResult<bool>;
     vehicle_class_state(&self, veh: Entity) -> HostResult<(u8, revived_net::proto::VehicleExt)>;
     model_class(&self, model: u64) -> HostResult<u8>;
@@ -1812,6 +1987,14 @@ forward! {
     set_blip(&mut self, id: Blip, info: &BlipInfo) -> HostResult<()>;
     remove_blip(&mut self, id: Blip) -> ();
     draw(&mut self, items: &[Draw]) -> ();
+    add_explosion(&mut self, e: &Explosion) -> HostResult<()>;
+    start_fire(&mut self, pos: [f64; 3], children: u8, gas: bool) -> HostResult<u32>;
+    remove_fire(&mut self, fire: u32) -> ();
+    stop_fire_in_range(&mut self, pos: [f64; 3], radius: f32) -> HostResult<()>;
+    request_ptfx_asset(&mut self, asset: u32) -> HostResult<()>;
+    release_ptfx_asset(&mut self, asset: u32) -> ();
+    start_ptfx(&mut self, fx: &Ptfx) -> HostResult<u32>;
+    stop_ptfx(&mut self, fx: u32) -> ();
     request_anim_dict(&mut self, dict: &str) -> HostResult<()>;
     remove_anim_dict(&mut self, dict: &str) -> ();
     play_anim(&mut self, ped: Entity, anim: &AnimPlay) -> HostResult<()>;

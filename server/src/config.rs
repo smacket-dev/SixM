@@ -4,7 +4,7 @@
 //! port = 7777                 # UDP port
 //! bind = "0.0.0.0"            # address to listen on; "127.0.0.1" for loopback tests
 //! password = ""               # empty = no password
-//! max_players = 16
+//! max_players = 16           # 1..48 (SixM v0.3, protocol 22)
 //! scoped_sync = false        # SixM: reduce distant updates and scope ambient appearances
 //! stream_radius = 1000        # SixM v0.2: with scoped_sync, players stream in at this many metres or closer
 //! stream_hysteresis = 100     #   and stream out beyond radius + hysteresis
@@ -34,7 +34,8 @@
 //! respawn_delay_ms = 5000     # SixM v0.2: a dead player may respawn this long after dying (0..600000)
 //! health_strict = false       # SixM v0.2: true = players' own healing is capped at regeneration (weapons.rs)
 //! anticheat = true            # SixM v0.8: cheat checks (docs/sixm/anticheat.md); each is "off", "log", "kick" or "ban":
-//! ac_speed = "log"            #   ac_speed, ac_teleport, ac_health, ac_entities, ac_events ("log"), ac_weapons ("off")
+//! ac_speed = "log"            #   ac_speed, ac_teleport, ac_health, ac_entities, ac_events, ac_explosions ("log"), ac_weapons ("off")
+//! ac_blocked_explosions = ""  #   SixM v0.2: explosion types players may never cause ("38, 59"); always refused
 //! ac_strikes = 3              #   findings of one check within ac_window seconds (60) before kick or ban act
 //! ac_ban = "7d"               #   how long an anticheat ban lasts ("perm" = forever)
 //! identity_scope = ""         # SixM v0.3: 64 hex digits naming this server for players' `sixm:` identifiers
@@ -45,9 +46,18 @@
 //! http_handlers = false       # SixM v0.4: also serve resources' SetHttpHandler under /<resource>/ on that port; see docs/sixm/http.md
 //! dashboard_port = 0          # SixM v0.6: the web admin dashboard on 127.0.0.1:N only (0 = off); see docs/sixm/dashboard.md
 //! restart_times = ""          # SixM v0.6: daily restarts at local times, "06:00, 18:00" ("" = none)
+//! update_source = ""          # SixM v0.6: an https address or folder with signed server builds ("" = no updates); see docs/sixm/updates.md
+//! update_key = ""             # SixM v0.6: the public key (64 hex digits) the release list must be signed with
+//! update_mode = "notify"      # SixM v0.6: "notify", "restart" (at the next planned restart) or "empty" (once nobody is on)
+//! update_check_hours = 6      # SixM v0.6: hours between checks, 1..168
+//! update_protocol_changes = false  # SixM v0.6: also install builds players need a new client for
 //! restart_warnings = "30, 15, 10, 5, 4, 3, 2, 1"  # SixM v0.6: chat warnings, minutes before a restart
 //! queue_size = 0              # SixM v0.3: players who may wait for a slot on a full server (0 = refuse them)
 //! queue_priority = ""         # SixM v0.3: "group.admin = 100, group.vip = 10": ACE principals that go first
+//! mods_default = "allow"      # SixM v0.5: client mods no list names: "allow", "warn" or "refuse" (mods.rs)
+//! mods_allow = ""             #   file names (* = anything) or sha256:<hex>, comma-separated
+//! mods_warn = ""
+//! mods_refuse = ""            #   such as "trainer*.asi, sha256:<64 hex digits>"
 //! deferral_timeout = 120      # SixM v0.3: seconds scripts may take to check a join before it is refused
 //! assets = true               # SixM v0.4: send resources' files and stream/ folders over HTTP (TCP, same port); see docs/sixm/assets.md
 //! assets_connections = 64     # SixM v0.4: most asset downloads at once
@@ -72,6 +82,7 @@ use std::fmt;
 
 use revived_net::proto::{info, parse_hex32};
 
+use crate::mods::Level;
 use crate::pvp::Rule;
 
 // B127: declared here, not in lib.rs.
@@ -139,6 +150,12 @@ pub struct Config {
     /// SixM v0.3: the directory to register with (`host:port`, empty = none). Used only when `lobby` is public or
     /// private (docs/sixm/directory.md).
     pub directory: String,
+    /// SixM: easy hosting (docs/sixm/hosting.md). `upnp`: ask the home router to forward the game port (UPnP IGD,
+    /// then NAT-PMP) while the server runs. `relay`: a relay (`host:port`) players can join through when a direct
+    /// path fails; `relay_secret`: the relay's shared secret, if it wants one.
+    pub upnp: bool,
+    pub relay: String,
+    pub relay_secret: String,
     /// SixM v0.6: the local-only health endpoint's port on 127.0.0.1 (0 = off).
     pub health_port: u16,
     /// SixM v0.4: serve resources' `SetHttpHandler` handlers on the health port too (off by default).
@@ -149,12 +166,16 @@ pub struct Config {
     pub restart_times: Vec<u16>,
     /// SixM v0.6: restart warning lead times in minutes, longest first.
     pub restart_warnings: Vec<u32>,
+    /// SixM v0.6: `update_source`, `update_key`, `update_mode`, ... ([`crate::update`]).
+    pub update: crate::update::Settings,
     /// SixM v0.3 (protocol 8): joins that may wait for a slot on a full server (0: refused at once).
     pub queue_size: u16,
     /// SixM v0.3: queue priority by ACE principal (higher first), as configured; the host checks membership.
     pub queue_priority: Vec<(String, i32)>,
     /// SixM v0.3: seconds scripts' deferrals may take before the join is refused.
     pub deferral_timeout_s: u32,
+    /// SixM v0.5 (protocol 19): which client mods may join (`mods_default`, `mods_allow`, `mods_warn`, `mods_refuse`).
+    pub mods: crate::mods::Policy,
     /// SixM v0.4: the asset server (docs/sixm/assets.md).
     pub assets: bool,
     pub assets_connections: usize,
@@ -205,14 +226,19 @@ impl Default for Config {
             police: true,
             anticheat: Default::default(),
             directory: String::new(),
+            upnp: false,
+            relay: String::new(),
+            relay_secret: String::new(),
             health_port: 0,
             http_handlers: false,
             dashboard_port: 0,
             restart_times: Vec::new(),
             restart_warnings: crate::restart::DEFAULT_WARNINGS.to_vec(),
+            update: Default::default(),
             queue_size: 0,
             queue_priority: Vec::new(),
             deferral_timeout_s: crate::connecting::DEFAULT_DEFERRAL_TIMEOUT_S,
+            mods: Default::default(),
             assets: true,
             assets_connections: 64,
             assets_per_address: 4,
@@ -389,6 +415,7 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
         let mut c = Config::default();
         let mut required_resources_line = None;
+        let mut update_line = 0;
         // SixM v0.2: where each bucket's first streaming override is, to point at one without players.
         let mut bucket_lines: BTreeMap<u8, usize> = BTreeMap::new();
         for (i, raw) in text.lines().enumerate() {
@@ -456,8 +483,8 @@ impl Config {
                 }
                 "max_players" => {
                     c.max_players = num(k, v, line)?;
-                    if !(1..=16).contains(&c.max_players) {
-                        return Err(err("max_players must be 1..16".into()));
+                    if !(1..=revived_net::proto::MAX_PLAYERS).contains(&c.max_players) {
+                        return Err(err(format!("max_players must be 1..{}", revived_net::proto::MAX_PLAYERS)));
                     }
                 }
                 "motd" => c.motd = string()?,
@@ -483,6 +510,16 @@ impl Config {
                     }
                     c.directory = v;
                 }
+                // SixM: easy hosting (docs/sixm/hosting.md).
+                "upnp" => c.upnp = v.parse().map_err(|_| err("upnp expects true or false".into()))?,
+                "relay" => {
+                    let v = string()?;
+                    if !v.is_empty() && !v.contains(':') {
+                        return Err(err(format!("relay: expected \"host:port\" (the relay's control port, usually {}), got {v:?}", revived_net::relay::DEFAULT_PORT)));
+                    }
+                    c.relay = v;
+                }
+                "relay_secret" => c.relay_secret = string()?,
                 "record" => c.record = string()?,
                 "perf_every" => c.perf_every = num(k, v, line)?,
                 // SixM v0.6: monitoring and scheduled restarts.
@@ -496,10 +533,25 @@ impl Config {
                         return Err(err("deferral_timeout: expected 5..3600 seconds".into()));
                     }
                 }
+                // SixM v0.5: the client mod policy.
+                "mods_default" => {
+                    let v = string()?;
+                    c.mods.default = Level::parse(&v).ok_or_else(|| err(format!("mods_default: expected \"allow\", \"warn\" or \"refuse\", got {v:?}")))?;
+                }
+                "mods_allow" | "mods_warn" | "mods_refuse" => {
+                    let level = Level::parse(&k["mods_".len()..]).expect("one of the levels");
+                    c.mods.set(level, &string()?).map_err(|e| err(format!("{k}: {e}")))?;
+                }
                 "http_handlers" => c.http_handlers = v.parse().map_err(|_| err("http_handlers expects true or false".into()))?, // SixM v0.4
                 "dashboard_port" => c.dashboard_port = num(k, v, line)?,
                 "restart_times" => c.restart_times = crate::restart::parse_times(&string()?).map_err(err)?,
                 "restart_warnings" => c.restart_warnings = crate::restart::parse_warnings(&string()?).map_err(err)?,
+                // SixM v0.6: signed server updates.
+                k if crate::update::Settings::is_key(k) => {
+                    let text = matches!(k, "update_source" | "update_key" | "update_mode");
+                    c.update.set(k, &if text { string()? } else { v.to_string() }).map_err(err)?;
+                    update_line = line;
+                }
                 // SixM v0.4: asset delivery.
                 "assets" => c.assets = v.parse().map_err(|_| err("assets expects true or false".into()))?,
                 "assets_connections" | "assets_per_address" => {
@@ -600,6 +652,7 @@ impl Config {
         if let Some(line) = required_resources_line.filter(|_| !c.required_resource.is_empty()) {
             return Err(ConfigError { line, msg: "required_resources cannot be combined with nonempty required_resource".into() });
         }
+        c.update.check().map_err(|msg| ConfigError { line: update_line, msg })?;
         // SixM v0.2: an override for a bucket nobody is assigned to would never apply.
         if let Some((id, line)) = bucket_lines.into_iter().find(|(id, _)| !c.buckets.has(*id)) {
             return Err(ConfigError { line, msg: format!("bucket.{id} has streaming settings but no players (add bucket.{id} = \"names\")") });
@@ -709,6 +762,9 @@ mod tests {
         assert_eq!(Config::parse("nope = 1").unwrap_err().line, 1);
         assert_eq!(Config::parse("password = bare").unwrap_err().line, 1);
         assert_eq!(Config::parse("max_players = 0").unwrap_err().line, 1);
+        // SixM v0.3 (protocol 22): up to 48.
+        assert_eq!(Config::parse("max_players = 48").unwrap().max_players, 48);
+        assert!(Config::parse("max_players = 49").is_err());
         assert_eq!(Config::parse("exe_sha256 = \"12\"").unwrap_err().line, 1);
         assert_eq!(Config::parse("port").unwrap_err().line, 1);
     }

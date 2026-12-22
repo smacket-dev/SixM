@@ -15,7 +15,9 @@
 - **HTTP.** [Script HTTP](http.md) is tested on loopback only, not behind public HTTPS.
 - **C#.** Only [server scripts](scripting.md#c) can use C#, and the host needs .NET 10.
 - **Not built yet.** On-screen text input, pages drawn on in-world surfaces, add-on vehicles, maps and
-  clothing, a client add-on policy, Discord linking and full vehicle tuning.
+  clothing, Discord linking and full vehicle tuning.
+- **Client mods.** The [client mod policy](client-mods.md) trusts the list a player's own game reports. It is not
+  cheat protection, and the list has not been verified in game.
 
 ## Experimental 0.0.91-sixm.4
 

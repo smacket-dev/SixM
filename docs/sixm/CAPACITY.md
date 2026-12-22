@@ -3,7 +3,8 @@
 These are the baselines from the [roadmap's measurement plan](ROADMAP.md): clustered and
 dispersed players, with and without scoped sync, packet loss, latency and jitter, reliable
 resends, and eight-hour runs.
-The 16-player limit is still a configuration limit. These numbers do not establish capacity
+The player limit is 48 since protocol 22 (it was 16), backed by the
+[2026-12-22 bot soaks at 32 and 48](#2026-12-22-bot-soaks-at-32-and-48). These numbers do not establish capacity
 for real players, who run the game, send varied states and use real networks.
 
 ## How to repeat
@@ -49,13 +50,14 @@ That is the worst case for relay traffic. With every client in range, `scoped_sy
 ## In-process 16/32 comparison
 
 `cargo run --locked --release -p revived-server --example scale -- --simulate-32`
-runs a fixed four-row protocol-8 comparison: 16 and 32 simulated clients in
-one unscoped cluster, then 16 and 32 with dispersed scoped sync. It takes no
-other arguments, opens no sockets, and does not raise the dedicated server's
-16-player configuration limit. Each row uses the ordinary encoded link lifecycle,
+runs a fixed comparison: 16, 32 and 48 simulated clients in one unscoped
+cluster, then the same with dispersed scoped sync (48 since protocol 22; the
+tables below were taken at 16 and 32 on protocol 8). It takes no other
+arguments and opens no sockets. Each row uses the ordinary encoded link lifecycle,
 distinct synthetic identities and 24-byte names, and checks every expected peer.
 It checks the full initial and replacement Welcome, including the actual encoded
-datagram sizes and each exact name and ID. Replacing the same identity requires
+datagram sizes and each exact name and ID; since protocol 22 the roster is the
+Welcome's list plus the session's first reliable Joins, and the row checks both. Replacing the same identity requires
 a new session, the same slot, no extra connected player and drained queues.
 
 Each steady window is 30 simulated seconds (600 ticks at 20 Hz) after convergence.
@@ -66,16 +68,19 @@ warm-up and steady traffic or the whole row including recovery, as labeled. Byte
 counts are encoded datagram payloads, not physical network measurements. This is
 not a real-client, real-UDP, native, or supported 32-player capacity result.
 
-### Why this does not extend to 64 or 128
+### Why this did not extend past 45 before protocol 22
 
-Protocol 8 sends the initial roster in one `Welcome`. With 24-byte names a
+Protocol 8 sent the initial roster in one `Welcome`. With 24-byte names a
 bare packet uses 31 fixed bytes plus 26 per existing peer; 45 peers alone
 need 1,201 bytes, exceeding the 1,200-byte budget before reliable events.
 The current client treats `Welcome` as joined and initializes names from its
 roster. Existing reliable `Join` updates can describe later changes, but do
 not provide a complete-initial-roster signal. Shorter names or omitting peers
-would not establish the required scenario. Larger cohorts remain blocked on
-a reviewed bootstrap change and supported-client validation.
+would not establish the required scenario. Protocol 22 is that bootstrap
+change: the Welcome lists peers within a 900-byte roster budget, says how many
+more there are, and the rest arrive as the session's first reliable Joins, so
+the client knows when its roster is complete. Above 48, player ids, the
+7-per-datagram snapshot batching and the quadratic traffic need their own work.
 
 ## Impaired 16/32 in-process pair
 
@@ -332,9 +337,90 @@ wrapped, and no chat line was lost or stalled.
 - **Nothing grew over eight hours.** Heap, resident memory, tick time and traffic stayed
   flat in both long runs, and the server's own work was under 0.06% of one core.
 
+## 2026-12-22 snapshot deltas
+
+Protocol 18 sends each player's movement as the change from the last state the receiver acknowledged
+([protocol](../protocol.md)). Encoded simulation, main b905db2 against the same commit plus deltas,
+release profile, cloud Linux container (4 shared vCPUs), 16 clients, 30 s per row, seed 1. Sizes are
+encoded UDP payloads and include reliable events. `--motion circle` is the workload of every table
+above: constant speed, on foot, no velocity sent. It flatters deltas. `--motion busy` is meant to be hard on them:
+half the clients drive at 30 to 45 m/s, and velocity, turn rate, steering, throttle and height change every tick with
+noise. Neither is recorded play.
+
+```sh
+cargo run --locked --release -p revived-server --example scale -- --clients 16 --motion busy --latency-ms 30 --jitter-ms 20
+```
+
+| Motion | Layout | One-way delay | Loss | Whole states (B/s) | Deltas (B/s) | Saved | Down per client (B/s) | Packets/s | Tick mean (µs) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| circle | clustered | none | 0% | 278,675 | 64,847 | 77% | 17,417 → 4,053 | 337 → 337 | 15 → 63 |
+| circle | clustered | 30 ms + 0–20 ms | 0% | 278,694 | 66,214 | 76% | 17,418 → 4,138 | 337 → 337 | 13 → 65 |
+| circle | clustered | 30 ms + 0–20 ms | 20% | 278,651 | 65,415 | 77% | 17,416 → 4,088 | 335 → 335 | 13 → 67 |
+| circle | clustered | 100 ms + 0–40 ms | 5% | 278,948 | 67,334 | 76% | 17,434 → 4,208 | 340 → 340 | 14 → 79 |
+| circle | dispersed, scoped | 30 ms + 0–20 ms | 5% | 77,066 | 24,114 | 69% | 4,817 → 1,507 | 336 → 336 | 10 → 23 |
+| circle | groups, scoped | none | 0% | 117,395 | 32,263 | 73% | 7,337 → 2,016 | 337 → 337 | 11 → 33 |
+| busy | clustered | none | 0% | 487,159 | 143,221 | 71% | 30,447 → 8,951 | 657 → 337 | 17 → 107 |
+| busy | clustered | 30 ms + 0–20 ms | 0% | 487,183 | 151,697 | 69% | 30,449 → 9,481 | 657 → 337 | 25 → 100 |
+| busy | clustered | 30 ms + 0–20 ms | 20% | 487,115 | 149,385 | 69% | 30,445 → 9,337 | 654 → 335 | 17 → 94 |
+| busy | clustered | 100 ms + 0–40 ms | 5% | 487,510 | 164,030 | 66% | 30,469 → 10,252 | 660 → 340 | 18 → 95 |
+| busy | dispersed, scoped | 30 ms + 0–20 ms | 5% | 129,183 | 46,725 | 64% | 8,074 → 2,920 | 416 → 336 | 12 → 35 |
+| busy | groups, scoped | none | 0% | 199,395 | 65,900 | 67% | 12,462 → 4,119 | 417 → 337 | 14 → 43 |
+
+- **Server output falls by 64 to 77%**, and drivers no longer need a second datagram per tick.
+- **Loss and delay cost little.** An older baseline means larger steps: 200 to 280 ms of round trip added 4 to 15%.
+  Nothing is resent. Worst snapshot gaps were the same as with whole states on every circle row, and within 100 ms
+  either way on the busy rows, whose random losses differ because they send different numbers of packets.
+- **It costs CPU:** 13 to 90 µs more per tick at 16 clients, about 0.25% of one core at most in all. The work grows with the
+  number of player pairs, like the traffic.
+- Bytes in the older tables above are whole-state figures from earlier protocols.
+
+## 2026-12-22 bot soaks at 32 and 48
+
+Real UDP over loopback with [soak.py](../../bot/soak/soak.py), 30 minutes per row, seed 1, release profile, a cloud
+Linux container (4 shared vCPUs, Intel Xeon at 2.3 GHz) running the server and every bot. 20 Hz ticks (50 ms
+budget). The server gets `max_players` = the bot count and `perf_every = 10`; tick and traffic figures pool its
+180 ten-second perf windows. `--long-names` pads every name to 24 bytes, so at 48 the Welcome roster splits: 464
+bot sessions logged "N more players already in follow as Joins", and no bot saw a Join or Leave that doesn't fit its
+roster. The usual churn runs throughout: bots crash with no Bye, leave, come back under the same name or a new
+one, 40% sit on 5 to 30% loss with 20 to 200 ms delay and jitter, and extra joiners past the limit try every few
+seconds. Each row first ran on protocol 16 (whole-state snapshots, this PR before merging main), then again on
+protocol 22 (main's [snapshot deltas](#2026-12-22-snapshot-deltas) plus this PR, 48c9be9).
+
+```sh
+python3 bot/soak/soak.py --bots 48 --minutes 30 --long-names
+```
+
+| Bots | Snapshots | Players (mean) | Tick mean (µs) | Worst window p99 (µs) | Tick max (µs) | Late ticks | Server out (B/s) | Out (pkt/s) | Server in (B/s) | Server CPU | RSS start → end (MB) | Problems |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 32 | whole states | 31.8 | 948 | 4,712 | 9,766 | 0 | 2,042,594 | 2,606 | 75,865 | 4.0% | 6.4 → 7.0 | 0 |
+| 48 | whole states | 47.9 | 1,464 | 3,641 | 7,743 | 0 | 4,643,922 | 5,717 | 110,716 | 5.0% | 7.0 → 11.6 | 0 |
+| 32 | deltas | 31.8 | 1,375 | 3,925 | 15,769 | 0 | 724,000 | 1,441 | 76,742 | 5.1% | 8.5 → 11.4 | 0 |
+| 48 | deltas | 47.8 | 2,806 | 7,599 | 9,338 | 0 | 1,347,100 | 2,243 | 112,272 | 8.2% | 10.5 → 17.3 | 0 |
+
+"Problems" counts panics, send and receive errors, unexpected bot exits, roster errors, refusals other than Full
+for extra joiners, and anticheat findings (bots play legitimately; every row had 0). Refusals are all Full: a crashed
+bot's slot stays taken until its 10 s timeout, so its replacement is refused until then, as at 16. That timeout is
+also every row's worst state age (about 10 s).
+
+- **CPU holds.** The worst tick of any row was 15.8 ms, a third of the 50 ms budget, with no late tick in 36,000
+  per row. The 48-bot delta row averaged 2.8 ms a tick, 5.6% of the budget, with 48 bot processes on the same four
+  shared cores. Deltas roughly double tick time at 48 (1.5 to 2.8 ms): their work grows with player pairs.
+- **Bandwidth is the limit, as at 16.** With deltas a full 48-player server sends about 1.35 MB/s (about 11 Mbit/s
+  plus IP and UDP headers), 28 KB/s down per player, and 32 players about 0.72 MB/s. Whole states needed 4.6 and
+  2.0 MB/s. Every bot is within range of every other, the worst case; scoped sync and dispersed players cost less.
+  A home host needs an uplink of at least 12 Mbit/s for 48 clustered players, 6 Mbit/s for 32.
+- **Traffic grows a little slower than the pairs.** From 32 to 48 the pairs grow 2.3 times (48 × 47 against 32 × 31);
+  output grew 2.3 times with whole states and 1.9 times with deltas.
+- **Memory grows slowly at 48.** Resident memory went from 10.5 to 17.3 MB over the 30 minutes at 48 with deltas
+  (7.0 to 11.6 MB with whole states), more than at 32. It is small, but a longer soak should show whether it
+  levels off.
+
+Logs and per-window perf lines for all four rows are in the project files under `capacity/soak-2026-12-22/`.
+These are bots on one machine over loopback, not players, games or real uplinks.
+
 ## Not measured yet
 
 Latency, jitter, chat and long runs over real UDP (the bot script covers layouts and loss
-only), separate machines, real home uplinks, counts above 16, and real players. Do not raise `max_players` from these
-numbers alone. Whether distant players should be sent more often under loss, or whether the
+only), separate machines, real home uplinks, real players above 16 and any count above 48. Do not
+recommend 32 or 48 to hosts from bot numbers alone. Whether distant players should be sent more often under loss, or whether the
 client should extrapolate distant players for longer, needs in-game observation first.

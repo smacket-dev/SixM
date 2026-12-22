@@ -4,8 +4,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use revived_proto::{Event, Header, Message, Packet, MAX_PACKET, MAX_RELIABLE_IN_FLIGHT};
+use revived_proto::{Event, Header, Message, Packet, SnapshotEntry, SnapshotUpdate, MAX_PACKET, MAX_RELIABLE_IN_FLIGHT};
 
+use crate::baseline::SentStates;
 use crate::seq::{seq_diff, seq_newer};
 
 /// How many sent packets we remember for acks. Must cover `ackbits` (32) plus slack.
@@ -18,7 +19,11 @@ const RECV_WINDOW: i32 = 1024;
 #[derive(Clone, Copy, Default)]
 struct Sent {
     seq: u16,
+    /// Its place among all packets sent, counted without wrapping.
+    index: u64,
     valid: bool,
+    /// The peer said it arrived.
+    arrived: bool,
     rseqs: [u16; MAX_RELIABLE_IN_FLIGHT],
     count: u8,
 }
@@ -50,6 +55,8 @@ pub struct Stats {
 pub struct Connection {
     pub session: u32,
     next_seq: u16,
+    /// `next_seq` counted without wrapping.
+    next_index: u64,
     sent: Box<[Sent; SENT_WINDOW]>,
     /// Newest seq received from the peer and which of the 32 before it arrived.
     remote_seq: Option<u16>,
@@ -61,6 +68,9 @@ pub struct Connection {
     queued: VecDeque<Event>,
     next_expected_rseq: u16,
     early: BTreeMap<u16, Event>,
+    /// SixM v0.2 (protocol 20): player states sent, for snapshot deltas. Here because it must live exactly as long
+    /// as the sequence numbers it refers to.
+    states: SentStates,
     pub stats: Stats,
 }
 
@@ -79,6 +89,7 @@ impl Connection {
         Self {
             session,
             next_seq: 0,
+            next_index: 0,
             sent: Box::new([Sent::default(); SENT_WINDOW]),
             remote_seq: None,
             remote_index: 32, // room for late packets preceding the first arrival
@@ -88,6 +99,7 @@ impl Connection {
             queued: VecDeque::new(),
             next_expected_rseq: 0,
             early: BTreeMap::new(),
+            states: SentStates::default(),
             stats: Stats::default(),
         }
     }
@@ -98,6 +110,9 @@ impl Connection {
         // 18 s late, behind the area's ped outfits): what a player does goes ahead of bulk world data still
         // waiting here. Only events that name their subject on their own (no ambient key, whose meaning
         // depends on the AmbientHost before it) may jump, and they keep their order among themselves.
+        if let Event::Leave { id } = ev {
+            self.states.forget(id); // only to free it
+        }
         if urgent(&ev) {
             // SixM: a slot can change owners while the reliable window is full.
             // Jump bulk only after the latest roster change, so a new player's
@@ -157,7 +172,7 @@ impl Connection {
         let mut p = Packet { header, events: Vec::new(), msg };
         let base = p.encode().map(|b| b.len()).unwrap_or(MAX_PACKET);
         let mut room = MAX_PACKET.saturating_sub(base + RELIABLE_OVERHEAD);
-        let mut rec = Sent { seq, valid: true, ..Default::default() };
+        let mut rec = Sent { seq, index: self.next_index, valid: true, ..Default::default() };
         for (rseq, ev) in &self.in_flight {
             let n = ev.wire_len();
             if n > room {
@@ -169,8 +184,27 @@ impl Connection {
             p.events.push((*rseq, ev.clone()));
         }
         self.sent[seq as usize % SENT_WINDOW] = rec;
+        self.next_index += 1;
         self.stats.sent += 1;
         p
+    }
+
+    /// SixM v0.2 (protocol 20): how to tell the peer `e` in the *next* packet: what changed since the newest state
+    /// of that player it acknowledged, or the whole state. Every update returned must go into the next
+    /// [`Connection::build`]. `None` if it takes more than `room` bytes: nothing is recorded then.
+    /// `e.state` must be [`revived_proto::PlayerState::as_received`].
+    pub fn snapshot_update(&mut self, e: &SnapshotEntry, room: usize) -> Option<SnapshotUpdate> {
+        let sent = &self.sent;
+        self.states.update(self.next_index, e, room, |index| {
+            let s = &sent[index as usize % SENT_WINDOW];
+            s.index == index && s.arrived
+        })
+    }
+
+    /// Where a packet stands among all those from the peer, counted without wrapping: the
+    /// [`Connection::packet_index`] it gets if it is accepted.
+    pub(crate) fn index_if_accepted(&self, seq: u16) -> u64 {
+        self.remote_seq.map_or(self.remote_index, |r| self.remote_index.saturating_add_signed(i64::from(seq_diff(seq, r))))
     }
 
     /// Index of an accepted packet still inside the 32-packet receive window.
@@ -232,11 +266,12 @@ impl Connection {
         Some(Received { msg: p.msg, events, newest })
     }
 
-    fn process_acks(&mut self, ack: u16, bits: u32) {
+    pub(crate) fn process_acks(&mut self, ack: u16, bits: u32) {
         let ack_one = |s: u16, this: &mut Self| {
             let slot = &mut this.sent[s as usize % SENT_WINDOW];
             if slot.valid && slot.seq == s {
                 slot.valid = false;
+                slot.arrived = true;
                 this.stats.acked += 1;
                 let acked = &slot.rseqs[..slot.count as usize];
                 this.in_flight.retain(|(r, _)| !acked.contains(r));

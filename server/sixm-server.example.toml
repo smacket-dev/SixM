@@ -2,7 +2,7 @@
 port = 7777
 bind = "0.0.0.0"            # "127.0.0.1" for one-PC loopback tests
 password = ""               # empty = no password
-max_players = 16            # 1..16
+max_players = 16            # 1..48; above 16 needs the upload in docs/sixm/CAPACITY.md
 motd = "Welcome to SixM"
 exe_sha256 = ""             # 64 hex digits: only clients with this larp.exe may join
 clock_start = 720           # game clock at start, minutes since midnight (720 = noon)
@@ -16,3 +16,7 @@ identity_scope = ""         # SixM v0.3: 64 hex digits naming this server for pl
 queue_size = 0              # SixM v0.3: players who may wait for a slot on a full server (docs/sixm/joining.md)
 queue_priority = ""         #   "group.admin = 100, group.vip = 10": principals that go first
 deferral_timeout = 120      #   seconds scripts' playerConnecting deferrals may take
+mods_default = "allow"      # SixM v0.5: client mods no list names: "allow", "warn" or "refuse" (docs/sixm/client-mods.md)
+mods_allow = ""             #   file names (* = anything) or sha256:<hex>, comma-separated
+mods_warn = ""
+mods_refuse = ""            #   such as "trainer*.asi"

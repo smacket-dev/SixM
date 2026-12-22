@@ -103,6 +103,14 @@ impl Server {
         std::iter::once((0, self)).chain(self.buckets.iter().map(|(&id, world)| (id, world)))
     }
 
+    /// Runs `f` on every world with its bucket, the root's first.
+    pub(crate) fn each_world(&mut self, mut f: impl FnMut(u8, &mut Server)) {
+        f(0, self);
+        for (&id, w) in &mut self.buckets {
+            f(id, w);
+        }
+    }
+
     pub(super) fn all_players(&self) -> impl Iterator<Item = &Player> {
         self.worlds().flat_map(|(_, world)| world.players.values())
     }
@@ -184,9 +192,11 @@ impl Server {
                 reserved.extend(world.players.keys().copied());
             }
             target
-        } else if let Message::AuthProof { key, .. } = &p.msg {
+        } else if let Message::AuthProof { key, nonce, .. } = &p.msg {
             // SixM v0.3: the proof goes to the world that challenged this address (or that it is in).
-            let Some(target) = current.or_else(|| self.worlds().find(|(_, w)| w.auth_pending.iter().any(|a| a.addr == from)).map(|(id, _)| id)) else {
+            // One it refused lately hears the refusal again there (the first may have been lost).
+            let knows = |w: &Server| w.auth_pending.iter().any(|a| a.addr == from) || w.auth_refused.iter().any(|r| r.0 == from && r.1 == *nonce);
+            let Some(target) = current.or_else(|| self.worlds().find(|(_, w)| knows(w)).map(|(id, _)| id)) else {
                 return Vec::new();
             };
             // One identity plays once on the whole server, not once per world.
@@ -219,6 +229,7 @@ impl Server {
         let mut out = std::mem::take(&mut self.outbox); // SixM v0.5: kicks
         self.clock_us = self.clock_us.max(now_us); // SixM v0.2 (protocol 7)
         self.voice_membership_changes(); // SixM v0.3 (protocol 9): server channel changes drain first
+        self.tidy_latent(now_us); // SixM v0.4 (protocol 21)
         out.extend(self.tick_local(now_us));
         for world in self.buckets.values_mut() {
             out.extend(world.tick_local(now_us));
@@ -554,6 +565,8 @@ impl Server {
         self.sounds_player_leaves(id, true);
         let mut p = self.players.remove(&id)?;
         self.by_addr.remove(&p.addr);
+        // SixM v0.2 (protocol 18): its fires and looped effects end here, and it forgets this world's.
+        self.effects_left(id, Some(&mut p.conn));
         for other in self.players.values_mut() {
             other.scope.forget(id);
             other.backlog.retain(|ev| !matches!(ev, Event::StateSet { bag: BagId::Player(b), .. } if *b == id));
@@ -617,6 +630,7 @@ impl Server {
         self.by_addr.insert(p.addr, id);
         self.players.insert(id, p);
         self.health_roster(id); // SixM v0.2 (protocol 7): who is hurt or dead here, and how it is
+        self.effects_roster(id); // SixM v0.2 (protocol 18)
         self.wanted_joiner(id); // SixM v0.2 (protocol 17): this bucket's wanted rules; its level, capped here
         let before = self.state.changes.len();
         for (k, e) in bag {

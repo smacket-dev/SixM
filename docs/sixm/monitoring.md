@@ -175,8 +175,9 @@ for a planned restart. The server attempts the existing shutdown notice and Bye,
 attempts directory withdrawal if configured, and stops its resources. UDP delivery
 is best effort. Shutdown still waits for work already in progress; prompt exit isn't
 guaranteed. This doesn't apply before handler installation, after a kill or crash,
-or to a signal other than `SIGTERM`. The built-in supervisor and its child,
-and non-Linux builds, retain their previous behavior.
+or to a signal other than `SIGTERM`. The built-in supervisor passes `SIGTERM` on to its
+server and stops with it. A supervised server that gets `SIGTERM` by itself says goodbye, exits with code 143
+and is started again. Non-Linux builds keep their previous behavior.
 
 To verify with binaries built from this checkout, run the
 [owned loopback fixture](../../tools/sixm/Test-DirectTerm.py):
@@ -202,6 +203,9 @@ console input, and passes its output through. When the server exits:
 | 3 (planned restart) | Starts it again at once. |
 | 2 (bad arguments or config) | Stops: it would fail the same way again. |
 | anything else (panic, crash, kill) | Writes a crash report, waits 1 s (doubling to at most 30 s) and starts it again. After N failures in a row (default 5) it gives up with exit code 1. A run of 10 minutes or more clears the count. |
+
+With [server updates](updates.md) the supervisor may run another build than itself, and leaves a new build
+that crashes 3 times in a row for the one before it.
 
 Without `--supervise` a server with `restart_times` warns at start that it will stop and
 not come back at each restart.

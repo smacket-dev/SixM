@@ -12,7 +12,7 @@ fn movement_continues_before_health_application_and_restarts_clear_ack() {
     });
     let welcome = |session| {
         Connection::new(session).build(Message::Welcome {
-            player_id: 1, tick_rate: 20, server_time_us: 0, players: vec![],
+            player_id: 1, tick_rate: 20, server_time_us: 0, players: vec![], max_players: 16, more: 0,
         })
     };
     let mut motion = PlayerState::default();

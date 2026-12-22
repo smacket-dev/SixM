@@ -10,6 +10,10 @@
 //!   most 30 s) and start again. After `max_failures` failures in a row, stop with exit code 1. A run that
 //!   lasted [`Policy::stable_after`] or longer clears the count first, so one crash a day never adds up.
 //!
+//! With updates installed ([`crate::update`]) the server it runs may be another build than itself. A waiting build
+//! starts with the next planned restart, and a new build that fails a few times in a row is left for the one
+//! before it, without counting toward `max_failures` ([`Programs`]).
+//!
 //! The deciding is [`Supervisor::after_exit`], separate from processes so it can be tested.
 
 use std::time::Duration;
@@ -116,23 +120,67 @@ impl Supervisor {
     }
 }
 
-/// Runs the loop: `run` starts the server and waits for it, returning how it ended and how long it ran
-/// (an error: it could not be started); `wait` sleeps; `say` reports. Returns the supervisor's exit code.
-pub fn run_loop(
+/// Which program [`run_loop`] runs. `()` always runs the same one.
+pub trait Programs {
+    /// Before the first run and after each planned restart: may switch to another build. Returns what to report.
+    fn switch(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+    /// The run ended. `Some`: that build is given up, run the one before it at once.
+    fn exited(&mut self, _outcome: &Outcome, _ran: Duration, _policy: &Policy) -> Option<Vec<String>> {
+        None
+    }
+    /// The program could not be started. `Some`: run the one before it instead.
+    fn cannot_start(&mut self, _why: &str) -> Option<Vec<String>> {
+        None
+    }
+}
+
+impl Programs for () {}
+
+impl Programs for crate::update::store::Builds {
+    fn switch(&mut self) -> Vec<String> {
+        Self::switch(self)
+    }
+    fn exited(&mut self, outcome: &Outcome, ran: Duration, policy: &Policy) -> Option<Vec<String>> {
+        Self::exited(self, outcome, ran, policy.stable_after, policy.max_failures)
+    }
+    fn cannot_start(&mut self, why: &str) -> Option<Vec<String>> {
+        Self::cannot_start(self, why)
+    }
+}
+
+/// Runs the loop: `run` starts the server `programs` names and waits for it, returning how it ended and how long
+/// it ran (an error: it could not be started); `wait` sleeps; `say` reports. Returns the supervisor's exit code.
+pub fn run_loop<P: Programs>(
     policy: Policy,
-    mut run: impl FnMut() -> std::io::Result<(Outcome, Duration)>,
+    programs: &mut P,
+    mut run: impl FnMut(&P) -> std::io::Result<(Outcome, Duration)>,
     mut wait: impl FnMut(Duration),
     mut say: impl FnMut(String),
 ) -> u8 {
     let mut sup = Supervisor::new(policy);
+    programs.switch().into_iter().for_each(&mut say);
     loop {
-        let (outcome, ran) = match run() {
+        let (outcome, ran) = match run(programs) {
             Ok(r) => r,
             Err(e) => {
                 say(format!("supervisor: can't start the server: {e}"));
-                return 1;
+                match programs.cannot_start(&e.to_string()) {
+                    Some(lines) => {
+                        lines.into_iter().for_each(&mut say);
+                        sup.failures = 0;
+                        continue;
+                    }
+                    None => return 1,
+                }
             }
         };
+        if let Some(lines) = programs.exited(&outcome, ran, &sup.policy) {
+            lines.into_iter().for_each(&mut say);
+            sup.failures = 0;
+            continue;
+        }
         let next = sup.after_exit(&outcome, ran);
         match (&outcome, &next) {
             (Outcome::Quit, _) => say("supervisor: the server stopped (quit); not restarting".into()),
@@ -155,6 +203,9 @@ pub fn run_loop(
             Next::Start(d) => {
                 if !d.is_zero() {
                     wait(d);
+                }
+                if outcome == Outcome::Restart {
+                    programs.switch().into_iter().for_each(&mut say);
                 }
             }
         }
@@ -223,7 +274,8 @@ mod tests {
         let mut said = Vec::new();
         let code = run_loop(
             Policy { max_failures: 3, ..Policy::default() },
-            || {
+            &mut (),
+            |_| {
                 runs += 1;
                 Ok((if runs == 1 { Outcome::Restart } else { failed() }, SHORT))
             },
@@ -240,7 +292,8 @@ mod tests {
         let mut runs = 0;
         let code = run_loop(
             Policy::default(),
-            || {
+            &mut (),
+            |_| {
                 runs += 1;
                 Ok((if runs < 3 { failed() } else { Outcome::Quit }, SHORT))
             },
@@ -248,7 +301,7 @@ mod tests {
             |_| {},
         );
         assert_eq!((code, runs), (0, 3));
-        let code = run_loop(Policy::default(), || Err(std::io::Error::other("missing")), |_| {}, |_| {});
+        let code = run_loop(Policy::default(), &mut (), |_| Err(std::io::Error::other("missing")), |_| {}, |_| {});
         assert_eq!(code, 1);
     }
 

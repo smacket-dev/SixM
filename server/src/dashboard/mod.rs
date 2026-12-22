@@ -156,6 +156,8 @@ pub struct View {
     /// SixM v0.8: the anticheat's recent judgements, newest last, and its settings line.
     pub detections: Vec<crate::anticheat::Detection>,
     pub anticheat: String,
+    /// SixM v0.6: signed updates.
+    pub updates: crate::update::agent::Status,
     /// The server's ACL, for checking reads and changes before they reach the main loop.
     pub acl: Acl,
     /// The last [`CONSOLE_KEEP`] log lines, numbered.
@@ -367,6 +369,7 @@ impl Dashboard {
             "/api/console" => "dashboard.console",
             "/api/audit" => "dashboard.audit",
             "/api/operators" => "dashboard.operators",
+            "/api/updates" => "dashboard.updates",
             // SixM v0.6: screenshots for moderators, players' crash reports for hosts.
             "/api/screenshots" | "/api/screenshot" => "dashboard.screenshots",
             "/api/crashes" | "/api/crash" => "dashboard.crashes",
@@ -434,6 +437,27 @@ impl Dashboard {
                         d.exempt
                     ))
                 ),
+                "/api/updates" => {
+                    let u = &v.updates;
+                    let text = |s: &Option<String>| s.as_deref().map_or("null".into(), json_str);
+                    format!(
+                        "{{\"running\":{},\"protocol\":{},\"on\":{},\"switchable\":{},\"mode\":{},\"available\":{},\"pending\":{},\"busy\":{},\"downloading\":{},\"trial\":{},\"can_roll_back\":{},\"last\":{},\"note\":{},\"restart_in_s\":{}}}",
+                        json_str(&u.running),
+                        v.health.proto,
+                        u.on,
+                        u.switchable,
+                        json_str(&u.mode),
+                        text(&u.available),
+                        text(&u.pending),
+                        u.busy,
+                        u.downloading,
+                        u.trial,
+                        u.can_roll_back,
+                        json_str(&u.last),
+                        json_str(&u.note),
+                        v.health.restart_in_s.map_or("null".into(), |s| s.to_string()),
+                    )
+                }
                 "/api/bans" => format!(
                     "{{\"bans\":{}}}",
                     json_list(&v.bans, |b| format!(
@@ -583,6 +607,18 @@ impl Dashboard {
                     return Response::error(400, "action must be start, stop, restart or ensure, with a resource name");
                 };
                 self.job(&s, "resource", &format!("command.{action}"), format!("{action} {name}"))
+            }
+            // SixM v0.6: `update_server` with the page's buttons.
+            "/api/update" => {
+                let (action, delay) = (f("action"), f("delay"));
+                let delay_ok = delay.is_empty() || (delay.len() <= 5 && delay.bytes().all(|b| b.is_ascii_digit()));
+                match action.as_str() {
+                    "check" | "cancel" => self.job(&s, "update", "command.update_server", format!("update_server {action}")),
+                    "now" | "rollback" if delay_ok => {
+                        self.job(&s, "update", "command.update_server", format!("update_server {action} {delay}").trim_end().to_string())
+                    }
+                    _ => Response::error(400, "action must be check, cancel, now or rollback, with a delay in minutes"),
+                }
             }
             "/api/console" => {
                 let line = f("line");

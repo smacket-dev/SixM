@@ -1,7 +1,7 @@
 //! Observe real per-recipient server output using the existing encoded ClientLink.
 use super::*;
 
-use revived_net::proto::{Message, VehicleState, HEADER_LEN, MAX_PACKET};
+use revived_net::proto::{Message, UpdateBody, VehicleState, HEADER_LEN, MAX_PACKET};
 
 #[derive(Clone, Copy)]
 enum Shape {
@@ -26,7 +26,9 @@ fn shape_fit(shape: Shape, wanted_counts: &[usize], body_sizes: &[usize], pressu
     for i in 0..16 {
         w.add(cfg(&format!("packing{i}"), ""));
     }
-    for _ in 0..40 {
+    for step in 0..40 {
+        // SixM v0.2 (protocol 18): the observer acknowledges nothing for over 20 samples, so whole states go out.
+        w.clients[0].cut = step >= 15;
         w.step(|i, t| {
             let mut state = walker(i, t);
             if matches!(shape, Shape::Vehicle) || matches!(shape, Shape::Mixed) && i >= 9 {
@@ -36,6 +38,7 @@ fn shape_fit(shape: Shape, wanted_counts: &[usize], body_sizes: &[usize], pressu
             Some(state)
         });
     }
+    w.clients[0].cut = false;
     assert_eq!(w.server.player_count(), 16);
     w.clients[0].events.clear();
     let expected = w.clients[1..].iter().map(|c| c.link.player_id().unwrap()).collect::<Vec<_>>();
@@ -60,14 +63,15 @@ fn shape_fit(shape: Shape, wanted_counts: &[usize], body_sizes: &[usize], pressu
             sizes.push(base);
             assert!(MAX_PACKET - base - 1 >= 190);
             for peer in players {
+                let UpdateBody::Full(state) = &peer.body else { panic!("a delta without an acknowledged baseline") };
                 assert_eq!(peer.age_ms, 50);
                 assert!(!ids.contains(&peer.id));
                 let i = expected.iter().position(|id| *id == peer.id).unwrap() + 1;
-                assert!((peer.state.pos[0] - walker(i, w.now - TICK_US).pos[0]).abs() < 0.05);
+                assert!((state.pos[0] - walker(i, w.now - TICK_US).pos[0]).abs() < 0.05);
                 let vehicle = matches!(shape, Shape::Vehicle) || matches!(shape, Shape::Mixed) && i >= 9;
-                assert_eq!(peer.state.encoded_len(), if vehicle { 137 } else { 53 });
-                assert_eq!(peer.state.vehicle.and_then(|v| v.colours), vehicle.then_some([1, 2, 3, 4]));
-                assert_eq!(peer.state.aim.is_some(), vehicle);
+                assert_eq!(state.encoded_len(), if vehicle { 137 } else { 53 });
+                assert_eq!(state.vehicle.and_then(|v| v.colours), vehicle.then_some([1, 2, 3, 4]));
+                assert_eq!(state.aim.is_some(), vehicle);
                 ids.push(peer.id);
             }
             if pressure && counts.len() == 1 {
@@ -96,7 +100,16 @@ fn shape_fit(shape: Shape, wanted_counts: &[usize], body_sizes: &[usize], pressu
     }).flatten().map(|p| p.id).collect::<Vec<_>>();
     emitted.sort_unstable();
     assert_eq!(emitted, expected);
-    if pressure {
+    // SixM v0.2 (protocol 18): once those are acknowledged everyone fits one small datagram.
+    if !pressure {
+        let ack = w.clients[0].link.send_state(walker(0, w.now), w.now).unwrap();
+        w.put(None, w.clients[0].addr, ack);
+        w.deliver();
+        let packets = observed_tick(&mut w);
+        let [(length, Packet { msg: Message::Snapshot { players, .. }, .. })] = &packets[..] else { panic!("{packets:?}") };
+        assert!(players.iter().all(|p| matches!(p.body, UpdateBody::Delta { .. })) && players.len() == 15);
+        assert_eq!(*length, HEADER_LEN + 9 + 15 * 5, "nobody moved since");
+    } else {
         assert_eq!(chat(&w.clients[0]), [(0, short), (0, long)]);
         let ack = w.clients[0].link.send_state(walker(0, w.now), w.now).unwrap();
         w.put(None, w.clients[0].addr, ack);

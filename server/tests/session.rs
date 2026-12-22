@@ -425,13 +425,16 @@ fn snapshot_age_tracks_the_last_accepted_peer_state() {
         w.step(|_, _| None);
         let players = observed(&w, observer);
         assert_eq!(players.len(), 1);
-        assert_eq!((players[0].id, players[0].state.pos), (id, pos));
+        // SixM v0.2 (protocol 18): a snapshot delta moves in steps of 1/1024 m.
+        assert_eq!(players[0].id, id);
+        assert!((players[0].state.pos[0] - pos[0]).abs() < 0.001 && players[0].state.pos[1..] == pos[1..]);
         assert_eq!(u64::from(players[0].age_ms), (w.now - received) / 1_000);
     }
 
     w.step(|ci, _| (ci == peer).then(PlayerState::default));
     let fresh = &observed(&w, observer)[0];
-    assert_eq!((fresh.id, fresh.age_ms, fresh.state.pos), (id, 0, [0.0; 3]));
+    assert_eq!((fresh.id, fresh.age_ms), (id, 0));
+    assert!(fresh.state.pos.iter().all(|x| x.abs() < 0.001));
 
     let bye = w.clients[peer].link.bye();
     w.put(None, from, bye);
@@ -1284,6 +1287,9 @@ mod scoped;
 #[path = "session/snapshot_packing.rs"]
 mod snapshot_packing;
 
+#[path = "session/snapshot_deltas.rs"]
+mod snapshot_deltas;
+
 // SixM: single-endpoint world isolation.
 #[path = "session/routing.rs"]
 mod routing;
@@ -1334,6 +1340,8 @@ mod identity;
 mod admin;
 
 // SixM v0.4: script network events (protocol 5).
+#[path = "session/latent.rs"]
+mod latent; // SixM v0.4: latent script events
 #[path = "session/netevent.rs"]
 mod netevent;
 
@@ -1412,6 +1420,9 @@ mod population;
 #[path = "session/adminmenu.rs"]
 mod adminmenu;
 
+// SixM v0.2 (protocol 18): explosions, fires and particle effects.
+#[path = "session/effects.rs"]
+mod effects;
 // SixM v0.2 (protocol 11): boats, aircraft and trains.
 #[path = "session/vehicles.rs"]
 mod vehicles;
@@ -1423,3 +1434,7 @@ mod sounds;
 // SixM v0.2 (protocol 17): wanted levels and police.
 #[path = "session/wanted.rs"]
 mod wanted;
+
+// SixM v0.5 (protocol 19): the client mod policy.
+#[path = "session/mods.rs"]
+mod mods;

@@ -40,6 +40,7 @@ There are two roles, and they never mix.
 | Crash reports players sent ([screenshots.md](screenshots.md#crash-reports)) | yes | no |
 | Live console (read and type commands) | yes | no |
 | Resources: start, stop, restart | yes | no |
+| Updates: check, install, go back ([updates.md](updates.md)) | yes | no |
 | Audit log | yes | no |
 | Operators and sessions | yes | no |
 
@@ -72,8 +73,10 @@ add_ace group.dashboard_moderator dashboard.screenshots allow
 | `dashboard.resources` | The resource list |
 | `dashboard.audit` | The audit log |
 | `dashboard.operators` | Operators and sessions |
+| `dashboard.updates` | The Updates page |
 | `command.clientkick`, `command.ban`, `command.unban`, `command.banlist` | Kicks and bans |
 | `command.start`, `stop`, `restart`, `ensure` | Resource buttons |
+| `command.update_server` | Update buttons |
 | `command.<word>` | A line typed into the live console |
 
 Deny wins, as everywhere, so `server.cfg` can narrow any operator or role:

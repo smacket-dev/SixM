@@ -63,6 +63,14 @@ impl Writer {
     pub fn bytes(&mut self, v: &[u8]) {
         self.buf.extend_from_slice(v);
     }
+    /// SixM v0.2 (protocol 20): 7 bits per byte, low bits first; the top bit says another byte follows.
+    pub fn varint(&mut self, mut v: u32) {
+        while v >= 0x80 {
+            self.u8(v as u8 | 0x80);
+            v >>= 7;
+        }
+        self.u8(v as u8);
+    }
     /// u8 length + UTF-8. Longer strings are cut at a char boundary to `max` bytes.
     pub fn str(&mut self, s: &str, max: usize) {
         let mut end = s.len().min(max).min(255);
@@ -72,6 +80,11 @@ impl Writer {
         self.u8(end as u8);
         self.bytes(&s.as_bytes()[..end]);
     }
+}
+
+/// Bytes [`Writer::varint`] takes for `v`.
+pub fn varint_len(v: u32) -> usize {
+    (32 - (v | 1).leading_zeros() as usize).div_ceil(7)
 }
 
 pub struct Reader<'a> {
@@ -127,6 +140,21 @@ impl<'a> Reader<'a> {
             *x = self.f64()?;
         }
         Ok(out)
+    }
+    /// See [`Writer::varint`]. More than 32 bits is refused.
+    pub fn varint(&mut self) -> Result<u32> {
+        let mut v = 0u32;
+        for shift in (0..35).step_by(7) {
+            let b = self.u8()?;
+            if shift == 28 && b > 0x0f {
+                break;
+            }
+            v |= u32::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                return Ok(v);
+            }
+        }
+        Err(Error::BadValue("varint"))
     }
     pub fn str(&mut self, max: usize) -> Result<String> {
         let n = self.u8()? as usize;

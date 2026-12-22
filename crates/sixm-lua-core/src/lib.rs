@@ -25,6 +25,7 @@
 
 pub mod json; // SixM v0.5: shared by server and client scripts
 pub mod kvp;
+pub mod latent; // SixM v0.4: latent events' ids, progress and cancelling
 mod pattern;
 mod value;
 
@@ -42,7 +43,7 @@ use sixm_resources::{Resource, Runtime, ScriptKind};
 
 pub use mlua;
 pub use kvp::{KvpLimits, KvpValue};
-pub use value::{ScriptValue, MAX_DEPTH, MAX_ENTRIES};
+pub use value::{CopyBudget, ScriptValue, MAX_DEPTH, MAX_ENTRIES};
 
 const PRELUDE: &str = include_str!("prelude.lua");
 
@@ -251,7 +252,7 @@ pub const SERVER_SOURCE: u32 = 65535;
 
 /// SixM v0.4: events whose names start with this are the runtime's own (HTTP responses and requests):
 /// only [`Engine::trigger_event_in`] delivers them, to one resource. Scripts and players can't trigger them.
-pub const INTERNAL_EVENT_PREFIX: &str = "__sixm_internal:";
+pub const INTERNAL_EVENT_PREFIX: &str = revived_proto::netevent::INTERNAL_NAME_PREFIX;
 
 /// Who an event came from.
 #[derive(Clone, Copy)]
@@ -2644,6 +2645,29 @@ pub fn pack_event(event: &str, args: &MultiValue) -> Result<Vec<u8>, String> {
     Ok(payload)
 }
 
+
+/// SixM v0.4 (protocol 21): [`pack_event`] for latent events, which carry up to
+/// [`revived_proto::netevent::MAX_LATENT_PAYLOAD`] bytes.
+pub fn pack_latent_event(event: &str, args: &MultiValue) -> Result<Vec<u8>, String> {
+    use revived_proto::netevent::{pack, valid_event_name, SendError, MAX_LATENT_PAYLOAD};
+    if !valid_event_name(event) {
+        return Err(SendError::BadName.to_string());
+    }
+    if event.starts_with(INTERNAL_EVENT_PREFIX) {
+        return Err(format!("names starting {INTERNAL_EVENT_PREFIX} belong to SixM"));
+    }
+    let mut budget = CopyBudget::new(MAX_LATENT_PAYLOAD);
+    let copied: Vec<revived_proto::netevent::Arg> = args
+        .iter()
+        .enumerate()
+        .map(|(i, v)| ScriptValue::from_lua_within(v, &mut budget).map(|v| v.to_arg()).map_err(|e| format!("argument {}: {e}", i + 1)))
+        .collect::<Result<_, _>>()?;
+    let payload = pack(&copied);
+    if payload.len() > MAX_LATENT_PAYLOAD {
+        return Err(SendError::LatentSize(payload.len()).to_string());
+    }
+    Ok(payload)
+}
 
 #[cfg(test)]
 mod measurement_tests {

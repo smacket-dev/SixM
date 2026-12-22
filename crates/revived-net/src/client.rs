@@ -4,6 +4,9 @@
 
 use revived_proto::{password_hash, AmbientEntity, EntityWrite, Event, Header, Message, Packet, PlayerState, RefuseReason, SnapshotEntry, MAX_AMBIENT_PER_MSG, MAX_WRITES_PER_MSG};
 
+use crate::baseline::HeardStates;
+use revived_proto::mods::{ModEntry, MAX_MODS, MAX_MODS_PER_MSG};
+
 use crate::{ClockSync, Connection};
 
 /// Hello is resent this often until the server answers.
@@ -45,6 +48,9 @@ pub enum LinkEvent {
     /// (FiveM's deferrals), and our place in its join queue (`position` 1 = next; both 0 while not queued). Sent
     /// only when something changed since the last one passed on.
     Connecting { text: String, position: u16, queued: u16 },
+    /// SixM v0.5 (protocol 19): the server has a client mod policy and waits for the mods loaded in our game: give
+    /// them with [`ClientLink::set_mods`]. Repeated until then.
+    ModsWanted,
     /// Other players' states. The server splits one tick into batches of up to 7 players, so a
     /// snapshot can be passed on out of order: each entry is kept only if it is newer
     /// (`server_time_us`) than anything already passed on for that player (B97). Per player, times
@@ -128,6 +134,9 @@ pub struct ClientLink {
     ambient_time: Option<u64>,
     /// SixM v0.3 (protocol 8): the last progress passed on as [`LinkEvent::Connecting`].
     progress: Option<(String, u16, u16)>,
+    /// SixM v0.5 (protocol 19): our game's mods once known, and the nonce of the server's request for them.
+    mods: Option<Vec<ModEntry>>,
+    mods_asked: Option<[u8; 32]>,
     /// SixM v0.2 (protocol 7): the newest `Event::Health` revision the game applied ([`ClientLink::health_applied`]),
     /// sent with every state.
     health_rev: Option<u8>,
@@ -136,6 +145,15 @@ pub struct ClientLink {
     voice_gen: [Option<u8>; 256],
     voice_epoch: u8,
     pub voice_stale: u64,
+    /// SixM v0.2 (protocol 20): the states snapshot deltas refer to, for this session.
+    heard: HeardStates,
+    /// Snapshot packets dropped because a state they build on is missing. The server only builds on states we
+    /// acknowledged, so this stays 0 (but for a copy delayed so long that it would be dropped as stale anyway).
+    pub snapshots_unresolved: u64,
+    /// SixM v0.3 (protocol 22): the server's player limit and how many players already in were left out of the
+    /// Welcome roster, from the newest Welcome. `roster_more` counts down as their reliable `Join`s arrive.
+    max_players: u8,
+    roster_more: u8,
 }
 
 /// SixM v0.3: whether wrapping counter `v` is older than `floor` (within half the range).
@@ -160,11 +178,28 @@ impl ClientLink {
             retired: Default::default(),
             ambient_time: None,
             progress: None,
+            mods: None,
+            mods_asked: None,
             health_rev: None,
             voice_gen: [None; 256],
             voice_epoch: 0,
             voice_stale: 0,
+            heard: HeardStates::default(),
+            snapshots_unresolved: 0,
+            max_players: 0,
+            roster_more: 0,
         }
+    }
+
+    /// SixM v0.3 (protocol 22): the server's player limit from its Welcome (0 before one).
+    pub fn max_players(&self) -> u8 {
+        self.max_players
+    }
+
+    /// SixM v0.3 (protocol 22): players already in when we joined whose reliable `Join` has not arrived yet. While
+    /// it is above 0 the roster from the Welcome and the `Join`s so far is not yet complete.
+    pub fn roster_pending(&self) -> u8 {
+        self.roster_more
     }
 
     /// SixM v0.2 (protocol 7): the game has set its own health and armor to those of the `Event::Health` with
@@ -172,6 +207,26 @@ impl ClientLink {
     /// them while they may still predate its newest value). Call only after the game applied it.
     pub fn health_applied(&mut self, rev: u8) {
         self.health_rev = Some(rev);
+    }
+
+    /// SixM v0.5 (protocol 19): the mods loaded in our game, for servers that ask. They are sent only when a server
+    /// asks; the packets returned answer a request that is already waiting.
+    pub fn set_mods(&mut self, mods: Vec<ModEntry>) -> Vec<Packet> {
+        self.mods = Some(mods);
+        match (&self.state, self.mods_asked) {
+            (LinkState::Connecting, Some(nonce)) => self.mods_report(nonce),
+            _ => Vec::new(),
+        }
+    }
+
+    fn mods_report(&self, nonce: [u8; 32]) -> Vec<Packet> {
+        let Some(mods) = &self.mods else { return Vec::new() };
+        let total = u16::try_from(mods.len()).unwrap_or(u16::MAX);
+        let part = |(i, c): (usize, &[ModEntry])| raw(Message::ModsReport { nonce, total, part: i as u8, mods: c.to_vec() });
+        if mods.is_empty() {
+            return vec![part((0, &[]))];
+        }
+        mods[..mods.len().min(MAX_MODS)].chunks(MAX_MODS_PER_MSG).enumerate().map(part).collect()
     }
 
     /// SixM v0.3 (protocol 8): the newest progress text and queue place the server sent while we wait to join.
@@ -340,6 +395,19 @@ impl ClientLink {
                     evs.push(LinkEvent::Connecting { text: now.0, position: now.1, queued: now.2 });
                 }
             }
+            // SixM v0.5 (protocol 19): the server's mod policy. Asked again with every resent proof, so a lost report
+            // is sent again. Only the join we proved may ask.
+            (LinkState::Connecting, Message::ModsRequest { nonce })
+                if matches!(&self.proof, Some((_, Packet { msg: Message::AuthProof { nonce: ours, .. }, .. })) if *ours == nonce) =>
+            {
+                self.last_heard_us = Some(now_us);
+                self.mods_asked = Some(nonce);
+                if self.mods.is_some() {
+                    out.extend(self.mods_report(nonce));
+                } else {
+                    evs.push(LinkEvent::ModsWanted);
+                }
+            }
             (LinkState::Connecting, Message::Refuse { reason, text }) => {
                 self.progress = None;
                 self.state = LinkState::Refused { reason, text: text.clone() };
@@ -347,8 +415,8 @@ impl ClientLink {
             }
             // A Welcome while joined with a different session: the server started over (it took
             // a late Hello for a restart). Start over with it.
-            (LinkState::Connecting, Message::Welcome { player_id, players, .. })
-            | (LinkState::Joined { .. }, Message::Welcome { player_id, players, .. })
+            (LinkState::Connecting, Message::Welcome { player_id, players, max_players, more, .. })
+            | (LinkState::Joined { .. }, Message::Welcome { player_id, players, max_players, more, .. })
                 if p.header.session != self.conn.session || self.state == LinkState::Connecting =>
             {
                 // A duplicate Welcome can outlive the connection it established.
@@ -369,7 +437,10 @@ impl ClientLink {
                 self.peers = [PeerSample::Unseen; 256];
                 self.voice_gen = [None; 256];
                 self.voice_epoch = 0;
+                self.heard = HeardStates::default();
                 self.progress = None;
+                self.max_players = max_players;
+                self.roster_more = more;
                 self.state = LinkState::Joined { player_id };
                 evs.push(LinkEvent::Joined { player_id, players });
                 self.last_ping_us = Some(now_us);
@@ -382,15 +453,33 @@ impl ClientLink {
                 // Same-session Welcome resent after we joined (our first packets were lost): it
                 // goes through `receive` like any packet and is otherwise ignored.
                 let seq = p.header.seq;
+                // SixM v0.2 (protocol 20): whole states before anything else. A packet we can't read in full counts
+                // as lost: not acknowledged, so the server resends its events and stops building on what we lack.
+                let mut entries = Vec::new();
+                if let Message::Snapshot { players, .. } = &msg {
+                    let Some(whole) = self.heard.resolve(self.conn.index_if_accepted(seq), players) else {
+                        self.snapshots_unresolved += 1;
+                        // What it says about our own packets stands on its own.
+                        self.conn.process_acks(p.header.ack, p.header.ack_bits);
+                        return (out, evs);
+                    };
+                    entries = whole;
+                }
                 let pkt = Packet { header: p.header, events: p.events, msg };
                 let Some(r) = self.conn.receive(pkt) else { return (out, evs) };
                 self.last_heard_us = Some(now_us);
                 let index = self.conn.packet_index(seq);
+                self.heard.keep(index, &entries);
                 for event in r.events {
                     // Leave is reliable, movement is not. A delayed batch must
                     // never recreate the old occupant after this slot changes hands.
                     match event {
                         Event::Leave { id } => self.peers[id as usize] = PeerSample::Departed,
+                        // SixM v0.3 (protocol 22): the server queues the rest of the roster first, so the first
+                        // `more` events of the session are those Joins.
+                        // Ahead of the Departed arm below: safe because `peers` is reset when a session starts, so none of
+                        // these ids can be Departed yet.
+                        Event::Join { .. } if self.roster_more > 0 => self.roster_more -= 1,
                         Event::Join { id, .. } if matches!(self.peers[id as usize], PeerSample::Departed) => {
                             self.peers[id as usize] = PeerSample::Rejoined(index);
                             self.voice_gen[id as usize] = None; // SixM v0.3: a new player's voice starts over
@@ -408,10 +497,10 @@ impl ClientLink {
                 }
                 match r.msg {
                     Message::Pong { t0, t1 } => self.clock.add(t0, t1, now_us),
-                    Message::Snapshot { server_time_us, players } => {
+                    Message::Snapshot { server_time_us, .. } => {
                         // Not "newest packet only": a late batch of the same (or an older) tick
                         // still carries the newest state of the players in it (B97).
-                        let fresh: Vec<SnapshotEntry> = players
+                        let fresh: Vec<SnapshotEntry> = entries
                             .into_iter()
                             .filter(|e| {
                                 let peer = &mut self.peers[e.id as usize];

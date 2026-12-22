@@ -1,0 +1,19 @@
+# Only what the server builds from; never local state, keys or build output.
+*
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!LEGAL.md
+!bot
+!client
+!crates
+!dotnet
+!resources
+!server
+!tools/sixm/Pack-Server.py
+!tools/sixm/sixm-server.example.toml
+**/target
+**/*.key
+**/*.log
+**/sixm-kvp
+**/sixm-updates

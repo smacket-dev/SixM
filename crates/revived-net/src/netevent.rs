@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use revived_proto::netevent::{pack, split, unpack, Arg, Reassembly, SendError};
 use revived_proto::Event;
 
+use crate::latent::LatentReceiver;
 use crate::{ClientLink, LinkEvent};
 
 /// Most reliable events a client lets wait before it refuses to queue another script event.
@@ -37,6 +38,7 @@ pub struct EventStats {
 pub struct ClientEvents {
     registered: BTreeSet<String>,
     reassembly: Reassembly,
+    latent: LatentReceiver,
     pub stats: EventStats,
 }
 
@@ -56,7 +58,7 @@ impl ClientEvents {
 
     /// Chunks that made no sense (see [`Reassembly::broken`]).
     pub fn broken_chunks(&self) -> u64 {
-        self.reassembly.broken
+        self.reassembly.broken + self.latent.broken
     }
 
     /// Feed it every [`LinkEvent`] in order. Returns a registered server event once it is whole. A new
@@ -65,26 +67,35 @@ impl ClientEvents {
         match ev {
             LinkEvent::Joined { .. } => {
                 self.reassembly.reset();
+                self.latent.reset();
                 None
             }
             LinkEvent::Event(Event::ScriptEvent { head, data }) => {
                 let (name, payload) = self.reassembly.push(head.clone(), data.clone())?;
-                if !self.registered.contains(&name) {
-                    self.stats.unregistered += 1;
-                    return None;
-                }
-                match unpack(&payload) {
-                    Ok(args) => {
-                        self.stats.delivered += 1;
-                        Some(Delivery { name, args })
-                    }
-                    Err(_) => {
-                        self.stats.malformed += 1;
-                        None
-                    }
-                }
+                self.whole(name, &payload)
+            }
+            LinkEvent::Event(Event::Latent { id, part, data }) => {
+                let (name, payload) = self.latent.push(*id, part.clone(), data)?;
+                self.whole(name, &payload)
             }
             _ => None,
+        }
+    }
+
+    fn whole(&mut self, name: String, payload: &[u8]) -> Option<Delivery> {
+        if !self.registered.contains(&name) {
+            self.stats.unregistered += 1;
+            return None;
+        }
+        match unpack(payload) {
+            Ok(args) => {
+                self.stats.delivered += 1;
+                Some(Delivery { name, args })
+            }
+            Err(_) => {
+                self.stats.malformed += 1;
+                None
+            }
         }
     }
 }

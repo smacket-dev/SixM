@@ -52,6 +52,8 @@ pub const BLAST_RELAY_M: f64 = 400.0;
 pub const MAX_PROJECTILE_SPEED: f32 = 1000.0;
 /// Queued game events waiting for the script runtime (per world); more are refused.
 pub const MAX_PENDING: usize = 1024;
+/// SixM v0.2 (protocol 18): game events one player may have waiting, so one flood can't fill the queue for all.
+pub const MAX_PENDING_PER_SENDER: usize = 64;
 
 /// A player's weapons: hash to ammo, and the one in hand (0: none).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -338,18 +340,30 @@ pub enum GameEvent {
     Explosion { bucket: u8, sender: u8, kind: u16, pos: [f64; 3], scale: f32, shake: f32, flags: u8, owner: u32 },
     /// `startProjectileEvent`.
     Projectile { bucket: u8, sender: u8, weapon: u32, model: u32, origin: [f64; 3], vel: [f32; 3] },
+    /// SixM v0.2 (protocol 18): `fireEvent` (effects.rs).
+    Fire { bucket: u8, sender: u8, handle: u16, pos: [f64; 3], children: u8, gas: bool },
+    /// SixM v0.2 (protocol 18): `ptFxEvent` (effects.rs).
+    Ptfx { bucket: u8, sender: u8, handle: u16, asset: u32, effect: u32, pos: [f64; 3], rot: [f32; 3], scale: f32, entity: u32, axis: u8, flags: u8 },
 }
 
 impl GameEvent {
     pub fn bucket(&self) -> u8 {
         match self {
-            GameEvent::Damage { bucket, .. } | GameEvent::Explosion { bucket, .. } | GameEvent::Projectile { bucket, .. } => *bucket,
+            GameEvent::Damage { bucket, .. }
+            | GameEvent::Explosion { bucket, .. }
+            | GameEvent::Projectile { bucket, .. }
+            | GameEvent::Fire { bucket, .. }
+            | GameEvent::Ptfx { bucket, .. } => *bucket,
         }
     }
 
     pub fn sender(&self) -> u8 {
         match self {
-            GameEvent::Damage { sender, .. } | GameEvent::Explosion { sender, .. } | GameEvent::Projectile { sender, .. } => *sender,
+            GameEvent::Damage { sender, .. }
+            | GameEvent::Explosion { sender, .. }
+            | GameEvent::Projectile { sender, .. }
+            | GameEvent::Fire { sender, .. }
+            | GameEvent::Ptfx { sender, .. } => *sender,
         }
     }
 }
@@ -477,6 +491,56 @@ pub fn script_data(ev: &GameEvent) -> (&'static str, sixm_lua::ScriptValue) {
                 ("commandFireSingleBullet", V::Bool(false)),
             ]),
         ),
+        // SixM v0.2 (protocol 18). FiveM documents `fireEvent` by name only: `data` is a list of fires (SixM sends
+        // one per event) with SixM's field names.
+        GameEvent::Fire { pos, children, gas, .. } => (
+            "fireEvent",
+            V::Table(vec![(
+                V::Int(1),
+                table(vec![
+                    ("posX", V::Num(pos[0])),
+                    ("posY", V::Num(pos[1])),
+                    ("posZ", V::Num(pos[2])),
+                    ("maxChildren", V::Int(i64::from(*children))),
+                    ("isGasFire", V::Bool(*gas)),
+                    ("isEntity", V::Bool(false)),
+                    ("entityGlobalId", V::Int(0)),
+                ]),
+            )]),
+        ),
+        // FiveM's documented `ptFxEvent` fields; the undocumented `f92`..`f111` are 0 and false.
+        GameEvent::Ptfx { pos, rot, scale, asset, effect, entity, axis, flags, .. } => {
+            let on = flags & revived_net::proto::effects::ptfx_flags::ON_ENTITY != 0;
+            let (p, o) = if on { ([0.0; 3], *pos) } else { (*pos, [0.0; 3]) };
+            (
+                "ptFxEvent",
+                table(vec![
+                    ("assetHash", hash(*asset)),
+                    ("effectHash", hash(*effect)),
+                    ("posX", V::Num(p[0])),
+                    ("posY", V::Num(p[1])),
+                    ("posZ", V::Num(p[2])),
+                    ("offsetX", V::Num(o[0])),
+                    ("offsetY", V::Num(o[1])),
+                    ("offsetZ", V::Num(o[2])),
+                    ("rotX", V::Num(f64::from(rot[0]))),
+                    ("rotY", V::Num(f64::from(rot[1]))),
+                    ("rotZ", V::Num(f64::from(rot[2]))),
+                    ("scale", V::Num(f64::from(*scale))),
+                    ("axisBitset", V::Int(i64::from(*axis))),
+                    ("isOnEntity", V::Bool(on)),
+                    ("entityNetId", V::Int(if on { i64::from(*entity) } else { 0 })),
+                    ("f92", V::Int(0)),
+                    ("f100", V::Int(0)),
+                    ("f105", V::Int(0)),
+                    ("f106", V::Int(0)),
+                    ("f107", V::Int(0)),
+                    ("f109", V::Bool(false)),
+                    ("f110", V::Bool(false)),
+                    ("f111", V::Bool(false)),
+                ]),
+            )
+        }
     }
 }
 
@@ -620,15 +684,28 @@ impl Server {
 
     /// An explosion from player `id` (handle_local): checked, then gated.
     pub(crate) fn explosion(&mut self, id: u8, ev: GameEvent, now_us: u64) {
-        let GameEvent::Explosion { pos, scale, shake, .. } = &ev else { return };
+        let GameEvent::Explosion { kind, pos, scale, shake, .. } = &ev else { return };
         let near = self.pos(id).is_none_or(|p| dist(p, *pos) <= EXPLOSION_RANGE_M);
-        let ok = pos.iter().all(|c| c.is_finite())
-            && scale.is_finite()
-            && shake.is_finite()
-            && near
-            && self.players.get_mut(&id).is_some_and(|p| p.explosions.take(now_us, EXPLOSION_RATE, EXPLOSION_BURST));
+        let sane = pos.iter().all(|c| c.is_finite()) && scale.is_finite() && shake.is_finite();
+        // SixM v0.2 (protocol 18): explosion types the server refuses from players (`ac_blocked_explosions`).
+        let blocked = self.cfg.anticheat.on && self.cfg.anticheat.blocked_explosions.contains(kind);
+        let kind = *kind;
+        let ok = sane && near && !blocked && self.players.get_mut(&id).is_some_and(|p| p.explosions.take(now_us, EXPLOSION_RATE, EXPLOSION_BURST));
         if !ok {
             self.weapons.explosions_dropped += 1;
+            // The dead and their late explosions are refused quietly; the rest is a cheat finding.
+            if self.players.get(&id).is_some_and(|p| p.fighter.alive()) || blocked {
+                let why = if blocked {
+                    format!("caused blocked explosion type {kind}")
+                } else if !sane {
+                    "sent a malformed explosion".to_string()
+                } else if !near {
+                    format!("caused an explosion more than {EXPLOSION_RANGE_M} m away")
+                } else {
+                    format!("caused explosions faster than {EXPLOSION_RATE}/s (burst {EXPLOSION_BURST})")
+                };
+                self.flag(id, crate::anticheat::Check::Explosions, why, now_us);
+            }
             return;
         }
         self.gate(ev, now_us);
@@ -638,7 +715,7 @@ impl Server {
     pub(crate) fn gate(&mut self, ev: GameEvent, now_us: u64) {
         if !self.script_gate {
             self.apply_game_event(ev, now_us);
-        } else if self.game_events.len() >= MAX_PENDING {
+        } else if self.game_events.len() >= MAX_PENDING || self.game_events.iter().filter(|e| e.sender() == ev.sender()).count() >= MAX_PENDING_PER_SENDER {
             self.weapons.pending_full += 1;
         } else {
             self.game_events.push(ev);
@@ -681,6 +758,8 @@ impl Server {
                     }
                 }
             }
+            GameEvent::Fire { sender, handle, pos, children, gas, .. } => self.apply_fire(sender, handle, pos, children, gas, now_us),
+            ev @ GameEvent::Ptfx { .. } => self.apply_ptfx(ev),
             GameEvent::Projectile { sender, weapon, model, origin, vel, .. } => {
                 self.weapons.projectiles_relayed += 1;
                 let ev = Event::Projectile { id: sender, weapon, model, origin, vel };
@@ -724,8 +803,12 @@ impl Server {
         let Some(w) = world else { return };
         if canceled {
             w.weapons.canceled += 1;
-            if matches!(ev, GameEvent::Damage { .. }) {
-                w.combat.hits_dropped += 1;
+            match ev {
+                GameEvent::Damage { .. } => w.combat.hits_dropped += 1,
+                // SixM v0.2 (protocol 18): a refused fire goes out in its starter's game too.
+                GameEvent::Fire { sender, handle, .. } => w.fire_refused(sender, handle),
+                GameEvent::Ptfx { .. } => w.effects.stats.ptfx_dropped += 1,
+                _ => {}
             }
         } else {
             w.apply_game_event(ev, now_us);

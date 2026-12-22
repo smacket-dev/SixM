@@ -277,6 +277,43 @@ end
 -- 60; 0 ends it), for a script that moves the player on purpose. Returns false for an unknown player.
 SixM.ExemptPlayerMovement = N.exempt_movement
 
+-- SixM v0.2 (protocol 18): explosions and fires from the server (docs/sixm/effects.md). FiveM has these only as
+-- client natives; on SixM's server they take the same arguments, act in routing bucket 0 (an owned explosion:
+-- the owner's bucket), and every player there sees them. Explosion types are GTA VI's own numbers.
+function AddExplosion(x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake)
+    N.add_explosion(x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake)
+end
+
+-- `ped` must be a player's ped (GetPlayerPed): explosionEvent-style ownerNetId and blame go to that player.
+function AddOwnedExplosion(ped, x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake)
+    N.add_explosion(x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake, ped)
+end
+
+-- Returns a fire handle for RemoveScriptFire. The fire burns for everyone in the bucket, also players who
+-- arrive later, until removed, cleared, its resource stops, or 10 minutes pass.
+function StartScriptFire(x, y, z, maxChildren, isGasFire)
+    return N.start_fire(x, y, z, maxChildren, isGasFire)
+end
+
+function RemoveScriptFire(fireHandle)
+    N.remove_fire(fireHandle)
+end
+
+-- Every fire within `radius` metres (at most 500), the game's own fires included, in every player's game.
+function StopFireInRange(x, y, z, radius)
+    N.stop_fire_in_range(x, y, z, radius)
+end
+
+SixM.AddExplosionInBucket = function(bucket, x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake)
+    N.add_explosion(x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake, nil, bucket)
+end
+SixM.StartScriptFireInBucket = function(bucket, x, y, z, maxChildren, isGasFire)
+    return N.start_fire(x, y, z, maxChildren, isGasFire, bucket)
+end
+SixM.StopFireInRangeInBucket = function(bucket, x, y, z, radius)
+    N.stop_fire_in_range(x, y, z, radius, bucket)
+end
+
 -- SixM v0.2 (protocol 11): boats, aircraft and trains, as the vehicle's owner (or CreateVehicleServerSetter)
 -- reported them. Unknown handles and vehicles whose owner hasn't said read as FiveM's defaults.
 local function veh(v) return N.vehicle(v) end

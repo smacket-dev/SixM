@@ -4,8 +4,8 @@
 /** Sends `eventName` to player `target` (a server ID), or to everyone with -1. */
 declare function emitNet(eventName: string, target: number | string, ...args: SixMValue[]): void;
 declare function TriggerClientEvent(eventName: string, target: number | string, ...args: SixMValue[]): void;
-/** Not in SixM yet: throws. */
-declare function TriggerLatentClientEvent(eventName: string, target: number | string, bps: number, ...args: SixMValue[]): void;
+/** Sends up to 4 MiB of arguments little by little, `bps` bytes a second to each player (0: as fast as it goes). Returns the event's id. */
+declare function TriggerLatentClientEvent(eventName: string, target: number | string, bps: number, ...args: SixMValue[]): number;
 declare function RegisterServerEvent(eventName: string, callback?: (...args: any[]) => void): void;
 
 /** Server-only connection check; a returned Promise is not awaited. */
@@ -140,6 +140,10 @@ interface SixMHttpResponse {
 /** Serves http://127.0.0.1:<health_port>/<resource>/... when the server's http_handlers setting is on. Pass null to stop. */
 declare function SetHttpHandler(handler: ((req: SixMHttpRequest, res: SixMHttpResponse) => void) | null): void;
 declare namespace SixM {
+    /** How far a latent event of this side is: the slowest receiver's bytes, the payload's size and how many players still get it. Null once it is over (sent, cancelled or its receivers left). */
+    function GetLatentEventProgress(id: number): { sent: number; total: number; players: number } | null;
+    /** Stops one of this resource's latent events; receivers drop what they have. False if it was already over. */
+    function CancelLatentEvent(id: number): boolean;
     /** Sends to the connected members of bucket (0–255) at server dispatch time. */
     function TriggerBucketClientEvent(bucket: number, eventName: string, ...args: SixMValue[]): void;
     /** Used by PerformHttpRequest; call that instead. */
@@ -154,7 +158,20 @@ declare namespace SixM {
     function RevivePlayer(player: number | string): void;
     /** SixM v0.6: the cheat checks ignore the player's speed and teleports for up to 60 s (0 ends it). */
     function ExemptPlayerMovement(player: number | string, seconds: number): boolean;
+    /** SixM v0.2 (protocol 18): AddExplosion, StartScriptFire and StopFireInRange in another routing bucket. */
+    function AddExplosionInBucket(bucket: number, x: number, y: number, z: number, explosionType: number, damageScale: number, isAudible: boolean, isInvisible: boolean, cameraShake: number): void;
+    function StartScriptFireInBucket(bucket: number, x: number, y: number, z: number, maxChildren: number, isGasFire: boolean): number;
+    function StopFireInRangeInBucket(bucket: number, x: number, y: number, z: number, radius: number): void;
 }
+
+// SixM v0.2 (protocol 18): explosions and fires from the server, in routing bucket 0 (an owned explosion: the
+// owner's bucket). FiveM has these as client natives only; every player in the bucket sees them.
+declare function AddExplosion(x: number, y: number, z: number, explosionType: number, damageScale: number, isAudible: boolean, isInvisible: boolean, cameraShake: number): void;
+/** `ped` must be a player's ped (GetPlayerPed). */
+declare function AddOwnedExplosion(ped: number, x: number, y: number, z: number, explosionType: number, damageScale: number, isAudible: boolean, isInvisible: boolean, cameraShake: number): void;
+declare function StartScriptFire(x: number, y: number, z: number, maxChildren: number, isGasFire: boolean): number;
+declare function RemoveScriptFire(fireHandle: number): void;
+declare function StopFireInRange(x: number, y: number, z: number, radius: number): void;
 
 /** Server receipt snapshot for the latest script-pump tick; not verified physical position. */
 declare function GetPlayerPositionObservation(player: number | string): {

@@ -50,6 +50,7 @@
       <button data-tab="console" data-host>Console</button>
       <button data-tab="resources" data-host>Resources</button>
       <button data-tab="perf">Performance</button>
+      <button data-tab="updates" data-host>Updates</button>
       <button data-tab="bans">Bans</button>
       <button data-tab="cheats">Cheats</button>
       <button data-tab="screenshots">Screenshots</button>
@@ -80,6 +81,13 @@
 
     <div class="tab" id="tab-perf">
       <dl id="perf" class="grid"></dl>
+    </div>
+
+    <div class="tab" id="tab-updates">
+      <dl id="updates" class="grid"></dl>
+      <p id="updates-text"></p>
+      <div class="row" id="updates-actions"></div>
+      <p class="muted">Builds are checked against the signing key in this server's config. A new build that keeps crashing is replaced by the one before it.</p>
     </div>
 
     <div class="tab" id="tab-bans">

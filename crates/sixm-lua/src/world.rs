@@ -79,6 +79,15 @@ pub enum WorldOp {
     /// `ms` milliseconds from now, because `resource` moves it on purpose (an admin menu's noclip or teleport).
     /// 0 ends an exemption early.
     ExemptMovement { player: u8, ms: u32, resource: String },
+    /// SixM v0.2 (protocol 18): an explosion in `bucket` (`AddExplosion`; `AddOwnedExplosion` blames player
+    /// `owner`, 0 = nobody). `kind` is the game's explosion type.
+    Explosion { bucket: u8, kind: u16, pos: [f64; 3], scale: f32, shake: f32, audible: bool, invisible: bool, owner: u8 },
+    /// SixM v0.2 (protocol 18): start a fire for fire handle `handle` (`StartScriptFire`).
+    Fire { handle: u32, resource: String, bucket: u8, pos: [f64; 3], children: u8, gas: bool },
+    /// SixM v0.2 (protocol 18): put out the fire behind `handle` (`RemoveScriptFire`, or its resource stopped).
+    FireOut { handle: u32 },
+    /// SixM v0.2 (protocol 18): `StopFireInRange` in `bucket`.
+    FireClear { bucket: u8, pos: [f64; 3], radius: f32 },
     /// SixM v0.2 (protocol 17): `SetPlayerWantedLevel` / `ClearPlayerWantedLevel` (0..=6; the server caps it at the
     /// player's bucket's maximum).
     Wanted { player: u8, level: u8 },
@@ -117,6 +126,10 @@ pub enum MapChange {
     DoorRatio { hash: u32, ratio: Option<f32> },
 }
 
+/// SixM v0.2 (protocol 18): the most child flames a script fire spreads (GTA's limit).
+pub const MAX_FIRE_CHILDREN: u8 = 25;
+/// SixM v0.2 (protocol 18): the largest `StopFireInRange` radius, in metres.
+pub const MAX_FIRE_RADIUS: f64 = 500.0;
 
 /// SixM v0.2 (protocol 17): a routing bucket's wanted rules as scripts read them: the maximum wanted level and
 /// the dispatch services that are off (bit n = service n).
@@ -229,6 +242,8 @@ pub(crate) struct World {
     ops: Vec<WorldOp>,
     /// SixM v0.2 (protocol 7): players' health and weapons.
     combat: BTreeMap<u8, CombatInfo>,
+    /// SixM v0.2 (protocol 18): fire handles scripts hold, and the resource that started each.
+    fires: BTreeMap<u32, String>,
     /// SixM v0.2 (protocol 12): every bucket's map state as scripts set it (scripts are its only writers).
     maps: BTreeMap<u8, MapView>,
     /// SixM v0.2 (protocol 17): players' wanted levels, and buckets' wanted rules (others have `wanted_default`).
@@ -364,6 +379,22 @@ impl World {
             self.entities.remove(&h);
             self.ops.push(WorldOp::Delete { handle: h });
         }
+        // SixM v0.2 (protocol 18): and its fires go out.
+        let fires: Vec<u32> = self.fires.iter().filter(|(_, r)| r.as_str() == resource).map(|(h, _)| *h).collect();
+        for h in fires {
+            self.fires.remove(&h);
+            self.ops.push(WorldOp::FireOut { handle: h });
+        }
+    }
+
+    /// SixM v0.2 (protocol 18): the server put out the fire behind `handle` (cleared, burnt out, refused).
+    pub(crate) fn fire_gone(&mut self, handle: u32) {
+        self.fires.remove(&handle);
+    }
+
+    /// SixM v0.2 (protocol 18): fire handles scripts still hold.
+    pub(crate) fn fire_handles(&self) -> Vec<u32> {
+        self.fires.keys().copied().collect()
     }
 
     pub(crate) fn has_script_entity(&self, handle: u32) -> bool {
@@ -845,6 +876,73 @@ pub(crate) fn install(n: &Table, lua: &Lua, sh: Weak<Shared>, handle: &ResHandle
         let Some(id) = player(&p).filter(|id| w.players.contains_key(id)) else { return Ok(false) };
         w.ops.push(WorldOp::ExemptMovement { player: id, ms, resource: res });
         Ok(true)
+    })?)?;
+
+    // SixM v0.2 (protocol 18): server-side explosions and fires (docs/sixm/effects.md). FiveM has these as
+    // client natives; SixM's server scripts get the same names, in routing bucket 0 or the one given.
+    let c = ctx.clone();
+    n.set("add_explosion", lua.create_function(move |_, args: MultiValue| {
+        let (sh, _) = c()?;
+        let a: Vec<Value> = args.into_iter().collect();
+        let arg = |i: usize| a.get(i).cloned().unwrap_or(Value::Nil);
+        let truthy = |v: Value| matches!(v, Value::Boolean(true)) || int(&v).is_some_and(|i| i != 0);
+        let pos = [num(&arg(0), "x")?, num(&arg(1), "y")?, num(&arg(2), "z")?];
+        let kind = int(&arg(3)).and_then(|k| u16::try_from(k).ok()).ok_or_else(|| lua_err("AddExplosion: explosionType must be 0 to 65535"))?;
+        let scale = num(&arg(4), "damageScale")? as f32;
+        let shake = num(&arg(7), "cameraShake").unwrap_or(1.0) as f32;
+        let mut w = sh.world.borrow_mut();
+        // arg 8: an owner ped (AddOwnedExplosion), arg 9: a routing bucket (SixM.AddExplosionInBucket).
+        let owner = match arg(8) {
+            Value::Nil => 0,
+            v => int(&v).and_then(|h| u32::try_from(h).ok()).and_then(|h| w.ped_player(h)).unwrap_or(0),
+        };
+        let bucket = match arg(9) {
+            Value::Nil => w.players.get(&owner).map_or(0, |p| p.bucket),
+            v => bucket(&v, "SixM.AddExplosionInBucket")?,
+        };
+        w.ops.push(WorldOp::Explosion { bucket, kind, pos, scale, shake, audible: truthy(arg(5)), invisible: truthy(arg(6)), owner });
+        Ok(())
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("start_fire", lua.create_function(move |_, (x, y, z, children, gas, b): (Value, Value, Value, Value, Value, Value)| {
+        let (sh, res) = c()?;
+        let pos = [num(&x, "x")?, num(&y, "y")?, num(&z, "z")?];
+        let children = int(&children).unwrap_or(0).clamp(0, i64::from(MAX_FIRE_CHILDREN)) as u8;
+        let gas = matches!(gas, Value::Boolean(true)) || int(&gas).is_some_and(|i| i != 0);
+        let bucket = match b {
+            Value::Nil => 0,
+            v => bucket(&v, "SixM.StartScriptFireInBucket")?,
+        };
+        let mut w = sh.world.borrow_mut();
+        let Some(handle) = w.handle() else { return Ok(0) };
+        w.fires.insert(handle, res.clone());
+        w.ops.push(WorldOp::Fire { handle, resource: res, bucket, pos, children, gas });
+        Ok(i64::from(handle))
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("remove_fire", lua.create_function(move |_, h: Value| {
+        let (sh, _) = c()?;
+        let mut w = sh.world.borrow_mut();
+        if let Some(handle) = int(&h).and_then(|h| u32::try_from(h).ok()).filter(|h| w.fires.contains_key(h)) {
+            w.fires.remove(&handle);
+            w.ops.push(WorldOp::FireOut { handle });
+        }
+        Ok(())
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("stop_fire_in_range", lua.create_function(move |_, (x, y, z, r, b): (Value, Value, Value, Value, Value)| {
+        let (sh, _) = c()?;
+        let pos = [num(&x, "x")?, num(&y, "y")?, num(&z, "z")?];
+        let radius = num(&r, "radius")?.clamp(0.0, MAX_FIRE_RADIUS) as f32;
+        let bucket = match b {
+            Value::Nil => 0,
+            v => bucket(&v, "SixM.StopFireInRangeInBucket")?,
+        };
+        sh.world.borrow_mut().ops.push(WorldOp::FireClear { bucket, pos, radius });
+        Ok(())
     })?)?;
 
     // SixM v0.2 (protocol 17): wanted levels and police. A level is capped at the player's bucket's maximum, as the

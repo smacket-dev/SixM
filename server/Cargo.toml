@@ -17,6 +17,10 @@ sixm-crash = { path = "../crates/sixm-crash" } # SixM v0.6: crash report redacti
 # SixM v0.6: the web admin dashboard (docs/sixm/dashboard.md).
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }  # MIT OR Apache-2.0: operator passwords
 getrandom = "0.2"  # MIT OR Apache-2.0: session tokens, CSRF tokens, setup PINs, password salts
+# SixM v0.6: signed server updates (docs/sixm/updates.md).
+ed25519-dalek = "2.2"  # BSD-3-Clause: release list signatures
+ureq = { version = "2.12", default-features = false, features = ["tls"] }  # MIT OR Apache-2.0: same TLS stack as sixm-http
+zip = { version = "9", default-features = false, features = ["deflate"] }  # MIT: release archives, as in the launcher
 sha2 = "0.10"      # MIT OR Apache-2.0: session tokens are kept only as hashes
 
 # SixM v0.6: process memory and the local UTC offset for the health endpoint and restart schedule.
@@ -30,3 +34,4 @@ libc = "0.2"
 
 [dev-dependencies]
 sixm-lua-client = { path = "../crates/sixm-lua-client" }
+sixm-relay = { path = "../crates/sixm-relay" }

@@ -4,6 +4,8 @@
 //! Once a player's identity proof passes and no ban or allowlist refuses it, the join becomes a [`Pending`] with a
 //! temporary id (FiveM's `playerConnecting` source, [`FIRST_TEMP_ID`] and up). Then:
 //!
+//! 0. **Mods** (SixM v0.5, protocol 19). With a client mod policy ([`crate::mods`]) the player's game is asked for its
+//!    mods. A refused mod ends the join here, before scripts hear of it. Without a policy this stage is skipped.
 //! 1. **Deferrals.** With scripts attached ([`crate::Server::set_deferrals`]) the host runs `playerConnecting` and
 //!    answers with [`crate::Server::connect_update`] (progress text the player sees) and
 //!    [`crate::Server::connect_done`] (admit, or refuse with a reason). A script that never finishes can't hold the
@@ -21,9 +23,10 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use revived_net::proto::{Message, Packet, RefuseReason, MAX_CONNECTING_TEXT};
+use revived_net::proto::mods::ModEntry;
 use revived_net::raw;
 
-use crate::{LogLine, Server};
+use crate::{mods, LogLine, Server};
 
 /// FiveM's temporary ids for connecting players start past every real player id.
 pub const FIRST_TEMP_ID: u32 = 65_536;
@@ -34,6 +37,9 @@ pub const DEFAULT_DEFERRAL_TIMEOUT_S: u32 = 120;
 /// Most joins one world holds between proof and Welcome (deferring and queued together, beyond `queue_size`'s own
 /// bound), so a flood of proofs can't grow memory.
 pub const MAX_CONNECTING: usize = 256;
+/// SixM v0.5: most joins from one address (one /64 network on IPv6) whose mods are still being checked, so one host
+/// can't hold every place above while never answering. An honest game answers within a second or so.
+pub const MAX_CHECKING_PER_HOST: usize = 8;
 /// Progress text shown before any script says something.
 pub const CHECKING_TEXT: &str = "Checking your connection...";
 /// Progress text while queued (the client adds the place).
@@ -59,6 +65,8 @@ fn next_seq() -> u64 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
+    /// SixM v0.5: waiting for the game to report its mods; refused once `deadline_us` passes.
+    Mods { deadline_us: u64 },
     /// Scripts are checking the join; refused once `deadline_us` passes.
     Deferring { deadline_us: u64 },
     /// Waiting for a free slot.
@@ -85,12 +93,31 @@ pub(crate) struct Pending {
     pub seq: Option<u64>,
     /// The last Connecting sent: (text, position, queued).
     pub sent: Option<(String, u16, u16)>,
+    /// SixM v0.5: the mod report so far, and the warning to show once in the game.
+    pub mods: mods::Report,
+    pub warning: Option<String>,
 }
 
 impl Pending {
+    /// Why this join ended, for the log. Before the mod check is done no line has named the player yet.
+    fn ended(&self, why: &str) -> String {
+        if matches!(self.stage, Stage::Mods { .. }) { format!("{why} ({:?} from {}, mods not checked yet)", self.name, self.addr) } else { why.into() }
+    }
+
     fn message(&self) -> Message {
+        if matches!(self.stage, Stage::Mods { .. }) {
+            return Message::ModsRequest { nonce: self.nonce };
+        }
         let (text, position, queued) = self.sent.clone().unwrap_or_else(|| (self.text.clone(), 0, 0));
         Message::Connecting { text, position, queued }
+    }
+}
+
+/// What counts as one host for [`MAX_CHECKING_PER_HOST`].
+fn host(addr: SocketAddr) -> std::net::IpAddr {
+    match addr.ip().to_canonical() {
+        std::net::IpAddr::V6(ip) => std::net::Ipv6Addr::from(u128::from(ip) >> 64 << 64).into(),
+        v4 => v4,
     }
 }
 
@@ -115,7 +142,7 @@ pub struct ConnectingInfo {
     pub identifiers: Vec<String>,
     pub stage: Stage,
     pub priority: i32,
-    /// Place in the queue (1 = next), 0 while deferring.
+    /// Place in the queue (1 = next), 0 before it.
     pub position: u16,
 }
 
@@ -161,37 +188,73 @@ impl Server {
             out.push(self.refuse(from, RefuseReason::Full, "too many players are joining right now: try again in a minute".into()));
             return;
         }
+        let checking = |p: &&Pending| matches!(p.stage, Stage::Mods { .. }) && host(p.addr) == host(from);
+        if self.cfg.mods.active() && self.connecting.iter().filter(checking).count() >= MAX_CHECKING_PER_HOST {
+            out.push(self.refuse(from, RefuseReason::Full, "too many players are joining from your network right now: try again in a minute".into()));
+            return;
+        }
         let temp = next_temp();
-        let stage = if self.deferrals {
-            Stage::Deferring { deadline_us: now_us.saturating_add(u64::from(self.cfg.deferral_timeout_s) * 1_000_000) }
-        } else {
-            Stage::Queued
-        };
         let p = Pending {
             temp,
             addr: from,
-            name: name.clone(),
+            name,
             version,
             salt,
             key,
             nonce,
-            identifiers: identifiers.clone(),
+            identifiers,
             last_heard_us: now_us,
-            stage,
-            text: if self.deferrals { CHECKING_TEXT.into() } else { QUEUED_TEXT.into() },
+            stage: Stage::Mods { deadline_us: now_us.saturating_add(mods::REPORT_TIMEOUT_US) },
+            text: String::new(),
             priority,
-            seq: if self.deferrals { seq } else { Some(seq.unwrap_or_else(next_seq)) },
+            seq,
             sent: None,
+            mods: Default::default(),
+            warning: None,
         };
-        if self.deferrals {
-            let mut p = p;
-            p.sent = Some((p.text.clone(), 0, 0));
+        if self.cfg.mods.active() {
             out.push((raw(p.message()), from));
             self.connecting.push(p);
         } else {
-            self.connecting.push(p);
+            self.connecting_checked(p, now_us, out);
         }
-        self.log.push(LogLine::Connecting { temp, name, addr: from, identifiers });
+    }
+
+    /// The mod policy (if any) let the join on: scripts hear of it and check it, or it goes straight to the queue.
+    fn connecting_checked(&mut self, mut p: Pending, now_us: u64, out: &mut Vec<(Packet, SocketAddr)>) {
+        if self.deferrals {
+            p.stage = Stage::Deferring { deadline_us: now_us.saturating_add(u64::from(self.cfg.deferral_timeout_s) * 1_000_000) };
+            p.text = CHECKING_TEXT.into();
+            p.sent = Some((p.text.clone(), 0, 0));
+            out.push((raw(p.message()), p.addr));
+        } else {
+            p.stage = Stage::Queued;
+            p.text = QUEUED_TEXT.into();
+            p.seq.get_or_insert_with(next_seq);
+        }
+        self.log.push(LogLine::Connecting { temp: p.temp, name: p.name.clone(), addr: p.addr, identifiers: p.identifiers.clone() });
+        self.connecting.push(p);
+    }
+
+    /// SixM v0.5 (protocol 19): part of a waiting player's mod report. The last one decides: refused with the mods'
+    /// names, or on to scripts and the queue (with a warning to show in the game). Anything else is ignored.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn mods_report(&mut self, from: SocketAddr, nonce: &[u8; 32], total: u16, part: u8, list: Vec<ModEntry>, now_us: u64, out: &mut Vec<(Packet, SocketAddr)>) {
+        let asked = |p: &Pending| p.addr == from && p.nonce == *nonce && matches!(p.stage, Stage::Mods { .. });
+        let Some(i) = self.connecting.iter().position(asked) else { return };
+        self.connecting[i].last_heard_us = now_us;
+        if !self.connecting[i].mods.add(total, part, list) {
+            return;
+        }
+        let mut p = self.connecting.remove(i);
+        let verdict = self.cfg.mods.judge(&std::mem::take(&mut p.mods));
+        self.log.push(LogLine::Mods { name: p.name.clone(), addr: from, mods: verdict.log });
+        if let Some(text) = verdict.refuse {
+            out.push(self.refuse_pending((from, p.nonce), RefuseReason::Rejected, text, now_us));
+            return;
+        }
+        p.warning = verdict.warn;
+        self.connecting_checked(p, now_us, out);
     }
 
     /// A waiting player resent its proof: it is still there. `true`: it was waiting here (answered).
@@ -208,7 +271,7 @@ impl Server {
     pub(crate) fn connecting_bye(&mut self, from: SocketAddr) -> bool {
         let Some(i) = self.connecting.iter().position(|p| p.addr == from) else { return false };
         let p = self.connecting.remove(i);
-        self.log.push(LogLine::ConnectEnded { temp: p.temp, why: "left while connecting".into() });
+        self.log.push(LogLine::ConnectEnded { temp: p.temp, why: p.ended("left while connecting") });
         true
     }
 
@@ -297,13 +360,13 @@ impl Server {
         true
     }
 
-    /// SixM v0.3: every join between proof and Welcome, in every world: deferring first, then the queue in order.
+    /// SixM v0.3: every join between proof and Welcome, in every world: still being checked first, then the queue in order.
     pub fn connecting(&self) -> Vec<ConnectingInfo> {
         let order = self.queue_order();
         let mut v: Vec<ConnectingInfo> = self
             .worlds()
             .flat_map(|(_, w)| w.connecting.iter())
-            .filter(|p| matches!(p.stage, Stage::Deferring { .. }))
+            .filter(|p| p.stage != Stage::Queued)
             .map(|p| ConnectingInfo { temp: p.temp, name: p.name.clone(), identifiers: p.identifiers.clone(), stage: p.stage, priority: p.priority, position: 0 })
             .collect();
         for (i, (world, temp)) in order.iter().enumerate() {
@@ -335,16 +398,21 @@ impl Server {
                 let p = &w.connecting[i];
                 if now_us.saturating_sub(p.last_heard_us) > CONNECT_SILENT_US {
                     let p = w.connecting.remove(i);
-                    w.log.push(LogLine::ConnectEnded { temp: p.temp, why: "left while connecting".into() });
+                    w.log.push(LogLine::ConnectEnded { temp: p.temp, why: p.ended("left while connecting") });
                     continue;
                 }
-                if let Stage::Deferring { deadline_us } = p.stage {
+                let deadline = match p.stage {
+                    Stage::Mods { deadline_us } => Some((deadline_us, "your game took too long to report its mods to this server: try again", "mod report timed out")),
+                    Stage::Deferring { deadline_us } => Some((deadline_us, "the server took too long to check your connection: try again", "deferral timed out")),
+                    Stage::Queued => None,
+                };
+                if let Some((deadline_us, text, why)) = deadline {
                     if now_us >= deadline_us {
                         let p = w.connecting.remove(i);
-                        let text = "the server took too long to check your connection: try again".to_string();
+                        let text = text.to_string();
                         let pkt = w.refuse_pending((p.addr, p.nonce), RefuseReason::Rejected, text, now_us);
                         w.outbox.push(pkt);
-                        w.log.push(LogLine::ConnectEnded { temp: p.temp, why: "deferral timed out".into() });
+                        w.log.push(LogLine::ConnectEnded { temp: p.temp, why: p.ended(why) });
                         continue;
                     }
                 }
@@ -415,5 +483,19 @@ impl Server {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_host_is_an_ipv4_address_or_an_ipv6_network() {
+        let h = |s: &str| host(s.parse().unwrap());
+        assert_eq!(h("25.1.2.3:1"), h("[::ffff:25.1.2.3]:2"));
+        assert_ne!(h("25.1.2.3:1"), h("25.1.2.4:1"));
+        assert_eq!(h("[2001:db8:0:1::5]:1"), h("[2001:db8:0:1:ffff::9]:2"));
+        assert_ne!(h("[2001:db8:0:1::5]:1"), h("[2001:db8:0:2::5]:1"));
     }
 }

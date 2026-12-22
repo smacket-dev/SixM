@@ -133,6 +133,28 @@ fn moderator_actions_outside_the_role_are_denied_and_audited() {
 }
 
 #[test]
+fn a_host_sees_and_runs_updates_and_a_moderator_does_not() {
+    let mut r = rig("updates", &[]);
+    r.view.lock().unwrap().updates = crate::update::agent::Status { running: "0.0.91".into(), on: true, available: Some("0.0.92-sixm.1".into()), ..Default::default() };
+    let (t, c) = login(&mut r.d, "alex", HOST_PW);
+    let a = r.d.handle(local(), &get("/api/updates", Some(&t))).unwrap();
+    assert!(a.status == 200 && a.text().contains("\"available\":\"0.0.92-sixm.1\"") && a.text().contains("\"pending\":null"), "{}", a.text());
+    for (body, line) in [("action=check", "update_server check"), ("action=now&delay=5", "update_server now 5"), ("action=rollback", "update_server rollback")] {
+        assert_eq!(r.d.handle(local(), &post("/api/update", Some(&t), Some(&c), body)).unwrap().status, 200, "{body}");
+        let jobs = r.jobs.lock().unwrap();
+        let j = jobs.last().unwrap();
+        assert_eq!((j.object.as_str(), j.line.as_str()), ("command.update_server", line));
+    }
+    for body in ["action=quit", "action=now&delay=5+x", "action=now&delay=-1", ""] {
+        assert_eq!(r.d.handle(local(), &post("/api/update", Some(&t), Some(&c), body)).unwrap().status, 400, "{body}");
+    }
+    let (t, c) = login(&mut r.d, "kim", MOD_PW);
+    assert_eq!(r.d.handle(local(), &get("/api/updates", Some(&t))).unwrap().status, 403);
+    assert_eq!(r.d.handle(local(), &post("/api/update", Some(&t), Some(&c), "action=now")).unwrap().status, 403);
+    assert_eq!(r.jobs.lock().unwrap().len(), 3);
+}
+
+#[test]
 fn ace_deny_refuses_a_moderator_ban() {
     let mut r = rig("acedeny", &["add_ace operator.kim command.ban deny"]);
     let (t, c) = login(&mut r.d, "kim", MOD_PW);

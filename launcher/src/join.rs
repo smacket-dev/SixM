@@ -31,6 +31,9 @@ pub struct JoinRequest {
     pub presets: Option<PathBuf>,
     /// Extra `REVIVED_*=value` lines (advanced).
     pub extra: String,
+    /// SixM: a relay (`host:port`) the game tries when the server's own address stays silent (from a join code or
+    /// a directory listing; empty: none). docs/sixm/hosting.md.
+    pub relay: String,
 }
 
 /// The server's rule for names: 1 to 24 bytes of UTF-8, no control characters.
@@ -106,6 +109,9 @@ pub fn environment(req: &JoinRequest, host: &str, port: u16) -> Result<Vec<(Stri
     ];
     if let Some(p) = req.presets.as_ref().filter(|p| p.is_file()) {
         env.push(("REVIVED_PRESETS".into(), p.to_string_lossy().into_owned()));
+    }
+    if !req.relay.trim().is_empty() {
+        env.push(("REVIVED_RELAY".into(), req.relay.trim().to_string()));
     }
     for (k, v) in parse_extra(&req.extra)? {
         env.retain(|(e, _)| *e != k);
@@ -446,6 +452,7 @@ mod tests {
         assert_eq!(get("REVIVED_NAME").as_deref(), Some("Lucia"));
         assert_eq!(get("REVIVED_PASSWORD").as_deref(), Some("pw"));
         assert_eq!(get("REVIVED_OVERLAY").as_deref(), Some("1")); // the extra line wins
+        assert_eq!(get("REVIVED_RELAY"), None, "no relay unless a code or listing named one");
         assert_eq!(p.env.iter().filter(|(k, _)| k == "REVIVED_OVERLAY").count(), 1);
         for k in ["REVIVED_ENABLED", "REVIVED_PUPPETS", "REVIVED_DEDICATED", "REVIVED_AMBIENT", "REVIVED_AMBIENT_PEDS"] {
             assert_eq!(get(k).as_deref(), Some("1"), "{k}");
@@ -513,5 +520,20 @@ mod tests {
     #[test]
     fn stamps() {
         assert_eq!(stamp().len(), 15);
+    }
+
+    #[test]
+    fn a_code_that_names_a_relay_passes_it_to_the_game() {
+        let t = tempfile::tempdir().unwrap();
+        let root = larp_folder(t.path());
+        let req = JoinRequest { larp_root: root, name: "Lucia".into(), host: "25.1.2.3".into(), port: 7777, relay: "relay.example:7801".into(), ..Default::default() };
+        let env = environment(&req, "25.1.2.3", 7777).unwrap();
+        let get = |k: &str| env.iter().find(|(e, _)| e == k).map(|(_, v)| v.clone());
+        assert_eq!(get("REVIVED_SERVER").as_deref(), Some("25.1.2.3:7777"));
+        assert_eq!(get("REVIVED_RELAY").as_deref(), Some("relay.example:7801"));
+        // An extra line can still override it.
+        let req = JoinRequest { extra: "SIXM_RELAY=other.example:7802".into(), ..req };
+        let env = environment(&req, "25.1.2.3", 7777).unwrap();
+        assert_eq!(env.iter().filter(|(k, _)| k == "REVIVED_RELAY").map(|(_, v)| v.as_str()).collect::<Vec<_>>(), ["other.example:7802"]);
     }
 }

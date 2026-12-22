@@ -21,6 +21,7 @@ pub mod health; // SixM v0.6: local-only health and metrics endpoint
 pub mod delivery; // SixM v0.4: client scripts sent to players (protocol 6)
 pub mod netevent; // SixM v0.4: script network events (protocol 5)
 pub mod map; // SixM v0.2: interiors and map state per routing bucket (protocol 12)
+pub mod mods; // SixM v0.5: the client mod policy (protocol 19)
 pub mod netid; // SixM v0.2: server-issued network ids
 pub mod perf; // SixM: tick timing and traffic reports
 pub mod pvp;
@@ -33,10 +34,13 @@ pub mod scripting; // SixM v0.4: the Lua runtime's link to the server
 pub mod script_world; // SixM v0.4: scripts' entities, players and routing buckets
 pub mod statebag; // SixM v0.2: state bags (protocol 2)
 pub mod weapons; // SixM v0.2: weapons and damage (protocol 7)
+pub mod effects; // SixM v0.2: server explosions, script fires, particle effects (protocol 18)
 pub mod voice; // SixM v0.3: proximity voice (protocol 9)
 pub mod sound; // SixM v0.2: script sounds other players hear (protocol 15)
 pub mod wanted; // SixM v0.2: wanted levels and police (protocol 17)
 pub mod supervise; // SixM v0.6: crash-restart supervisor
+pub mod update; // SixM v0.6: signed server updates with rollback
+pub mod portmap; // SixM: UPnP and NAT-PMP port forwarding (docs/sixm/hosting.md)
 
 /// Oldest 0.0.x client this server accepts (0.0.33: Outfit event; 0.0.35: shooter id in Shot/Hit, B98;
 /// 0.0.47: vehicle colours in PlayerState, B102; 0.0.50: aim direction in PlayerState, B117; 0.0.62: VehicleStatus health on the title's 0..1 scale, a 0.0.61
@@ -61,7 +65,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // Scope across routing worlds so a moved player keeps a unique occupation.
 static NEXT_OCCUPATION: AtomicU64 = AtomicU64::new(1);
 
-use revived_net::proto::{password_hash, verify_join, sixm_identifier, AUTH_CHALLENGE_TTL_US, state_refuse, BagId, EntityWrite, Value, Event, Message, NetId, MAX_AMBIENT_PER_MSG, MAX_WRITES_PER_MSG, Packet, PlayerState, RefuseReason, SnapshotEntry, MAX_NAME, PROTO};
+use revived_net::proto::{password_hash, verify_join, sixm_identifier, AUTH_CHALLENGE_TTL_US, state_refuse, BagId, EntityWrite, Value, Event, Message, NetId, MAX_AMBIENT_PER_MSG, MAX_WRITES_PER_MSG, Packet, PlayerState, RefuseReason, SnapshotEntry, MAX_NAME, PROTO, welcome_fit};
 use revived_net::{raw, Connection};
 
 pub use config::{Config, Streaming, StreamingOverride};
@@ -151,6 +155,8 @@ struct Player {
     script_in: netevent::Inbound,
     /// SixM v0.4 (protocol 6): client script blobs it asked for, on the way out.
     delivery: delivery::Outgoing,
+    /// SixM v0.4 (protocol 21): latent script events on their way to it. Moves with it between worlds.
+    latent_out: revived_net::latent::LatentSender,
     /// SixM v0.4: a script moved it to this world (`SetPlayerRoutingBucket`), so a resent Hello stays here
     /// instead of following the name assignments.
     placed: bool,
@@ -160,6 +166,9 @@ struct Player {
     loadouts: combat::Bucket,
     projectiles: combat::Bucket,
     explosions: combat::Bucket,
+    /// SixM v0.2 (protocol 18): the budgets of its fires and networked particle effects (effects.rs).
+    fires: combat::Bucket,
+    ptfx: combat::Bucket,
     /// SixM v0.3 (protocol 9): how it talks and listens (voice.rs).
     voice: voice::VoiceState,
     /// SixM v0.8: its cheat checks (anticheat.rs). Moves with it between worlds.
@@ -209,7 +218,16 @@ impl Player {
     }
 }
 
+/// SixM v0.3 (protocol 22): queues, reliably and first on a new session, a `Join` for each player in `roster` that
+/// its Welcome has no room for (see [`welcome_fit`]). The client counts them off the Welcome's `more`.
+fn send_roster_rest(conn: &mut Connection, roster: &[(u8, String)]) {
+    for (id, name) in &roster[welcome_fit(roster)..] {
+        conn.send_event(Event::Join { id: *id, name: name.clone() });
+    }
+}
+
 /// SixM v0.2: a server-side state bag change handler (FiveM's `AddStateBagChangeHandler`).
+
 fn next_position_epoch() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
@@ -227,6 +245,8 @@ pub enum LogLine {
     Connecting { temp: u32, name: String, addr: SocketAddr, identifiers: Vec<String> },
     /// SixM v0.3: join `temp` ended before Welcome: the player left, timed out, was refused or joined again.
     ConnectEnded { temp: u32, why: String },
+    /// SixM v0.5 (protocol 19): the mods a joining player's game reported, each with the policy's verdict.
+    Mods { name: String, addr: SocketAddr, mods: String },
     Left { id: u8, name: String, why: String },
     Refused { addr: SocketAddr, reason: RefuseReason, text: String },
     Chat { id: u8, text: String },
@@ -314,6 +334,9 @@ pub struct Server {
     /// SixM v0.4: whole script events from this world's players, drained by [`Server::take_script_events`].
     script_events: Vec<netevent::ScriptEventIn>,
     script_stats: netevent::ScriptEventStats,
+    /// SixM v0.4 (protocol 21): most bytes of half-received latent events held for all players of every world. Only the
+    /// root's counts.
+    pub latent_memory: usize,
     /// SixM v0.2 (protocol 7): hits, explosions and projectiles waiting for server scripts while `script_gate` is
     /// on (weapons.rs), and what the weapon rules did.
     game_events: Vec<weapons::GameEvent>,
@@ -325,6 +348,8 @@ pub struct Server {
     /// The newest server clock `handle` or `tick` was given (for game events resolved between them).
     clock_us: u64,
     pub weapons: weapons::WeaponStats,
+    /// SixM v0.2 (protocol 18): this world's fires and looped particle effects (effects.rs).
+    pub effects: effects::Effects,
     /// SixM v0.4 (protocol 6): the client resources players are told about (the same in every world).
     client_files: std::sync::Arc<delivery::ClientFiles>,
     delivery_stats: delivery::DeliveryStats,
@@ -444,6 +469,7 @@ impl Server {
             outbox: Vec::new(),
             script_events: Vec::new(),
             script_stats: Default::default(),
+            latent_memory: netevent::LATENT_MEMORY,
             game_events: Vec::new(),
             script_gate: false,
             chat_to_scripts: false,
@@ -467,6 +493,7 @@ impl Server {
             sound_stats: Default::default(),
             anims: Default::default(),
             cheats: Vec::new(),
+            effects: Default::default(),
         }
         .share_voice()
     }
@@ -499,7 +526,8 @@ impl Server {
         self.admissions_paused && self.admissions_empty()
     }
 
-    fn admissions_empty(&self) -> bool {
+    /// Nobody is playing, joining or queued, in any routing bucket.
+    pub fn admissions_empty(&self) -> bool {
         self.players.is_empty() && self.connecting.is_empty()
             && self.buckets.values().all(Self::admissions_empty)
     }
@@ -700,6 +728,10 @@ impl Server {
             self.auth_proof(from, nonce, key, signature, now_us, &mut out, reserved); // SixM v0.3
             return out;
         }
+        if let Message::ModsReport { nonce, total, part, mods } = p.msg {
+            self.mods_report(from, &nonce, total, part, mods, now_us, &mut out); // SixM v0.5
+            return out;
+        }
         let Some(&id) = self.by_addr.get(&from) else {
             // SixM v0.3: a player waiting to join gave up (its Bye has no session yet).
             if matches!(p.msg, Message::Bye { .. }) && p.header.session == 0 {
@@ -811,9 +843,17 @@ impl Server {
                     self.projectile(id, weapons::GameEvent::Projectile { bucket: self.bucket_id, sender: id, weapon, model, origin, vel }, now_us)
                 }
                 Event::Explosion { kind, pos, scale, shake, flags, owner, .. } => {
+                    // Only the server may mark an explosion as its own (every game applies that one's damage).
+                    let flags = flags & (revived_net::proto::explosion_flags::AUDIBLE | revived_net::proto::explosion_flags::INVISIBLE);
                     self.explosion(id, weapons::GameEvent::Explosion { bucket: self.bucket_id, sender: id, kind, pos, scale, shake, flags, owner }, now_us)
                 }
                 Event::Respawn { pos, heading, .. } => self.respawn_request(id, pos, heading, now_us),
+                // SixM v0.2 (protocol 18): effects.rs.
+                Event::Fire { handle, pos, children, gas, .. } => self.fire_report(id, handle, pos, children, gas, now_us),
+                Event::FireOut { handle, .. } => self.fire_out_report(id, handle),
+                Event::FireClear { pos, radius, .. } => self.fire_clear_report(id, pos, radius, now_us),
+                ev @ Event::Ptfx { .. } => self.ptfx_report(id, ev, now_us),
+                Event::PtfxStop { handle, .. } => self.ptfx_stop_report(id, handle),
                 // SixM v0.2 (protocol 15): networked script sounds (sound.rs).
                 Event::SoundPlay { sound, at, name, set, range, .. } => self.sound_play(id, sound, at, name, set, range, now_us),
                 Event::SoundStop { sound, .. } => self.sound_stop(id, sound),
@@ -976,6 +1016,8 @@ impl Server {
                 Event::StateWrite { bag, key, value } => self.client_state_write(id, bag, key, value, now_us),
                 // SixM v0.4: a chunk of a player's TriggerServerEvent; whole events wait for the scripts.
                 Event::ScriptEvent { head, data } => self.script_chunk(id, head, data, now_us),
+                // SixM v0.4 (protocol 21): and a part of a TriggerLatentServerEvent.
+                Event::Latent { id: event, part, data } => self.latent_part(id, event, part, data, now_us),
                 Event::ResourceWant { digests } => self.resource_want(id, digests),
                 // SixM v0.2 (protocol 11): a vehicle's owner reports its class, landing gear, rotors, anchor or train.
                 Event::NetVehicle { net, epoch, class, ext, engine } => {
@@ -1404,7 +1446,9 @@ impl Server {
         // (or a late copy of its Hello arrived): start a new session, so both ends begin fresh.
         if let Some(id) = live {
             // SixM v0.3: only the same identity picks its session up again.
-            if live_refresh {
+            // SixM v0.5: a restarted game may have other mods, so with a mod policy it joins afresh.
+            let recheck = self.cfg.mods.active() && self.players[&id].conn.heard_from_peer();
+            if live_refresh && !recheck {
                 if self.players[&id].conn.heard_from_peer() {
                     // SixM v0.2: a restarted game no longer has the entities it owned: they go to the others
                     // as if it had left (it gets them back through its backlog, owned by whoever has them).
@@ -1415,6 +1459,8 @@ impl Server {
                     self.anim_player_left(id); // SixM v0.2 (protocol 13): a restarted game has no props or tasks
                     let session = self.new_session();
                     let mut conn = Connection::new(session);
+                    let roster = self.roster_for(id);
+                    send_roster_rest(&mut conn, &roster); // SixM v0.3 (protocol 22): first on the session
                     let mut backlog = self.queue_outfits(&mut conn, id);
                     self.client_files.announce(&mut conn); // SixM v0.4: the new session runs client scripts afresh
                     // B124: a restarted game is a fresh world: its broken and looted objects again.
@@ -1423,7 +1469,6 @@ impl Server {
                     backlog.extend(self.net_backlog()); // SixM v0.2
                     backlog.extend(self.state_backlog()); // SixM v0.2: bounded state replay
                     backlog.extend(self.anim_backlog(now_us)); // SixM v0.2 (protocol 13): what still plays and hangs
-                    let roster = self.roster_for(id);
                     let pl = self.players.get_mut(&id).unwrap();
                     pl.conn = conn;
                     pl.position_epoch = next_position_epoch();
@@ -1436,9 +1481,11 @@ impl Server {
                     // SixM v0.2 (protocol 7): the new session's game starts its health revisions over; give it ours.
                     pl.fighter.rev = 0;
                     pl.delivery.reset();
+                    pl.latent_out.clear();
                     let adopted = self.net.adopt_orphans(id);
                     self.net_changes(&adopted);
                     self.health_roster(id);
+                    self.effects_restarted(id); // SixM v0.2 (protocol 18)
                     self.send_loadout(id);
                 }
                 let pl = self.players.get_mut(&id).unwrap();
@@ -1448,7 +1495,7 @@ impl Server {
                 out.push(self.welcome(id, now_us));
                 return;
             }
-            let why = if self.players[&id].key == key { "rejoined under a new name" } else { "rejoined as another identity" };
+            let why = if live_refresh { "restarted (mods checked again)" } else if self.players[&id].key == key { "rejoined under a new name" } else { "rejoined as another identity" };
             self.remove(id, why, now_us);
         }
         // B106: a client that crashed (larp killed, no Bye) and restarted comes back from a new port while its old
@@ -1476,7 +1523,7 @@ impl Server {
 
     /// SixM v0.3: the end of a join, once deferrals passed and the queue let it in: room, id, name, Welcome.
     fn join_now(&mut self, p: connecting::Pending, now_us: u64, out: &mut Vec<(Packet, SocketAddr)>, reserved: &[u8]) {
-        let connecting::Pending { temp, addr: from, name, version, salt: joined_salt, key, nonce: auth_nonce, identifiers, .. } = p;
+        let connecting::Pending { temp, addr: from, name, version, salt: joined_salt, key, nonce: auth_nonce, identifiers, warning, .. } = p;
         if self.players.len() + reserved.len() >= self.cfg.max_players as usize { // SixM: global cap
             let text = format!("server is full ({} players)", self.cfg.max_players);
             out.push(self.refuse_pending((from, auth_nonce), RefuseReason::Full, text, now_us));
@@ -1499,9 +1546,14 @@ impl Server {
         // SixM v0.3: FiveM's identifier forms (made above); `ip:` stays on the server.
         let session = self.new_session();
         let mut conn = Connection::new(session);
+        let roster = self.roster_for(id);
+        send_roster_rest(&mut conn, &roster); // SixM v0.3 (protocol 22): first on the session
         // What a new player should know, reliably: motd, clock, weather.
         if !self.cfg.motd.is_empty() {
             conn.send_event(Event::Chat { id: 0, text: self.cfg.motd.clone() });
+        }
+        if let Some(text) = warning {
+            conn.send_event(Event::Chat { id: 0, text }); // SixM v0.5: mods the server advises against
         }
         conn.send_event(Event::Clock { minutes: self.clock_minutes(now_us) });
         if self.cfg.weather != 0 {
@@ -1526,16 +1578,16 @@ impl Server {
         backlog.extend(self.state_backlog()); // SixM v0.2: bounded state replay after the entities
         backlog.extend(self.anim_backlog(now_us)); // SixM v0.2 (protocol 13): animations and attachments
         self.broadcast(Event::Join { id, name: name.clone() }, None);
-        let roster = self.roster_for(id);
         self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), // SixM: fresh scope
-            id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), script_in: Default::default(), delivery: Default::default(),
+            id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(),
             key, auth_nonce, identifiers: identifiers.clone(), placed: false, chat_muted: false,
-            fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), sounds: combat::Bucket::new(sound::SOUND_BURST) });
+            fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), sounds: combat::Bucket::new(sound::SOUND_BURST) });
         self.by_addr.insert(from, id);
         if let Some(p) = self.players.get(&id) {
             self.voice_channels.lock().unwrap_or_else(|e| e.into_inner()).joined(id, p.occupation); // SixM v0.3
         }
         self.health_roster(id); // SixM v0.2 (protocol 7)
+        self.effects_roster(id); // SixM v0.2 (protocol 18): fires burning, looped effects playing
         self.wanted_joiner(id); // SixM v0.2 (protocol 17): the bucket's wanted rules, who is wanted here
         let adopted = self.net.adopt_orphans(id);
         self.net_changes(&adopted);
@@ -1634,9 +1686,13 @@ impl Server {
     }
 
     fn welcome(&mut self, id: u8, now_us: u64) -> (Packet, SocketAddr) {
+        let max_players = self.cfg.max_players;
         let pl = self.players.get_mut(&id).unwrap();
-        let players = pl.roster.clone();
-        let p = pl.conn.build(Message::Welcome { player_id: id, tick_rate: TICK_RATE, server_time_us: now_us, players });
+        // SixM v0.3 (protocol 22): the players that fit; `send_roster_rest` queued the others when the session began.
+        let fit = welcome_fit(&pl.roster);
+        let players = pl.roster[..fit].to_vec();
+        let more = (pl.roster.len() - fit) as u8;
+        let p = pl.conn.build(Message::Welcome { player_id: id, tick_rate: TICK_RATE, server_time_us: now_us, players, max_players, more });
         (p, pl.addr)
     }
 
@@ -1746,6 +1802,7 @@ impl Server {
             self.broadcast(Event::VoiceEnd { id, gen: p.voice.gen.wrapping_add(1) }, None);
             self.voice_stats.ends += self.players.len() as u64;
             self.voice_channels.lock().unwrap_or_else(|e| e.into_inner()).forget(id);
+            self.effects_left(id, None); // SixM v0.2 (protocol 18): its fires go out, its looped effects stop
             self.broadcast(Event::Leave { id }, None);
             // SixM v0.2: the player's bag goes with them (receivers drop it on Leave).
             self.state.remove_bag(BagId::Player(id));
@@ -1822,6 +1879,7 @@ impl Server {
                 self.departures.1 = self.departures.1.saturating_add(1);
             }
         }
+        self.expire_fires(now_us); // SixM v0.2 (protocol 18)
         if now_us.saturating_sub(self.last_pvp_us) >= PVP_STATE_EVERY_US {
             self.last_pvp_us = now_us;
             self.send_pvp_states(now_us);
@@ -1840,7 +1898,8 @@ impl Server {
                     s.health = p.fighter.health;
                     s.armor = p.fighter.armor;
                     s.set(revived_net::proto::flags::DEAD, !p.fighter.alive());
-                    (p.id, t, s)
+                    // SixM v0.2 (protocol 18): what receivers will hold, so later snapshots can build on it.
+                    (p.id, t, s.as_received())
                 })
             })
             .collect();
@@ -1909,6 +1968,13 @@ impl Server {
                     p.conn.send_event(ev);
                 }
             }
+            // SixM v0.4 (protocol 21): latent events' parts that are due, in the room all of that leaves.
+            // None while the join (or bucket) backlog drains: it only moves while fewer than BACKLOG_IN_FLIGHT wait.
+            let window = if p.backlog.is_empty() { revived_net::latent::LATENT_WINDOW } else { 0 };
+            let room = window.saturating_sub(p.conn.unacked_events());
+            for ev in p.latent_out.poll(now_us, room) {
+                p.conn.send_event(ev);
+            }
             // SixM v0.2: stream transitions ride in this tick's snapshot packet.
             let own = p.state.as_ref().map(|(_, own)| own.pos);
             let mut stream = Vec::new();
@@ -1932,15 +1998,8 @@ impl Server {
             for ev in stream {
                 p.conn.send_event(ev);
             }
-            // Preserve a heartbeat when no peer has published state. Otherwise pack
-            // the same ordered movement entries without increasing their byte budget.
-            if players.is_empty() {
-                out.push((p.conn.build(Message::Snapshot { server_time_us: now_us, players }), p.addr));
-            } else {
-                for batch in snapshot::movement_batches(&players) {
-                    let msg = Message::Snapshot { server_time_us: now_us, players: batch.to_vec() };
-                    out.push((p.conn.build(msg), p.addr));
-                }
+            for packet in snapshot::movement(&mut p.conn, now_us, &players) {
+                out.push((packet, p.addr));
             }
             // Reliable events still waiting (e.g. a 515-byte Outfit that doesn't fit beside a full
             // in-vehicle batch): give them a packet of their own each tick until acked (B100).

@@ -71,6 +71,8 @@
 //! `teleport` (jumps 2 km every 2 s), `speed` (runs at 70 m/s on foot), `health` (reports health 255 and armor
 //! 250), `events` (sends 40 network events every 50 ms), `entities` (networks 20 vehicles a second). Several are
 //! comma-separated.
+//! `--mods NAME[=SHA256HEX],...` (SixM v0.5): the client mods the bot reports to a server with a mod policy (default
+//! none; without a checksum the bot reports one made from the name). `--mods silent` never answers.
 //! `--path` replays a path file (format in revived-net `path`: `t x y z heading move [veh…]`),
 //! looping. Without it the bot walks a 10 m circle round `--circle` (default 0,0,0).
 //! `--exe-sha256` is the larp.exe hash to present when the server has a build check.
@@ -90,16 +92,19 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use revived_net::path::Path;
-use revived_net::proto::{parse_hex32, Event};
+use revived_net::proto::mods::ModEntry;
+use revived_net::proto::{parse_hex32, sha256, Event};
 use revived_net::{ClientConfig, ClientLink, LinkEvent, Socket};
 
-const USAGE: &str = "usage: revived-bot [--server HOST:PORT] [--local-bind IP] [--name NAME] [--password PW] [--path FILE] \
-[--identity FILE] [--circle X,Y,Z] [--offset X,Y,Z] [--exe-sha256 HEX] [--seconds N] [--chat TEXT] \
+const USAGE: &str = "usage: revived-bot [--server HOST:PORT] [--relay HOST:PORT] [--local-bind IP] [--name NAME] [--password PW] [--path FILE] \
+[--identity FILE] [--circle X,Y,Z] [--offset X,Y,Z] [--exe-sha256 HEX] [--seconds N] [--chat TEXT] [--mods NAME[=SHA256],...|silent] \
 [--latency-ms MS] [--jitter-ms MS] [--loss FRACTION] [--seed N] [--die-at S] [--respawn-after S] [--rejoin-after S] [--model HEX32] [--speed M/S] [--vehicle HEX32 --drive-from S --drive-to S] [--vehicle-shape bot|client|client-0.0.34] [--outfit H:V,...] [--weapon HEX --shoot-every S [--shoot-at NAME_OR_ID]] [--hit-target NAME_OR_ID --hit-every S --hit-damage N] [--vehicle-colours P,S,PE,W] [--vehicle-class TYPE] [--wanted N] [--ambient-host N] [--ambient-models HEX32,...] [--ambient-swap-every S] [--ambient-paths DIR] [--ride-with NAME_OR_ID [--ride-seat N] [--ride-lag-ms MS]] [--state-every S [--state-count N]] [--net-event NAME[=TEXT]] [--listen NAME,...] [--client-scripts on|DIR] [--cheat KIND,...] [--voice-tone HZ [--voice-target N]] [--voice-range M] [--voice-channel N] [--voice-listen on]";
 const SEND_EVERY_US: u64 = 50_000;
 
 struct Args {
     server: SocketAddr,
+    /// SixM: a relay to try hole punching through, and to join through if the direct path stays silent.
+    relay: Option<SocketAddr>,
     bind: SocketAddr,
     name: String,
     password: String,
@@ -107,6 +112,8 @@ struct Args {
     identity: revived_net::Identity,
     path: Path,
     exe: [u8; 32],
+    /// SixM v0.5: the mods to report; `None` = never answer.
+    mods: Option<Vec<ModEntry>>,
     seconds: f64,
     chat: Option<String>,
     /// SixM v0.8: `--cheat` kinds.
@@ -217,9 +224,11 @@ fn xyz(s: &str) -> Result<[f64; 3], String> {
 
 fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut server = "127.0.0.1:7777".to_string();
+    let mut relay: Option<String> = None;
     let mut local_bind = None;
     let (mut name, mut password) = ("bot".to_string(), String::new());
     let (mut path_file, mut circle, mut offset) = (None, [0.0; 3], [0.0; 3]);
+    let mut mods = Some(Vec::new());
     let (mut exe, mut seconds, mut chat) = ([0u8; 32], 0.0, None);
     let (mut die_at, mut respawn_after, mut model) = (None, None, 0u32);
     let (mut vanish_at, mut return_after, mut rejoin_after) = (None, None, None);
@@ -257,6 +266,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         let v = argv.get(i + 1).ok_or(format!("{flag} needs a value\n{USAGE}"))?.clone();
         match flag {
             "--server" => server = v,
+            "--relay" => relay = Some(v),
             "--local-bind" => local_bind = Some(v.parse::<IpAddr>().map_err(|_| "--local-bind: expected a numeric IP address")?),
             "--name" => name = v,
             "--password" => password = v,
@@ -267,6 +277,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--offset" => offset = xyz(&v)?,
             "--exe-sha256" => exe = parse_hex32(&v).ok_or("--exe-sha256: expected 64 hex digits")?,
             "--seconds" => seconds = v.parse().map_err(|_| format!("--seconds: {v:?} is not a number"))?,
+            "--mods" => mods = if v == "silent" { None } else { Some(parse_mods(&v)?) },
             "--chat" => chat = Some(v),
             "--net-event" => {
                 net_event = Some(match v.split_once('=') {
@@ -362,6 +373,10 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         i += 2;
     }
     let server = server.to_socket_addrs().map_err(|e| format!("--server {server}: {e}"))?.next().ok_or("--server: no address")?;
+    let relay = match relay {
+        Some(r) => Some(r.to_socket_addrs().map_err(|e| format!("--relay {r}: {e}"))?.find(|a| a.is_ipv4() == server.is_ipv4()).ok_or("--relay: no address of --server's family")?),
+        None => None,
+    };
     let bind = SocketAddr::new(local_bind.unwrap_or_else(|| match server {
         SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
         SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
@@ -381,7 +396,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         Some(f) => revived_net::Identity::load_or_create(std::path::Path::new(&f)).map_err(|e| format!("--identity {f}: {e}"))?.0,
         None => revived_net::Identity::for_bot(&name),
     };
-    Ok(Args { server, bind, name, password, identity, path, exe, seconds, chat, cheat, net_event, listen, client_scripts, bad, die_at, vanish_at, return_after, rejoin_after, respawn_after, model, vehicle: veh.map(|m| (m, drive_from, drive_to)), shape, outfit, weapon, shoot_every, shoot_at, hit: hit_target.map(|t| (t, hit_every, hit_damage)), colours, veh_class, wanted, ambient_host, state_every, state_count, ambient_models, ambient_swap_every, ambient_paths, ride: ride_with.map(|r| (r, ride_seat, ride_lag_us)), voice_tone, voice_target, voice_range, voice_channel, voice_listen })
+    Ok(Args { server, relay, bind, name, password, identity, path, exe, mods, seconds, chat, cheat, net_event, listen, client_scripts, bad, die_at, vanish_at, return_after, rejoin_after, respawn_after, model, vehicle: veh.map(|m| (m, drive_from, drive_to)), shape, outfit, weapon, shoot_every, shoot_at, hit: hit_target.map(|t| (t, hit_every, hit_damage)), colours, veh_class, wanted, ambient_host, state_every, state_count, ambient_models, ambient_swap_every, ambient_paths, ride: ride_with.map(|r| (r, ride_seat, ride_lag_us)), voice_tone, voice_target, voice_range, voice_channel, voice_listen })
 }
 
 /// B113: every readable path file directly in `dir`, by file name. Errors if there is none.
@@ -500,6 +515,21 @@ fn describe_ext(class: u8, x: &revived_net::proto::VehicleExt) -> String {
 }
 
 /// `--vehicle-colours P,S,PE,W`: four paint indices, 0..=255 each.
+/// SixM v0.5: `--mods a.dll,b.asi=<64 hex digits>`.
+fn parse_mods(v: &str) -> Result<Vec<ModEntry>, String> {
+    v.split(',')
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(|m| {
+            let (name, hash) = match m.split_once('=') {
+                Some((n, h)) => (n, parse_hex32(h).ok_or_else(|| format!("--mods: {n}: expected 64 hex digits"))?),
+                None => (m, sha256(m.as_bytes())),
+            };
+            Ok(ModEntry { name: name.into(), sha256: hash })
+        })
+        .collect()
+}
+
 fn parse_colours(v: &str) -> Result<[u8; 4], String> {
     let parts: Vec<&str> = v.split(',').map(str::trim).collect();
     if parts.len() != 4 {
@@ -679,17 +709,25 @@ fn main() -> ExitCode {
         ));
     }
     let new_link = || {
-        ClientLink::new(ClientConfig {
+        let mut link = ClientLink::new(ClientConfig {
             name: args.name.clone(),
             password: args.password.clone(),
             version: version(),
             exe_sha256: args.exe,
             identity: args.identity.clone(),
-        })
+        });
+        if let Some(mods) = &args.mods {
+            link.set_mods(mods.clone()); // nothing to send yet: a new link has no request waiting
+        }
+        link
     };
     let mut link = new_link();
+    // SixM: direct, hole punched or relayed (docs/sixm/hosting.md).
+    let route = std::cell::RefCell::new(revived_net::route::Route::new(args.server, args.relay));
+    let mut path_logged = None;
     let send = |sock: &Socket, p: &revived_net::proto::Packet| {
-        if let Err(e) = sock.send(p, args.server) {
+        let to = route.borrow_mut().target(now_us());
+        if let Err(e) = sock.send(p, to) {
             println!("[{:9.3}] send failed: {e}", start.elapsed().as_secs_f64());
         }
     };
@@ -798,6 +836,8 @@ fn main() -> ExitCode {
     macro_rules! begin_session {
         () => {{
             link = new_link();
+            *route.borrow_mut() = revived_net::route::Route::new(args.server, args.relay);
+            path_logged = None;
             (outq.0, inq.0) = (Vec::new(), Vec::new());
             joined_at = None;
             life = Life::default();
@@ -869,6 +909,9 @@ fn main() -> ExitCode {
         for p in outq.take_due(t) {
             send(&sock, &p);
         }
+        for (b, to) in route.borrow_mut().extra(t) {
+            let _ = sock.send_raw(&b, to);
+        }
         let mut events = Vec::new();
         let (out, ev) = link.poll(t);
         for p in out {
@@ -878,7 +921,7 @@ fn main() -> ExitCode {
         let mut arrived = Vec::new();
         loop {
             match sock.recv() {
-                Ok(Some((p, from))) if from == args.server => {
+                Ok(Some((p, from))) if route.borrow_mut().heard(from) => {
                     if bad.active() {
                         if let Some(d) = bad.due(now_us()) {
                             inq.0.push((d, p));
@@ -895,6 +938,19 @@ fn main() -> ExitCode {
                 }
             }
         }
+        for (b, from) in std::mem::take(&mut sock.relay_msgs) {
+            route.borrow_mut().relay_datagram(&b, from);
+        }
+        if args.relay.is_some() {
+            let p = route.borrow().path();
+            if p != revived_net::route::Path::Trying && path_logged != Some(p) {
+                path_logged = Some(p);
+                log(match p {
+                    revived_net::route::Path::Direct => "path: direct (hole punching or an open port worked)".to_string(),
+                    _ => format!("path: through the relay {} (the direct path stayed silent)", args.relay.map(|r| r.to_string()).unwrap_or_default()),
+                });
+            }
+        }
         arrived.extend(inq.take_due(now_us()));
         for p in arrived {
             let (out, ev) = link.receive(p, now_us());
@@ -908,6 +964,7 @@ fn main() -> ExitCode {
             for e in &events {
                 cs.on_link_event(e);
             }
+            cs.set_backlog(link.unacked_events());
             for ev in cs.tick(now_us() / 1000) {
                 link.send_event(ev);
             }
@@ -949,6 +1006,10 @@ fn main() -> ExitCode {
                     state_view.clear();
                     state_view.me = Some(player_id);
                     log(format!("joined as #{player_id}; already in: {players:?}"));
+                    if link.roster_pending() > 0 {
+                        // SixM v0.3 (protocol 22): the rest of a full roster follows as reliable Joins.
+                        log(format!("roster: {} more players already in follow as Joins (limit {})", link.roster_pending(), link.max_players()));
+                    }
                     if let Some(id) = link.server_identifier() {
                         log(format!("identifier on this server: {id}")); // SixM v0.3
                     }
@@ -976,6 +1037,7 @@ fn main() -> ExitCode {
                         log(format!("connecting: {text} (queue {position} of {queued})"));
                     }
                 }
+                LinkEvent::ModsWanted => log("the server asks for our mods; not answering (--mods silent)".into()), // SixM v0.5
                 LinkEvent::Refused { reason, text } => {
                     log(format!("refused: {reason:?}: {text}"));
                     stop = Some(ExitCode::from(3));
@@ -1052,7 +1114,7 @@ fn main() -> ExitCode {
                     damage_taken += u64::from(damage);
                     log(format!("hit by #{id} for {damage} (taken {hits_taken}, damage {damage_taken})"));
                 }
-                LinkEvent::Event(Event::ScriptEvent { .. }) => {}
+                LinkEvent::Event(Event::ScriptEvent { .. } | Event::Latent { .. }) => {}
                 // SixM v0.2 (protocol 7): the server's health is ours; say we applied it.
                 LinkEvent::Event(Event::Health { id, health, armor, rev }) if Some(id) == link.player_id() => {
                     session_health.last = Some((health, armor));

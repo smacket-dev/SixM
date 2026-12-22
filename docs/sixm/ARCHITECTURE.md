@@ -21,7 +21,7 @@ password challenge. Welcome establishes a session and initial roster. Player IDs
 are reusable slots. A reliable Leave suppresses movement until Join, then the
 receiver compares extended packet indices to exclude the prior occupant even
 across u16 wrap. Other players in a delayed batch remain eligible. The server
-sends full movement snapshots in batches and holds reliable events until acknowledged.
+sends movement snapshots as deltas from acknowledged states, in batches and holds reliable events until acknowledged.
 This is a compatibility fix without a wire change. Incompatible future changes need
 a negotiated version or explicit refusal with mixed-version tests.
 

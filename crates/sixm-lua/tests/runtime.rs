@@ -448,6 +448,54 @@ fn slow_patterns_are_stopped_by_the_time_budget() {
 }
 
 #[test]
+fn latent_events_have_ids_progress_owners_and_a_memory_bound() {
+    use revived_proto::netevent::{unpack, Arg};
+    let dir = folder(&[
+        ("net", "", &[("server.lua", r#"
+local function p(id) local t = SixM.GetLatentEventProgress(id) return t and t.sent, t and t.total, t and t.players end
+RegisterCommand('send', function()
+    first = TriggerLatentClientEvent('stock', -1, 25000, string.rep('z', 20000), 7)
+    print(first, p(first))
+end)
+RegisterCommand('ask', function() print(p(first)) end)
+RegisterCommand('fill', function()
+    local n, big = 0, string.rep('z', 4000000)
+    while pcall(TriggerLatentClientEvent, 'big', 1, 0, big) do n = n + 1 end
+    print('fits', n, tostring(select(2, pcall(TriggerLatentClientEvent, 'big', 1, 0, big))):match('too many[^\n]*'))
+end)
+-- One string referred to many times would be copied 4 GiB long.
+RegisterCommand('alias', function()
+    local t, s = {}, string.rep('z', 1000000)
+    for i = 1, 4000 do t[i] = s end
+    print(pcall(TriggerLatentClientEvent, 'x', 1, 0, t))
+end)
+"#)]),
+        ("other", "", &[("server.lua", "RegisterCommand('steal', function() print(SixM.CancelLatentEvent(1), SixM.CancelLatentEvent('x')) end)")]),
+    ]);
+    let mut m = manager(&dir, fast());
+    ensure(&mut m, "net");
+    ensure(&mut m, "other");
+    log(&mut m);
+    let run = |m: &mut Manager<LuaRuntime>, c: &str| {
+        m.runtime_mut().run_command(0, c, &[], c).unwrap();
+        log(m)
+    };
+    assert_eq!(run(&mut m, "send"), ["net: 1\t0\t20005\t0"]);
+    assert_eq!(run(&mut m, "steal"), ["other: false\tfalse"]);
+    let sent = m.runtime_mut().take_client_events();
+    assert_eq!(sent[0].latent, Some(sixm_lua::Latent { id: 1, bps: 25_000 }));
+    assert_eq!(unpack(&sent[0].payload).unwrap()[1], Arg::Int(7));
+    m.runtime_mut().sync_latent(&[(1, sixm_lua::LatentProgress { sent: 480, receivers: 3 })].into());
+    assert_eq!(run(&mut m, "ask"), ["net: 480\t20005\t3"]);
+    m.runtime_mut().sync_latent(&Default::default());
+    assert_eq!(run(&mut m, "ask"), ["net: nil\tnil\tnil"]);
+    assert!(!m.runtime().has_latent());
+    assert_eq!(run(&mut m, "fill"), ["net: fits\t16\ttoo many latent events are still being sent (at most 256 with 64 MiB in all)"]);
+    let l = run(&mut m, "alias");
+    assert!(l[0].contains("strings take more than 4194304 bytes in all"), "{l:?}");
+}
+
+#[test]
 fn trigger_client_event_packs_arguments_and_refuses_bad_calls() {
     use revived_proto::netevent::{unpack, Arg};
     let dir = folder(&[(
@@ -469,11 +517,14 @@ for _, bad in ipairs({
     function() TriggerClientEvent('', 1) end,
     function() TriggerClientEvent('x', 1, print) end,
     function() TriggerClientEvent('x', 1, string.rep('z', 17000)) end,
-    function() TriggerLatentClientEvent('x', 1, 0) end,
+    function() TriggerLatentClientEvent('x', 0, 0) end,
+    function() TriggerLatentClientEvent('x', 1, 'fast') end,
+    function() TriggerLatentClientEvent('__sixm_internal:x', 1, 0) end,
+    function() TriggerLatentClientEvent('x', 1, 0, string.rep('z', 4194304)) end,
 }) do
     local ok, err = pcall(bad)
     err = tostring(err)
-    print(ok, err:match('TriggerClientEvent [^:]*: ([^\n]*)') or err:match('latent') and 'latent')
+    print(ok, err:match('Trigger%a*ClientEvent [^ ]*: ([^\n]*)'))
 end
 "#,
         )],
@@ -490,7 +541,10 @@ end
             "net: false\tevent names are 1 to 128 bytes without control characters",
             "net: false\targument 1: a function can't be passed to another resource (only nil, booleans, numbers, strings and tables can)",
             "net: false\tthe arguments take 17004 bytes; a network event carries at most 16384",
-            "net: false\tlatent",
+            "net: false\tthe target must be a player's server ID or -1 for everyone",
+            "net: false\tthe bytes per second must be a number",
+            "net: false\tnames starting __sixm_internal: belong to SixM",
+            "net: false\tthe arguments take 4194310 bytes; a latent event carries at most 4194304",
         ]
     );
     let sent = m.runtime_mut().take_client_events();

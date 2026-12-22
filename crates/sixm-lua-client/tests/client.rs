@@ -98,19 +98,25 @@ fn net_events_both_ways_and_unregistered_ones_dropped() {
         AddEventHandler('localonly', function() print('local ran') end)
         print(pcall(TriggerServerEvent, 'big', string.rep('x', 20000)))
         print(pcall(TriggerLatentServerEvent, 'x'))
+        TriggerLatentServerEvent('later', 0, 'slow')
     "#)]);
     let log = c.take_log();
     assert!(log[1].contains("false") && log[1].contains("16384"), "{log:?}");
-    assert!(log[2].contains("latent events are not in SixM yet"), "{log:?}");
+    assert!(log[2].contains("the bytes per second must be a number"), "{log:?}");
     server_event(&mut c, "ping", &[Arg::Int(1), Arg::Map(vec![(Arg::Str(b"a".to_vec()), Arg::Bool(true))])]);
     server_event(&mut c, "localonly", &[]);
     server_event(&mut c, "nobody", &[]);
     // A payload that isn't MessagePack.
     c.on_link_event(&LinkEvent::Event(Event::ScriptEvent { head: ChunkHead::First { name: "ping".into(), total: 2 }, data: vec![0xc1, 0] }));
+    // A latent event waits while the connection is busy.
+    c.set_backlog(100);
     let out = c.tick(10);
+    assert!(!out.iter().any(|e| matches!(e, Event::Latent { .. })), "{out:?}");
     assert_eq!(c.take_log()[0], "[net] ping\t1\ttrue\t65535");
     assert_eq!(sent(&out), [("pong".to_string(), vec![Arg::Int(2), Arg::Map(vec![(Arg::Str(b"b".to_vec()), Arg::Str(b"x".to_vec()))])])]);
     assert_eq!((c.stats.unregistered_events, c.stats.malformed_events, c.stats.sent_events), (2, 1, 1));
+    c.set_backlog(0);
+    assert!(matches!(&c.tick(20)[..], [Event::Latent { id: 1, .. }]));
 }
 
 #[test]

@@ -48,9 +48,9 @@ CreateThread(function()
 end)
 "#;
 
-struct Setup {
-    w: World,
-    console: Console<LuaRuntime>,
+pub(super) struct Setup {
+    pub(super) w: World,
+    pub(super) console: Console<LuaRuntime>,
     s: Scripting,
     res: std::path::PathBuf,
 }
@@ -59,7 +59,7 @@ fn setup() -> Setup {
     setup_with(&[("fxmanifest.lua", MANIFEST), ("shared.lua", SHARED), ("server.lua", SERVER), ("client.lua", CLIENT)])
 }
 
-fn setup_with(files: &[(&str, &str)]) -> Setup {
+pub(super) fn setup_with(files: &[(&str, &str)]) -> Setup {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!("sixm-clientscripts-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&dir);
@@ -88,7 +88,7 @@ fn here() -> PlayerState {
 }
 
 /// Steps the world, the server's scripts and each player's client scripts. Returns (server log, client logs).
-fn run(st: &mut Setup, clients: &mut [(usize, usize, ClientScripts)], steps: usize) -> (Vec<String>, Vec<Vec<String>>) {
+pub(super) fn run(st: &mut Setup, clients: &mut [(usize, usize, ClientScripts)], steps: usize) -> (Vec<String>, Vec<Vec<String>>) {
     let mut server_log = Vec::new();
     let mut client_logs = vec![Vec::new(); clients.len()];
     for _ in 0..steps {
@@ -103,6 +103,7 @@ fn run(st: &mut Setup, clients: &mut [(usize, usize, ClientScripts)], steps: usi
             for e in &evs {
                 scripts.on_link_event(e);
             }
+            scripts.set_backlog(st.w.clients[*ci].link.unacked_events());
             for e in scripts.tick(st.w.now / 1000) {
                 st.w.clients[*ci].link.send_event(e);
             }
@@ -112,7 +113,7 @@ fn run(st: &mut Setup, clients: &mut [(usize, usize, ClientScripts)], steps: usi
     (server_log, client_logs)
 }
 
-fn mock() -> MockHost {
+pub(super) fn mock() -> MockHost {
     MockHost { player: Some(here()), ..Default::default() }
 }
 

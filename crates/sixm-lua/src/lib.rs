@@ -15,9 +15,10 @@ use std::path::Path;
 use std::rc::Rc;
 
 use sixm_lua_core::mlua::{self, Lua, MultiValue, Table, Value};
-use sixm_lua_core::{script_error as lua_err, ConnectingAction, ConnectingEffect, Engine, Extension, ResHandle, Side};
+use sixm_lua_core::{latent, script_error as lua_err, ConnectingAction, ConnectingEffect, Engine, Extension, ResHandle, Side};
 use sixm_resources::{PreparedRestartSources, Resource, RestartSourceBudget, Runtime, ScriptKind};
 
+pub use sixm_lua_core::latent::Progress as LatentProgress;
 pub use sixm_lua_core::{kvp, Bag, INTERNAL_EVENT_PREFIX, KvpLimits, KvpValue, Limits, LogLine, ResourceStats, RuntimeMeasurement, RuntimeUsage, ScriptValue, StateWrite, KVP_FLUSH_MS, MAX_DEPTH, MAX_ENTRIES, MAX_NESTING};
 
 mod http;
@@ -29,7 +30,7 @@ pub use voice::VoiceHost;
 pub use http::{describe as describe_http_policy, CONVAR_ALLOWED as HTTP_CONVAR_ALLOWED, CONVAR_PRIVATE as HTTP_CONVAR_PRIVATE};
 pub use sixm_http::{Incoming as HttpIncoming, Policy as HttpPolicy, Reply as HttpReply};
 
-pub use world::{hash_key, AnimTarget, CombatInfo, EntityInfo, Lockdown, MapChange, PlayerInfo, VehicleView, WantedRules, WeaponOp, WorldOp, MAX_EXEMPT_MS};
+pub use world::{hash_key, AnimTarget, CombatInfo, EntityInfo, Lockdown, MapChange, PlayerInfo, VehicleView, WantedRules, WeaponOp, WorldOp, MAX_EXEMPT_MS, MAX_FIRE_CHILDREN, MAX_FIRE_RADIUS};
 
 /// The server's Lua: what only server scripts have, then the entity, player and bucket natives (world.rs).
 const SERVER_PRELUDE: &str = concat!(include_str!("server.lua"), "\n", include_str!("natives.lua"));
@@ -41,14 +42,30 @@ pub enum ClientEventTarget {
     Bucket(u8),
 }
 
+/// SixM v0.4 (protocol 21): how to send a latent event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Latent {
+    /// Its id among this server's latent events.
+    pub id: u32,
+    /// Payload bytes a second to each player; 0: as fast as the connection allows.
+    pub bps: u32,
+}
+
+/// Latent events server scripts may have on their way at once, and their payload bytes together.
+pub const MAX_LATENT_EVENTS: usize = 256;
+pub const MAX_LATENT_BYTES: usize = 64 << 20;
+
 /// A server script event for the host to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientEvent {
     pub resource: String,
     pub target: ClientEventTarget,
     pub name: String,
-    /// The arguments, packed (`revived_proto::netevent::pack`); never over `MAX_EVENT_PAYLOAD`.
+    /// The arguments, packed (`revived_proto::netevent::pack`); never over `MAX_EVENT_PAYLOAD`
+    /// (`MAX_LATENT_PAYLOAD` for a latent event).
     pub payload: Vec<u8>,
+    /// SixM v0.4: a `TriggerLatentClientEvent`.
+    pub latent: Option<Latent>,
 }
 
 /// SixM v0.3 (protocol 8): what scripts decided about a connecting player, for the host to apply.
@@ -90,6 +107,8 @@ struct ServerSide {
     handovers: RefCell<BTreeMap<u8, Vec<(ScriptValue, ScriptValue)>>>,
     players: RefCell<BTreeMap<u8, String>>,
     client_events: RefCell<Vec<ClientEvent>>,
+    /// SixM v0.4 (protocol 21): latent events on their way.
+    latent: LatentBook,
     /// SixM v0.5: players' identifiers (`GetPlayerIdentifiers`).
     identifiers: RefCell<BTreeMap<u8, Vec<String>>>,
     /// SixM v0.5: `DropPlayer` calls since the last `take_drops`: (player, reason).
@@ -104,6 +123,14 @@ struct ServerSide {
     ace: RefCell<Option<AceCheck>>,
     /// SixM v0.6: `SixM.AuditLog` records since the last `take_audits`.
     audits: RefCell<Vec<ScriptAudit>>,
+}
+
+struct LatentBook(Rc<RefCell<latent::Book>>);
+
+impl Default for LatentBook {
+    fn default() -> Self {
+        LatentBook(Rc::new(RefCell::new(latent::Book::new(MAX_LATENT_EVENTS, MAX_LATENT_BYTES))))
+    }
 }
 
 /// SixM v0.6: the host's answer to `IsPlayerAceAllowed(player, object)`.
@@ -303,6 +330,21 @@ impl Extension for ServerExt {
     }
 }
 
+/// `TriggerClientEvent`'s target: a player's server ID, or -1.
+fn event_target(v: &Value) -> Result<ClientEventTarget, String> {
+    let id = match v {
+        Value::Integer(i) => Some(*i),
+        Value::Number(n) if n.fract() == 0.0 => Some(*n as i64),
+        Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<i64>().ok()),
+        _ => None,
+    };
+    match id {
+        Some(-1) => Ok(ClientEventTarget::All),
+        Some(id @ 1..=255) => Ok(ClientEventTarget::Player(id as u8)),
+        _ => Err("the target must be a player's server ID or -1 for everyone".into()),
+    }
+}
+
 fn server_natives(side: &Rc<ServerSide>, res: &ResHandle, lua: &Lua, n: &Table) -> mlua::Result<()> {
     sixm_lua_core::json::install(lua)?;
     world::install(n, lua, Rc::downgrade(side), res)?; // SixM v0.4: entities, players, buckets
@@ -324,20 +366,24 @@ fn server_natives(side: &Rc<ServerSide>, res: &ResHandle, lua: &Lua, n: &Table) 
     n.set("trigger_client", lua.create_function(move |_, (event, target, args): (String, Value, MultiValue)| {
         let (side, res) = c()?;
         let what = |e: String| lua_err(format!("TriggerClientEvent {event}: {e}"));
-        let target = match &target {
-            Value::Integer(i) => Some(*i),
-            Value::Number(n) if n.fract() == 0.0 => Some(*n as i64),
-            Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<i64>().ok()),
-            _ => None,
-        };
-        let target = match target {
-            Some(-1) => ClientEventTarget::All,
-            Some(id @ 1..=255) => ClientEventTarget::Player(id as u8),
-            _ => return Err(what("the target must be a player's server ID or -1 for everyone".into())),
-        };
+        let target = event_target(&target).map_err(what)?;
         let payload = sixm_lua_core::pack_event(&event, &args).map_err(what)?;
-        side.client_events.borrow_mut().push(ClientEvent { resource: res.name().to_string(), target, name: event, payload });
+        side.client_events.borrow_mut().push(ClientEvent { resource: res.name().to_string(), target, name: event, payload, latent: None });
         Ok(())
+    })?)?;
+
+    // SixM v0.4 (protocol 21): TriggerLatentClientEvent(name, target, bps, ...).
+    latent::install(n, lua, &side.latent.0, res)?;
+    let c = ctx.clone();
+    n.set("trigger_latent_client", lua.create_function(move |_, (event, target, bps, args): (String, Value, Value, MultiValue)| {
+        let (side, res) = c()?;
+        let what = |e: String| lua_err(format!("TriggerLatentClientEvent {event}: {e}"));
+        let target = event_target(&target).map_err(what)?;
+        let bps = latent::rate_arg(&bps).map_err(what)?;
+        let payload = sixm_lua_core::pack_latent_event(&event, &args).map_err(what)?;
+        let id = side.latent.0.borrow_mut().start(res.name(), payload.len()).map_err(what)?;
+        side.client_events.borrow_mut().push(ClientEvent { resource: res.name().to_string(), target, name: event, payload, latent: Some(Latent { id, bps }) });
+        Ok(id)
     })?)?;
 
     let c = ctx.clone();
@@ -351,7 +397,7 @@ fn server_natives(side: &Rc<ServerSide>, res: &ResHandle, lua: &Lua, n: &Table) 
         };
         let payload = sixm_lua_core::pack_event(&event, &args).map_err(what)?;
         side.client_events.borrow_mut().push(ClientEvent {
-            resource: res.name().to_string(), target: ClientEventTarget::Bucket(bucket), name: event, payload,
+            resource: res.name().to_string(), target: ClientEventTarget::Bucket(bucket), name: event, payload, latent: None,
         });
         Ok(())
     })?)?;
@@ -623,7 +669,28 @@ impl LuaRuntime {
 
     /// SixM v0.4: `TriggerClientEvent` calls since the last call, in order, for the host to send.
     pub fn take_client_events(&mut self) -> Vec<ClientEvent> {
-        std::mem::take(&mut self.side.client_events.borrow_mut())
+        let out = std::mem::take(&mut *self.side.client_events.borrow_mut());
+        let mut book = self.side.latent.0.borrow_mut();
+        for l in out.iter().filter_map(|e| e.latent) {
+            book.taken(l.id);
+        }
+        out
+    }
+
+    /// SixM v0.4 (protocol 21): latent events scripts cancelled since the last call. Take the client events first.
+    pub fn take_latent_cancels(&mut self) -> Vec<u32> {
+        self.side.latent.0.borrow_mut().take_cancels()
+    }
+
+    /// SixM v0.4 (protocol 21): whether any latent event is on its way, so
+    /// [`LuaRuntime::sync_latent`] has something to do.
+    pub fn has_latent(&self) -> bool {
+        !self.side.latent.0.borrow().is_empty()
+    }
+
+    /// SixM v0.4 (protocol 21): how far the host is with every latent event it still sends.
+    pub fn sync_latent(&mut self, now: &BTreeMap<u32, latent::Progress>) {
+        self.side.latent.0.borrow_mut().sync(now);
     }
 
     /// SixM v0.4: whether any running resource called `RegisterNetEvent` for `event`. FiveM drops a network
@@ -742,6 +809,17 @@ impl LuaRuntime {
         if info.is_none() {
             self.engine.clear_bag(Bag::Entity(handle));
         }
+    }
+
+    /// SixM v0.2 (protocol 18): the fire behind `handle` is out (cleared, burnt out, refused): `RemoveScriptFire`
+    /// on it does nothing from now on.
+    pub fn world_fire_gone(&mut self, handle: u32) {
+        self.side.world.borrow_mut().fire_gone(handle);
+    }
+
+    /// SixM v0.2 (protocol 18): fire handles scripts still hold.
+    pub fn world_fire_handles(&self) -> Vec<u32> {
+        self.side.world.borrow().fire_handles()
     }
 
     /// Whether this runtime still holds an entity created by a script, including a pending creation.

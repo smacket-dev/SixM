@@ -33,3 +33,7 @@ sixm-server.key
 sixm-server.identity
 sixm-directory.json
 sixm-identity.key
+
+# SixM v0.6: installed server updates, and update signing keys (never commit)
+sixm-updates/
+*update*.key

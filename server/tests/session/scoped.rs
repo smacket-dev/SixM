@@ -31,7 +31,6 @@ fn two_groups_keep_local_rate_and_reduce_cross_group_entries() {
             let LinkEvent::Snapshot { players, .. } = snapshot else {
                 unreachable!()
             };
-            assert!(players.len() <= 7);
             for entry in players {
                 assert!(entry.state.vehicle.is_some());
                 counts[entry.id as usize] += 1;

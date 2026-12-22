@@ -8,4 +8,5 @@ description = "UDP transport, reliable events, clock sync, interpolation"
 
 [dependencies]
 revived-proto = { path = "../revived-proto" }
+sixm-relay = { path = "../sixm-relay" }  # SixM: reach players through a self-hosted relay
 getrandom = "0.2"  # MIT OR Apache-2.0: player identity seeds, server nonces (SixM v0.3)

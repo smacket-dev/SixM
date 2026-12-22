@@ -401,6 +401,9 @@ fn natives_and_client_events_come_from_the_lua_layer() {
         RegisterCommand('send', (src) => {
             emitNet('hud:show', -1, { text: 'hi', n: [1, 2] });
             TriggerClientEvent('hud:one', 3, 1.5);
+            const id = TriggerLatentClientEvent('hud:big', 3, 9000, 'x'.repeat(50000));
+            const p = SixM.GetLatentEventProgress(id);
+            if (p.sent !== 0 || p.total !== 50004 || !SixM.CancelLatentEvent(id) || SixM.GetLatentEventProgress(id)) throw new Error('latent');
             try { emitNet('bad', 3, () => 1); } catch (e) { console.log('refused', e.message.includes("can't be passed")); }
             const veh = CreateVehicle(GetHashKey('adder'), 1.0, 2.0, 3.0, 90.0, true, false);
             console.log('vehicle', veh > 0, JSON.stringify(GetEntityCoords(veh)));
@@ -416,7 +419,9 @@ fn natives_and_client_events_come_from_the_lua_layer() {
     ensure(&mut m, "hud");
     m.runtime_mut().run_command(0, "send", &[], "send").unwrap();
     let ev = m.runtime_mut().take_client_events();
-    assert_eq!(ev.len(), 2, "{ev:?}");
+    assert_eq!(ev.len(), 3, "{ev:?}");
+    assert_eq!(ev[2].latent, Some(sixm_lua::Latent { id: 1, bps: 9000 }));
+    assert_eq!(m.runtime_mut().take_latent_cancels(), [1]);
     assert_eq!((ev[0].target, ev[0].name.as_str()), (sixm_lua::ClientEventTarget::All, "hud:show"));
     assert_eq!((ev[1].target, ev[1].name.as_str()), (sixm_lua::ClientEventTarget::Player(3), "hud:one"));
     // The vehicle exists once the host applied the world change (like Lua's DoesEntityExist after the pump).

@@ -20,6 +20,9 @@ pub struct ScriptWorld {
     by_identity: BTreeMap<u64, u32>,
     /// Entities scripts made that the server refused (world full and so on).
     pub refused: u64,
+    /// SixM v0.2 (protocol 18): fire handle to (bucket, the world's fire number). Fire numbers are never reused
+    /// in a world, so a stale one names no fire.
+    fires: BTreeMap<u32, (u8, u32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -142,6 +145,27 @@ impl ScriptWorld {
                 WorldOp::ExemptMovement { player, ms, resource: _ } => {
                     server.exempt_movement(player, u64::from(ms) * 1000, now_us);
                 }
+                // SixM v0.2 (protocol 18): explosions and fires (effects.rs).
+                WorldOp::Explosion { bucket, kind, pos, scale, shake, audible, invisible, owner } => {
+                    server.add_explosion(bucket, kind, pos, scale, shake, audible, invisible, owner);
+                }
+                WorldOp::Fire { handle, resource, bucket, pos, children, gas } => match server.start_fire(bucket, pos, children, gas, now_us) {
+                    Some(fire) => {
+                        self.fires.insert(handle, (bucket, fire));
+                    }
+                    None => {
+                        out.push(format!("[{resource}] fire {handle} was not started: routing bucket {bucket} holds as many fires as it can"));
+                        rt.world_fire_gone(handle);
+                    }
+                },
+                WorldOp::FireOut { handle } => {
+                    if let Some((bucket, fire)) = self.fires.remove(&handle) {
+                        server.remove_fire(bucket, fire);
+                    }
+                }
+                WorldOp::FireClear { bucket, pos, radius } => {
+                    server.clear_fires(bucket, pos, radius);
+                }
                 // SixM v0.2 (protocol 13): animations and attachments go to the world the entity is in.
                 WorldOp::Anim { target, to, mut event } => {
                     use revived_net::proto::{EntityRef, Event};
@@ -240,6 +264,16 @@ impl ScriptWorld {
             });
             rt.world_entity(h, info);
         }
+        // SixM v0.2 (protocol 18): fires cleared or burnt out since.
+        let burning: std::collections::BTreeSet<(u8, u32)> =
+            self.fires.values().map(|(b, _)| *b).collect::<std::collections::BTreeSet<_>>().into_iter().flat_map(|b| server.fires(b).into_iter().map(move |(f, _)| (b, f))).collect();
+        self.fires.retain(|h, bf| {
+            let live = burning.contains(bf);
+            if !live {
+                rt.world_fire_gone(*h);
+            }
+            live
+        });
         sync_combat(rt, server);
         sync_wanted(rt, server);
     }

@@ -5,6 +5,7 @@
 //!
 //! ```toml
 //! server = "127.0.0.1:7777"   # host:port; empty = ReVIved stays off
+//! relay = ""                  # SixM: host:port of a relay to fall back to (set by the launcher from a join code)
 //! name = "ChoccyMilk"         # shown to the others (1..24 chars)
 //! password = ""               # the server's password, if it has one
 //! enabled = true              # false turns ReVIved off without removing the server line
@@ -29,6 +30,8 @@ use std::fmt;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub server: String,
+    /// SixM: a relay to try hole punching through and join through if the direct path stays silent (empty: none).
+    pub relay: String,
     pub name: String,
     pub password: String,
     pub enabled: bool,
@@ -54,6 +57,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             server: String::new(),
+            relay: String::new(),
             name: "player".into(),
             password: String::new(),
             enabled: true,
@@ -145,6 +149,7 @@ impl Config {
     fn set(&mut self, key: &str, v: &str, line: usize) -> Result<(), ConfigError> {
         match key {
             "server" => self.server = v.trim().to_string(),
+            "relay" => self.relay = v.trim().to_string(), // SixM
             "name" => self.name = v.trim().to_string(),
             "password" => self.password = v.to_string(),
             "enabled" => self.enabled = boolean(v, line)?,
@@ -180,6 +185,7 @@ impl Config {
     pub fn apply_env(&mut self, get: impl Fn(&str) -> Option<String>) -> Result<(), ConfigError> {
         for (var, key) in [
             ("REVIVED_SERVER", "server"),
+            ("REVIVED_RELAY", "relay"), // SixM: SIXM_RELAY
             ("REVIVED_NAME", "name"),
             ("REVIVED_PASSWORD", "password"),
             ("REVIVED_ENABLED", "enabled"),
@@ -240,6 +246,15 @@ mod tests {
         assert!(Config::parse("name = \"\"").is_err());
         assert!(Config::parse("name = \"x").is_err());
         assert!(Config::parse("enabled = yes").is_err());
+    }
+
+    #[test]
+    fn relay_comes_from_the_file_or_the_environment() {
+        assert_eq!(Config::parse("").unwrap().relay, "");
+        let mut c = Config::parse("server = \"a:1\"\nrelay = \"relay.example:7801\"").unwrap();
+        assert_eq!(c.relay, "relay.example:7801");
+        c.apply_env(|k| (k == "REVIVED_RELAY").then(|| "other.example:7802".into())).unwrap();
+        assert_eq!(c.relay, "other.example:7802");
     }
 
     #[test]

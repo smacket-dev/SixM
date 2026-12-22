@@ -169,7 +169,7 @@ mod tests {
         let sign = |p: &str, b: &[u8]| revived_proto::sign_directory(&seed, p, b);
         let now = unix_now();
         let info = Info { name: "Loop".into(), players: 2, max_players: 8, ..Default::default() };
-        let reg = heartbeat(&dir, &sign, &Heartbeat { api: API_VERSION, time: now, port: 7777, listed: true, info }).unwrap();
+        let reg = heartbeat(&dir, &sign, &Heartbeat { api: API_VERSION, time: now, port: 7777, listed: true, info, relay: String::new() }).unwrap();
         let listed = list(&dir).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].address, "127.0.0.1:7777");

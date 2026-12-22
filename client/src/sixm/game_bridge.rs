@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use sixm_lua_client::{AnimPlay, AttachTo, ScenarioPlay, Blip, BlipInfo, ClearArea, Density, Device, Draw, Entity, EntityInfo, EntityKind, Feature, KeyMapping, Rebind, VehicleControl, Weather};
+use sixm_lua_client::{AnimPlay, AttachTo, ScenarioPlay, Blip, BlipInfo, ClearArea, Density, Device, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, KeyMapping, Rebind, VehicleControl, Weather};
 
 /// One thing a script asked the game to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +47,11 @@ pub enum Op {
     /// Creates blip `id` or brings it in line.
     SetBlip(Blip, BlipInfo),
     RemoveBlip(Blip),
+    /// SixM v0.2 (protocol 18): `ADD_EXPLOSION` (or `ADD_OWNED_EXPLOSION` with an owner): a script's, another
+    /// player's (no damage here) or the server's.
+    Explosion(Explosion),
+    /// SixM v0.2 (protocol 18): `STOP_FIRE_IN_RANGE`.
+    StopFireInRange([f64; 3], f32),
     /// SixM v0.2 (protocol 13): animation dictionaries, animations, scenarios and attachments. A ped may be the
     /// local ped, a script ped, or another player's body (`sixm_lua_client::remote_ped`).
     RequestAnimDict(String),

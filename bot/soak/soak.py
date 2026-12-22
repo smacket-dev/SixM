@@ -6,7 +6,10 @@ with churn: bots crash (SIGKILL, no Bye), leave cleanly (--seconds), and come ba
 name (a restarted client). The mix: walkers, client-shaped drivers, shooters, die/respawn, outfits,
 bad links (loss/jitter), one ambient host, and extra joiners past max_players.
 
-    python3 bot/soak/soak.py [--minutes 10] [--bots 16] [--port 47777] [--seed 1] [--out DIR] [--loopback-source]
+    python3 bot/soak/soak.py [--minutes 10] [--bots 16] [--max-players N] [--port 47777] [--seed 1] [--out DIR] [--loopback-source]
+
+SixM v0.3 (protocol 22): the server gets a sixm-server.toml in --out with max_players = --max-players (default: --bots,
+1..48) and perf_every = 10, and the summary adds its tick times and traffic from those perf lines.
 
 Use --loopback-source to bind every bot to IPv4 loopback, including overflow probes.
 
@@ -78,6 +81,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--minutes", type=float, default=10)
     ap.add_argument("--bots", type=int, default=16)
+    ap.add_argument("--long-names", action="store_true", help="pad names to 24 bytes, so a full server's Welcome roster splits")
+    ap.add_argument("--max-players", type=int, default=None, help="server player limit (default: --bots)")
     ap.add_argument("--port", type=int, default=47777)
     ap.add_argument("--loopback-source", action="store_true", help="bind every bot source socket to 127.0.0.1")
     ap.add_argument("--seed", type=int, default=1)
@@ -88,6 +93,11 @@ def main():
     local_bind = ["--local-bind", "127.0.0.1"] if o.loopback_source else []
     rng = random.Random(o.seed)
     os.makedirs(o.out, exist_ok=True)
+    o.max_players = o.max_players or o.bots
+    if not 1 <= o.max_players <= 48:
+        ap.error("--max-players must be 1..48")
+    with open(os.path.join(o.out, "sixm-server.toml"), "w") as f:
+        f.write(f"max_players = {o.max_players}\nperf_every = 10\n")
     srv_log = open(os.path.join(o.out, "server.log"), "w")
     srv = subprocess.Popen([os.path.join(REL, "revived-server"), "--port", str(o.port), "--bind", "127.0.0.1", "--ambient"],
                            stdin=subprocess.PIPE, stdout=srv_log, stderr=subprocess.STDOUT, cwd=o.out)
@@ -101,6 +111,8 @@ def main():
         n += 1
         kind = kind or ("host" if slot == 0 else kinds[slot % len(kinds)])
         name = name or f"{kind[:3]}{slot}-{n}"
+        if o.long_names:
+            name = name.ljust(24, "x")[:24]
         args = bot_args(rng, name, o.port, slot, kind, o.bad_links) + local_bind
         if rng.random() < 0.3:
             args += ["--seconds", str(rng.randint(10, 90))]
@@ -170,6 +182,31 @@ BAD = re.compile(r"panic|send failed|send to .* failed|recv error|thread .* pani
 CHEAT = re.compile(r"anticheat: (speed|teleport|health|weapons|entities|events) #\d+")
 
 
+PERF = re.compile(r"perf: (\d+) players, (\d+) ticks in ([\d.]+) s, tick mean (\d+) us p99 (\d+) us max (\d+) us, (\d+) late, "
+                  r"out (\d+) B/s (\d+) pkt/s, in (\d+) B/s (\d+) pkt/s")
+
+
+def perf_summary(srv_text):
+    """SixM v0.3: the server's perf lines over the run: players, tick time, late ticks, UDP payload traffic."""
+    rows = [tuple(float(x) for x in m.groups()) for m in PERF.finditer(srv_text)]
+    if not rows:
+        return ["perf: no perf lines"]
+    pl = [r[0] for r in rows]
+    ticks = sum(r[1] for r in rows)
+    secs = sum(r[2] for r in rows)
+    mean = sum(r[3] * r[1] for r in rows) / max(ticks, 1)
+    full = [r for r in rows if r[0] == max(pl)]
+    out = sorted(r[7] for r in rows)
+    return [
+        f"perf: {len(rows)} windows, players min {min(pl):.0f} mean {sum(pl) / len(pl):.1f} max {max(pl):.0f}; "
+        f"{ticks / max(secs, 1):.1f} ticks/s, tick mean {mean:.0f} us, worst window p99 {max(r[4] for r in rows):.0f} us, "
+        f"max {max(r[5] for r in rows):.0f} us, {sum(r[6] for r in rows):.0f} late",
+        f"perf traffic: out mean {sum(out) / len(out):.0f} B/s (median {out[len(out) // 2]:.0f}, peak {out[-1]:.0f}), "
+        f"{sum(r[8] for r in rows) / len(rows):.0f} pkt/s; in mean {sum(r[9] for r in rows) / len(rows):.0f} B/s; "
+        f"at the most players seen ({max(pl):.0f}): out mean {sum(r[7] for r in full) / len(full):.0f} B/s over {len(full)} windows",
+    ]
+
+
 def roster_errors(name, text):
     """Join for an id already present or Leave for an unknown id, as this bot saw them: reliable events
     lost, duplicated or out of order."""
@@ -212,6 +249,7 @@ def report(o, finished, extra, samples, srv_dead):
         peak = max(s[2] for s in samples)
         lines.append(f"server: cpu {100 * (c1 - c0) / max(t1 - t0, 1):.2f}% of a core, rss {samples[0][2]:.1f} -> {samples[-1][2]:.1f} MB (peak {peak:.1f})")
     lines.append(f"server: {joins} joins, leaves {dict(leaves)}, refused {dict(refused)}")
+    lines += perf_summary(srv_text)
     lines.append(f"anticheat: {cheats} findings (bots play legitimately: expected 0)")
     codes = collections.Counter()
     worst_age = collections.defaultdict(int)

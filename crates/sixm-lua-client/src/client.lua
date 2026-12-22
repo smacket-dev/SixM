@@ -11,8 +11,10 @@ function TriggerServerEvent(name, ...)
     N.trigger_server(tostring(name), ...)
 end
 
-function TriggerLatentServerEvent()
-    error('TriggerLatentServerEvent: latent events are not in SixM yet; TriggerServerEvent carries up to 16 KiB', 2)
+-- Up to 4 MiB, sent bps bytes a second (0: as fast as it goes, at most 64 KiB) behind everything else (protocol
+-- 20). Returns the event's id, for SixM.GetLatentEventProgress and SixM.CancelLatentEvent.
+function TriggerLatentServerEvent(name, bps, ...)
+    return N.trigger_latent_server(tostring(name), bps, ...)
 end
 
 -- Players.
@@ -435,6 +437,9 @@ end
 -- SixM: a line in the game's chat box, seen by this player only.
 SixM = SixM or {}
 function SixM.ChatLine(text) N.chat_line(tostring(text)) end
+-- { sent, total, players } while latent event id is on its way, else nil; cancelling answers whether it was.
+SixM.GetLatentEventProgress = N.latent_progress
+SixM.CancelLatentEvent = N.latent_cancel
 -- SixM v0.6: watch another player through the camera (a server ID), and back (nil). Other players' peds have no
 -- script handles in SixM yet, so this takes the server ID instead of FiveM's ped.
 function SixM.SpectatePlayer(serverId) return N.spectate(serverId) end
@@ -533,6 +538,83 @@ function SendLoadingScreenMessage(jsonString) return N.nui_send_raw('SendLoading
 function ShutdownLoadingScreenNui() N.nui_loadscreen_done() end
 -- For JavaScript scripts (prelude.js): answer a callback with JSON text.
 function SixMNuiReplyJson(request, jsonText) return N.nui_reply_raw(request, tostring(jsonText)) end
+
+-- SixM v0.2 (protocol 18): explosions, fires and particle effects (crates/sixm-lua-client/src/effects.rs).
+-- The game shows them at once; the server checks them, runs explosionEvent, fireEvent and ptFxEvent, and relays
+-- them. Explosion types are GTA VI's own numbers; asset and effect names are hashed like GetHashKey. As in FiveM,
+-- a vector3 may stand for three coordinates.
+local select, unpack = select, table.unpack
+local function flat(...)
+    local out, n = {}, 0
+    for i = 1, select('#', ...) do
+        local v = select(i, ...)
+        if type(v) == 'table' and v.x ~= nil and v.y ~= nil and v.z ~= nil then
+            out[n + 1], out[n + 2], out[n + 3] = v.x, v.y, v.z
+            n = n + 3
+        else
+            n = n + 1
+            out[n] = v
+        end
+    end
+    return unpack(out, 1, n)
+end
+function AddExplosion(...)
+    local x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake, noDamage = flat(...)
+    N.fx_explode(x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake, noDamage)
+end
+function AddOwnedExplosion(ped, ...)
+    local x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake = flat(...)
+    N.fx_explode(x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake, false, ped or 0)
+end
+function StartScriptFire(...) return N.fx_fire(flat(...)) end
+function RemoveScriptFire(fireHandle) N.fx_fire_out(fireHandle) end
+function StopFireInRange(...) N.fx_fire_clear(flat(...)) end
+-- Script fires SixM knows of (started here, by other players or by the server), not the game's own.
+function GetNumberOfFiresInRange(...) return N.fx_fires_near(flat(...)) end
+function GetClosestFirePos(...)
+    local found, fx, fy, fz = N.fx_closest_fire(flat(...))
+    return found, vector3(fx, fy, fz)
+end
+function RequestNamedPtfxAsset(fxName) N.fx_asset('RequestNamedPtfxAsset', fxName) end
+function HasNamedPtfxAssetLoaded(fxName) return N.fx_asset('HasNamedPtfxAssetLoaded', fxName) end
+function RemoveNamedPtfxAsset(fxName) N.fx_asset('RemoveNamedPtfxAsset', fxName) end
+function UseParticleFxAsset(name) N.fx_asset('UseParticleFxAsset', name) end
+UseParticleFxAssetNextCall = UseParticleFxAsset
+local function at(native, networked, looped, effectName, ...)
+    local x, y, z, xRot, yRot, zRot, scale, xAxis, yAxis, zAxis = flat(...)
+    return N.fx_start(native, networked, looped, false, effectName, 0, x, y, z, xRot, yRot, zRot, scale, xAxis, yAxis, zAxis)
+end
+local function on(native, networked, looped, effectName, entity, ...)
+    local ox, oy, oz, xRot, yRot, zRot, scale, xAxis, yAxis, zAxis = flat(...)
+    return N.fx_start(native, networked, looped, true, effectName, entity, ox, oy, oz, xRot, yRot, zRot, scale, xAxis, yAxis, zAxis)
+end
+-- On a bone: bones aren't mapped for GTA VI yet, so these play on the ped itself, at the offset.
+local function bone(native, networked, looped, effectName, ped, ...)
+    local ox, oy, oz, xRot, yRot, zRot, _boneIndex, scale, xAxis, yAxis, zAxis = flat(...)
+    return N.fx_start(native, networked, looped, true, effectName, ped, ox, oy, oz, xRot, yRot, zRot, scale, xAxis, yAxis, zAxis)
+end
+function StartParticleFxNonLoopedAtCoord(...) return at('StartParticleFxNonLoopedAtCoord', false, false, ...) end
+function StartNetworkedParticleFxNonLoopedAtCoord(...) return at('StartNetworkedParticleFxNonLoopedAtCoord', true, false, ...) end
+function StartParticleFxLoopedAtCoord(...) return at('StartParticleFxLoopedAtCoord', false, true, ...) end
+function StartNetworkedParticleFxLoopedAtCoord(...) return at('StartNetworkedParticleFxLoopedAtCoord', true, true, ...) end
+function StartParticleFxNonLoopedOnEntity(...) return on('StartParticleFxNonLoopedOnEntity', false, false, ...) end
+function StartNetworkedParticleFxNonLoopedOnEntity(...) return on('StartNetworkedParticleFxNonLoopedOnEntity', true, false, ...) end
+function StartParticleFxLoopedOnEntity(...) return on('StartParticleFxLoopedOnEntity', false, true, ...) end
+function StartNetworkedParticleFxLoopedOnEntity(...) return on('StartNetworkedParticleFxLoopedOnEntity', true, true, ...) end
+function StartParticleFxNonLoopedOnPedBone(...) return bone('StartParticleFxNonLoopedOnPedBone', false, false, ...) end
+function StartNetworkedParticleFxNonLoopedOnPedBone(...) return bone('StartNetworkedParticleFxNonLoopedOnPedBone', true, false, ...) end
+function StartParticleFxLoopedOnPedBone(...) return bone('StartParticleFxLoopedOnPedBone', false, true, ...) end
+function StartNetworkedParticleFxLoopedOnEntityBone(...) return bone('StartNetworkedParticleFxLoopedOnEntityBone', true, true, ...) end
+function StopParticleFxLooped(ptfxHandle, _p1) N.fx_stop(ptfxHandle) end
+function RemoveParticleFx(ptfxHandle, _p1) N.fx_stop(ptfxHandle) end
+function DoesParticleFxLoopedExist(ptfxHandle) return N.fx_exists(ptfxHandle) end
+-- Colour, alpha, scale and evolution of effects aren't mapped for GTA VI yet: accepted and ignored.
+function SetParticleFxNonLoopedColour(_r, _g, _b) end
+function SetParticleFxNonLoopedAlpha(_alpha) end
+function SetParticleFxLoopedColour(_handle, _r, _g, _b, _p4) end
+function SetParticleFxLoopedAlpha(_handle, _alpha) end
+function SetParticleFxLoopedScale(_handle, _scale) end
+function SetParticleFxLoopedEvolution(_handle, _name, _value, _p3) end
 
 -- SixM v0.2 (protocol 13): animations, scenarios and attachments (crates/sixm-lua-client/src/game/anim.rs). What
 -- a script does to the player's own ped, and props attached to it, every other player sees too, and players who

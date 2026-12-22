@@ -10,8 +10,16 @@
 //! - **Out.** [`Server::trigger_client_event`] splits a payload into chunks and queues them on each target's
 //!   reliable connection, after everything queued before. A target with too much still waiting is skipped
 //!   (counted), so a stalled client can't hold the server's memory.
+//! - **Latent** (protocol 21). [`Server::trigger_latent_client_event`] leaves the payload with each target's
+//!   [`LatentSender`], shared between them, and `tick` feeds its parts into the connection at the event's rate,
+//!   only while little else waits there. Players' latent events have a byte budget of their own.
 
-use revived_net::proto::netevent::{split, ChunkHead, SendError, MAX_EVENT_PAYLOAD};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use revived_net::latent::{LatentReceiver, LatentSender};
+use revived_net::proto::netevent::{split, ChunkHead, LatentPart, SendError, MAX_EVENT_PAYLOAD};
+use sixm_lua::LatentProgress;
 
 use crate::combat::Bucket;
 use crate::Server;
@@ -24,6 +32,18 @@ pub const EVENT_BURST: f64 = 50.0;
 pub const BYTE_RATE: f64 = 8.0 * 1024.0;
 /// ...with bursts up to this many (two of the largest events).
 pub const BYTE_BURST: f64 = 2.0 * MAX_EVENT_PAYLOAD as f64;
+/// SixM v0.4 (protocol 21): latent payload bytes a player may send: this many a second on average (a client keeps
+/// to `CLIENT_LATENT_RATE`, two thirds of it)...
+pub const LATENT_BYTE_RATE: f64 = 96.0 * 1024.0;
+/// ...with bursts up to this many.
+pub const LATENT_BYTE_BURST: f64 = 256.0 * 1024.0;
+/// Latent events a player may start: this many a second on average (a client starts at most half as many)...
+pub const LATENT_START_RATE: f64 = 20.0;
+/// ...with bursts up to this many. Apart from the ordinary events' budget, so an honest client, which paces the two
+/// separately, stays inside both.
+pub const LATENT_START_BURST: f64 = 50.0;
+/// Bytes of half-received latent events the whole server holds. Past it, the player holding the most loses theirs.
+pub const LATENT_MEMORY: usize = 64 * 1024 * 1024;
 /// Reliable events that may wait for one player before the server skips it for a script event
 /// (about 240 KiB of the largest chunks).
 pub const MAX_PLAYER_BACKLOG: usize = 512;
@@ -66,6 +86,8 @@ pub struct ScriptEventStats {
     pub broken: u64,
     /// Events sent to players (one per recipient).
     pub sent: u64,
+    /// SixM v0.4: latent events queued to players (one per recipient).
+    pub latent_queued: u64,
     /// Recipients skipped because too much was waiting for them.
     pub backlog_dropped: u64,
 }
@@ -76,6 +98,7 @@ impl ScriptEventStats {
         self.rate_dropped += o.rate_dropped;
         self.broken += o.broken;
         self.sent += o.sent;
+        self.latent_queued += o.latent_queued;
         self.backlog_dropped += o.backlog_dropped;
     }
 }
@@ -88,11 +111,15 @@ pub struct Inbound {
     bytes: Bucket,
     /// Dropping the rest of an event that went over budget.
     skipping: bool,
+    /// SixM v0.4 (protocol 21): latent events on the way in, and their budgets.
+    latent: LatentReceiver,
+    latent_starts: Bucket,
+    latent_bytes: Bucket,
 }
 
 impl Default for Inbound {
     fn default() -> Self {
-        Self { rx: Default::default(), events: Bucket::new(EVENT_BURST), bytes: Bucket::new(BYTE_BURST), skipping: false }
+        Self { rx: Default::default(), events: Bucket::new(EVENT_BURST), bytes: Bucket::new(BYTE_BURST), skipping: false, latent: LatentReceiver::from_client(), latent_starts: Bucket::new(LATENT_START_BURST), latent_bytes: Bucket::new(LATENT_BYTE_BURST) }
     }
 }
 
@@ -101,6 +128,24 @@ impl Inbound {
     pub fn reset(&mut self) {
         self.rx.reset();
         self.skipping = false;
+        self.latent.reset();
+    }
+
+    /// SixM v0.4: one part of latent event `id`. An event over a budget is dropped with the rest of its parts.
+    fn push_latent(&mut self, id: u32, part: LatentPart, data: &[u8], now_us: u64, stats: &mut ScriptEventStats) -> Option<(String, Vec<u8>)> {
+        let first = matches!(part, LatentPart::First { .. });
+        let broken = self.latent.broken;
+        let refused = self.latent.refused(id);
+        let out = self.latent.push(id, part, data);
+        stats.broken += self.latent.broken - broken;
+        let over = (first && !self.latent_starts.take(now_us, LATENT_START_RATE, LATENT_START_BURST))
+            || (!data.is_empty() && !self.latent_bytes.take_n(now_us, LATENT_BYTE_RATE, LATENT_BYTE_BURST, data.len() as f64));
+        if over && !refused {
+            self.latent.refuse(id);
+            stats.rate_dropped += 1;
+            return None;
+        }
+        out
     }
 
     /// One chunk. Returns the whole event once it's in; counts what it drops in `stats`.
@@ -128,12 +173,21 @@ impl Inbound {
 impl Server {
     /// A chunk of a script event from player `id` (handle_local).
     pub(crate) fn script_chunk(&mut self, id: u8, head: ChunkHead, data: Vec<u8>, now_us: u64) {
+        self.script_in(id, now_us, |rx, stats| rx.push(head, data, now_us, stats));
+    }
+
+    /// SixM v0.4 (protocol 21): a part of a latent event from player `id` (handle_local).
+    pub(crate) fn latent_part(&mut self, id: u8, event: u32, part: LatentPart, data: Vec<u8>, now_us: u64) {
+        self.script_in(id, now_us, |rx, stats| rx.push_latent(event, part, &data, now_us, stats));
+    }
+
+    fn script_in(&mut self, id: u8, now_us: u64, push: impl FnOnce(&mut Inbound, &mut ScriptEventStats) -> Option<(String, Vec<u8>)>) {
         let Some(p) = self.players.get_mut(&id) else { return };
         let (dropped, broken) = (self.script_stats.rate_dropped, self.script_stats.broken);
-        let whole = p.script_in.push(head, data, now_us, &mut self.script_stats);
+        let whole = push(&mut p.script_in, &mut self.script_stats);
         // SixM v0.8: floods and nonsense chunks are evidence (anticheat.rs).
         if self.script_stats.rate_dropped > dropped {
-            self.flag(id, crate::anticheat::Check::Events, format!("network events over budget ({EVENT_RATE}/s, {} KiB/s)", BYTE_RATE / 1024.0), now_us);
+            self.flag(id, crate::anticheat::Check::Events, format!("network events over budget ({EVENT_RATE}/s, {} KiB/s, latent {} KiB/s)", BYTE_RATE / 1024.0, LATENT_BYTE_RATE / 1024.0), now_us);
         } else if self.script_stats.broken > broken {
             self.flag(id, crate::anticheat::Check::Events, "sent network event chunks that don't fit together".into(), now_us);
         }
@@ -144,6 +198,30 @@ impl Server {
             }
             self.script_stats.received += 1;
             self.script_events.push(ScriptEventIn { source: id, bucket: self.bucket_id, name, payload });
+        }
+    }
+
+    /// SixM v0.4: bytes of half-received latent events held for every player in every world.
+    pub fn latent_held(&self) -> usize {
+        self.all_players().map(|p| p.script_in.latent.pending()).sum()
+    }
+
+    /// SixM v0.4: drops latent events from players that stopped coming, then the largest holders' until the server is
+    /// inside [`Server::latent_memory`]. Neither is evidence of cheating: the first may be a bad connection, the second
+    /// is about all players together.
+    pub(crate) fn tidy_latent(&mut self, now_us: u64) {
+        self.each_world(|_, w| {
+            for p in w.players.values_mut() {
+                w.script_stats.broken += p.script_in.latent.expire(now_us);
+            }
+        });
+        while self.latent_held() > self.latent_memory {
+            let Some(id) = self.all_players().max_by_key(|p| p.script_in.latent.pending()).map(|p| p.id) else { break };
+            self.each_world(|_, w| {
+                if let Some(p) = w.players.get_mut(&id) {
+                    w.script_stats.rate_dropped += p.script_in.latent.refuse_all();
+                }
+            });
         }
     }
 
@@ -163,6 +241,61 @@ impl Server {
             s.add(&w.script_stats);
         }
         s
+    }
+
+    /// SixM v0.4 (protocol 21), FiveM's `TriggerLatentClientEvent`: sends event `name` to `target` little by
+    /// little, `bps` payload bytes a second to each player (0: as fast as its connection allows). `id` names it
+    /// in [`Server::latent_progress`] and [`Server::cancel_latent`] and must be unused. Players who join later
+    /// don't get it; one who leaves or starts a new session loses the rest. Returns how many players get it.
+    pub fn trigger_latent_client_event(&mut self, target: EventTarget, id: u32, name: &str, payload: Vec<u8>, bps: u32) -> Result<usize, SendError> {
+        LatentSender::check(name, payload.len())?;
+        let payload: Arc<[u8]> = payload.into();
+        let mut queued = 0;
+        self.each_world(|bucket, w| {
+            for p in w.players.values_mut() {
+                let meant = match target {
+                    EventTarget::All => true,
+                    EventTarget::Bucket(b) => b == bucket,
+                    EventTarget::Player(only) => only == p.id,
+                };
+                if meant && p.latent_out.push(id, name, payload.clone(), bps).is_ok() {
+                    w.script_stats.latent_queued += 1;
+                    queued += 1;
+                }
+            }
+        });
+        if queued == 0 && matches!(target, EventTarget::Player(_)) {
+            return Err(SendError::NoTarget);
+        }
+        Ok(queued)
+    }
+
+    /// SixM v0.4: stops latent event `id` for everyone still getting it. Returns how many that were.
+    pub fn cancel_latent(&mut self, id: u32) -> usize {
+        let mut n = 0;
+        self.each_world(|_, w| {
+            for p in w.players.values_mut() {
+                let (was, tell) = p.latent_out.cancel(id);
+                n += usize::from(was);
+                if let Some(ev) = tell {
+                    p.conn.send_event(ev);
+                }
+            }
+        });
+        n
+    }
+
+    /// SixM v0.4: every latent event still being sent: what the slowest player has, and how many still get it.
+    pub fn latent_progress(&self) -> BTreeMap<u32, LatentProgress> {
+        let mut out: BTreeMap<u32, LatentProgress> = BTreeMap::new();
+        for (_, w) in self.worlds() {
+            for (id, sent, _) in w.players.values().flat_map(|p| p.latent_out.progress()) {
+                let e = out.entry(id).or_insert(LatentProgress { sent, receivers: 0 });
+                e.sent = e.sent.min(sent);
+                e.receivers += 1;
+            }
+        }
+        out
     }
 
     /// FiveM's `TriggerClientEvent`: sends event `name` with packed arguments `payload` to `target`. Returns how
@@ -211,5 +344,60 @@ impl Server {
             return Err(SendError::Backlog);
         }
         Ok(sent)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use revived_net::latent::CLIENT_LATENT_RATE;
+    use revived_net::proto::netevent::EVENT_CHUNK;
+
+    fn first(total: usize) -> LatentPart {
+        LatentPart::First { name: "x".into(), total: total as u32 }
+    }
+
+    #[test]
+    fn a_latent_sender_at_the_clients_rate_is_never_over_budget() {
+        let (mut rx, mut stats) = (Inbound::default(), ScriptEventStats::default());
+        let total = 2_000_000;
+        let (mut sent, mut now, mut whole) = (0, 1, None);
+        while sent < total {
+            let part = if sent == 0 { first(total) } else { LatentPart::More };
+            let n = EVENT_CHUNK.min(total - sent);
+            whole = rx.push_latent(1, part, &vec![7; n], now, &mut stats);
+            sent += n;
+            now += (n as f64 / CLIENT_LATENT_RATE * 1e6) as u64;
+        }
+        assert_eq!(whole.map(|(_, p)| p.len()), Some(total));
+        assert_eq!((stats.rate_dropped, stats.broken), (0, 0));
+    }
+
+    #[test]
+    fn latent_starts_leave_the_ordinary_event_budget_alone() {
+        let (mut rx, mut stats) = (Inbound::default(), ScriptEventStats::default());
+        for id in 0..EVENT_BURST as u32 {
+            rx.push(ChunkHead::First { name: "x".into(), total: 1 }, vec![1], 1, &mut stats);
+            rx.push_latent(id, first(1), b"a", 1, &mut stats);
+        }
+        assert_eq!(stats.rate_dropped, 0);
+    }
+
+    #[test]
+    fn a_latent_flood_is_dropped_once_and_frees_its_memory() {
+        let (mut rx, mut stats) = (Inbound::default(), ScriptEventStats::default());
+        let total = EVENT_CHUNK * 1000;
+        for i in 0..1000 {
+            let part = if i == 0 { first(total) } else { LatentPart::More };
+            assert_eq!(rx.push_latent(1, part, &[7; EVENT_CHUNK], 1, &mut stats), None);
+        }
+        assert_eq!((stats.rate_dropped, stats.broken, rx.latent.pending()), (1, 0, 0));
+        // Later events are judged on their own.
+        assert!(rx.push_latent(1, first(3), b"abc", 5_000_000, &mut stats).is_some());
+        // Opening events has a budget too.
+        for id in 0..200 {
+            rx.push_latent(id, first(1), b"a", 5_000_000, &mut stats);
+        }
+        assert!(stats.rate_dropped > 100, "{stats:?}");
     }
 }

@@ -14,14 +14,30 @@ use crate::Event;
 
 /// Longest event name, in bytes. Names are non-empty UTF-8 without control characters.
 pub const MAX_EVENT_NAME: usize = 128;
-/// Largest payload of one event (its packed arguments). Bigger data needs latent events (not yet).
+/// Largest payload of one event (its packed arguments). Bigger data needs a latent event.
 pub const MAX_EVENT_PAYLOAD: usize = 16 * 1024;
 /// Most payload bytes one chunk carries. Small enough to ride beside a full snapshot batch.
 pub const EVENT_CHUNK: usize = 480;
-/// Deepest nesting of arrays and maps in a payload.
+/// Deepest nesting of arrays and maps in one argument.
 pub const MAX_ARG_DEPTH: usize = 32;
-/// Most values one payload may hold (every array element, map key and map value counts).
-pub const MAX_ARG_VALUES: usize = 65_536;
+/// Most values one payload may hold (every array element, map key and map value counts). Twice the entries
+/// script runtimes copy for one event, so what a sender may send always unpacks.
+pub const MAX_ARG_VALUES: usize = 131_072;
+/// Largest payload of one latent event.
+pub const MAX_LATENT_PAYLOAD: usize = 4 * 1024 * 1024;
+/// Latent events one side may have part-sent to a peer at once. The sender starts no more, the receiver
+/// refuses more.
+pub const MAX_LATENT_OPEN: usize = 16;
+/// Latent events up to this size are small. Small and large ones each have half of [`MAX_LATENT_OPEN`] and their own
+/// byte limit at the sender, so large ones that take minutes never hold up small ones.
+pub const SMALL_LATENT: usize = 64 * 1024;
+/// Whole payload bytes of the part-sent large events together, from the server to a client...
+pub const MAX_LATENT_OPEN_BYTES: usize = 2 * MAX_LATENT_PAYLOAD;
+/// ...and from a client to the server, which holds them for every player. The receiver allows the small ones'
+/// share (`MAX_LATENT_OPEN / 2` of [`SMALL_LATENT`]) on top.
+pub const MAX_CLIENT_LATENT_OPEN_BYTES: usize = MAX_LATENT_PAYLOAD;
+/// Event names starting so belong to SixM's runtime. They never travel as latent events.
+pub const INTERNAL_NAME_PREFIX: &str = "__sixm_internal:";
 
 /// One chunk of a script event, as it travels in [`Event::ScriptEvent`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +46,63 @@ pub enum ChunkHead {
     First { name: String, total: u32 },
     /// A later chunk of the event whose first chunk came last.
     More,
+}
+
+/// One part of a latent event, as it travels in [`Event::Latent`]. Parts of different latent events, and
+/// ordinary events, may sit between two parts of one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LatentPart {
+    /// The first part: the event's name and its whole payload size.
+    First { name: String, total: u32 },
+    /// The next bytes.
+    More,
+    /// The sender gave up: the receiver forgets what came so far.
+    Cancel,
+}
+
+pub(crate) fn encode_latent(w: &mut Writer, id: u32, part: &LatentPart, data: &[u8]) {
+    w.u32(id);
+    match part {
+        LatentPart::First { name, total } => {
+            w.u8(0);
+            w.str(name, MAX_EVENT_NAME);
+            w.u32(*total);
+        }
+        LatentPart::More => w.u8(1),
+        LatentPart::Cancel => {
+            w.u8(2);
+            return;
+        }
+    }
+    let n = data.len().min(EVENT_CHUNK);
+    w.u16(n as u16);
+    w.bytes(&data[..n]);
+}
+
+pub(crate) fn decode_latent(r: &mut Reader) -> Result<Event> {
+    let id = r.u32()?;
+    let part = match r.u8()? {
+        0 => {
+            let name = r.str(MAX_EVENT_NAME)?;
+            if !valid_event_name(&name) || name.starts_with(INTERNAL_NAME_PREFIX) {
+                return Err(Error::BadValue("latent event name"));
+            }
+            let total = r.u32()?;
+            if total == 0 || total as usize > MAX_LATENT_PAYLOAD {
+                return Err(Error::BadValue("latent event size"));
+            }
+            LatentPart::First { name, total }
+        }
+        1 => LatentPart::More,
+        2 => return Ok(Event::Latent { id, part: LatentPart::Cancel, data: Vec::new() }),
+        _ => return Err(Error::BadValue("latent event part")),
+    };
+    let n = r.u16()? as usize;
+    // Every part moves the event forward, so empty ones can't keep it open.
+    if n == 0 || n > EVENT_CHUNK {
+        return Err(Error::BadValue("latent event part size"));
+    }
+    Ok(Event::Latent { id, part, data: r.take(n)?.to_vec() })
 }
 
 /// A name scripts may use for a network event.
@@ -87,6 +160,8 @@ pub enum SendError {
     BadName,
     /// The payload is larger than [`MAX_EVENT_PAYLOAD`] (holds its size).
     TooLarge(usize),
+    /// A latent event's payload is empty or larger than [`MAX_LATENT_PAYLOAD`] (holds its size).
+    LatentSize(usize),
     /// Too much is already waiting to go to that peer; the event was not queued.
     Backlog,
     /// Nobody to send it to (not joined, or no such player).
@@ -98,6 +173,7 @@ impl std::fmt::Display for SendError {
         match self {
             SendError::BadName => write!(f, "event names are 1 to {MAX_EVENT_NAME} bytes without control characters"),
             SendError::TooLarge(n) => write!(f, "the arguments take {n} bytes; a network event carries at most {MAX_EVENT_PAYLOAD}"),
+            SendError::LatentSize(n) => write!(f, "the arguments take {n} bytes; a latent event carries at most {MAX_LATENT_PAYLOAD}"),
             SendError::Backlog => f.write_str("too many events are still waiting to be delivered"),
             SendError::NoTarget => f.write_str("no such player"),
         }
@@ -384,7 +460,7 @@ impl Unpacker<'_> {
     }
 
     fn array(&mut self, n: usize, depth: usize) -> std::result::Result<Arg, UnpackError> {
-        if depth >= MAX_ARG_DEPTH {
+        if depth > MAX_ARG_DEPTH {
             return Err(UnpackError("arguments nest too deep"));
         }
         self.count(n)?;
@@ -396,7 +472,7 @@ impl Unpacker<'_> {
     }
 
     fn map(&mut self, n: usize, depth: usize) -> std::result::Result<Arg, UnpackError> {
-        if depth >= MAX_ARG_DEPTH {
+        if depth > MAX_ARG_DEPTH {
             return Err(UnpackError("arguments nest too deep"));
         }
         self.count(n.saturating_mul(2))?;
@@ -481,10 +557,11 @@ mod tests {
             assert!(unpack(&bad).is_err(), "{bad:?}");
         }
         // Deep nesting stops at the limit without recursing further.
-        let mut deep = vec![0x91; MAX_ARG_DEPTH + 1];
+        // The arguments' own array is one level more.
+        let mut deep = vec![0x91; MAX_ARG_DEPTH + 2];
         deep.push(0xc0);
         assert!(unpack(&deep).is_err());
-        let mut ok = vec![0x91; MAX_ARG_DEPTH];
+        let mut ok = vec![0x91; MAX_ARG_DEPTH + 1];
         ok.push(0xc0);
         assert!(unpack(&ok).is_ok());
         // A million-deep payload fails fast too.
@@ -586,5 +663,23 @@ mod tests {
         long.extend(vec![0; EVENT_CHUNK + 1]);
         assert!(Event::decode(&mut Reader::new(&long)).is_err());
         assert!(Event::decode(&mut Reader::new(&[33, 2, 0, 0])).is_err());
+    }
+
+    #[test]
+    fn bad_latent_parts_are_refused() {
+        let encode = |name: &str, total: u32, data: &[u8]| {
+            let mut w = Writer::default();
+            encode_latent(&mut w, 1, &LatentPart::First { name: name.into(), total }, data);
+            w.buf
+        };
+        let ok = |b: &[u8]| decode_latent(&mut Reader::new(b)).is_ok();
+        assert!(ok(&encode("a", 5, b"x")));
+        assert!(!ok(&encode("", 5, b"x")));
+        assert!(!ok(&encode("__sixm_internal:ambientRemove", 5, b"x")));
+        assert!(!ok(&encode("a", 0, b"x")));
+        assert!(!ok(&encode("a", MAX_LATENT_PAYLOAD as u32 + 1, b"x")));
+        assert!(!ok(&encode("a", 5, b"")), "an empty part would hold the event open for nothing");
+        let good = encode("a", 5, b"x");
+        assert!((0..good.len()).all(|n| !ok(&good[..n])));
     }
 }

@@ -28,7 +28,8 @@ acceptance remain open. No live deployment or release was tested or authorized.
 
 ## Join sequence
 
-Between a player's identity proof and its Welcome, a join goes through two stages:
+Between a player's identity proof and its Welcome, a join goes through two stages, after the [client mod check](client-mods.md)
+on a server that has a mod policy:
 
 1. **Deferrals.** Server scripts see FiveM's `playerConnecting` event and may hold the join while
    they check it (a whitelist, a database lookup, a rules card).

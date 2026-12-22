@@ -64,7 +64,7 @@ pub fn parse_command(line: &str) -> Option<Result<Command, String>> {
 }
 
 enum Job {
-    Beat { info: Info, port: u16, listed: bool },
+    Beat { info: Info, port: u16, listed: bool, relay: String },
     Do(Command),
     WakeForWithdrawal,
 }
@@ -88,9 +88,10 @@ impl Link {
         Ok(Self { tx, shutdown, rx, directory, listed })
     }
 
-    /// Queues a heartbeat with the server's status now.
-    pub fn beat(&self, status: &ServerInfo, port: u16) {
-        let _ = self.tx.send(Job::Beat { info: Info::from_status(status), port, listed: self.listed });
+    /// Queues a heartbeat with the server's status now. `relay`: the relay address players may join through (empty:
+    /// none).
+    pub fn beat(&self, status: &ServerInfo, port: u16, relay: String) {
+        let _ = self.tx.send(Job::Beat { info: Info::from_status(status), port, listed: self.listed, relay });
     }
 
     pub fn run(&self, c: Command) {
@@ -144,8 +145,8 @@ fn worker(dir: &str, id: &Identity, jobs: &Receiver<Job>, stop: &Receiver<Sender
             return;
         }
         match job {
-            Job::Beat { info, port, listed } => {
-                let r = client::heartbeat(dir, &sign, &Heartbeat { api: API_VERSION, time: stamp(), port, listed, info });
+            Job::Beat { info, port, listed, relay } => {
+                let r = client::heartbeat(dir, &sign, &Heartbeat { api: API_VERSION, time: stamp(), port, listed, info, relay });
                 match r {
                     Ok(reg) => {
                         if state.as_ref().is_none_or(|s| s.is_err()) || code.as_deref() != Some(&reg.code) {
@@ -244,7 +245,7 @@ mod tests {
         std::thread::spawn(move || serve(l, s2, Options::default(), Arc::new(|_| {})));
         let link = Link::start(dir.clone(), Identity::from_seed([8; 32]), false).unwrap();
         let status = ServerInfo { name: "Private one".into(), players: 1, max_players: 8, player_names: vec!["Ari".into()], ..Default::default() };
-        link.beat(&status, 7777);
+        link.beat(&status, 7777, String::new());
         let lines = wait_for(&link, "registered");
         assert!(lines[0].contains("unlisted"), "{lines:?}");
         assert!(sixm_directory::client::list(&dir).unwrap().is_empty(), "private stays off the list");
@@ -319,11 +320,11 @@ mod tests {
 
             let link = Link::start(dir, Identity::from_seed([17; 32]), true).unwrap();
             let info = ServerInfo { name: "Synthetic host".into(), max_players: 8, ..Default::default() };
-            link.beat(&info, 7777);
+            link.beat(&info, 7777, String::new());
             wait_for(&link, "registered");
-            link.beat(&info, 7777);
+            link.beat(&info, 7777, String::new());
             held.recv_timeout(wait).unwrap();
-            link.beat(&info, 7777);
+            link.beat(&info, 7777, String::new());
             // Use the same intent handoff as withdraw(), without consuming the
             // link so the test can observe the worker's output channel closing.
             let finished = link.request_withdrawal();
@@ -341,8 +342,8 @@ mod tests {
     fn an_offline_directory_is_logged_once_and_shutdown_doesnt_hang() {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let link = Link::start(format!("127.0.0.1:{port}"), Identity::from_seed([9; 32]), true).unwrap();
-        link.beat(&ServerInfo::default(), 7777);
-        link.beat(&ServerInfo::default(), 7777);
+        link.beat(&ServerInfo::default(), 7777, String::new());
+        link.beat(&ServerInfo::default(), 7777, String::new());
         let lines = wait_for(&link, "failed");
         std::thread::sleep(Duration::from_millis(200));
         let more: Vec<String> = lines.into_iter().chain(link.poll()).filter(|l| l.contains("failed")).collect();

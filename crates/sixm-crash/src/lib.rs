@@ -286,26 +286,35 @@ static CRUMBS: std::sync::Mutex<std::collections::VecDeque<(u64, String)>> = std
 static CRUMBS_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// Notes `what` as a recent action (one line, cut to [`BREADCRUMB_LEN`]); the oldest beyond [`BREADCRUMBS`] goes.
-/// Never blocks: if another thread is noting one at the same moment, this one is dropped.
+/// Waits for the ring if another thread is using it (each holder only pushes, pops or copies 32 short lines),
+/// so no breadcrumb is lost. Crash handlers only read ([`breadcrumbs`]), which never waits.
 pub fn breadcrumb(what: &str) {
     let at = CRUMBS_START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
     let mut line: String = what.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     cut_plain(&mut line, BREADCRUMB_LEN);
-    if let Ok(mut q) = CRUMBS.try_lock() {
-        if q.len() == BREADCRUMBS {
-            q.pop_front();
-        }
-        q.push_back((at, line));
+    // A panic while holding the ring can't leave it half-changed (push and pop are whole), so poison is ignored.
+    let mut q = CRUMBS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if q.len() == BREADCRUMBS {
+        q.pop_front();
     }
+    q.push_back((at, line));
 }
 
 /// The breadcrumbs, oldest first, as `[  12.345 s] what` lines (not redacted: [`Reports::write`] redacts).
-/// Empty if another thread holds them right now (a crash must not wait for a lock).
+/// A crash must not wait on a lock it may never get (the faulting thread could be the holder), so this tries a
+/// bounded number of times, yielding between tries, and gives up with an empty list.
 pub fn breadcrumbs() -> Vec<String> {
-    match CRUMBS.try_lock() {
-        Ok(q) => q.iter().map(|(ms, l)| format!("[{:8}.{:03} s] {l}", ms / 1000, ms % 1000)).collect(),
-        Err(_) => Vec::new(),
+    for _ in 0..1000 {
+        match CRUMBS.try_lock() {
+            Ok(q) => return q.iter().map(|(ms, l)| format!("[{:8}.{:03} s] {l}", ms / 1000, ms % 1000)).collect(),
+            Err(std::sync::TryLockError::Poisoned(p)) => {
+                let q = p.into_inner();
+                return q.iter().map(|(ms, l)| format!("[{:8}.{:03} s] {l}", ms / 1000, ms % 1000)).collect();
+            }
+            Err(std::sync::TryLockError::WouldBlock) => std::thread::yield_now(),
+        }
     }
+    Vec::new()
 }
 
 fn cut_plain(s: &mut String, max: usize) {
@@ -525,8 +534,24 @@ mod tests {
 
     #[test]
     fn breadcrumbs_keep_the_newest_and_go_into_reports_redacted() {
+        // Other threads reading the ring (as `Reports::write` does in parallel tests) must not make notes go missing.
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = breadcrumbs();
+                    }
+                })
+            })
+            .collect();
         for i in 0..BREADCRUMBS + 5 {
             breadcrumb(&format!("step {i}"));
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for r in readers {
+            r.join().unwrap();
         }
         breadcrumb(&format!("joined 25.1.2.3:4000 token=abc\nsecond line {}", "x".repeat(500)));
         let b = breadcrumbs();

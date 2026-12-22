@@ -71,12 +71,12 @@ impl fmt::Display for Convar {
 }
 
 /// Convars that only `server.cfg` (or a file it runs) may set, with the check for their value.
-/// SixM keeps `sv_maxClients` within its own player limit of 1 to 16.
+/// SixM keeps `sv_maxClients` within its own player limit of 1 to 48 (`MAX_PLAYERS`, protocol 22).
 type Check = fn(&str) -> Result<(), String>;
 
 const STARTUP_ONLY: &[(&str, Check)] = &[("sv_maxclients", |v| match v.parse::<u8>() {
-    Ok(n) if (1..=16).contains(&n) => Ok(()),
-    _ => Err(format!("sv_maxClients must be a whole number from 1 to 16 (SixM's player limit), not {v:?}")),
+    Ok(n) if (1..=revived_net::proto::MAX_PLAYERS).contains(&n) => Ok(()),
+    _ => Err(format!("sv_maxClients must be a whole number from 1 to {} (SixM's player limit), not {v:?}", revived_net::proto::MAX_PLAYERS)),
 })];
 
 /// Every convar, by lower-case name.
@@ -218,7 +218,8 @@ mod tests {
     fn startup_only_convars_are_checked_then_sealed() {
         let mut c = Convars::default();
         assert!(c.set(Kind::Server, "sv_maxClients", "0").is_err());
-        assert!(c.set(Kind::Server, "sv_maxClients", "17").is_err());
+        assert!(c.set(Kind::Server, "sv_maxClients", "49").is_err());
+        assert!(c.set(Kind::Server, "sv_maxClients", "300").is_err());
         assert!(c.set(Kind::Server, "sv_maxClients", "eight").is_err());
         c.set(Kind::Server, "sv_maxClients", "8").unwrap();
         c.seal();

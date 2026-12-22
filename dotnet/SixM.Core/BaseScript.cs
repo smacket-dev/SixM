@@ -49,9 +49,13 @@ namespace CitizenFX.Core
         /// <summary>Sends an event to one player's client.</summary>
         public static void TriggerClientEvent(Player player, string eventName, params object?[] args) => API.TriggerClientEvent(eventName, player.Handle, args);
 
-        /// <summary>Not in SixM yet (as for Lua and JavaScript): throws.</summary>
-        public static void TriggerLatentClientEvent(string eventName, int bytesPerSecond, params object?[] args)
-            => throw new NotSupportedException("latent events are not in SixM yet; use TriggerClientEvent");
+        /// <summary>Sends a large event to every player little by little, <paramref name="bytesPerSecond"/> to each. Returns
+        /// its id (FiveM's returns nothing).</summary>
+        public static int TriggerLatentClientEvent(string eventName, int bytesPerSecond, params object?[] args) => API.TriggerLatentClientEvent(eventName, -1, bytesPerSecond, args);
+
+        /// <summary>Sends a large event to one player little by little.</summary>
+        public static int TriggerLatentClientEvent(Player player, string eventName, int bytesPerSecond, params object?[] args)
+            => API.TriggerLatentClientEvent(eventName, player.Handle, bytesPerSecond, args);
 
         /// <summary>Starts a script made outside the assembly loader (scripts in the assembly start themselves).</summary>
         public static void RegisterScript(BaseScript script) => Runtime.Attach(script);

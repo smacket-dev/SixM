@@ -11,7 +11,7 @@ Checked against VODKA v0.7.0 (see [vodka-facts.md](vodka-facts.md)) and its publ
 
 | Add-on kind | VODKA v0.7.0 | SixM |
 | --- | --- | --- |
-| Native code mods (`.dll`, `.asi` in `mods\`) | Loaded before the title from `mods\` and `LARP_MODS_DIR`; `LARP_NO_MODS=1` turns them off. They run with full access to the PC. | **Never delivered.** A server can't send code that runs outside the script sandbox. Players install such mods themselves; a join-time check of allowed client mods is planned (roadmap v0.4, "declare which client-side mods are allowed"). |
+| Native code mods (`.dll`, `.asi` in `mods\`) | Loaded before the title from `mods\` and `LARP_MODS_DIR`; `LARP_NO_MODS=1` turns them off. They run with full access to the PC. | **Never delivered.** A server can't send code that runs outside the script sandbox. Players install such mods themselves; a server can [allow, warn about or refuse them at join](client-mods.md). |
 | Replacement shaders | Built into VODKA's own graphics layer by its developers; no user-facing way to add them. | Not delivered. |
 | Added or replaced game assets (vehicles, maps, interiors, clothing, audio, textures) | **No loader.** VODKA's README describes no way to load custom game assets or replace game files, and it runs the title from a copy the player supplies. | Delivered into the cache from `stream/` and checked, **but not loaded** into the game. Loading is turned off until a host build offers a documented way to load added assets; SixM will check the host build before enabling it and refuse on mismatch. |
 | Script data (JSON, text, Lua data tables) | Not VODKA's concern. | **Delivered and usable** through `LoadResourceFile`. |

@@ -25,6 +25,32 @@ function Read-ReleaseEntry([IO.Compression.ZipArchiveEntry]$Entry) {
     } finally { $reader.Dispose() }
 }
 
+# SixM v0.4: the C# host's files in server/dotnet are .NET assemblies (IL, usually AnyCPU PE32), not x64
+# native images, so they get their own check: an executable PE image with a CLR runtime header (the host
+# is an app assembly, so it lacks the DLL flag even though it ends in .dll).
+function Assert-ManagedAssembly([string]$Name, [byte[]]$Bytes) {
+    if ($Bytes.Length -lt 64 -or [BitConverter]::ToUInt16($Bytes, 0) -ne 0x5a4d) {
+        throw "Missing DOS header in $Name"
+    }
+    $pe = [BitConverter]::ToInt32($Bytes, 60)
+    if ($pe -lt 64 -or $pe -gt $Bytes.Length - 26 -or [BitConverter]::ToUInt32($Bytes, $pe) -ne 0x4550 -or
+        [BitConverter]::ToUInt16($Bytes, $pe + 4) -notin 0x14c, 0x8664) {
+        throw "Invalid PE header in $Name"
+    }
+    $optional = [BitConverter]::ToUInt16($Bytes, $pe + 20)
+    $flags = [BitConverter]::ToUInt16($Bytes, $pe + 22)
+    $opt = $pe + 24
+    $dirs = switch ([BitConverter]::ToUInt16($Bytes, $opt)) { 0x10b { 96 } 0x20b { 112 } default { -1 } }
+    if ($dirs -lt 0 -or $optional -lt $dirs + 15 * 8 -or $opt + $optional -gt $Bytes.Length -or
+        ($flags -band 2) -eq 0 -or [BitConverter]::ToUInt32($Bytes, $opt + $dirs - 4) -lt 15) {
+        throw "Invalid PE optional header or image type in $Name"
+    }
+    if ([BitConverter]::ToUInt32($Bytes, $opt + $dirs + 14 * 8) -eq 0 -or
+        [BitConverter]::ToUInt32($Bytes, $opt + $dirs + 14 * 8 + 4) -eq 0) {
+        throw "No .NET runtime header in $Name"
+    }
+}
+
 function Assert-ReleaseBinary([string]$Name, [byte[]]$Bytes) {
     if ($Bytes.Length -lt 64 -or [BitConverter]::ToUInt16($Bytes, 0) -ne 0x5a4d) {
         throw "Missing DOS header in $Name"
@@ -65,11 +91,15 @@ function Assert-ReleaseContents([IO.Compression.ZipArchive]$Archive) {
         'Join-Vodka.cmd', 'Join-Vodka.ps1', 'Send-Logs-Vodka.cmd', 'Send-Logs-Vodka.ps1'
     )
     $docs = @('CHANGELOG.md', 'KNOWN-ISSUES.md', 'SOURCE.md', 'TEST-RESULTS.md',
-              'UPGRADE.md', 'server/sixm-server.example.toml', 'server/sixm-directory.exe')  # SixM v0.3: the directory
+              'UPGRADE.md', 'server/sixm-server.example.toml', 'server/sixm-directory.exe', 'server/sixm-relay.exe',  # SixM v0.3: the directory
+              'server/BUILD.txt')  # SixM v0.6: the server's release number for updates
+    # SixM v0.4: C# support, only there when the .NET SDK built the archive: allowed, never required.
+    $optional = 'SixM.Core.dll', 'SixM.Core.xml', 'SixM.DotNetHost.deps.json', 'SixM.DotNetHost.dll',
+             'SixM.DotNetHost.runtimeconfig.json', 'SixM.DotNetHost.xml' | ForEach-Object { "server/dotnet/$_" }
     # Exact ordinal allowlist also excludes traversal, drives, alternate streams,
     # duplicate case variants, saves, logs, personal config and extra executables.
     $allowed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($name in $required + $docs) { [void]$allowed.Add("$stem/$name") }
+    foreach ($name in $required + $docs + $optional) { [void]$allowed.Add("$stem/$name") }
     $entries = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
     foreach ($entry in $Archive.Entries) {
         if (!$allowed.Remove($entry.FullName)) { throw 'Forbidden or duplicate archive path' }
@@ -118,7 +148,8 @@ function Assert-ReleaseContents([IO.Compression.ZipArchive]$Archive) {
         try { $digest = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '') }
         finally { $hash.Dispose() }
         if ($digest -ne $expected) { throw "SHA-256 mismatch for $name" }
-        if ($name -match '\.(exe|dll)$') { Assert-ReleaseBinary $name $bytes }
+        if ($name -like 'server/dotnet/*.dll') { Assert-ManagedAssembly $name $bytes }
+        elseif ($name -match '\.(exe|dll)$') { Assert-ReleaseBinary $name $bytes }
         [void]$entries.Remove($name)
     }
     if ($entries.Count) { throw "Unhashed files in archive: $($entries.Keys -join ', ')" }

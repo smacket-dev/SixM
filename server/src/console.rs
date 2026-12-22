@@ -45,7 +45,7 @@ const OTHER: &[&str] = &["cmdlist"];
 /// SixM v0.6: `screenshot` (docs/sixm/screenshots.md).
 const ADMIN: &[&str] = &["status", "clientkick", "kick", "ban", "unban", "banlist", "allowlist", "screenshot"];
 /// SixM v0.6: server lifecycle (docs/sixm/monitoring.md). Players need `command.<name>` like any command.
-const SERVER: &[&str] = &["restart_server"];
+const SERVER: &[&str] = &["restart_server", "update_server"];
 /// `banlist` and `allowlist list` show at most this many lines.
 const MAX_LIST: usize = 50;
 
@@ -100,6 +100,42 @@ pub fn parse_restart(args: &[String]) -> Result<RestartCmd, String> {
         return Err(format!("{USAGE} (a delay of up to {} minutes)", crate::restart::MAX_MINUTES));
     };
     Ok(RestartCmd::In { secs, reason: args[1..].join(" ") })
+}
+
+/// SixM v0.6: an `update_server` request, for the caller's [`crate::update::agent::Agent`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateCmd {
+    /// Say which build runs and what waits.
+    Show,
+    /// Look for a newer build now.
+    Check,
+    /// Install the newest build and restart after `secs` (`None`: a minute, or at once with nobody on).
+    Now { secs: Option<u64> },
+    /// Don't install the waiting build.
+    Cancel,
+    /// Go back to the build before this one.
+    Rollback { secs: Option<u64> },
+}
+
+/// SixM v0.6: parses `update_server` arguments. Delays are written as in [`parse_restart`].
+pub fn parse_update(args: &[String]) -> Result<UpdateCmd, String> {
+    let usage = || "usage: update_server [check | now [<minutes>|<seconds>s] | cancel | rollback [<minutes>|<seconds>s]]".to_string();
+    let Some(first) = args.first() else { return Ok(UpdateCmd::Show) };
+    let secs = || match &args[1..] {
+        [] => Ok(None),
+        [_] => match parse_restart(&args[1..]) {
+            Ok(RestartCmd::In { secs, .. }) => Ok(Some(secs)),
+            _ => Err(usage()),
+        },
+        _ => Err(usage()),
+    };
+    match (first.to_ascii_lowercase().as_str(), args.len()) {
+        ("check", 1) => Ok(UpdateCmd::Check),
+        ("cancel", 1) => Ok(UpdateCmd::Cancel),
+        ("now", _) => Ok(UpdateCmd::Now { secs: secs()? }),
+        ("rollback", _) => Ok(UpdateCmd::Rollback { secs: secs()? }),
+        _ => Err(usage()),
+    }
 }
 
 /// `word` is a built-in command, ignoring case (convar names are not).
@@ -165,6 +201,8 @@ pub struct Console<R: Runtime> {
     pub drops: Vec<Drop>,
     /// SixM v0.6: `restart_server` requests, drained by the caller (which holds the schedule and answers).
     pub restarts: Vec<RestartCmd>,
+    /// SixM v0.6: `update_server` requests, drained by the caller the same way.
+    pub updates: Vec<UpdateCmd>,
     /// SixM v0.6: `screenshot` requests, drained by the script pump (`crate::captures`).
     pub screenshots: Vec<crate::captures::ShotRequest>,
 }
@@ -181,6 +219,7 @@ impl<R: Runtime> Console<R> {
             online: BTreeMap::new(),
             drops: Vec::new(),
             restarts: Vec::new(),
+            updates: Vec::new(),
             screenshots: Vec::new(),
         }
     }
@@ -288,6 +327,13 @@ impl<R: Runtime> Console<R> {
             "restart_server" => match parse_restart(args) {
                 Ok(cmd) => {
                     self.restarts.push(cmd);
+                    Vec::new()
+                }
+                Err(e) => vec![format!("Error: {e}")],
+            },
+            "update_server" => match parse_update(args) {
+                Ok(cmd) => {
+                    self.updates.push(cmd);
                     Vec::new()
                 }
                 Err(e) => vec![format!("Error: {e}")],
@@ -562,6 +608,24 @@ mod tests {
     }
 
     const MANIFEST: &str = "fx_version 'cerulean'\ngame 'gta6'\n";
+
+    #[test]
+    fn update_server_parses_and_is_ace_gated() {
+        let w = |s: &str| s.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(parse_update(&[]), Ok(UpdateCmd::Show));
+        assert_eq!(parse_update(&w("CHECK")), Ok(UpdateCmd::Check));
+        assert_eq!(parse_update(&w("now")), Ok(UpdateCmd::Now { secs: None }));
+        assert_eq!(parse_update(&w("now 5")), Ok(UpdateCmd::Now { secs: Some(300) }));
+        assert_eq!(parse_update(&w("rollback 30s")), Ok(UpdateCmd::Rollback { secs: Some(30) }));
+        for bad in ["soon", "check 1", "cancel x", "now cancel", "now later", "now 5 6"] {
+            assert!(parse_update(&w(bad)).is_err(), "{bad}");
+        }
+        let mut c = console(&[], &[]);
+        assert!(c.run(Source::Player(2, "Bob"), "update_server now")[0].contains("needs command.update_server"));
+        assert!(c.updates.is_empty());
+        assert!(c.run(Source::Console, "update_server now 0").is_empty());
+        assert_eq!(c.updates, [UpdateCmd::Now { secs: Some(0) }]);
+    }
 
     #[test]
     fn restart_server_parses_delays_and_is_ace_gated() {

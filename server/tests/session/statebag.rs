@@ -352,7 +352,8 @@ fn older_protocol_builds_are_refused_cleanly() {
     }
     assert_eq!(w.server.player_count(), 0);
     // A state event, identity challenge, stream event or script event from a newer build is unknown to an older
-    // decoder: never sent across versions. Protocol 17 refuses protocols 0-16 (11: boats, aircraft and trains; 12:
-    // interiors; 13: animations; 14 skipped; 15: synced sounds; 16: the effects work; 17 adds wanted levels).
-    assert_eq!(PROTO, 17);
+    // decoder: never sent across versions. Protocol 22 refuses protocols 0-21 (11: boats, aircraft and trains; 12:
+    // interiors; 13: animations; 14 and 16 skipped; 15: synced sounds; 17: wanted levels; 18: explosions and fire;
+    // 19: client mod reports; 20: snapshot deltas; 21: latent events; 22: a Welcome for up to 48 players).
+    assert_eq!(PROTO, 22);
 }

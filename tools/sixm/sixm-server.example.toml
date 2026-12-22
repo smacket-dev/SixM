@@ -11,6 +11,10 @@ perf_every = 0
 # SixM v0.3: server directory (docs/sixm/directory.md). Off unless both are set:
 # lobby = "public"                    # "public" = listed, "private" = join code only, "local" = never registered
 # directory = "directory.example:7790"  # a sixm-directory you run or trust
+# Easy hosting behind a home router (docs/sixm/hosting.md):
+# upnp = true                             # ask the router to forward the game port while the server runs
+# relay = "relay.example:7800"            # a sixm-relay you run or trust, for players a direct path can't reach
+# relay_secret = "..."                    # only if that relay asks for one
 # SixM v0.6 (docs/sixm/monitoring.md): /health and /metrics on 127.0.0.1 only (0 = off),
 # daily restarts at local times with chat warnings. Run with --supervise to come back after them.
 health_port = 0
@@ -18,6 +22,11 @@ health_port = 0
 http_handlers = false
 restart_times = ""
 restart_warnings = "30, 15, 10, 5, 4, 3, 2, 1"
+# SixM v0.6 (docs/sixm/updates.md): signed server updates from an https address or folder ("" = off).
+# update_mode: "notify", "restart" (at planned restarts) or "empty" (once nobody is on). Needs --supervise.
+update_source = ""
+update_key = ""
+update_mode = "notify"
 # SixM v0.6 (docs/sixm/dashboard.md): the web admin dashboard on 127.0.0.1 only (0 = off).
 # The first start prints a one-time setup PIN to make the host account.
 dashboard_port = 0
@@ -26,3 +35,9 @@ dashboard_port = 0
 queue_size = 0
 queue_priority = ""
 deferral_timeout = 120
+# SixM v0.5 (docs/sixm/client-mods.md): which client mods players may have loaded. Lists take file names
+# (* = anything) or sha256:<hex>, comma-separated; mods_default ("allow", "warn", "refuse") covers the rest.
+mods_default = "allow"
+mods_allow = ""
+mods_warn = ""
+mods_refuse = ""

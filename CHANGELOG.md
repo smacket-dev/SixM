@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- Latent events (docs/sixm/scripting.md), **protocol 21** (event 96; protocols 0-20 are refused).
+  `TriggerLatentClientEvent` and `TriggerLatentServerEvent` send up to 4 MiB little by little at a byte rate, behind
+  ordinary events, from Lua, JavaScript and server C#. They return an id for SixM's `SixM.GetLatentEventProgress` and
+  `SixM.CancelLatentEvent`. A player who leaves loses the rest; the server holds each player to a latent byte budget
+  and bounded memory. Not verified in game.
+- Safe dedicated-server updates (docs/sixm/updates.md), no protocol change, off by default. The server checks a
+  signed release list at an https address or in a folder (`update_source`, `update_key`), verifies the archive's
+  signature, size and SHA-256, tries the new build out and switches when nobody is on or at a planned restart
+  (`update_mode`). `update_server` and the dashboard's Updates page install now, cancel or go back. The supervisor
+  returns to the build before when a new one crashes 3 times in a row. Builds that change the protocol wait for
+  the operator. `--supervise` now stops cleanly on SIGTERM on Linux. Optional Linux Dockerfile. Not verified in game.
+- At most 8 joins from one address wait for the client mod check at a time (docs/sixm/client-mods.md), so one host can't
+  fill the server's waiting joins. No protocol change.
+- Client mod policy (docs/sixm/client-mods.md), **protocol 19** (messages 17-18; protocols 0-18 are refused).
+  `mods_allow`, `mods_warn` and `mods_refuse` list client mods by file name (`*` = anything) or SHA-256, and
+  `mods_default` covers the rest. A server with a policy asks a joining game for the names and checksums of its loaded
+  mods before scripts, the queue or a slot. Refused players are told which mod to remove, warned ones get a chat line,
+  and the server log lists each mod with its checksum. Servers without a policy never ask. `revived-bot --mods` reports
+  test mods. Not verified in game.
+- Protocol 18: explosions, fire and effects (docs/sixm/effects.md). Server Lua gets `AddExplosion`,
+  `AddOwnedExplosion`, `StartScriptFire`, `RemoveScriptFire` and `StopFireInRange` (bucket 0, or `SixM.*InBucket`),
+  and cancelable `fireEvent` and `ptFxEvent` beside `explosionEvent`. Fires are numbered by the server, reach
+  everyone in the routing bucket (also players who join later) and go out with their starter, a clear, their
+  resource or after 10 minutes. Networked particle effects are relayed; looped ones are replayed and stopped. Client
+  scripts get FiveM's explosion, fire and particle effect natives. Far, flooding or capped explosions, fires and
+  effects, and types in `ac_blocked_explosions`, are findings of the new `explosions` cheat check. The game shows
+  explosions and fire clears; script fires and particle effects stay off in game until their natives are mapped.
+  Protocol 0-17 builds are refused. Not verified in game.
 - Screenshots and crash reports (docs/sixm/screenshots.md), no protocol change. `screenshot <id> [reason]`
   (ACE `command.screenshot`), the dashboard's Players > Screenshot and the admin menu's Screenshot
   (`adminmenu.screenshot`) ask a player's game, which shows a notice, captures its window and uploads a JPEG

@@ -5,16 +5,19 @@
 //! µs. That keeps them testable (see the loss/reorder simulation in tests/) and usable from the
 //! client's net thread, the server and the bot alike.
 
+mod baseline; // SixM v0.2: acknowledged states for snapshot deltas (protocol 20)
 mod client;
 mod clock;
 mod conn;
 pub mod identity; // SixM v0.3: the player's persistent key
 mod interp;
+pub mod latent; // SixM v0.4: latent script events (protocol 21)
 pub mod netevent; // SixM v0.4: script network events (protocol 5)
 pub mod netview; // SixM v0.2: network entities as a receiver sees them
 pub mod focus; // SixM: shared distance policy for snapshot rate and body lifetime
 pub mod stream; // SixM v0.2: explicit stream-in and stream-out (protocol 4)
 pub mod path;
+pub mod route; // SixM: direct path, hole punching or relay (docs/sixm/hosting.md)
 pub mod resources; // SixM v0.4: client scripts from the server (protocol 6)
 pub mod statebag; // SixM v0.2: state bags as a client holds them (protocol 2)
 mod seq;
@@ -26,6 +29,7 @@ pub use conn::{Connection, Received, Stats};
 pub use identity::{Identity, IDENTITY_FILE};
 pub use interp::{InterpBuffer, SampleKind, DEFAULT_DELAY_US, DEFAULT_MAX_EXTRAPOLATION_US};
 pub use seq::{seq_diff, seq_newer};
-pub use udp::{MismatchedHello, Socket, Traffic};
+pub use udp::{MismatchedHello, NatMode, Socket, Traffic};
+pub use sixm_relay as relay;
 
 pub use revived_proto as proto;

@@ -238,6 +238,12 @@ impl Scripting {
         if let Some(m) = &mut console.resources {
             self.world.retire_missing(m.runtime_mut(), server);
         }
+        // SixM v0.4 (protocol 21): what scripts read as their latent events' progress.
+        if let Some(m) = &mut console.resources {
+            if m.runtime().has_latent() {
+                m.runtime_mut().sync_latent(&server.latent_progress());
+            }
+        }
         // Players' network events. Without resources nobody registered them: they are dropped unseen.
         let incoming = server.take_script_events();
         // SixM v0.6: the runtime's own events (screenshots, crash reports) never reach scripts.
@@ -422,7 +428,11 @@ impl Scripting {
                     sixm_lua::ClientEventTarget::Player(id) => EventTarget::Player(id),
                     sixm_lua::ClientEventTarget::Bucket(bucket) => EventTarget::Bucket(bucket),
                 };
-                if let Err(why) = server.trigger_client_event(target, &e.name, &e.payload) {
+                let sent = match e.latent {
+                    Some(l) => server.trigger_latent_client_event(target, l.id, &e.name, e.payload, l.bps),
+                    None => server.trigger_client_event(target, &e.name, &e.payload),
+                };
+                if let Err(why) = sent {
                     let who = match e.target {
                         sixm_lua::ClientEventTarget::All => "everyone".to_owned(),
                         sixm_lua::ClientEventTarget::Player(id) => format!("player {id}"),
@@ -430,9 +440,12 @@ impl Scripting {
                     };
                     let helper = if matches!(e.target, sixm_lua::ClientEventTarget::Bucket(_)) {
                         "SixM.TriggerBucketClientEvent"
-                    } else { "TriggerClientEvent" };
+                    } else if e.latent.is_some() { "TriggerLatentClientEvent" } else { "TriggerClientEvent" };
                     out.push(format!("[{}] {helper} {} to {who} was not sent: {why}", e.resource, e.name));
                 }
+            }
+            for id in rt.take_latent_cancels() {
+                server.cancel_latent(id);
             }
             // SixM v0.3: deferral progress and verdicts.
             for o in rt.take_connect_outcomes() {

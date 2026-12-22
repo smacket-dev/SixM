@@ -4,7 +4,8 @@
 //! cargo run --release -p revived-server --example scale -- [--clients 2,4,8,16] [--seconds 30] [--scoped]
 //!     [--radius 1000] [--hysteresis 100] [--distant-ms 200] [--old-client]
 //!     [--layout clustered|dispersed|groups] [--loss FRACTION] [--seed N]
-//!     [--snapshot-budget] [--latency-ms 0] [--jitter-ms 0] [--chat 0] [--long-minutes 0 --window-minutes 10]
+//!     [--snapshot-budget] [--motion circle|busy]
+//!     [--latency-ms 0] [--jitter-ms 0] [--chat 0] [--long-minutes 0 --window-minutes 10]
 //! ```
 //! Every packet is encoded and decoded, and its encoded size is counted. Time is simulated at the
 //! server's tick rate; only `Server::handle` and `Server::tick` are timed on the wall clock. Each
@@ -46,7 +47,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
-use revived_net::proto::{Event, Message, Packet, PlayerState, MAX_NAME, MAX_PACKET, PROTO};
+use revived_net::proto::{welcome_fit, Event, Message, MoveMode, Packet, PlayerState, VehicleState, MAX_NAME, MAX_PACKET, MAX_PLAYERS, PROTO};
 use revived_net::stream::StreamView;
 use revived_net::{seq_newer, ClientConfig, ClientLink, InterpBuffer, LinkEvent, SampleKind};
 use revived_server::perf::{QueueDepth, QueueWindow};
@@ -108,6 +109,7 @@ struct Opts {
     streaming: Streaming,
     old_client: bool,
     snapshot_budget: bool,
+    motion: Motion,
 }
 
 struct Client {
@@ -123,12 +125,14 @@ struct Client {
     /// What the server streamed in and out for this client, and how it draws each other player.
     stream: StreamView,
     bufs: BTreeMap<u8, InterpBuffer>,
+    /// SixM v0.3 (protocol 22): the other players by id, from the Welcome and the reliable Join and Leave events.
+    roster: BTreeMap<u8, String>,
 }
 
 impl Client {
     fn new(name: &str, addr: SocketAddr) -> Self {
         let cfg = ClientConfig { name: name.into(), password: String::new(), version: V, exe_sha256: [0; 32], identity: revived_net::Identity::for_bot(name) };
-        Self { link: ClientLink::new(cfg), addr, id: None, heard: [0; 256], arrived: [0; 256], sent_rseq: None, stream: StreamView::default(), bufs: BTreeMap::new() }
+        Self { link: ClientLink::new(cfg), addr, id: None, heard: [0; 256], arrived: [0; 256], sent_rseq: None, stream: StreamView::default(), bufs: BTreeMap::new(), roster: BTreeMap::new() }
     }
 }
 
@@ -241,6 +245,8 @@ struct FullWelcome {
     own_id: u8,
     session: u32,
     peers: Vec<(u8, String)>,
+    /// SixM v0.3 (protocol 22): players already in that follow as reliable Joins.
+    more: u8,
     bytes: usize,
 }
 
@@ -338,10 +344,52 @@ fn addr(ip: u8, port: u16) -> SocketAddr {
     SocketAddr::from(([10, 0, 0, ip], port))
 }
 
-fn walker(layout: Layout, ci: usize, t: u64) -> PlayerState {
+fn walker(motion: Motion, layout: Layout, ci: usize, t: u64) -> PlayerState {
+    if motion == Motion::Busy {
+        return busy(layout, ci, t);
+    }
     let a = t as f64 / 1e6 * 0.3 + ci as f64;
     let [x, y] = layout.centre(ci);
     PlayerState { pos: [x + 10.0 * a.cos(), y + 10.0 * a.sin(), 10.0], heading: a as f32, ..Default::default() }
+}
+
+/// How players move. `Circle` is the original workload, kept so rows stay comparable with older ones. `Busy` is
+/// meant to be hard on snapshot deltas: the odd clients drive at 30 to 45 m/s, speed, turn rate, steering and
+/// height change all the time with noise in every float, a third aim, and everyone changes weapon now and then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Motion {
+    Circle,
+    Busy,
+}
+
+fn busy(layout: Layout, ci: usize, t: u64) -> PlayerState {
+    let s = t as f64 / 1e6;
+    let mut n = (t ^ (ci as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(0xD134_2543_DE82_EF95) | 1;
+    let mut noise = |by: f64| {
+        n ^= n << 13;
+        n ^= n >> 7;
+        n ^= n << 17;
+        ((n % 1_000_003) as f64 / 1_000_003.0 - 0.5) * by
+    };
+    let driving = ci % 2 == 1;
+    let (radius, speed) = if driving { (150.0, 37.0 + 8.0 * (s * 0.3 + ci as f64).sin()) } else { (10.0, 3.0 + 2.0 * (s * 0.9 + ci as f64).sin()) };
+    let a = s * if driving { 0.25 } else { 0.35 } + ci as f64;
+    let [x, y] = layout.centre(ci);
+    let pos = [x + radius * a.cos(), y + radius * a.sin(), 10.0 + (s * 1.3).sin() + noise(0.02)];
+    let vel = [(-speed * a.sin() + noise(0.1)) as f32, (speed * a.cos() + noise(0.1)) as f32, noise(0.2) as f32];
+    let mut p = PlayerState {
+        pos, vel, heading: (a % 6.0 + noise(0.02)) as f32, move_mode: MoveMode::Run, model: 77, health: 200,
+        weapon: (s / 7.0) as u32, aim: (ci % 3 == 0).then(|| [noise(0.2) as f32, noise(0.1) as f32]), ..Default::default()
+    };
+    if driving {
+        p.set_vehicle(Some(VehicleState {
+            model: 9, pos, vel, colours: Some([1, 2, 3, 4]),
+            rot: [noise(0.02) as f32, noise(0.02) as f32, (a / 2.0).sin() as f32, (a / 2.0).cos() as f32],
+            angvel: [noise(0.2) as f32, noise(0.2) as f32, (0.25 + noise(0.1)) as f32],
+            steer: (s * 0.8).sin() as f32, throttle: (128.0 + noise(200.0)) as u8, ..Default::default()
+        }));
+    }
+    p
 }
 
 fn decode(bytes: &[u8]) -> Packet {
@@ -355,7 +403,7 @@ impl Sim {
 
     fn new_profile(n: usize, opts: Opts, capacity: bool) -> Self {
         let max_players = if capacity {
-            assert!(matches!(n, 16 | 32));
+            assert!(matches!(n, 16 | 32 | 48));
             u8::try_from(n).expect("bounded simulation-only cap")
         } else {
             16
@@ -491,10 +539,10 @@ impl Sim {
             let decoded = decode(&bytes);
             if let Some(probe) = &mut self.capacity {
                 if ci == probe.cap - 1 {
-                    if let Message::Welcome { player_id, players, .. } = &decoded.msg {
+                    if let Message::Welcome { player_id, players, more, .. } = &decoded.msg {
                         probe.last = Some(FullWelcome {
                             own_id: *player_id, session: decoded.header.session,
-                            peers: players.clone(), bytes: bytes.len(),
+                            peers: players.clone(), more: *more, bytes: bytes.len(),
                         });
                     }
                 }
@@ -554,7 +602,10 @@ impl Sim {
                 }
             }
             match e {
-                LinkEvent::Joined { player_id, .. } => c.id = Some(player_id),
+                LinkEvent::Joined { player_id, players } => {
+                    c.id = Some(player_id);
+                    c.roster = players.into_iter().collect();
+                }
                 LinkEvent::Snapshot { server_time_us, players } => {
                     for p in players {
                         let t = server_time_us.saturating_sub(u64::from(p.age_ms) * 1000);
@@ -574,6 +625,10 @@ impl Sim {
                     }
                     if let Event::Leave { id } = ev {
                         c.bufs.remove(&id);
+                        c.roster.remove(&id);
+                    }
+                    if let Event::Join { id, name } = &ev {
+                        c.roster.insert(*id, name.clone());
                     }
                 }
                 LinkEvent::Closed(why) => panic!("client {ci} closed: {why}"),
@@ -602,7 +657,7 @@ impl Sim {
                     self.totals.chats_sent += 1;
                 }
             }
-            if let Some(p) = self.clients[ci].link.send_state(walker(self.opts.layout, ci, self.now), self.now) {
+            if let Some(p) = self.clients[ci].link.send_state(walker(self.opts.motion, self.opts.layout, ci, self.now), self.now) {
                 self.to_server(ci, p);
             }
         }
@@ -796,7 +851,7 @@ const CAPACITY_SECONDS: u64 = 30;
 fn capacity_opts(layout: Layout, scoped: bool) -> Opts {
     Opts {
         scoped, layout, loss: 0.0, seed: 1, latency_us: 0, jitter_us: 0, chat_every_us: 0,
-        streaming: Streaming::default(), old_client: false, snapshot_budget: true,
+        streaming: Streaming::default(), old_client: false, snapshot_budget: true, motion: Motion::Circle,
     }
 }
 
@@ -820,13 +875,17 @@ fn capacity_welcome(sim: &Sim, expected: &BTreeMap<u8, String>) -> (usize, u32) 
     let own = last.link.player_id().unwrap();
     assert_eq!(w.own_id, own);
     assert_eq!(w.session, last.link.conn().session);
-    assert_eq!(w.peers.len(), expected.len() - 1);
+    // SixM v0.3 (protocol 22): the Welcome lists those that fit; the rest came as the session's first Joins.
+    assert_eq!(w.peers.len() + usize::from(w.more), expected.len() - 1);
+    assert_eq!(w.peers.len(), welcome_fit(&w.peers), "Welcome listed more than its roster budget");
     assert!(!w.peers.iter().any(|(id, _)| *id == own));
     let peers: BTreeMap<_, _> = w.peers.iter().cloned().collect();
-    assert_eq!(peers.len(), expected.len() - 1, "duplicate Welcome IDs");
+    assert_eq!(peers.len(), w.peers.len(), "duplicate Welcome IDs");
     let expected_peers: BTreeMap<_, _> = expected.iter()
         .filter(|(id, _)| **id != own).map(|(&id, name)| (id, name.clone())).collect();
-    assert_eq!(peers, expected_peers, "Welcome did not carry the exact current peers and names");
+    assert!(peers.iter().all(|(id, name)| expected_peers.get(id) == Some(name)), "Welcome named someone not in");
+    assert_eq!(last.link.roster_pending(), 0, "the rest of the roster did not arrive");
+    assert_eq!(last.roster, expected_peers, "Welcome and Joins did not carry the exact current peers and names");
     assert!(peers.values().all(|name| name.len() == MAX_NAME));
     assert!(w.bytes <= MAX_PACKET);
     (w.bytes, w.session)
@@ -986,9 +1045,9 @@ fn capacity_row(n: usize, seconds: u64, opts: Opts, impaired: bool) {
 }
 
 fn capacity_matrix() {
-    println!("In-process encoded protocol-{PROTO} simulation only. Seed 1, no random loss/latency/jitter/chat; real server remains configured for at most 16.");
+    println!("In-process encoded protocol-{PROTO} simulation only. Seed 1, no random loss/latency/jitter/chat; the real server's limit is {MAX_PLAYERS}.");
     for (layout, scoped) in [(Layout::Clustered, false), (Layout::Dispersed, true)] {
-        for n in [16, 32] {
+        for n in [16, 32, 48] {
             capacity_row(n, CAPACITY_SECONDS, capacity_opts(layout, scoped), false);
         }
     }
@@ -998,9 +1057,9 @@ fn impaired_capacity_pair() {
     println!(
         "In-process encoded protocol-{PROTO} impaired pair only, seed {IMPAIRMENT_SEED}, \
          5% random loss each way, 30 ms + 0..120 ms jitter after clean convergence; \
-         ordinary chat every 5 simulated seconds per sender; production cap remains 16."
+         ordinary chat every 5 simulated seconds per sender; the real server's limit is {MAX_PLAYERS}."
     );
-    for n in [16, 32] {
+    for n in [16, 32, 48] {
         capacity_row(n, CAPACITY_SECONDS, capacity_opts(Layout::Clustered, false), true);
     }
 }
@@ -1054,7 +1113,7 @@ fn long_run(n: usize, minutes: u64, window_minutes: u64, opts: Opts) {
 }
 
 fn main() {
-    let mut snapshot_budget = false;
+    let (mut snapshot_budget, mut motion) = (false, Motion::Circle);
     let mut counts = vec![2, 4, 8, 16];
     let (mut seconds, mut scoped) = (30u64, false);
     let (mut layout, mut loss, mut seed) = (Layout::Clustered, 0.0f64, 1u64);
@@ -1089,6 +1148,14 @@ fn main() {
             }
             "--scoped" => scoped = true,
             "--snapshot-budget" => snapshot_budget = true,
+            "--motion" => {
+                i += 1;
+                motion = match args[i].as_str() {
+                    "circle" => Motion::Circle,
+                    "busy" => Motion::Busy,
+                    other => panic!("--motion: expected circle or busy, got {other:?}"),
+                };
+            }
             "--radius" => {
                 i += 1;
                 streaming.radius_m = whole(&args[i], "--radius");
@@ -1156,10 +1223,11 @@ fn main() {
         streaming,
         old_client,
         snapshot_budget,
+        motion,
     };
     let chat = if opts.chat_every_us > 0 { format!("every {chat_s} s") } else { "off".into() };
     println!(
-        "Encoded simulation, {} Hz, layout {layout:?}, scoped_sync = {scoped}, loss {:.1}% each way, seed {seed}, latency {latency_ms} ms + jitter 0..{jitter_ms} ms, chat {chat}, streaming {}/{} m every {} ms, {} client.",
+        "Encoded simulation, {} Hz, layout {layout:?}, motion {motion:?}, scoped_sync = {scoped}, loss {:.1}% each way, seed {seed}, latency {latency_ms} ms + jitter 0..{jitter_ms} ms, chat {chat}, streaming {}/{} m every {} ms, {} client.",
         1_000_000 / TICK_US,
         loss * 100.0,
         streaming.radius_m,
@@ -1186,16 +1254,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn capacity_probe_keeps_production_limits_and_exercises_full_encoded_roster() {
+    fn capacity_probe_checks_the_48_limit_and_exercises_a_split_encoded_roster() {
         use revived_server::convar::{Convars, Kind};
         assert_eq!(Config::default().max_players, 16);
-        assert_eq!(Config::parse("max_players = 16").unwrap().max_players, 16);
-        assert!(Config::parse("max_players = 32").is_err());
+        assert_eq!(Config::parse("max_players = 48").unwrap().max_players, 48);
+        assert!(Config::parse("max_players = 49").is_err());
         let mut c = Convars::default();
-        assert!(c.set(Kind::Server, "sv_maxclients", "16").is_ok());
-        assert!(c.set(Kind::Server, "sv_maxclients", "32").is_err());
-        assert_eq!(c.value("sv_maxclients"), Some("16"));
-        capacity_row(32, 1, capacity_opts(Layout::Clustered, false), false);
+        assert!(c.set(Kind::Server, "sv_maxclients", "49").is_err());
+        assert!(c.set(Kind::Server, "sv_maxclients", "48").is_ok());
+        assert_eq!(c.value("sv_maxclients"), Some("48"));
+        capacity_row(48, 1, capacity_opts(Layout::Clustered, false), false);
     }
 
     #[test]

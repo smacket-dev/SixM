@@ -1,0 +1,128 @@
+//! SixM easy hosting on one machine (docs/sixm/hosting.md): a server behind a simulated home router, a relay and a
+//! bot-like client, all on loopback in one thread.
+//!
+//! - No relay: the router drops the client's Hello, so the join fails (the problem being solved).
+//! - Relay, router that keeps one port for every destination: hole punching works and the client joins directly;
+//!   the relay carries no game traffic.
+//! - Relay, symmetric router: punching can't work, so the client falls back to the relay, and the server still
+//!   sees the player's real address (its `ip:` identifier).
+
+use std::net::SocketAddr;
+
+use revived_net::relay::link::Link;
+use revived_net::route::{Path, Route};
+use revived_net::{ClientConfig, ClientLink, Identity, LinkEvent, NatMode, Socket};
+use revived_server::{Config, Server, TICK_US};
+use sixm_relay::relay::{Options, Relay};
+
+struct Outcome {
+    joined: bool,
+    path: Path,
+    relayed_to_server: u64,
+    dropped_credit: u64,
+    identifiers: Vec<String>,
+    nat_dropped: u64,
+}
+
+fn run(nat: NatMode, with_relay: bool) -> Outcome {
+    let start = std::time::Instant::now();
+    let now = || start.elapsed().as_micros() as u64;
+    let mut relay = Relay::bind(Options { bind: "127.0.0.1:0".parse().unwrap(), ports: None, secret: Some(b"secret".to_vec()), ..Default::default() }).unwrap();
+    let mut ssock = Socket::bind("127.0.0.1:0").unwrap();
+    ssock.emulate_nat(nat);
+    let server_addr = ssock.local_addr().unwrap();
+    if with_relay {
+        ssock.set_relay(Link::new(relay.local_addr().unwrap(), Some(b"secret".to_vec())));
+    }
+    let mut server = Server::new(Config::default(), [0, 0, 1]);
+    // Wait for the registration, as a player only gets the relay address once the server has one.
+    let mut public = None;
+    for _ in 0..200 {
+        ssock.relay_poll(sixm_relay::unix_now());
+        relay.poll(now(), sixm_relay::unix_now());
+        while let Ok(Some(_)) = ssock.recv() {}
+        public = ssock.relay().and_then(|l| l.public_port()).map(|p| SocketAddr::from(([127, 0, 0, 1], p)));
+        if public.is_some() || !with_relay {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(public.is_some(), with_relay, "registration");
+    // The player on another address than the relay and server, so the server provably records the player's own.
+    let mut csock = Socket::bind("127.0.0.2:0").unwrap();
+    let mut route = Route::new(server_addr, public);
+    let mut link = ClientLink::new(ClientConfig {
+        name: "punchy".into(),
+        password: String::new(),
+        version: [0, 0, 1],
+        exe_sha256: [0; 32],
+        identity: Identity::from_seed([5; 32]),
+    });
+    let mut joined = false;
+    let mut next_tick = 0;
+    let until = now() + 8_000_000;
+    while now() < until && !joined {
+        let t = now();
+        for (b, to) in route.extra(t) {
+            csock.send_raw(&b, to).unwrap();
+        }
+        let (out, _) = link.poll(t);
+        for p in out {
+            let _ = csock.send(&p, route.target(t));
+        }
+        relay.poll(now(), sixm_relay::unix_now());
+        ssock.relay_poll(sixm_relay::unix_now());
+        while let Ok(Some((p, from))) = ssock.recv() {
+            for (q, to) in server.handle(p, from, now()) {
+                let _ = ssock.send(&q, to);
+            }
+        }
+        if now() >= next_tick {
+            next_tick = now() + TICK_US;
+            for (q, to) in server.tick(now()) {
+                let _ = ssock.send(&q, to);
+            }
+        }
+        relay.poll(now(), sixm_relay::unix_now());
+        while let Ok(Some((p, from))) = csock.recv() {
+            if route.heard(from) {
+                let (out, ev) = link.receive(p, now());
+                for q in out {
+                    let _ = csock.send(&q, route.target(now()));
+                }
+                joined |= ev.iter().any(|e| matches!(e, LinkEvent::Joined { .. }));
+            }
+        }
+        for (b, from) in std::mem::take(&mut csock.relay_msgs) {
+            route.relay_datagram(&b, from);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let identifiers = server.player_names().first().map(|p| p.0).and_then(|id| server.identifiers(id)).map(<[String]>::to_vec).unwrap_or_default();
+    Outcome { joined, path: route.path(), relayed_to_server: relay.stats.to_server, dropped_credit: relay.stats.dropped_credit, identifiers, nat_dropped: ssock.nat_dropped }
+}
+
+#[test]
+fn without_a_relay_a_server_behind_a_router_cant_be_joined() {
+    let o = run(NatMode::Restricted, false);
+    assert!(!o.joined);
+    assert!(o.nat_dropped > 0, "the router dropped the Hellos");
+}
+
+#[test]
+fn hole_punching_gives_a_direct_path_through_a_cone_router() {
+    let o = run(NatMode::Restricted, true);
+    assert!(o.joined, "joined");
+    assert_eq!(o.path, Path::Direct);
+    assert_eq!(o.relayed_to_server, 0, "no game traffic went through the relay");
+}
+
+#[test]
+fn a_symmetric_router_falls_back_to_the_relay_with_the_real_address() {
+    let o = run(NatMode::Symmetric, true);
+    assert!(o.joined, "joined through the relay");
+    assert_eq!(o.path, Path::Relayed);
+    assert!(o.relayed_to_server > 0);
+    assert_eq!(o.dropped_credit, 0, "the client proved its address, so the relay held nothing back");
+    assert!(o.identifiers.iter().any(|i| i == "ip:127.0.0.2"), "{:?}", o.identifiers);
+}

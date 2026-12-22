@@ -191,6 +191,40 @@ const views = {
     }));
   },
 
+  async updates() {
+    const u = await get("/api/updates");
+    const items = [
+      ["Running", u.running + (u.trial ? " (new, on trial)" : "")],
+      ["Protocol", String(u.protocol)],
+      ["Newest build", !u.on ? "updates are off" : u.available || "none newer seen"],
+      ["Installs", { notify: "when you ask", restart: "at a planned restart", empty: "when nobody is on" }[u.mode] || u.mode],
+      ["Waiting for a restart", u.pending || "nothing"],
+      ["Next restart", u.restart_in_s == null ? "none planned" : `in ${Math.ceil(u.restart_in_s / 60)} min`],
+    ];
+    $("updates").replaceChildren(...items.map(([k, v]) => {
+      const d = el("div"); d.appendChild(el("dt", k)); d.appendChild(el("dd", v)); return d;
+    }));
+    $("updates-text").textContent = !u.on
+      ? "Set update_source and update_key in the server config to get updates."
+      : !u.switchable ? "Start the server with --supervise to install updates."
+      : [u.downloading ? "Downloading now." : u.busy ? "Checking now." : "", u.last ? `Last: ${u.last}.` : "", u.note ? `Before: ${u.note}.` : ""].filter(Boolean).join(" ");
+    // Rebuilt only when something changed, so a button keeps the keyboard focus between refreshes.
+    const key = JSON.stringify([u.on, u.switchable, u.available, u.pending, u.downloading, u.can_roll_back]);
+    const box = $("updates-actions");
+    if (box.dataset.key === key) return;
+    box.dataset.key = key;
+    const delayed = (action, question) => {
+      const delay = prompt(question + " Players are warned this many minutes before the restart (0: now):", "5");
+      if (delay !== null) act("/api/update", { action, delay: delay.trim() });
+    };
+    box.replaceChildren(...[
+      u.on && button("Check now", "", () => act("/api/update", { action: "check" })),
+      u.on && u.switchable && u.available && !u.pending && !u.downloading && button(`Update to ${u.available}`, "", () => delayed("now", `Update to ${u.available}?`)),
+      (u.pending || u.downloading) && button("Cancel", "", () => act("/api/update", { action: "cancel" })),
+      u.can_roll_back && !u.pending && button("Go back a build", "danger", () => delayed("rollback", `Go back from ${u.running} to the build before it?`)),
+    ].filter(Boolean));
+  },
+
   async bans() {
     const { bans } = await get("/api/bans");
     $("bans").replaceChildren(...bans.map((b) => row([

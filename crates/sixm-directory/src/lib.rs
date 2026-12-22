@@ -130,6 +130,11 @@ pub struct Heartbeat {
     pub port: u16,
     pub listed: bool,
     pub info: Info,
+    /// SixM: a relay players can join through when a direct path fails (`host:port` of the server's public port on
+    /// the relay, docs/sixm/hosting.md). Empty: none. Claimed by the server, so clients only try it after the
+    /// direct address.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub relay: String,
 }
 
 /// `POST /v1/withdraw`: leave the directory now (the listing and its invitations go).
@@ -188,6 +193,11 @@ pub struct Listing {
     pub address: String,
     pub code: String,
     pub info: Info,
+    /// SixM: a relay players can join through when a direct path fails (`host:port` of the server's public port on
+    /// the relay, docs/sixm/hosting.md). Empty: none. Claimed by the server, so clients only try it after the
+    /// direct address.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub relay: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -207,6 +217,11 @@ pub struct Resolved {
     pub kind: String,
     pub name: String,
     pub password: bool,
+    /// SixM: a relay players can join through when a direct path fails (`host:port` of the server's public port on
+    /// the relay, docs/sixm/hosting.md). Empty: none. Claimed by the server, so clients only try it after the
+    /// direct address.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub relay: String,
 }
 
 /// Any refusal: the HTTP status says which kind, `error` says why in words a player can read.
@@ -272,6 +287,16 @@ pub fn display_code(code: &str) -> String {
     } else {
         code.to_string()
     }
+}
+
+/// The longest relay address a heartbeat may name.
+pub const MAX_RELAY: usize = 255;
+
+/// True if `s` is a relay address a heartbeat may name: `host:port` with a port, no spaces or slashes.
+pub fn valid_relay(s: &str) -> bool {
+    s.len() <= MAX_RELAY
+        && !s.chars().any(|c| c.is_whitespace() || c.is_control() || c == '/' || c == '\\' || c == '@')
+        && s.rsplit_once(':').is_some_and(|(h, p)| !h.is_empty() && p.parse::<u16>().is_ok_and(|p| p != 0))
 }
 
 /// Unix seconds now.

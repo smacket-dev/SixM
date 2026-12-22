@@ -23,6 +23,7 @@ This is roadmap v0.4 item 4 (commands and convars). It changes no wire format.
 | `add_ace`, `remove_ace`, `add_principal`, `remove_principal`, `test_ace`, `list_aces`, `list_principals` | Access control. See [permissions.md](permissions.md). |
 | `status`, `clientkick`/`kick`, `ban`, `unban`, `banlist`, `allowlist` | Player management. See [admin.md](admin.md). |
 | `restart_server [<minutes> [reason] \| cancel]` | Plans or cancels a restart with in-game warnings. See [monitoring.md](monitoring.md#scheduled-restarts). |
+| `update_server [check \| now \| cancel \| rollback]` | Shows, installs or undoes signed server updates. See [updates.md](updates.md). |
 | `dashboard_revoke [operator]`, `dashboard_pin` | Ends dashboard sessions (all, or one operator's), or prints a new setup PIN. Server console only. See [dashboard.md](dashboard.md). |
 | `cmdlist` | Lists the commands. |
 | `cmdlist --resource <name>` | On server stdin only, lists the live commands registered by one running resource (exact, whitespace-free resource name), sorted with their registration restriction. This is not an ACE access check. |
@@ -102,7 +103,7 @@ Two convars change the server:
 
 - `sv_hostname` is the name in the launcher's server list. It replaces `name` from
   `sixm-server.toml` at boot and renames the server at once when set later.
-- `sv_maxClients` is the player limit. SixM accepts 1 to 16, its own limit. It can only be set
+- `sv_maxClients` is the player limit. SixM accepts 1 to 48, its own limit (protocol 22). It can only be set
   at startup: in `server.cfg` it replaces `max_players`, and later changes are refused.
 
 ## SixM rules where the public pages are silent

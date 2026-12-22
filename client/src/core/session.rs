@@ -12,6 +12,11 @@ use std::fmt::Write as _;
 use revived_net::proto::{AmbientEntity, Event, PlayerState, RefuseReason};
 use revived_net::{InterpBuffer, SampleKind};
 
+/// SixM v0.3 (protocol 22): the newest Welcome's player limit and how many players already in were left out of its
+/// roster, set by the network thread (net.rs) before it passes the Welcome on as `FromNet::Joined`.
+pub static WELCOME_MAX_PLAYERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub static WELCOME_MORE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 use crate::game::{Camera, GameApi, PuppetId};
 
 /// A failed `puppet_create` is retried this often per player.
@@ -178,6 +183,10 @@ pub struct Session {
     pub closed: Option<String>,
     names: BTreeMap<u8, String>,
     pub join_alerts: Vec<String>,
+    /// SixM v0.3 (protocol 22): the server's player limit (16 until a Welcome says), and how many of the next
+    /// Joins are players who were already in (the rest of the Welcome roster: no "connected" alert for them).
+    max_players: u8,
+    roster_more: u8,
     buffers: BTreeMap<u8, InterpBuffer>,
     offset_us: Option<i64>,
     pub rtt_us: Option<u64>,
@@ -235,6 +244,8 @@ impl Session {
             closed: None,
             names: BTreeMap::new(),
             join_alerts: Vec::new(),
+            max_players: 16,
+            roster_more: 0,
             buffers: BTreeMap::new(),
             offset_us: None,
             rtt_us: None,
@@ -303,7 +314,11 @@ impl Session {
                 self.body_scope.clear(); // SixM: ids are session-local
                 self.buffers.clear();
                 self.join_alerts.clear();
-                self.join_alerts.push(format!("Connected  |  {}/16 players", self.names.len() + 1));
+                // SixM v0.3 (protocol 22): a Welcome from an older test path carries no limit; keep 16 then.
+                self.max_players = match WELCOME_MAX_PLAYERS.load(std::sync::atomic::Ordering::Relaxed) { 0 => 16, n => n };
+                self.roster_more = WELCOME_MORE.load(std::sync::atomic::Ordering::Relaxed);
+                let total = self.names.len() + 1 + usize::from(self.roster_more);
+                self.join_alerts.push(format!("Connected  |  {total}/{} players", self.max_players));
                 // B99: a new session: offer again; the server says who hosts (nobody until it does).
                 self.ambient.offered = false;
                 self.set_ambient_host(0);
@@ -363,8 +378,10 @@ impl Session {
             FromNet::Event(Event::Join { id, name }) => {
                 self.body_scope.server.apply(&Event::Join { id, name: String::new() }); // SixM: a reused slot starts streamed in
                 let line = format!("#{id} {name:?} joined");
-                if Some(id) != self.player_id && self.names.insert(id, name.clone()).is_none() {
-                    push_join_alert(&mut self.join_alerts, format!("{name} connected  |  {}/16 players", self.names.len() + 1));
+                let already_in = self.roster_more > 0; // SixM v0.3 (protocol 22): the rest of the Welcome roster
+                self.roster_more = self.roster_more.saturating_sub(1);
+                if Some(id) != self.player_id && self.names.insert(id, name.clone()).is_none() && !already_in {
+                    push_join_alert(&mut self.join_alerts, format!("{name} connected  |  {}/{} players", self.names.len() + 1, self.max_players));
                 }
                 Some(line)
             }
@@ -544,6 +561,7 @@ impl Session {
                 self.map.apply(&e);
                 (!std::mem::replace(&mut self.map_noted, true)).then(|| format!("server map state received, not applied: {MAP_NOT_APPLIED}"))
             }
+            FromNet::Event(Event::Latent { .. }) => None, // SixM v0.4: for the scripts (above), up to 4 MiB of parts
             FromNet::Event(e) => Some(format!("event: {e:?}")),
             FromNet::Clock { offset_us, rtt_us } => {
                 self.offset_us = Some(offset_us);

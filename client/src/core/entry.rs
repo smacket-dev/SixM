@@ -168,6 +168,18 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
             return 0;
         }
     };
+    // SixM: a relay of the server's address family (docs/sixm/hosting.md); a bad one is logged and ignored.
+    let relay = if cfg.relay.is_empty() {
+        None
+    } else {
+        match cfg.relay.to_socket_addrs().ok().and_then(|mut a| a.find(|a| a.is_ipv4() == server.is_ipv4())) {
+            Some(a) => Some(a),
+            None => {
+                log.line(&format!("relay {:?} can't be resolved to an address like the server's; joining directly only", cfg.relay));
+                None
+            }
+        }
+    };
 
     // Wait for the title image (larp maps it a few hundred ms after loading mods; A65).
     let wait = Instant::now();
@@ -260,7 +272,7 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
     let nstop = stop.clone();
     if let Err(e) = std::thread::Builder::new()
         .name("revived-net".into())
-        .spawn(move || super::net::run(server, link_cfg, epoch, to_tick, from_tick, nstop, true, move |l| nlog.line(&l)))
+        .spawn(move || super::net::run(server, relay, link_cfg, epoch, to_tick, from_tick, nstop, true, move |l| nlog.line(&l)))
     {
         log.line(&format!("off: can't start the net thread: {e}"));
         return 0;

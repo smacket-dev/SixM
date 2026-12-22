@@ -4,14 +4,36 @@ Implemented in `crates/revived-proto` (encoding) and `crates/revived-net` (acks,
 clock sync, interpolation). Any wire change bumps `PROTO` (`revived_proto::PROTO`) in the same commit
 as this file. Client and server refuse a different `PROTO`.
 
-**SixM protocol 17 (v0.2 wanted levels and police):** `PROTO` is 17. Adds events 88 (WantedSet) and 89 (WantedRules;
+**SixM protocol 22 (v0.3 up to 48 players):** `PROTO` is 22. Welcome (message 3) gains two trailing bytes: the
+server's player limit (`max_players`, 1-48) and `more`, how many players already in it left out of its roster. A
+Welcome lists players while their entries (id, name length, name) fit in 900 bytes (`WELCOME_ROSTER_BUDGET`); the
+rest are queued as reliable Join events, first on the new session, ahead of the motd and everything else, so the
+client's first `more` Joins complete the roster. Older builds (protocols 0-21) are refused with WrongVersion in their
+own version.
+
+**SixM protocol 21 (v0.4 latent events):** `PROTO` was 21. Adds event 96 (Latent; below, "Latent events"): script
+events of up to 4 MiB sent little by little, both ways. Older builds (protocols 0-20) are refused with WrongVersion in
+their own version.
+
+**SixM protocol 20 (v0.2 snapshot deltas):** `PROTO` was 20. A Snapshot's players are whole states or changes from a state
+the receiver acknowledged, and their age is a varint (below, "Snapshot deltas"). Older builds (protocols 0-19) are
+refused with WrongVersion in their own version.
+
+**SixM protocol 19 (v0.5 client mod policy):** `PROTO` was 19. Adds messages 17 (ModsRequest) and 18 (ModsReport): a
+server with a mod policy asks a joining player's game for its loaded mods before anything else of the join (below,
+"Joining"; docs/sixm/client-mods.md). Older builds (protocols 0-18) are refused with WrongVersion in their own version.
+
+**SixM protocol 18 (v0.2 explosions, fire and effects):** `PROTO` was 18 (14 and 16 were never released). Adds events 48-52 (Fire, FireOut, FireClear,
+Ptfx, PtfxStop; below, "Explosions, fire and effects") and Explosion flag 4 (made by a server script). Older builds
+(protocols 0-17) are refused with WrongVersion in their own version.
+
+**SixM protocol 17 (v0.2 wanted levels and police):** `PROTO` was 17. Adds events 88 (WantedSet) and 89 (WantedRules;
 below, "Wanted levels and police"). The server holds every player's wanted level, capped at its routing bucket's
-maximum, and tells each player its bucket's rules. Protocol 16 is the explosions work (14 was
-skipped). Older builds (protocols 0-16) are refused with WrongVersion in their own version.
+maximum, and tells each player its bucket's rules. Older builds (protocols 0-16) are refused with WrongVersion in their own version.
 
 **SixM protocol 15 (v0.2 synced sounds):** `PROTO` was 15. Adds events 80 (SoundPlay) and 81 (SoundStop): scripts'
 networked sounds, relayed by the server to players of the same routing bucket within range (below, "Sounds").
-Protocol 14 is the effects work. Older builds (protocols 0-14) are refused with
+Older builds (protocols 0-14) are refused with
 WrongVersion in their own version.
 
 **SixM protocol 13 (v0.2 scripted animations and attachments):** `PROTO` was 13. Adds events 72-77 (Anim, AnimStop,
@@ -24,10 +46,9 @@ the interiors and map state work. Older builds (protocols 0-12) are refused with
 the bucket's players, late joiners and players moving in. Server to client only. Older builds are refused with
 WrongVersion in their own version.
 
-**SixM protocol 11 (v0.2 boats, aircraft and trains):** `PROTO` was 11 (10 is unused; the explosions work took 14). Adds PlayerState flag bit 12 (`veh_ext`: 12
+**SixM protocol 11 (v0.2 boats, aircraft and trains):** `PROTO` was 11 (10 is unused; the explosions work took 18). Adds PlayerState flag bit 12 (`veh_ext`: 12
 bytes of landing gear, rotor, nozzle, anchor and train state after the vehicle colours) and event 56 (NetVehicle: a
-network vehicle's class and the same state, with its train's engine). Protocol 10 is the explosions, fire and effects
-work. Older builds are refused with WrongVersion in their own version.
+network vehicle's class and the same state, with its train's engine). Older builds are refused with WrongVersion in their own version.
 
 **SixM protocol 9 (v0.3 proximity voice):** `PROTO` was 9. Adds message 16 (Voice, unreliable Opus frames) and events
 44-47 (VoiceSetup, VoiceTarget, VoiceEnd, VoiceMuted; below, "Voice"). The server picks each frame's recipients
@@ -111,10 +132,10 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 |---|---|---|---|
 | 1 | Hello | c→s | name (u8 len + utf8, ≤ 24), password hash (32 bytes, SHA-256 of session password + server salt from Challenge), revived version (u16 ×3), title exe SHA-256 (32 bytes) |
 | 2 | Challenge | s→c | salt (16 bytes), the first reply to a Hello without a valid hash |
-| 3 | Welcome | s→c | player id u8, tick rate u8 (20), server time u64 µs, players already in (id + name) |
+| 3 | Welcome | s→c | player id u8, tick rate u8 (20), server time u64 µs, players already in (count u8 × (id + name)), max players u8, more u8: players already in not listed, who follow as the session's first reliable Joins (protocol 22) |
 | 4 | Refuse | s→c | reason u8 (1 = wrong build, 2 = wrong version, 3 = password, 4 = full, 5 = name taken, 6 = identity: proof failed, challenge expired, or that identity is already playing; protocol 3; 7 = rejected: a server script refused the join or didn't finish checking it in time; protocol 8) + text |
 | 5 | State | c→s | client time u64 µs, PlayerState, health acknowledgment tag u8 (0 = not yet applied; 1 = followed by applied revision u8, including revision 0) |
-| 6 | Snapshot | s→c | server time u64 µs, count u8, count × (id u8, age ms u16, PlayerState) |
+| 6 | Snapshot | s→c | server time u64 µs, count u8, count × (id u8, back u8, age ms varint ≤ 65535, then a PlayerState if back is 0, else a StateDelta from this player's state in the packet `back` before this one) (protocol 20; below, "Snapshot deltas") |
 | 7 | Ping | c→s | t0 u64 (client time at send; every 1 s) |
 | 8 | Events | both | no body; carries only the reliable part |
 | 9 | Bye | both | reason u8 (0 leaving, 1 server shutdown, 2 removed by the server: kick, ban or script; SixM v0.5, no `PROTO` change since receivers already treat unknown reasons as an ended session) |
@@ -125,6 +146,8 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 14 | AuthProof | c→s | nonce (32, echoed), key (32: the player's Ed25519 public key for this scope), signature (64) over `"SixM join proof v1\0"` ‖ scope ‖ nonce (protocol 3) |
 | 15 | Connecting | s→c | text (u8 len + utf8, ≤ 250), position u16, queued u16. The proof was accepted and the join waits: scripts' progress text, and the place in the queue (1 = next; both 0 while not queued). Sent on every change and as the answer to every resent proof (protocol 8) |
 | 16 | Voice | both | speaker u8, gen u8, epoch u8, target u8 (0 = normal talk, 1-30 = a voice target), range_dm u16, seq u16, len u16 (1-400) + one Opus frame (48 kHz mono, 20 ms). c→s: speaker, gen, epoch and range are ignored (the server fills them). s→c: the speaker's id and generation, the receiver's own epoch, the mode in `target` (0 proximity, 1 direct) and the falloff distance in decimetres. Unreliable, never resent (protocol 9) |
+| 17 | ModsRequest | s→c | nonce (32: this join's AuthChallenge nonce). The server has a client mod policy and waits for the game's mods. Sent once the proof is in and as the answer to every resent proof until the report is whole (protocol 19) |
+| 18 | ModsReport | c→s | nonce (32, echoed), total u16 (mods loaded; at most 128 are listed), part u8, count u8, count × (name: u8 len + utf8, ≤ 80; sha256 32 bytes, zeros = unreadable). Part *n* holds mods 8n to 8n+7 of those listed, so count must match; no mods is one empty part (protocol 19) |
 
 ### Events (reliable part)
 | type | name | body |
@@ -169,7 +192,7 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 37 | ResourceData | part u8 (0 first, 1 more); first: digest [u8; 32], size u32 (≤ 4 MiB); then len u16 (≤ 480) + bytes. s→c: one chunk of a wanted blob (protocol 6) |
 | 38 | Loadout | rev u16, current u32 (weapon in hand, 0 none), count u8 (≤ 64), count × (weapon hash u32, ammo u16). c→s: the sender's weapons as its game has them, after applying loadout revision `rev`; s→c: the server's list after a script changed it, under a new `rev` (protocol 7) |
 | 39 | Projectile | id u8, weapon u32, model u32, origin f64×3, velocity f32×3 (m/s). Both ways: a grenade, rocket or other projectile (protocol 7) |
-| 40 | Explosion | id u8, kind u16 (the game's explosion type), place f64×3, damage scale f32, camera shake f32, flags u8 (1 audible, 2 invisible), owner u32 (network id, script form; 0 none). Both ways (protocol 7) |
+| 40 | Explosion | id u8, kind u16 (the game's explosion type), place f64×3, damage scale f32, camera shake f32, flags u8 (1 audible, 2 invisible, 4 made by a server script: id 0, every game deals its damage; protocol 18), owner u32 (network id, script form; 0 none). Both ways (protocol 7) |
 | 41 | Health | id u8, health u8 (a full bar is 200), armor u8, rev u8. s→c: a player's health and armor as the server holds them (protocol 7) |
 | 42 | Death | id u8, killer u8 (0: no player), weapon u32 (0: unknown). s→c to everyone in the world (protocol 7) |
 | 43 | Respawn | id u8, place f32×3, heading f32 (radians). c→s (id ignored): the dead sender asks to come back there; s→c to everyone in the world: it is back, at full health (protocol 7) |
@@ -177,6 +200,11 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 45 | VoiceTarget | target u8 (1-30), count u8 (≤ 64) × player id u8, count u8 (≤ 16) × channel u32. c→s: replaces voice target `target` (empty lists clear it) (protocol 9) |
 | 46 | VoiceEnd | id u8, gen u8. s→c: drop queued audio. id = another player: their audio below generation `gen` is stale; id = the receiver: frames with an epoch other than `gen` are stale (protocol 9) |
 | 47 | VoiceMuted | id u8, muted u8 (0/1). s→c: the server muted or unmuted that player's voice (protocol 9) |
+| 48 | Fire | id u8, fire u32, handle u16, place f64×3, children u8 (≤ 25), gas u8 (0/1). c→s (id, fire 0): the sender started its fire `handle`; s→c: world fire `fire` (from 1) burns, started by player `id` as `handle` (0 and 0: a server script) (protocol 18) |
+| 49 | FireOut | id u8, fire u32, handle u16. c→s: the sender's fire `handle` is out; s→c: world fire `fire` is out (fire 0 to its starter: refused) (protocol 18) |
+| 50 | FireClear | id u8, place f64×3, radius f32 (0-500 m). Both ways: every fire within radius goes out (protocol 18) |
+| 51 | Ptfx | id u8, handle u16, asset u32, effect u32 (joaat), place f64×3 (offset when on an entity), rotation f32×3 (degrees), scale f32 (0-100), entity u32 (network id, script form; a player's ped is its id), axis u8 (bits 1 x, 2 y, 4 z), flags u8 (1 looped, 2 on entity). Both ways: a networked particle effect (protocol 18) |
+| 52 | PtfxStop | id u8, handle u16. Both ways: player `id`'s looped effect `handle` stopped (protocol 18) |
 | 56 | NetVehicle | NetId, epoch u16, class u8, VehicleExt (12 bytes, below), engine NetId (0:0 = none). c→s from the vehicle's owner under its epoch; s→c the newest accepted state to everyone else in the world, to late joiners after the NetSpawn, and to the owner too when a script set it (protocol 11) |
 | 64 | MapIpl | name str (1-64 bytes, lowercase), state u8 (0 clear, 1 active, 2 removed). s→c: an IPL of the receiver's routing bucket (protocol 12) |
 | 65 | MapEntitySet | interior point f32×3, name str (1-64 bytes, lowercase), state u8 (as MapIpl). s→c: an entity set of the interior at that point (protocol 12) |
@@ -192,6 +220,7 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 81 | SoundStop | id u8 (c→s 0), sound u16. c→s: the sound was stopped, released or finished; s→c: stop it (protocol 15) |
 | 88 | WantedSet | level u8 (0..6). s→c to the player itself: the server set its wanted level (a server script, or a report above its bucket's maximum); its game takes it and reports it back with Wanted (protocol 17) |
 | 89 | WantedRules | max u8 (0..6), dispatch_off u32 (bit n = FiveM dispatch service n is off; bits 1-15 only). s→c on join, on a routing bucket move and on every change: the rules of the receiver's bucket (protocol 17) |
+| 96 | Latent | id u32 (the sender's number for the event), part u8 (0 first, 1 more, 2 cancel); first: name str ≤ 128, total u32 (1 to 4 MiB); first and more: len u16 (1-480) + bytes. Both ways: one part of a latent script event (protocol 21; below, "Latent events") |
 
 Ids in Chat, Outfit, Shot and Hit are the sender's: clients send 0, the server fills them in.
 
@@ -267,7 +296,7 @@ Behaviour follows FiveM's public documentation of network events (`TriggerClient
 `TriggerServerEvent`, `RegisterNetEvent`, `source`), not its source.
 - **Payload.** An event is a name (1-128 bytes of UTF-8, no control characters) and its arguments packed as one
   MessagePack array (nil, booleans, integers, floats, strings or bin, arrays, maps; no extension types, no nil or NaN
-  map keys, at most 32 levels and 65,536 values). At most 16 KiB; senders refuse more (a Lua error in the caller).
+  map keys, at most 32 levels within an argument and 131,072 values in all). At most 16 KiB; senders refuse more (a Lua error in the caller).
 - **Chunks.** A payload goes as consecutive ScriptEvent chunks of up to 480 bytes: the first names the event and its
   total size, the rest carry bytes only. Script events are never urgent, so they keep their order among themselves;
   other events may sit between two chunks. The receiver joins chunks until it holds `total` bytes. A `more` chunk with
@@ -283,9 +312,39 @@ Behaviour follows FiveM's public documentation of network events (`TriggerClient
   (`EventTarget::Bucket`). A player with 512 or more reliable events waiting is skipped (counted; for one player,
   the script's log says so). A client delivers only events its scripts registered and counts the rest. A client
   sends at most 256 waiting reliable events' worth of script events.
-- **Not yet:** latent events (`TriggerLatentClientEvent`, `TriggerLatentServerEvent`; an error says so), typed
-  arguments (vectors travel as tables), and function references. Client scripts send and receive these events since
+- **Not yet:** typed arguments (vectors travel as tables) and function references. Client scripts send and receive these events since
   protocol 6 (below); the bot's `--net-event` and `--listen` send and log them too.
+
+## Latent events (SixM v0.4, protocol 21; `revived_proto::netevent`, `revived_net::latent`, `server/src/netevent.rs`)
+FiveM's `TriggerLatentClientEvent(name, player, bps, ...)` and `TriggerLatentServerEvent(name, bps, ...)`, from their
+public documentation. The payload is packed as for a network event and delivered to the same handlers.
+- **Parts.** Up to 4 MiB in Latent parts of up to 480 bytes: the first names the event and its size, the rest carry
+  bytes. Every part names its event by the sender's id, so several latent events and ordinary events interleave. An
+  empty part, a size of 0 or over 4 MiB, or a name starting `__sixm_internal:` is refused on decode.
+- **Rate.** Each event earns `bps` payload bytes a second per receiver, kept for at most 0.25 s (or one part). 0 or less
+  sets no limit of its own. Parts are queued only while fewer than 8 reliable events wait for that peer, after the
+  join backlog and client script downloads, so an ordinary event waits behind at most 8 parts. Concurrent events take
+  turns. An event so slow that it earns no part in 15 s sends the bytes it has earned.
+- **Speed.** The connection carries about two parts per server tick, some 19 KB/s each way with no latency or loss, so
+  higher rates are reached only in part. The 8 parts are also the most in flight for a round trip: at 100 ms no more
+  than 38 KB/s could get through, at 200 ms 19 KB/s, whatever `bps` says.
+- **Limits.** One side has at most 16 events part-sent to a peer, in two lanes that never wait for each other: 8 small
+  ones (up to 64 KiB) and 8 larger ones, which hold at most 8 MiB in all from the server to a client and 4 MiB from a
+  client to the server. Further ones wait their turn. An event may start before an older one of its lane that doesn't
+  fit yet, as long as the older one still fits beside all that overtook it once those before it are done. A receiver
+  drops an event that would pass 16 events or those bytes (8 x 64 KiB for small ones on top), one opened twice or one
+  past its size (counted as broken), and ignores parts of no open event. It buffers bytes as they arrive, not the size
+  claimed.
+- **Budgets.** A client sends at most 64 KiB/s of latent payload in all and starts at most 10 latent events a second
+  (burst 10). The server allows each player 96 KiB/s (burst 256 KiB) and 20 starts a second (burst 50), apart from the
+  budget for ordinary events, and drops the rest of an event over budget. Server scripts may have 256 latent events
+  (64 MiB) on their way, client scripts 64 (16 MiB); one payload to many players counts once.
+- **Held memory.** The server drops a player's event when none of its parts came for 60 s (counted as broken). It holds
+  at most 64 MiB of half-received events for all players; past that, the player holding the most loses theirs (counted
+  as over budget). Neither counts as cheating.
+- **Ending.** Cancel makes the receiver forget its part. A player who leaves, times out or starts a new session loses
+  what was on its way in both directions; a routing bucket move doesn't interrupt it. Stopping the sending resource
+  doesn't either. Players who join after the call don't get the event.
 
 ## Client resources (SixM v0.4, protocol 6; `revived_proto::resource`, `revived_net::resources`, `server/src/delivery.rs`)
 FiveM's public documentation has clients download the client files of the server's resources and cache them by
@@ -343,6 +402,24 @@ the weapon natives, not its source. Weapon, model and explosion numbers are GTA 
 - **Not yet:** the game client sending Loadout, Projectile and Explosion and applying Health (it still applies Hit
   damage itself and sends weapon 0), damage to vehicles and the game's own peds through this path, and server-side
   hit validation beyond range and rate (cheat detection is its own roadmap row).
+
+## Explosions, fire and effects (SixM v0.2, protocol 18; `server/src/effects.rs`, docs/sixm/effects.md)
+Behaviour follows FiveM's public documentation of `explosionEvent`, `ptFxEvent`, `fireEvent` (by name) and the client
+natives, not its source.
+- **Server explosions.** A server script's `AddExplosion` goes as Explosion with id 0 and flag 4 to everyone in the
+  world within 400 m; every game deals its damage itself. A player's explosion (no flag 4) is shown without damage by
+  the others: its own game deals and reports it.
+- **Fires are the server's.** A player's Fire is dropped (and FireOut, fire 0, goes back to it) if non-finite, more than
+  300 m from it, past 16 of its own or 128 in the world, over 2/s (burst 8, shared with FireClear), or canceled by a
+  `fireEvent` handler. Otherwise the world numbers it and sends it to everyone there, the starter too, and to players
+  who arrive later while it burns. It goes out on the starter's FireOut, a FireClear over it, the starter leaving the
+  world, or after 10 minutes.
+- **Effects.** A Ptfx is dropped if non-finite, more than 500 m from its sender (an offset over 50 m on an entity), over
+  10/s (burst 30), past 32 looped ones of its own or 256 in the world, or canceled by a `ptFxEvent` handler. One-shots go
+  to players within 400 m, looped ones to everyone in the world and to players who arrive, until a PtfxStop or the
+  owner leaves.
+- **Cheat findings.** Explosions, fires and effects dropped for place, rate or caps, and explosion types listed in
+  `ac_blocked_explosions` (always dropped), are findings of the `explosions` check.
 
 ## Voice (SixM v0.3, protocol 9; `server/src/voice.rs`, `crates/sixm-voice`, docs/sixm/voice.md)
 Behaviour follows FiveM's public [voice documentation](https://docs.fivem.net/docs/scripting-manual/voice/), not its source.
@@ -456,9 +533,44 @@ aim_pitch i16    + up, ±32767 = ±90° (clamped)
 `heading` and the pitch in `armor` while AIMING. Send it whenever the player aims (AIMING or FIRING), `None`
 otherwise; `heading` stays the body's facing. Receivers interpolate it (yaw the short way) only between two
 samples that both have it.
-The `in_vehicle` flag decides whether the vehicle part follows. A full Snapshot (8 players, all in
-vehicles with colours and aim) is 1 149 bytes, under the 1200 limit; with a vehicle ext each the server packs 7 per
-datagram and sends the rest in the next (`server/src/snapshot.rs` packs by encoded size). At 20 Hz that is about 22 KB/s down per client.
+The `in_vehicle` flag decides whether the vehicle part follows. A whole state is 53 to 149 bytes; the server packs a
+tick's movement by encoded size into 980 bytes per datagram (`server/src/snapshot.rs`), which leaves at least 190 for
+reliable events: seven drivers with colours and aim as whole states, usually everyone as deltas.
+
+### Snapshot deltas (SixM v0.2, protocol 20; `revived_proto::delta`, `revived_net::baseline`)
+Integers written as varint take 7 bits per byte, low bits first, with the top bit set on all but the last byte (32 bits
+at most). A signed step is zigzag coded first (0, -1, 1, -2 ... as 0, 1, 2, 3 ...).
+```
+StateDelta (2 bytes when nothing changed)
+parts     u16    which of the following are present, bit 0 first. bit 15 must be 0
+flags     u16            bit0   PlayerState.flags without bits 8, 11 and 12 (refused if set)
+pos       3 steps        bit1   1/1024 m
+heading   1 step         bit2   1/8192 rad
+vel       3 steps        bit3   1/256 m/s
+move      u8             bit4
+model     u32            bit5
+health    u8, armor u8   bit6
+weapon    u32            bit7
+aim       u16, i16       bit8   as in PlayerState
+veh_pos   3 steps        bit9   1/1024 m
+veh_rot   4 steps        bit10  1/16384
+veh_vel   3 steps        bit11  1/256 m/s
+veh_angvel 3 steps       bit12  1/256 rad/s
+controls  1 step, throttle u8, brake u8   bit13  steering in 1/256
+ext       12 bytes       bit14  VehicleExt
+```
+- Steps are added to the baseline's value; everything else replaces it. The sender keeps the state the receiver ends up
+  with, so rounding (at most half a step) never adds up.
+- **Baseline:** per receiver and player, the newest state sent in a packet the receiver's `ack`/`ackbits` confirmed.
+  Losing a Snapshot needs no resend: the next one is measured from the same baseline.
+- **Whole state (full resync):** for a player not acknowledged yet on this session, when nothing was acknowledged for
+  20 samples of that player (1 s at full rate) or the baseline is more than 255 packets back, when the player got in or
+  out of a vehicle or changed vehicle, seat or colours, started or stopped aiming, when a value isn't finite or moved too
+  far for a step, and whenever it is no larger.
+- **Receiver:** keeps the last 53 states per player, by packet, until the session ends. A packet with a delta whose
+  baseline it lacks is treated as lost: nothing in it is used and it is not acknowledged. So the server's baseline
+  stops moving and whole states follow within 20 samples.
+- A baseline is named by its packet, not by who held the id, so a reused player id needs no reset.
 
 ## Ambient sync (B99, the plumbing for A80; off unless the server has `ambient = true`)
 Host-authoritative traffic and pedestrians.
@@ -588,8 +700,9 @@ Packets before Welcome have `session` 0, `seq`/`ack` 0 and no reliable part.
    else Refuse 2), build (if the server has `exe_sha256` set, the Hello's must match; else Refuse 1),
    password (below), then (protocol 3) sends an AuthChallenge. The client answers with AuthProof, resent every
    500 ms instead of the Hello until Welcome. With the proof in: identity (Refuse 6, "Player identity"), bans and
-   the allowlist (Refuse 6), name (case-insensitive, Refuse 5; an empty name becomes `player<id>`). Then (protocol
-   8) the join waits under a temporary id: server scripts' deferrals (Connecting with their text; Refuse 7 for a
+   the allowlist (Refuse 6), name (case-insensitive, Refuse 5; an empty name becomes `player<id>`). Then, on a server
+   with a client mod policy (protocol 19), ModsRequest until the whole ModsReport is in (Refuse 7 for a refused mod, or
+   after 30 s). Then (protocol 8) the join waits under a temporary id: server scripts' deferrals (Connecting with their text; Refuse 7 for a
    refusal or after `deferral_timeout`), then the queue (Connecting with the place; Refuse 4 when the server is full
    and `queue_size` is 0 or reached). Every resent proof is answered with the current Connecting; a waiting client
    silent for 5 s, or one that sends Bye (session 0), gives up its place. Room is checked when the join leaves the
@@ -607,12 +720,13 @@ Packets before Welcome have `session` 0, `seq`/`ack` 0 and no reliable part.
    starts a **new session id** for the same player id; a joined client that gets a Welcome with a different session
    id starts over with it. Another key at that address is another player: the old one leaves first. Since protocol
    3 a late copy of a Hello alone only gets a challenge, which a joined client ignores.
-6. Right after Welcome the server queues, reliably: motd (Chat from id 0, if set), Clock, Weather
-   (if set). Everyone else gets Join.
+6. Right after Welcome the server queues, reliably: first a Join for each player already in that the Welcome had no
+   room for (protocol 22; the Welcome's `more`), then motd (Chat from id 0, if set), Clock, Weather (if set).
+   Everyone else gets Join.
 
 ## Server rules
 - Every 50 ms (20 Hz) each player gets one or more Snapshots with the newest State of every *other* player
-  that has sent one, in batches of up to seven; `age_ms` is how long ago that State arrived. Older-than-newest States are
+  that has sent one, as deltas or whole states packed by size; `age_ms` is how long ago that State arrived. Older-than-newest States are
   ignored.
 - Ping is answered at once with Pong. A player silent for 10 s is dropped with Leave; so is one
   that sends Bye. On shutdown (stdin line `quit`) the server sends Bye reason 1 to everyone.
@@ -654,7 +768,7 @@ Packets before Welcome have `session` 0, `seq`/`ack` 0 and no reliable part.
   newer (`server_time_us`) than the last one it passed on for that player, from any packet; per player, times only
   go forward.
 - Config file `revived-server.toml` (flat `key = value`): `port` (7777), `bind` ("0.0.0.0"),
-  `password` (""), `max_players` (16, valid range 1–16), `motd`, `exe_sha256` (""),
+  `password` (""), `max_players` (16, valid range 1–48 since protocol 22), `motd`, `exe_sha256` (""),
   `clock_start` (720), `seconds_per_minute` (2.0), `weather` (0 = none), `ambient` (false), `pvp` ("on"; also
   `--pvp RULE`, B129), `identity_scope` (64 hex digits, "" = `sixm-server.identity`; SixM v0.3), `record` ("" = off;
   B107: a folder; each run writes `session-<unix time>/<nn>-<name>.path`, one path file per player stint at

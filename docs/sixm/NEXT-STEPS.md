@@ -12,9 +12,10 @@ migration tests cover both legacy ordering and SemVer prereleases.
    [encoded session](../../server/tests/session/weapons.rs) evidence. These are not native
    client results. The join regression did not reproduce the historical duplicate
    `playerJoining` print; do not describe it as a confirmed fix.
-2. Extend the [capacity baseline](CAPACITY.md) before revising the 16-player configuration
-   limit. Historical real loopback runs used up to 16 bots; fixed in-process runs are
-   not real-player capacity evidence. Keep environments and metrics separately labeled.
+2. The player limit is 48 since protocol 22, backed by 30-minute one-PC bot soaks at 32 and
+   48 ([capacity](CAPACITY.md)). Bots are not real players: measure real uplinks and real
+   games at 32 and 48 before recommending those counts to hosts. Keep environments and
+   metrics separately labeled.
 3. The [one-PC v0.1 exit test](TESTING.md#v01-exit-test-on-one-pc) still needs a supported
    Windows game client and supported interfaces for applying game state. It requires the
    30-minute in-game session and a fresh-install repeat, distinct from the bot soak.

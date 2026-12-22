@@ -1,11 +1,13 @@
 //! Packet header, messages and events (docs/protocol.md).
 
 use crate::codec::{Error, Reader, Result, Writer};
-use crate::netevent::{decode_chunk, encode_chunk, ChunkHead};
+use crate::netevent::{decode_chunk, decode_latent, encode_chunk, encode_latent, ChunkHead, LatentPart};
 use crate::statebag::{decode_key, decode_value, encode_value};
+use crate::effects::{valid_clear_radius, valid_ptfx_scale, MAX_FIRE_CHILDREN};
 use crate::anim::{self, EntityRef};
+use crate::mods::{ModEntry, MAX_MODS_PER_MSG};
 use crate::voice::{valid_range, MAX_TARGET_PLAYERS, MAX_VOICE_CHANNELS, MAX_VOICE_FRAME, MAX_VOICE_TARGET};
-use crate::{AmbientEntity, BagId, EntityWrite, NetId, Value, PlayerState, VehicleExt, MAX_AMBIENT_PER_MSG, MAX_WRITES_PER_MSG};
+use crate::{AmbientEntity, BagId, EntityWrite, NetId, Value, PlayerState, StateDelta, VehicleExt, MAX_AMBIENT_PER_MSG, MAX_WRITES_PER_MSG};
 
 /// 'RVV0' as the first four bytes on the wire.
 pub const MAGIC: u32 = u32::from_le_bytes(*b"RVV0");
@@ -20,17 +22,24 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"RVV0");
 /// `Respawn`; `State` carries the health revision).
 /// 8 (SixM v0.3): connection deferrals and the join queue (`Connecting`).
 /// 9 (SixM v0.3): proximity voice (`Voice`, `VoiceSetup`, `VoiceTarget`, `VoiceEnd`, `VoiceMuted`).
-/// 10 is unused (the explosions work took 14).
+/// 10, 14 and 16 are unused (the explosions work took 18).
 /// 11 (SixM v0.2): boats, aircraft and trains (`VehicleState::ext` behind `flags::VEH_EXT`, `NetVehicle`).
 /// 12 (SixM v0.2): map state per routing bucket (`MapIpl`, `MapEntitySet`, `MapDoor`, `MapReset`).
 /// 13 (SixM v0.2): scripted animations, scenarios and attachments (`Anim`, `AnimStop`, `TaskClear`, `Scenario`,
 /// `Attach`, `Detach`; events 72-77).
-/// 17 (SixM v0.2): wanted levels and police (`WantedSet`, `WantedRules`; events 88-89). 16 is the explosions work
-/// (PR 191); renumbered at merge if the order differs.
+/// 15 (SixM v0.2): networked script sounds (`SoundPlay`, `SoundStop`; events 80-81).
+/// 17 (SixM v0.2): wanted levels and police (`WantedSet`, `WantedRules`; events 88-89).
+/// 18 (SixM v0.2): explosions from server scripts (`explosion_flags::SERVER`), script fires (`Fire`, `FireOut`,
+/// `FireClear`) and networked particle effects (`Ptfx`, `PtfxStop`; events 48-52).
+/// 19 (SixM v0.5): client mod policy (`ModsRequest`, `ModsReport`; messages 17-18).
+/// 20 (SixM v0.2): snapshot entries as changes from an acknowledged one (`SnapshotUpdate`, [`crate::StateDelta`]).
+/// 21 (SixM v0.4): latent script events (`Latent`, event 96).
+/// 22 (SixM v0.3): up to 48 players. `Welcome` adds the server's player limit and how many players already in
+/// were left out of its roster (they follow as reliable `Join` events, ahead of anything else on the session).
 /// The header, Hello (kind 1) and Refuse (kind 4) keep their v0 layout in every version, so a
 /// server can read a Hello of any version and answer it with a Refuse the sender can read
 /// ([`Packet::decode_mismatched`], [`Packet::encode_as`]).
-pub const PROTO: u16 = 17;
+pub const PROTO: u16 = 22;
 /// Largest UDP payload we send or accept.
 pub const MAX_PACKET: usize = 1200;
 /// Header bytes before the reliable part and the body.
@@ -38,6 +47,25 @@ pub const HEADER_LEN: usize = 20;
 /// Most reliable events in flight (and so in one packet).
 pub const MAX_RELIABLE_IN_FLIGHT: usize = 8;
 pub const MAX_NAME: usize = 24;
+/// SixM v0.3 (protocol 22): the most players a server holds (FiveM's OneSync default slot count).
+pub const MAX_PLAYERS: u8 = 48;
+/// SixM v0.3 (protocol 22): the most bytes of roster (id, name length, name) one `Welcome` lists. The rest of a
+/// Welcome is about 15 bytes, so with the 20-byte header it stays near 935 bytes and leaves room for reliable events
+/// (`welcome_roster_fits_at_the_player_limit` checks it).
+pub const WELCOME_ROSTER_BUDGET: usize = 900;
+
+/// SixM v0.3 (protocol 22): how many of `players`, in order, a [`Message::Welcome`] lists within
+/// [`WELCOME_ROSTER_BUDGET`]. The others follow as reliable [`Event::Join`]s.
+pub fn welcome_fit(players: &[(u8, String)]) -> usize {
+    let mut used = 0;
+    players
+        .iter()
+        .take_while(|(_, name)| {
+            used += 2 + name.len().min(MAX_NAME); // the encoder never writes more than MAX_NAME bytes of a name
+            used <= WELCOME_ROSTER_BUDGET
+        })
+        .count()
+}
 pub const MAX_CHAT: usize = 200;
 pub const MAX_REFUSE_TEXT: usize = 200;
 /// SixM v0.3 (protocol 8): longest progress text in a [`Message::Connecting`].
@@ -85,12 +113,70 @@ impl RefuseReason {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SnapshotEntry {
     pub id: u8,
     /// How old the player's newest state was when the server sent this, ms.
     pub age_ms: u16,
     pub state: PlayerState,
+}
+
+/// SixM v0.2 (protocol 20): one player in a [`Message::Snapshot`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SnapshotUpdate {
+    pub id: u8,
+    /// How old the player's newest state was when the server sent this, ms.
+    pub age_ms: u16,
+    pub body: UpdateBody,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum UpdateBody {
+    /// The whole state; needs nothing from before.
+    Full(PlayerState),
+    /// Changes from this player's state in the packet `back` (1 to 255) before this one, which the receiver
+    /// acknowledged.
+    Delta { back: u8, delta: StateDelta },
+}
+
+impl From<SnapshotEntry> for SnapshotUpdate {
+    fn from(e: SnapshotEntry) -> Self {
+        Self { id: e.id, age_ms: e.age_ms, body: UpdateBody::Full(e.state) }
+    }
+}
+
+impl SnapshotUpdate {
+    /// Bytes on the wire: id, `back` (0 = whole state), age, then the state or delta.
+    pub fn encoded_len(&self) -> usize {
+        2 + crate::codec::varint_len(u32::from(self.age_ms))
+            + match &self.body {
+                UpdateBody::Full(s) => s.encoded_len(),
+                UpdateBody::Delta { delta, .. } => delta.encoded_len(),
+            }
+    }
+
+    fn encode(&self, w: &mut Writer) {
+        w.u8(self.id);
+        w.u8(match &self.body {
+            UpdateBody::Full(_) => 0,
+            UpdateBody::Delta { back, .. } => *back,
+        });
+        w.varint(u32::from(self.age_ms));
+        match &self.body {
+            UpdateBody::Full(s) => s.encode(w),
+            UpdateBody::Delta { delta, .. } => delta.encode(w),
+        }
+    }
+
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let (id, back) = (r.u8()?, r.u8()?);
+        let age_ms = u16::try_from(r.varint()?).map_err(|_| Error::BadValue("snapshot age"))?;
+        let body = match back {
+            0 => UpdateBody::Full(PlayerState::decode(r)?),
+            back => UpdateBody::Delta { back, delta: StateDelta::decode(r)? },
+        };
+        Ok(Self { id, age_ms, body })
+    }
 }
 
 /// Bye reasons (docs/protocol.md kind 9). A client sends `LEAVING`; a stopping server sends `SHUTDOWN`.
@@ -107,12 +193,14 @@ pub mod bye {
 pub enum Message {
     Hello { name: String, password_hash: [u8; 32], version: [u16; 3], exe_sha256: [u8; 32] },
     Challenge { salt: [u8; 16] },
-    Welcome { player_id: u8, tick_rate: u8, server_time_us: u64, players: Vec<(u8, String)> },
+    /// SixM v0.3 (protocol 22): `max_players` is the server's player limit; `more` players already in are not in
+    /// `players` and arrive as the session's first reliable `Join` events instead (see [`welcome_fit`]).
+    Welcome { player_id: u8, tick_rate: u8, server_time_us: u64, players: Vec<(u8, String)>, max_players: u8, more: u8 },
     Refuse { reason: RefuseReason, text: String },
     /// SixM v0.2 (protocol 7): `health_rev` is the newest [`Event::Health`] revision the sender's game has
     /// applied to itself (0 before any); the server ignores the health and armor of a state about an older one.
     State { client_time_us: u64, state: PlayerState, health_rev: Option<u8> },
-    Snapshot { server_time_us: u64, players: Vec<SnapshotEntry> },
+    Snapshot { server_time_us: u64, players: Vec<SnapshotUpdate> },
     /// Clock sync request: `t0` = client send time.
     Ping { t0: u64 },
     /// Clock sync reply: `t0` echoed, `t1` = server time when it answered.
@@ -150,6 +238,13 @@ pub enum Message {
     /// which a proximity frame fades out (the speaker's range or its spatial channel's; 0 for direct frames).
     /// `seq` counts the speaker's frames (wraps).
     Voice { speaker: u8, gen: u8, epoch: u8, target: u8, range_dm: u16, seq: u16, frame: Vec<u8> },
+    /// SixM v0.5 (protocol 19), s→c: this server has a client mod policy: report the mods loaded in your game. `nonce`
+    /// is the join's [`Message::AuthChallenge`] nonce. Sent once the identity proof is in and again for every resent
+    /// proof until the whole report arrived.
+    ModsRequest { nonce: [u8; 32] },
+    /// SixM v0.5 (protocol 19), c→s: part `part` of the mods loaded in the player's game: `total` in all (at most
+    /// [`crate::mods::MAX_MODS`] of them listed), [`crate::mods::MAX_MODS_PER_MSG`] to a part, the last part the rest.
+    ModsReport { nonce: [u8; 32], total: u16, part: u8, mods: Vec<ModEntry> },
 }
 
 /// SixM v0.3: how long an [`Message::AuthChallenge`] nonce stays good.
@@ -174,6 +269,8 @@ impl Message {
             Message::AuthProof { .. } => 14,
             Message::Connecting { .. } => 15,
             Message::Voice { .. } => 16,
+            Message::ModsRequest { .. } => 17,
+            Message::ModsReport { .. } => 18,
         }
     }
 
@@ -186,7 +283,7 @@ impl Message {
                 w.bytes(exe_sha256);
             }
             Message::Challenge { salt } => w.bytes(salt),
-            Message::Welcome { player_id, tick_rate, server_time_us, players } => {
+            Message::Welcome { player_id, tick_rate, server_time_us, players, max_players, more } => {
                 w.u8(*player_id);
                 w.u8(*tick_rate);
                 w.u64(*server_time_us);
@@ -195,6 +292,8 @@ impl Message {
                     w.u8(*id);
                     w.str(name, MAX_NAME);
                 }
+                w.u8(*max_players);
+                w.u8(*more);
             }
             Message::Refuse { reason, text } => {
                 w.u8(*reason as u8);
@@ -211,11 +310,7 @@ impl Message {
             Message::Snapshot { server_time_us, players } => {
                 w.u64(*server_time_us);
                 w.u8(players.len() as u8);
-                for e in players {
-                    w.u8(e.id);
-                    w.u16(e.age_ms);
-                    e.state.encode(w);
-                }
+                players.iter().for_each(|e| e.encode(w));
             }
             Message::Ping { t0 } => w.u64(*t0),
             Message::Pong { t0, t1 } => {
@@ -261,6 +356,15 @@ impl Message {
                 w.u16(n as u16);
                 w.bytes(&frame[..n]);
             }
+            Message::ModsRequest { nonce } => w.bytes(nonce),
+            Message::ModsReport { nonce, total, part, mods } => {
+                w.bytes(nonce);
+                w.u16(*total);
+                w.u8(*part);
+                let n = mods.len().min(MAX_MODS_PER_MSG);
+                w.u8(n as u8);
+                mods[..n].iter().for_each(|m| m.encode(w));
+            }
         }
     }
 
@@ -277,7 +381,8 @@ impl Message {
                 let (player_id, tick_rate, server_time_us) = (r.u8()?, r.u8()?, r.u64()?);
                 let n = r.u8()?;
                 let players = (0..n).map(|_| Ok((r.u8()?, r.str(MAX_NAME)?))).collect::<Result<_>>()?;
-                Message::Welcome { player_id, tick_rate, server_time_us, players }
+                let (max_players, more) = (r.u8()?, r.u8()?);
+                Message::Welcome { player_id, tick_rate, server_time_us, players, max_players, more }
             }
             4 => Message::Refuse { reason: RefuseReason::from_u8(r.u8()?)?, text: r.str(MAX_REFUSE_TEXT)? },
             5 => {
@@ -294,7 +399,7 @@ impl Message {
                 let server_time_us = r.u64()?;
                 let n = r.u8()?;
                 let players = (0..n)
-                    .map(|_| Ok(SnapshotEntry { id: r.u8()?, age_ms: r.u16()?, state: PlayerState::decode(r)? }))
+                    .map(|_| SnapshotUpdate::decode(r))
                     .collect::<Result<_>>()?;
                 Message::Snapshot { server_time_us, players }
             }
@@ -333,6 +438,13 @@ impl Message {
                     return Err(Error::BadValue("voice frame size"));
                 }
                 Message::Voice { speaker, gen, epoch, target, range_dm, seq, frame: r.take(n)?.to_vec() }
+            }
+            17 => Message::ModsRequest { nonce: r.array()? },
+            18 => {
+                let (nonce, total, part, n) = (r.array()?, r.u16()?, r.u8()?, r.u8()?);
+                crate::mods::check_part(total, part, usize::from(n))?;
+                let mods = (0..n).map(|_| ModEntry::decode(r)).collect::<Result<_>>()?;
+                Message::ModsReport { nonce, total, part, mods }
             }
             k => return Err(Error::UnknownKind(k)),
         })
@@ -465,6 +577,9 @@ pub enum Event {
     /// `TriggerClientEvent` s→c). See [`crate::netevent`]: the first chunk names the event and its total
     /// payload size, later chunks carry only bytes, and the receiver joins them in delivery order.
     ScriptEvent { head: ChunkHead, data: Vec<u8> },
+    /// SixM v0.4 (protocol 21), both ways: one part of latent event `id` (`TriggerLatentServerEvent` c→s,
+    /// `TriggerLatentClientEvent` s→c), numbered by its sender. See [`crate::netevent::LatentPart`].
+    Latent { id: u32, part: LatentPart, data: Vec<u8> },
     /// SixM v0.4 (protocol 6), s→c: resource `name` has client scripts; `list` is the digest and `size` the
     /// size of its file list (`crate::resource::FileList`). Sent in start order. See [`crate::resource`].
     ResourceStart { name: String, list: crate::resource::Digest, size: u32 },
@@ -512,6 +627,31 @@ pub enum Event {
     VoiceEnd { id: u8, gen: u8 },
     /// SixM v0.3 (protocol 9), s→c to the player itself: the server muted (1) or unmuted (0) player `id`'s voice.
     VoiceMuted { id: u8, muted: u8 },
+    /// SixM v0.2 (protocol 18), both ways: a script fire (`StartScriptFire`). c→s (`id` and `fire` ignored, 0):
+    /// the sender's game started fire `handle` (the sender's own number for it) at `pos`, spreading up to
+    /// `children` flames ([`crate::effects::MAX_FIRE_CHILDREN`]), `gas` for a petrol fire. s→c: fire `fire` (this
+    /// world's number, from 1) burns at `pos`, started by player `id` as its `handle` (`id` 0 and `handle` 0: a
+    /// server script's). The starter's game hears it too and binds `handle` to `fire`; everyone else starts it.
+    /// Sent to everyone in the world, and to players who join it later while it burns.
+    Fire { id: u8, fire: u32, handle: u16, pos: [f64; 3], children: u8, gas: bool },
+    /// SixM v0.2 (protocol 18), both ways: a script fire is out (`RemoveScriptFire`). c→s: the sender's fire
+    /// `handle` (`id`, `fire` ignored). s→c: world fire `fire`, started by player `id` as `handle` (a fire scripts
+    /// refused is told to its starter with `fire` 0).
+    FireOut { id: u8, fire: u32, handle: u16 },
+    /// SixM v0.2 (protocol 18), both ways: every fire within `radius` metres of `pos` goes out
+    /// (`StopFireInRange`), at most [`crate::effects::MAX_FIRE_CLEAR_RADIUS`]. `id`: who asked (filled by the
+    /// server; 0 = a server script).
+    FireClear { id: u8, pos: [f64; 3], radius: f32 },
+    /// SixM v0.2 (protocol 18), both ways: a networked particle effect (`StartNetworkedParticleFx*`) player `id`
+    /// (filled by the server) started as its `handle`. `asset` and `effect` are the joaat hashes of the effect
+    /// asset and name, `rot` in degrees, `axis` ([`crate::effects::ptfx_axis`]) the mirrored axes, `flags`
+    /// ([`crate::effects::ptfx_flags`]). With `ON_ENTITY`, `entity` is the network id (script form; a player's ped
+    /// is its player id) it plays on and `pos` the offset; else `pos` is the world position. Relayed to players
+    /// near it unless a script cancels `ptFxEvent`; looped ones also to players who come later.
+    Ptfx { id: u8, handle: u16, asset: u32, effect: u32, pos: [f64; 3], rot: [f32; 3], scale: f32, entity: u32, axis: u8, flags: u8 },
+    /// SixM v0.2 (protocol 18), both ways: player `id`'s looped effect `handle` stopped (`StopParticleFxLooped`,
+    /// `RemoveParticleFx`). c→s: `id` ignored.
+    PtfxStop { id: u8, handle: u16 },
     /// SixM v0.2 (protocol 13), both ways: ped `ped` plays clip `name` of dictionary `dict` (`TaskPlayAnim`).
     /// `blend_in`/`blend_out` are FiveM's blend speeds, `duration_ms` -1 for the clip's own length, `flags`
     /// [`crate::anim::anim_flags`], `rate` the playback rate (0..=[`crate::anim::MAX_ANIM_RATE`]). c→s: the
@@ -635,6 +775,10 @@ pub mod hit_flags {
 pub mod explosion_flags {
     pub const AUDIBLE: u8 = 1;
     pub const INVISIBLE: u8 = 2;
+    /// SixM v0.2 (protocol 18), s→c only: a server script made it (`AddExplosion` on the server; `id` is 0).
+    /// Every game applies its damage itself, as for a fall. Without it the explosion is the sender's: only the
+    /// sender's game deals its damage (and reports the hits), the others show it without damage.
+    pub const SERVER: u8 = 4;
 }
 
 /// Bits of [`Event::PvpState`]'s `flags`.
@@ -715,6 +859,7 @@ impl Event {
             Event::StreamOut { .. } => 31,
             Event::StreamPolicy { .. } => 32,
             Event::ScriptEvent { .. } => 33,
+            Event::Latent { .. } => 96,
             Event::ResourceStart { .. } => 34,
             Event::ResourceStop { .. } => 35,
             Event::ResourceWant { .. } => 36,
@@ -729,6 +874,11 @@ impl Event {
             Event::VoiceTarget { .. } => 45,
             Event::VoiceEnd { .. } => 46,
             Event::VoiceMuted { .. } => 47,
+            Event::Fire { .. } => 48,
+            Event::FireOut { .. } => 49,
+            Event::FireClear { .. } => 50,
+            Event::Ptfx { .. } => 51,
+            Event::PtfxStop { .. } => 52,
             Event::Anim { .. } => 72,
             Event::AnimStop { .. } => 73,
             Event::TaskClear { .. } => 74,
@@ -869,6 +1019,40 @@ impl Event {
             Event::VoiceMuted { id, muted } => {
                 w.u8(*id);
                 w.u8(*muted);
+            }
+            Event::Fire { id, fire, handle, pos, children, gas } => {
+                w.u8(*id);
+                w.u32(*fire);
+                w.u16(*handle);
+                w.f64s(pos);
+                w.u8(*children);
+                w.u8(u8::from(*gas));
+            }
+            Event::FireOut { id, fire, handle } => {
+                w.u8(*id);
+                w.u32(*fire);
+                w.u16(*handle);
+            }
+            Event::FireClear { id, pos, radius } => {
+                w.u8(*id);
+                w.f64s(pos);
+                w.f32(*radius);
+            }
+            Event::Ptfx { id, handle, asset, effect, pos, rot, scale, entity, axis, flags } => {
+                w.u8(*id);
+                w.u16(*handle);
+                w.u32(*asset);
+                w.u32(*effect);
+                w.f64s(pos);
+                w.f32s(rot);
+                w.f32(*scale);
+                w.u32(*entity);
+                w.u8(*axis);
+                w.u8(*flags);
+            }
+            Event::PtfxStop { id, handle } => {
+                w.u8(*id);
+                w.u16(*handle);
             }
             Event::WantedSet { level } => w.u8(*level),
             Event::WantedRules { max, dispatch_off } => {
@@ -1046,6 +1230,7 @@ impl Event {
                 w.u8(*why);
             }
             Event::ScriptEvent { head, data } => encode_chunk(w, head, data),
+            Event::Latent { id, part, data } => encode_latent(w, *id, part, data),
             Event::ResourceStart { .. } | Event::ResourceStop { .. } | Event::ResourceWant { .. } | Event::ResourceData { .. } => {
                 crate::resource::encode(self, w)
             }
@@ -1105,6 +1290,7 @@ impl Event {
             31 => Event::StreamOut { id: r.u8()? },
             32 => Event::StreamPolicy { enter_m: r.u16()?, exit_m: r.u16()?, interval_ms: r.u16()? },
             33 => decode_chunk(r)?,
+            96 => decode_latent(r)?,
             k @ 34..=37 => crate::resource::decode(k, r)?,
             38 => {
                 let (rev, current) = (r.u16()?, r.u32()?);
@@ -1158,6 +1344,40 @@ impl Event {
                 }
                 Event::VoiceMuted { id, muted }
             }
+            48 => {
+                let (id, fire, handle, pos) = (r.u8()?, r.u32()?, r.u16()?, r.f64s()?);
+                let children = r.u8()?;
+                if children > MAX_FIRE_CHILDREN {
+                    return Err(Error::BadValue("fire children"));
+                }
+                let gas = match r.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(Error::BadValue("fire gas")),
+                };
+                Event::Fire { id, fire, handle, pos, children, gas }
+            }
+            49 => Event::FireOut { id: r.u8()?, fire: r.u32()?, handle: r.u16()? },
+            50 => {
+                let (id, pos, radius) = (r.u8()?, r.f64s()?, r.f32()?);
+                if !valid_clear_radius(radius) {
+                    return Err(Error::BadValue("fire clear radius"));
+                }
+                Event::FireClear { id, pos, radius }
+            }
+            51 => {
+                let (id, handle, asset, effect, pos, rot) = (r.u8()?, r.u16()?, r.u32()?, r.u32()?, r.f64s()?, r.f32s()?);
+                let scale = r.f32()?;
+                if !valid_ptfx_scale(scale) {
+                    return Err(Error::BadValue("ptfx scale"));
+                }
+                let (entity, axis, flags) = (r.u32()?, r.u8()?, r.u8()?);
+                if axis & !crate::effects::ptfx_axis::ALL != 0 || flags & !crate::effects::ptfx_flags::ALL != 0 {
+                    return Err(Error::BadValue("ptfx flags"));
+                }
+                Event::Ptfx { id, handle, asset, effect, pos, rot, scale, entity, axis, flags }
+            }
+            52 => Event::PtfxStop { id: r.u8()?, handle: r.u16()? },
             // SixM v0.2 (protocol 13): scripted animations and attachments (anim.rs).
             72 => {
                 let (id, ped) = (r.u8()?, EntityRef::decode(r)?);
@@ -1453,18 +1673,52 @@ mod tests {
         assert_eq!(Packet::decode(&bytes), Err(Error::BadValue("health acknowledgement tag")));
     }
 
+    /// SixM v0.3 (protocol 22): a full server of longest names still has a Welcome that fits one datagram with
+    /// room for reliable events, and the split never drops anyone.
+    #[test]
+    fn welcome_roster_fits_at_the_player_limit() {
+        let peers: Vec<(u8, String)> = (1..MAX_PLAYERS).map(|i| (i, format!("{i:0>24}"))).collect();
+        let fit = welcome_fit(&peers);
+        assert!(fit > 0 && fit < peers.len(), "{fit}");
+        let msg = Message::Welcome {
+            player_id: MAX_PLAYERS, tick_rate: 20, server_time_us: u64::MAX, players: peers[..fit].to_vec(),
+            max_players: MAX_PLAYERS, more: (peers.len() - fit) as u8,
+        };
+        let header = Header { session: 1, seq: 0, ack: 0, ack_bits: 0 };
+        let len = Packet { header, events: Vec::new(), msg: msg.clone() }.encode().unwrap().len();
+        assert!(len + 200 <= MAX_PACKET, "{len}");
+        let decoded = Packet::decode(&Packet { header, events: Vec::new(), msg: msg.clone() }.encode().unwrap()).unwrap();
+        assert_eq!(decoded.msg, msg);
+        let short: Vec<(u8, String)> = (1..MAX_PLAYERS).map(|i| (i, format!("p{i}"))).collect();
+        assert_eq!(welcome_fit(&short), short.len());
+        assert_eq!(welcome_fit(&[]), 0);
+    }
+
     fn all_messages() -> Vec<Message> {
         vec![
             Message::Hello { name: "riley42".into(), password_hash: [7; 32], version: [0, 1, 3], exe_sha256: [9; 32] },
             Message::Challenge { salt: [3; 16] },
-            Message::Welcome { player_id: 2, tick_rate: 20, server_time_us: 123_456_789, players: vec![(1, "bot".into())] },
+            Message::Welcome { player_id: 2, tick_rate: 20, server_time_us: 123_456_789, players: vec![(1, "bot".into())], max_players: 48, more: 3 },
             Message::Refuse { reason: RefuseReason::WrongBuild, text: "exe hash differs".into() },
             Message::State { client_time_us: 42, state: vehicle_state(1), health_rev: Some(200) },
             Message::State { client_time_us: 43, state: vehicle_state(1), health_rev: None },
             Message::State { client_time_us: 44, state: vehicle_state(1), health_rev: Some(0) },
             Message::Snapshot {
                 server_time_us: 99,
-                players: (0..8).map(|i| SnapshotEntry { id: i, age_ms: 30, state: vehicle_state(i) }).collect(),
+                players: (0..8).map(|i| SnapshotEntry { id: i, age_ms: 30, state: vehicle_state(i) }.into()).collect(),
+            },
+            // SixM v0.2 (protocol 20): whole states and deltas side by side.
+            Message::Snapshot {
+                server_time_us: 100,
+                players: (0..20u8).map(|i| {
+                    let base = vehicle_state(i).as_received();
+                    let mut new = base;
+                    new.pos[0] += f64::from(i) * 0.7;
+                    new.vehicle.as_mut().unwrap().throttle = i;
+                    let delta = StateDelta::between(&base, &new).unwrap();
+                    let body = if i % 9 == 4 { UpdateBody::Full(new) } else { UpdateBody::Delta { back: i + 1, delta } };
+                    SnapshotUpdate { id: i, age_ms: 1 << (i % 16), body }
+                }).collect(),
             },
             Message::Ping { t0: 1 },
             Message::Pong { t0: 1, t1: 2 },
@@ -1476,7 +1730,46 @@ mod tests {
             Message::AuthProof { nonce: [5; 32], key: [6; 32], signature: [8; 64] },
             Message::Connecting { text: "Checking your connection: 3 of 7".into(), position: 2, queued: 9 },
             Message::Voice { speaker: 2, gen: 1, epoch: 4, target: 0, range_dm: 150, seq: 7, frame: vec![1, 2, 3] },
+            Message::ModsRequest { nonce: [5; 32] },
+            Message::ModsReport { nonce: [5; 32], total: 0, part: 0, mods: vec![] },
+            Message::ModsReport { nonce: [5; 32], total: 9, part: 1, mods: vec![mod_entry(9)] },
         ]
+    }
+
+    use crate::mods::MAX_MOD_NAME;
+
+    fn mod_entry(i: u8) -> ModEntry {
+        ModEntry { name: format!("mod-{i}.asi"), sha256: [i; 32] }
+    }
+
+    #[test]
+    fn a_full_mods_report_fits_and_wrong_counts_are_refused() {
+        let nonce = [1; 32];
+        let long = |i: u8| ModEntry { name: format!("{i}{}", "x".repeat(MAX_MOD_NAME - 1)), sha256: [i; 32] };
+        let pack = |msg| Packet { header: Header::default(), events: vec![], msg };
+        let full = pack(Message::ModsReport { nonce, total: 300, part: 15, mods: (0..8).map(long).collect() });
+        let bytes = full.encode().unwrap();
+        assert!(bytes.len() <= MAX_PACKET);
+        assert_eq!(Packet::decode(&bytes).unwrap(), full);
+        for (total, part, n) in [(300, 16, 8), (9, 1, 2), (9, 0, 1), (9, 2, 0), (0, 0, 1), (0, 1, 0), (8, 1, 0)] {
+            let bad = pack(Message::ModsReport { nonce, total, part, mods: (0..n).map(mod_entry).collect() });
+            assert_eq!(Packet::decode(&bad.encode().unwrap()), Err(Error::BadValue("mod report part")), "{total} {part} {n}");
+        }
+    }
+
+    #[test]
+    fn snapshot_update_lengths_match_the_wire() {
+        for msg in all_messages() {
+            let Message::Snapshot { players, .. } = msg else { continue };
+            for u in players {
+                let mut w = Writer::default();
+                u.encode(&mut w);
+                assert_eq!(w.buf.len(), u.encoded_len());
+            }
+        }
+        // An age past u16 is refused, not cut.
+        let mut r = Reader::new(&[1, 0, 0x80, 0x80, 0x04]);
+        assert_eq!(SnapshotUpdate::decode(&mut r), Err(Error::BadValue("snapshot age")));
     }
 
     #[test]
@@ -1606,6 +1899,9 @@ mod tests {
             Event::StateSet { bag: BagId::Player(3), key: "job".into(), rev: 9, value: None },
             Event::StateWrite { bag: BagId::Entity(NetId { index: 12, gen: 4 }), key: "fuel".into(), value: Some(Value::Float(0.5)) },
             Event::StateRefused { bag: BagId::Global, key: "x".into(), why: crate::state_refuse::READ_ONLY },
+            Event::Latent { id: 7, part: LatentPart::First { name: "shop:stock".into(), total: 90_000 }, data: vec![3; 480] },
+            Event::Latent { id: u32::MAX, part: LatentPart::More, data: vec![1] },
+            Event::Latent { id: 7, part: LatentPart::Cancel, data: vec![] },
             Event::StreamIn { id: 7 },
             Event::StreamOut { id: 7 },
             Event::StreamPolicy { enter_m: 1000, exit_m: 1100, interval_ms: 200 },
@@ -1615,6 +1911,13 @@ mod tests {
             Event::VoiceTarget { target: 30, players: vec![], channels: vec![] },
             Event::VoiceEnd { id: 4, gen: 255 },
             Event::VoiceMuted { id: 4, muted: 1 },
+            Event::Fire { id: 3, fire: 0x0102_0304, handle: 65535, pos: [1.5, -2.5, 30.0], children: 25, gas: true },
+            Event::Fire { id: 0, fire: 1, handle: 0, pos: [0.0, 0.0, 0.0], children: 0, gas: false },
+            Event::FireOut { id: 3, fire: 9, handle: 7 },
+            Event::FireClear { id: 0, pos: [10.0, 20.0, 30.0], radius: 500.0 },
+            Event::Ptfx { id: 2, handle: 9, asset: 0xAAAA_BBBB, effect: 0x1234_5678, pos: [1.0, 2.0, 3.0], rot: [0.0, 90.0, -45.0], scale: 2.5, entity: 0, axis: 0, flags: 0 },
+            Event::Ptfx { id: 2, handle: 10, asset: 1, effect: 2, pos: [0.0, 0.0, 1.0], rot: [0.0; 3], scale: 1.0, entity: 2, axis: crate::effects::ptfx_axis::ALL, flags: crate::effects::ptfx_flags::ALL },
+            Event::PtfxStop { id: 2, handle: 10 },
             Event::Anim { id: 2, ped: EntityRef::Player(2), dict: "amb@world_human_smoking@male@male_a@base".into(), name: "base".into(), blend_in: 8.0, blend_out: -8.0, duration_ms: -1, flags: 49, rate: 0.0 },
             Event::Anim { id: 0, ped: EntityRef::Net(NetId { index: 3, gen: 1 }), dict: "d".into(), name: "n".into(), blend_in: 1.0, blend_out: 1.0, duration_ms: 1500, flags: 0, rate: 1.0 },
             Event::AnimStop { id: 2, ped: EntityRef::Player(2), dict: "d".into(), name: "n".into(), blend_out: 3.0 },
@@ -1747,6 +2050,27 @@ mod tests {
         let p = Packet { header: Header::default(), events: vec![(1, long)], msg: Message::Events };
         let Event::VoiceTarget { players, channels, .. } = Packet::decode(&p.encode().unwrap()).unwrap().events[0].1.clone() else { panic!() };
         assert_eq!((players.len(), channels.len()), (64, 16));
+    }
+
+    /// SixM v0.2 (protocol 18): fires and particle effects keep their limits on the wire.
+    #[test]
+    fn effects_refuse_out_of_range_values() {
+        let one = |ev: Event| Packet::decode(&Packet { header: Header::default(), events: vec![(1, ev)], msg: Message::Events }.encode().unwrap());
+        let fire = Event::Fire { id: 0, fire: 0, handle: 1, pos: [0.0; 3], children: 26, gas: false };
+        assert_eq!(one(fire), Err(Error::BadValue("fire children")));
+        for radius in [f32::NAN, -0.5, 500.5, f32::INFINITY] {
+            assert_eq!(one(Event::FireClear { id: 0, pos: [0.0; 3], radius }), Err(Error::BadValue("fire clear radius")));
+        }
+        let ptfx = |scale, axis, flags| Event::Ptfx { id: 0, handle: 1, asset: 1, effect: 1, pos: [0.0; 3], rot: [0.0; 3], scale, entity: 0, axis, flags };
+        assert_eq!(one(ptfx(f32::NAN, 0, 0)), Err(Error::BadValue("ptfx scale")));
+        assert_eq!(one(ptfx(100.5, 0, 0)), Err(Error::BadValue("ptfx scale")));
+        assert_eq!(one(ptfx(1.0, 8, 0)), Err(Error::BadValue("ptfx flags")));
+        assert_eq!(one(ptfx(1.0, 0, 4)), Err(Error::BadValue("ptfx flags")));
+        // A gas byte other than 0 or 1 is refused.
+        let p = Packet { header: Header::default(), events: vec![(1, Event::Fire { id: 0, fire: 0, handle: 1, pos: [0.0; 3], children: 0, gas: true })], msg: Message::Events };
+        let mut bad = p.encode().unwrap();
+        *bad.last_mut().unwrap() = 2;
+        assert_eq!(Packet::decode(&bad), Err(Error::BadValue("fire gas")));
     }
 
     #[test]

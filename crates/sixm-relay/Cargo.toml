@@ -1,0 +1,15 @@
+[package]
+name = "sixm-relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "SixM relay: forwards UDP between players and a server behind NAT, and helps them hole-punch (self-hosted, no third-party service)"
+
+[[bin]]
+name = "sixm-relay"
+path = "src/main.rs"
+
+[dependencies]
+revived-proto = { path = "../revived-proto" }  # SHA-256 for the shared-secret MAC
+getrandom = "0.2"   # MIT OR Apache-2.0: session tokens and nonces

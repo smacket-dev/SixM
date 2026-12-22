@@ -80,6 +80,10 @@ don't matter, and `O`, `I` and `L` are read as `0`, `1` and `1`.
   revoked. A player using an expired, used-up or revoked invitation is told which. A revoked
   or expired invitation is remembered for a day to give that message, then forgotten.
 
+A server behind a home router can name a [relay](hosting.md) in its heartbeats (an optional `relay`
+field, ignored by older directories and launchers). Lookups and the list then carry it, and the game
+tries hole punching first and joins through the relay if the direct path stays silent.
+
 In the launcher, players type a code into "Invite code" on Servers. The launcher asks the
 directory set in Settings > You and joins the address it returns. Direct addresses still work
 as before, with or without a directory.

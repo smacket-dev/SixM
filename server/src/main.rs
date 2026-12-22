@@ -17,6 +17,8 @@
 //! warnings (exit code 3); `health_port` serves /health and /metrics on 127.0.0.1; `dashboard_port` serves the web
 //! admin dashboard on 127.0.0.1 (docs/sixm/dashboard.md); `--supervise [--max-failures N]`
 //! runs the server as a child, restarting it after planned restarts and crashes (docs/sixm/monitoring.md).
+//! With `update_source` set, signed newer builds are installed under `sixm-updates/` and started by the supervisor,
+//! which goes back when one crash-loops (`update_server`; docs/sixm/updates.md).
 //! Panics and crashes leave redacted reports in `crash-reports/`.
 
 mod config_snapshot;
@@ -40,7 +42,7 @@ use revived_server::scripting::Scripting;
 use sixm_lua::{Limits, LuaRuntime};
 use sixm_resources::Manager;
 
-const USAGE: &str = "usage: sixm-server [--supervise [--max-failures N]] [--config FILE] [--port N] [--bind ADDR] [--password PW] [--ambient] [--record DIR] [--pvp off|opt-in|on|teams]\n       sixm-server --check-config FILE\n       sixm-server --check-config-ace FILE GROUP OBJECT allow|deny\n       sixm-server --check-host-layout CONFIG WORKDIR\n       sixm-server --snapshot-config FILE NEW_DIR\n       sixm-server --restore-config FILE NEW_DIR\n       sixm-server --restore-resource-kvp RESOURCE COLD_FILE NEW_DIR"; // SixM: name
+const USAGE: &str = "usage: sixm-server [--supervise [--max-failures N]] [--config FILE] [--port N] [--bind ADDR] [--password PW] [--ambient] [--record DIR] [--pvp off|opt-in|on|teams]\n       sixm-server --check-config FILE\n       sixm-server --check-config-ace FILE GROUP OBJECT allow|deny\n       sixm-server --check-host-layout CONFIG WORKDIR\n       sixm-server --snapshot-config FILE NEW_DIR\n       sixm-server --restore-config FILE NEW_DIR\n       sixm-server --restore-resource-kvp RESOURCE COLD_FILE NEW_DIR\n       sixm-server --version\n       sixm-server --make-update-key NEW_FILE\n       sixm-server --sign-update KEY_FILE DIR VERSION PLATFORM=ARCHIVE... [--valid-days N] [--revoke VERSION]..."; // SixM: name
 
 static STOP: AtomicBool = AtomicBool::new(false);
 /// SixM v0.6: what `quit <reason>` said, told to players as they are let go.
@@ -237,6 +239,97 @@ fn check_config_ace(args: &[std::ffi::OsString]) -> ExitCode {
     }
 }
 
+/// SixM v0.6: `--make-update-key` and `--sign-update`, for whoever publishes server builds (docs/sixm/updates.md).
+fn update_tool(args: &[std::ffi::OsString]) -> ExitCode {
+    use revived_server::update::{sign, Build, MANIFEST, VALID_DAYS};
+    let words: Option<Vec<&str>> = args.iter().map(|a| a.to_str()).collect();
+    let done = match words.as_deref() {
+        Some(["--make-update-key", file]) if !file.starts_with("--") => sign::make_key(file.as_ref())
+            .map(|public| format!("Key written to {file}: keep it private and backed up. Servers need:\nupdate_key = \"{public}\"")),
+        Some(["--sign-update", key, dir, version, rest @ ..]) if !rest.is_empty() => (|| {
+            let build = |v: &str| Build::parse(v).ok_or_else(|| "a version must look like 0.0.92-sixm.3".to_string());
+            let mut terms = sign::Terms { now: unix_now(), valid_days: VALID_DAYS, revoked: Vec::new() };
+            let (mut archives, mut rest) = (Vec::new(), rest.iter());
+            while let Some(&word) = rest.next() {
+                let mut value = || rest.next().copied().ok_or_else(|| format!("{word} needs a value"));
+                match word {
+                    "--valid-days" => terms.valid_days = value()?.parse().map_err(|_| "--valid-days needs a number")?,
+                    "--revoke" => terms.revoked.push(build(value()?)?),
+                    _ => {
+                        let (p, f) = word.split_once('=').ok_or("archives are written as linux-x86_64=FILE.zip")?;
+                        archives.push((p.to_string(), f.to_string()));
+                    }
+                }
+            }
+            if archives.is_empty() {
+                return Err("name at least one archive".into());
+            }
+            sign::publish(key.as_ref(), dir.as_ref(), build(version)?, &archives, terms)
+                .map(|m| format!("Signed {MANIFEST} for {}, good for {} days.", m.version, (m.expires - m.issued) / 86_400))
+        })(),
+        _ => Err("usage: sixm-server --make-update-key NEW_FILE\n       sixm-server --sign-update KEY_FILE DIR VERSION PLATFORM=ARCHIVE... [--valid-days N] [--revoke VERSION]...".into()),
+    };
+    match done {
+        Ok(text) => {
+            println!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// SixM: starts UPnP port mapping and the relay link the config asks for. Returns the mapper and the relay's host
+/// as configured (for the address players see).
+fn start_hosting(cfg: &Config, sock: &mut Socket, log: &impl Fn(String)) -> (Option<revived_server::portmap::PortMapper>, String) {
+    use revived_server::portmap::{Options, PortMapper, Proto};
+    let upnp = cfg.upnp.then(|| {
+        let protos = if cfg.assets { vec![Proto::Udp, Proto::Tcp] } else { vec![Proto::Udp] };
+        log(format!("upnp: asking the router to forward {} {}", if cfg.assets { "udp and tcp" } else { "udp" }, cfg.port));
+        PortMapper::start(Options::default(), cfg.port, protos)
+    });
+    // Testing only: behave as if behind a home router, to try hole punching and the relay on one PC.
+    match std::env::var("SIXM_TEST_NAT").as_deref() {
+        Ok("restricted") => sock.emulate_nat(revived_net::NatMode::Restricted),
+        Ok("symmetric") => sock.emulate_nat(revived_net::NatMode::Symmetric),
+        _ => {}
+    }
+    if std::env::var_os("SIXM_TEST_NAT").is_some() {
+        log("WARNING: SIXM_TEST_NAT is set: unsolicited datagrams are dropped as a home router would (testing only)".into());
+    }
+    let host = cfg.relay.rsplit_once(':').map(|(h, _)| h.trim_start_matches('[').trim_end_matches(']').to_string()).unwrap_or_default();
+    if cfg.relay.is_empty() {
+        return (upnp, host);
+    }
+    let family_v4 = sock.local_addr().map(|a| a.is_ipv4()).unwrap_or(true);
+    use std::net::ToSocketAddrs;
+    match cfg.relay.to_socket_addrs().map(|mut a| a.find(|a| a.is_ipv4() == family_v4)) {
+        Ok(Some(addr)) => {
+            let secret = (!cfg.relay_secret.is_empty()).then(|| cfg.relay_secret.as_bytes().to_vec());
+            log(format!("relay: registering with {} ({addr}){}", cfg.relay, if secret.is_some() { " with relay_secret" } else { "" }));
+            sock.set_relay(revived_net::relay::link::Link::new(addr, secret));
+        }
+        Ok(None) => log(format!("relay: {} has no address of this socket's family; running without the relay", cfg.relay)),
+        Err(e) => log(format!("relay: can't look up {} ({e}); running without the relay", cfg.relay)),
+    }
+    (upnp, host)
+}
+
+/// SixM: a relay link note as a log line.
+fn relay_note(n: &revived_net::relay::link::Note, host: &str) -> String {
+    use revived_net::relay::link::Note;
+    match n {
+        Note::Registered { public_port, seen } => {
+            format!("relay: registered; players can join through {host}:{public_port} (the relay sees this server as {seen})")
+        }
+        Note::Denied { text, .. } => format!("relay: refused: {text}; trying again in 30 s"),
+        Note::Lost => "relay: no answer for 20 s; registering again".into(),
+        Note::Punch(p) => format!("relay: {p} is trying a direct path; opening the router towards it"),
+    }
+}
+
 fn main() -> ExitCode {
     // These are standalone modes; reject combinations before supervisor or startup.
     let raw: Vec<_> = std::env::args_os().skip(1).collect();
@@ -248,6 +341,12 @@ fn main() -> ExitCode {
             Some("--check-host-layout") => return host_layout::run(&raw),
             Some("--snapshot-config" | "--restore-config") => return config_snapshot::run(&raw),
             Some("--restore-resource-kvp") => return kvp_restore::run(&raw),
+            // SixM v0.6: updates try a new build out with this before using it.
+            Some("--version") => {
+                println!("{}", revived_server::update::store::version_line());
+                return ExitCode::SUCCESS;
+            }
+            Some("--make-update-key" | "--sign-update") => return update_tool(&raw),
             Some("--config" | "--port" | "--bind" | "--password" | "--record" | "--pvp" | "--max-failures") => {
                 scan.next();
             }
@@ -290,6 +389,7 @@ fn main() -> ExitCode {
     let (health_port, http_handlers, mut restarts) =
         (cfg.health_port, cfg.http_handlers, revived_server::restart::Restarts::new(cfg.restart_times.clone(), &cfg.restart_warnings));
     let dashboard_port = cfg.dashboard_port;
+    let update_settings = cfg.update.clone();
     let start = Instant::now();
     let now_us = || start.elapsed().as_micros() as u64;
     // SixM v0.6: what the dashboard shows, its live console included (kept only when the dashboard is on).
@@ -319,10 +419,10 @@ fn main() -> ExitCode {
         eprintln!("startup check failed: {failure} after server.cfg");
         return ExitCode::from(2);
     }
-    // Offline modes and the supervisor return earlier; its marked child retains its old handling.
+    // Offline modes return earlier. The supervisor passes its own SIGTERM on to its child.
     #[cfg(target_os = "linux")]
-    if std::env::var_os(SUPERVISED_ENV).is_none() && !install_direct_sigterm() {
-        log("WARNING: could not enable graceful SIGTERM for this direct server".into());
+    if !install_direct_sigterm() {
+        log("WARNING: could not enable graceful SIGTERM for this server".into());
     }
     log(format!(
         "sixm-server {} listening on udp {} (proto {}, max {} players, password {}, build check {})", // SixM: name
@@ -334,6 +434,9 @@ fn main() -> ExitCode {
         if cfg.exe_sha256.is_some() { "on" } else { "off" },
     ));
     let stdin = stdin_console();
+    // SixM: easy hosting (docs/sixm/hosting.md): the router forwards the port, and/or a relay carries players.
+    let (mut upnp, relay_host) = start_hosting(&cfg, &mut sock, &log);
+    let mut next_relay_poll = 0u64;
     // SixM v0.3: opt-in directory registration (docs/sixm/directory.md).
     let mut directory = match revived_server::directory::wanted(&cfg.directory, cfg.lobby) {
         None => {
@@ -404,6 +507,14 @@ fn main() -> ExitCode {
              Start it with --supervise to have it come back"
             .into());
     }
+    // SixM v0.6: signed updates. Only a supervisor that can switch builds names the one it started.
+    let (mut updates, said) = {
+        use revived_server::update::{agent::Agent, store, Build, BUILD_ENV};
+        let running = std::env::var(BUILD_ENV).ok().filter(|_| std::env::var_os(SUPERVISED_ENV).is_some()).and_then(|v| Build::parse(&v));
+        let installed = std::env::current_exe().map_or_else(|_| Build::compiled(), |e| store::installed_build(&e));
+        Agent::new(update_settings, store::DIR.into(), running, installed, u32::from(revived_net::proto::PROTO))
+    };
+    said.into_iter().for_each(&log);
     let (mut next_restart_poll, mut restart_reason): (u64, Option<String>) = (0, None);
     let mut rec = match Recording::start(&cfg.record, now_us()) {
         Ok(r) => r,
@@ -624,6 +735,7 @@ fn main() -> ExitCode {
                     let sixm = identifiers.iter().find(|i| i.starts_with("sixm:")).map(String::as_str).unwrap_or("?");
                     format!("connecting {temp} {name:?} from {addr} as {sixm}{}", if priority != 0 { format!(" (queue priority {priority})") } else { String::new() })
                 }
+                LogLine::Mods { name, addr, mods } => format!("mods of {name:?} from {addr}: {mods}"), // SixM v0.5
                 LogLine::ConnectEnded { temp, why } => format!("connecting {temp} ended: {why}"),
                 LogLine::Chat { id, text } => format!("chat  #{id}: {text}"),
                 LogLine::AmbientSource { id, source } if id == source => format!("world #{id} hosts its own area"),
@@ -696,7 +808,7 @@ fn main() -> ExitCode {
                 (None, _) => {}
             }
             let mut out = console.run(Source::Console, &line);
-            out.extend(restart_commands(&mut console, &mut restarts, &mut server, &log));
+            out.extend(restart_commands(&mut console, &mut restarts, &mut updates, &mut server, &log));
             for l in out {
                 log(format!("console: {l}"));
             }
@@ -708,7 +820,7 @@ fn main() -> ExitCode {
                 let shown = revived_server::dashboard::audit::redact_console(&job.line);
                 let result = revived_server::dashboard::run_job(&mut console, &job);
                 let mut out = result.clone().unwrap_or_default();
-                out.extend(restart_commands(&mut console, &mut restarts, &mut server, &log));
+                out.extend(restart_commands(&mut console, &mut restarts, &mut updates, &mut server, &log));
                 match &result {
                     Ok(_) => log(format!("dashboard: {} ({}): {shown}", job.operator, job.role.name())),
                     Err(e) => log(format!("dashboard: {} ({}): {shown}: refused: {e}", job.operator, job.role.name())),
@@ -728,7 +840,7 @@ fn main() -> ExitCode {
             let word = c.line.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
             let scripted = console.script_commands().contains(&word);
             let mut out = console.run(Source::Player(c.id, &c.name), &c.line);
-            out.extend(restart_commands(&mut console, &mut restarts, &mut server, &log));
+            out.extend(restart_commands(&mut console, &mut restarts, &mut updates, &mut server, &log));
             let failed = out.first().is_some_and(|l| l.starts_with("Error:"));
             // The word only: a value may be a secret.
             log(format!("command #{} {:?}: /{word}{}", c.id, c.name, if failed { " (refused or failed)" } else { "" }));
@@ -748,7 +860,7 @@ fn main() -> ExitCode {
             log(l);
         }
         // SixM v0.6: a script's ExecuteCommand("restart_server ...").
-        for l in restart_commands(&mut console, &mut restarts, &mut server, &log) {
+        for l in restart_commands(&mut console, &mut restarts, &mut updates, &mut server, &log) {
             log(format!("restarts: {l}"));
         }
         // SixM v0.5: kicks and bans from the console, players and scripts (DropPlayer). The Byes go with the next tick.
@@ -762,10 +874,26 @@ fn main() -> ExitCode {
                 log(line);
             }
         }
+        // SixM: relay registration, keepalives and punch datagrams; UPnP results.
+        if t >= next_relay_poll {
+            next_relay_poll = t + 20_000;
+            sock.relay_poll(sixm_directory::unix_now());
+            if let Some(link) = sock.relay_mut() {
+                for n in std::mem::take(&mut link.notes) {
+                    log(relay_note(&n, &relay_host));
+                }
+            }
+            if let Some(u) = &upnp {
+                for l in u.log.try_iter() {
+                    log(l);
+                }
+            }
+        }
         if let Some(d) = &directory {
             if t >= next_beat {
                 next_beat = t + sixm_directory::HEARTBEAT_EVERY_S * 1_000_000;
-                d.beat(&server.info(t), directory_port);
+                let relay = sock.relay().and_then(|l| l.public_port()).map(|p| format!("{relay_host}:{p}")).unwrap_or_default();
+                d.beat(&server.info(t), directory_port, relay);
             }
             for l in d.poll() {
                 log(l);
@@ -775,6 +903,8 @@ fn main() -> ExitCode {
         if t >= next_restart_poll {
             next_restart_poll = t + 1_000_000;
             let unix = unix_now();
+            let actions = updates.poll(t / 1_000_000, server.admissions_empty());
+            update_actions(actions, &mut restarts, &mut server, &log);
             for a in restarts.poll(unix, revived_server::restart::local_offset(unix)) {
                 match a {
                     revived_server::restart::Action::Warn(text) => {
@@ -802,6 +932,7 @@ fn main() -> ExitCode {
                 if let Ok(mut v) = view.lock() {
                     v.detections = enforcer.recent().cloned().collect(); // SixM v0.8
                     v.anticheat = server.config().anticheat.summary();
+                    v.updates = updates.status(); // SixM v0.6
                 }
             }
             if let Some(Ok(mut shared)) = health.as_ref().map(|h| h.lock()) {
@@ -844,6 +975,16 @@ fn main() -> ExitCode {
         log(format!("stopping: {reason}"));
     }
     send(&sock, server.shutdown_with(&reason));
+    // SixM: leave the relay and remove the router's forwards. A planned restart leaves the forwards: the next
+    // run asks for the same ones.
+    sock.relay_goodbye();
+    if let Some(u) = upnp.take() {
+        if restart_reason.is_none() {
+            for l in u.stop(Duration::from_secs(3)) {
+                log(l);
+            }
+        }
+    }
     // A planned restart keeps the listing and invitations: the restarted server heartbeats again
     // with the same key, and an unrefreshed listing still expires after 180 s.
     if let Some(d) = directory.take().filter(|_| restart_reason.is_none()) {
@@ -864,20 +1005,61 @@ fn main() -> ExitCode {
         return ExitCode::from(revived_server::restart::EXIT_RESTART);
     }
     log("stopped".into());
+    // The supervisor starts a server again that something else terminated; when it was asked to stop itself, it
+    // stops whatever this code is. 128 + SIGTERM, as shells report it.
+    if direct_term_requested() && std::env::var_os(SUPERVISED_ENV).is_some() {
+        return ExitCode::from(143);
+    }
     ExitCode::SUCCESS
 }
 
-/// SixM v0.6: carries out `restart_server` requests the console collected, and returns what to answer.
+/// SixM v0.6: logs what the update agent reports and plans or cancels its restarts.
+fn update_actions(
+    actions: Vec<revived_server::update::agent::Action>,
+    restarts: &mut revived_server::restart::Restarts,
+    server: &mut Server,
+    log: &dyn Fn(String),
+) {
+    use revived_server::update::agent::Action;
+    for a in actions {
+        let text = match a {
+            Action::Log(l) => {
+                log(l);
+                continue;
+            }
+            Action::Restart { secs, reason } => restarts.schedule_in(unix_now(), secs, &reason),
+            Action::CancelRestart { reason } => {
+                if restarts.next().is_none_or(|p| p.reason != reason) {
+                    continue;
+                }
+                restarts.cancel();
+                format!("The server restart ({reason}) was cancelled.")
+            }
+        };
+        server.announce(&text);
+        log(format!("restarts: {text}"));
+    }
+}
+
+/// SixM v0.6: carries out `restart_server` and `update_server` requests the console collected, and returns what
+/// to answer.
 fn restart_commands(
     console: &mut Console<LuaRuntime>,
     restarts: &mut revived_server::restart::Restarts,
+    updates: &mut revived_server::update::agent::Agent,
     server: &mut Server,
     log: &dyn Fn(String),
 ) -> Vec<String> {
     use revived_server::console::RestartCmd;
     use revived_server::restart::describe;
     let now = unix_now();
-    std::mem::take(&mut console.restarts)
+    let mut answers = Vec::new();
+    for cmd in std::mem::take(&mut console.updates) {
+        let (answer, actions) = updates.command(cmd, server.admissions_empty());
+        answers.extend(answer);
+        update_actions(actions, restarts, server, log);
+    }
+    answers.extend(std::mem::take(&mut console.restarts)
         .into_iter()
         .map(|cmd| match cmd {
             RestartCmd::In { secs, reason } => {
@@ -891,6 +1073,7 @@ fn restart_commands(
                     let text = format!("The server restart ({}) was cancelled.", p.reason);
                     server.announce(&text);
                     log(format!("restarts: {text}"));
+                    updates.restart_cancelled();
                     "Restart cancelled.".into()
                 }
                 None => "No restart is planned.".into(),
@@ -900,8 +1083,8 @@ fn restart_commands(
                 None if restarts.is_active() => "The next restart is planned within a second.".into(),
                 None => "No restart is planned (restart_times is empty).".into(),
             },
-        })
-        .collect()
+        }));
+    answers
 }
 
 /// A dashboard change waiting for the main loop, and where to send its answer.
@@ -1042,6 +1225,29 @@ fn health_snapshot(
     }
 }
 
+/// SixM v0.6: waits for the supervised server. On Linux a SIGTERM to the supervisor (`docker stop`, a service
+/// manager) is passed on once, and the server says goodbye to its players.
+fn wait_for(child: &mut std::process::Child) -> std::io::Result<std::process::ExitStatus> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut told = false;
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            if direct_term_requested() && !told {
+                told = true;
+                // SAFETY: kill has no memory preconditions. The child was not reaped yet (try_wait above returned
+                // None and only this thread waits for it), so its process ID still names it.
+                unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    child.wait()
+}
+
 /// SixM v0.6: `--supervise`: runs this program again without `--supervise` (and `--max-failures`), restarts it
 /// after planned restarts and failures, and writes a crash report with the last log lines after each failure.
 /// The server's stdin is this process's (console commands reach it); its output passes through here.
@@ -1075,16 +1281,31 @@ fn supervise(args: Vec<String>) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // SixM v0.6: updates may have it run another build than this program (docs/sixm/updates.md).
+    use revived_server::update::{store, BUILD_ENV};
+    let dir = std::env::current_dir().unwrap_or_default().join(store::DIR);
+    let installed = store::installed_build(&exe);
+    let (mut builds, said) = store::Builds::open(dir, exe, installed);
+    #[cfg(target_os = "linux")]
+    if !install_direct_sigterm() {
+        eprintln!("supervisor: could not enable graceful SIGTERM");
+    }
     let started = Instant::now();
     let say = |msg: String| println!("[{:9.3}] {msg}", started.elapsed().as_secs_f64());
     say(format!("supervisor: running the server; it is restarted after crashes, {} failures in a row stop it", policy.max_failures));
+    said.into_iter().for_each(say);
     let code = run_loop(
         policy,
-        || {
+        &mut builds,
+        |builds| {
+            if direct_term_requested() {
+                return Ok((Outcome::Quit, Duration::ZERO));
+            }
             let begun = Instant::now();
-            let mut child = std::process::Command::new(&exe)
+            let mut child = std::process::Command::new(builds.exe())
                 .args(&child_args)
                 .env(SUPERVISED_ENV, "1")
+                .env(BUILD_ENV, builds.build().to_string())
                 .stdout(std::process::Stdio::piped())
                 .spawn()?;
             let tail: Arc<Mutex<VecDeque<String>>> = Arc::default();
@@ -1102,12 +1323,16 @@ fn supervise(args: Vec<String>) -> ExitCode {
                     }
                 })
             });
-            let status = child.wait()?;
+            let status = wait_for(&mut child)?;
             if let Some(r) = reader {
                 let _ = r.join();
             }
             let ran = begun.elapsed();
-            let outcome = Outcome::from_status(status);
+            let mut outcome = Outcome::from_status(status);
+            // Asked to stop: a child that ended before it could stop cleanly is not a crash.
+            if direct_term_requested() {
+                outcome = Outcome::Quit;
+            }
             if let Outcome::Failed(how) = &outcome {
                 let lines: Vec<String> = tail.lock().map(|t| t.iter().cloned().collect()).unwrap_or_default();
                 let body = format!(
@@ -1123,7 +1348,12 @@ fn supervise(args: Vec<String>) -> ExitCode {
             }
             Ok((outcome, ran))
         },
-        std::thread::sleep,
+        |d| {
+            let until = Instant::now() + d;
+            while !direct_term_requested() && Instant::now() < until {
+                std::thread::sleep(until.saturating_duration_since(Instant::now()).min(Duration::from_millis(100)));
+            }
+        },
         say,
     );
     ExitCode::from(code)

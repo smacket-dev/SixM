@@ -17,7 +17,7 @@ const PVP_RULES: [&str; 4] = ["off", "opt-in", "on", "teams"];
 const RIGHT_W: f32 = 340.0;
 
 /// SixM v0.3: a join code's (host, port, server name), or why not.
-pub(super) type Lookup = Result<(String, u16, String), String>;
+pub(super) type Lookup = Result<(String, u16, String, String), String>;
 
 /// What the Launcher 3.0 pages remember between frames.
 pub(super) struct ServersPage {
@@ -28,7 +28,7 @@ pub(super) struct ServersPage {
     pub selected: Option<SocketAddr>,
     pub quick: bool,
     pub code: String,
-    /// SixM v0.3: a join code being looked up: (host, port, name) or a message.
+    /// SixM v0.3: a join code being looked up: (host, port, name, relay) or a message.
     pub resolving: Option<mpsc::Receiver<Lookup>>,
     pub preset_name: String,
     pub tag_input: String,
@@ -302,10 +302,10 @@ impl App {
         // SixM v0.3: a join code looked up.
         if let Some(rx) = &self.servers.resolving {
             match rx.try_recv() {
-                Ok(Ok((host, port, name))) => {
+                Ok(Ok((host, port, name, relay))) => {
                     self.servers.resolving = None;
                     self.servers.note = None;
-                    self.join_server(&host, port, &name);
+                    self.join_server_via(&host, port, &name, relay);
                 }
                 Ok(Err(why)) => {
                     self.servers.resolving = None;
@@ -354,7 +354,15 @@ impl App {
 
     /// JOIN: straight into the game when everything is set (larp, name, the DLL); otherwise the Join page says what's
     /// missing.
+    /// Joins `host:port`, through the relay the directory lists for it, if any.
     fn join_server(&mut self, host: &str, port: u16, name: &str) {
+        let relay = self.servers.list.entries.iter().find(|l| l.host == host && l.port == port).and_then(|l| l.relay.clone()).unwrap_or_default();
+        self.join_server_via(host, port, name, relay);
+    }
+
+    /// SixM: joins `host:port`; the game tries `relay` (empty: none) when the direct path stays silent.
+    fn join_server_via(&mut self, host: &str, port: u16, name: &str, relay: String) {
+        self.relay = (host.to_string(), port, relay);
         self.s.host = host.to_string();
         self.s.port = port;
         self.s.remember(host, port);

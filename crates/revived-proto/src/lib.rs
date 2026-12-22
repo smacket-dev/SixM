@@ -7,8 +7,11 @@ mod ambient;
 pub mod anim; // SixM v0.2: scripted animations and attachments (protocol 13)
 mod auth;
 mod codec;
+mod delta; // SixM v0.2: snapshot deltas (protocol 20)
+pub mod effects; // SixM v0.2: script fires and particle effects (protocol 18)
 mod entity;
 pub mod map; // SixM v0.2: interiors and map state per routing bucket (protocol 12)
+pub mod mods; // SixM v0.5: client mod reports (protocol 19)
 pub mod netevent; // SixM v0.4: script network events (protocol 5)
 mod packet;
 pub mod resource; // SixM v0.4: client scripts sent to players (protocol 6)
@@ -26,6 +29,7 @@ pub use auth::{
     verify_join, DIRECTORY_CONTEXT, IDENTIFIER_HEX, JOIN_PROOF_CONTEXT,
 };
 pub use codec::{Error, Reader, Result, Writer};
+pub use delta::StateDelta;
 pub use entity::{net_kind, net_refuse, EntityWrite, NetId, ENTITY_WRITE_LEN, MAX_NET_ENTITIES, MAX_WRITES_PER_MSG};
 pub use packet::*;
 pub use statebag::{state_refuse, valid_key, BagId, Value, MAX_STATE_KEY, MAX_STATE_VALUE};

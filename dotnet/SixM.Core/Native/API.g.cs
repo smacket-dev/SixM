@@ -194,6 +194,17 @@ namespace CitizenFX.Core.Native
         /// <summary>FiveM's ePopulationType: 2 parked, 4 scenario, 5 ambient (in entityCreating), 7 script entities, else 0.</summary>
         /// <remarks>From server.d.ts: <c>GetEntityPopulationType(entity: number): number</c></remarks>
         public static int GetEntityPopulationType(object entity) => Native.Invoke<int>("GetEntityPopulationType", new object?[] { entity });
+        /// <remarks>From server.d.ts: <c>AddExplosion(x: number, y: number, z: number, explosionType: number, damageScale: number, isAudible: boolean, isInvisible: boolean, cameraShake: number): void</c></remarks>
+        public static void AddExplosion(object x, object y, object z, object explosionType, object damageScale, bool isAudible, bool isInvisible, object cameraShake) => Native.InvokeVoid("AddExplosion", new object?[] { x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake });
+        /// <summary>`ped` must be a player's ped (GetPlayerPed).</summary>
+        /// <remarks>From server.d.ts: <c>AddOwnedExplosion(ped: number, x: number, y: number, z: number, explosionType: number, damageScale: number, isAudible: boolean, isInvisible: boolean, cameraShake: number): void</c></remarks>
+        public static void AddOwnedExplosion(object ped, object x, object y, object z, object explosionType, object damageScale, bool isAudible, bool isInvisible, object cameraShake) => Native.InvokeVoid("AddOwnedExplosion", new object?[] { ped, x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake });
+        /// <remarks>From server.d.ts: <c>StartScriptFire(x: number, y: number, z: number, maxChildren: number, isGasFire: boolean): number</c></remarks>
+        public static int StartScriptFire(object x, object y, object z, object maxChildren, bool isGasFire) => Native.Invoke<int>("StartScriptFire", new object?[] { x, y, z, maxChildren, isGasFire });
+        /// <remarks>From server.d.ts: <c>RemoveScriptFire(fireHandle: number): void</c></remarks>
+        public static void RemoveScriptFire(object fireHandle) => Native.InvokeVoid("RemoveScriptFire", new object?[] { fireHandle });
+        /// <remarks>From server.d.ts: <c>StopFireInRange(x: number, y: number, z: number, radius: number): void</c></remarks>
+        public static void StopFireInRange(object x, object y, object z, object radius) => Native.InvokeVoid("StopFireInRange", new object?[] { x, y, z, radius });
         /// <summary>Server receipt snapshot for the latest script-pump tick; not verified physical position.</summary>
         /// <remarks>From server.d.ts: <c>GetPlayerPositionObservation(player: number | string): { bucket: number; epoch: string; position?: [number, number, number]; ageUs?: number; receiptSeq?: number; receivedAtUs?: number; } | null</c></remarks>
         public static dynamic GetPlayerPositionObservation(object player) => Native.Invoke<dynamic>("GetPlayerPositionObservation", new object?[] { player });
@@ -312,6 +323,12 @@ namespace CitizenFX.Core.Native
         /// <summary>The <c>SixM.*</c> natives.</summary>
         public static partial class SixM
         {
+            /// <summary>How far a latent event of this side is: the slowest receiver's bytes, the payload's size and how many players still get it. Null once it is over (sent, cancelled or its receivers left).</summary>
+            /// <remarks>From server.d.ts: <c>SixM.GetLatentEventProgress(id: number): { sent: number; total: number; players: number } | null</c></remarks>
+            public static dynamic GetLatentEventProgress(object id) => Native.Invoke<dynamic>("SixM.GetLatentEventProgress", new object?[] { id });
+            /// <summary>Stops one of this resource's latent events; receivers drop what they have. False if it was already over.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.CancelLatentEvent(id: number): boolean</c></remarks>
+            public static bool CancelLatentEvent(object id) => Native.Invoke<bool>("SixM.CancelLatentEvent", new object?[] { id });
             /// <summary>Sends to the connected members of bucket (0–255) at server dispatch time.</summary>
             /// <remarks>From server.d.ts: <c>SixM.TriggerBucketClientEvent(bucket: number, eventName: string, ...args: SixMValue[]): void</c></remarks>
             public static void TriggerBucketClientEvent(object bucket, string eventName, params object[] args) => Native.InvokeVoid("SixM.TriggerBucketClientEvent", Native.Concat(new object?[] { bucket, eventName }, args));
@@ -333,6 +350,13 @@ namespace CitizenFX.Core.Native
             /// <summary>SixM v0.6: the cheat checks ignore the player's speed and teleports for up to 60 s (0 ends it).</summary>
             /// <remarks>From server.d.ts: <c>SixM.ExemptPlayerMovement(player: number | string, seconds: number): boolean</c></remarks>
             public static bool ExemptPlayerMovement(object player, object seconds) => Native.Invoke<bool>("SixM.ExemptPlayerMovement", new object?[] { player, seconds });
+            /// <summary>SixM v0.2 (protocol 18): AddExplosion, StartScriptFire and StopFireInRange in another routing bucket.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.AddExplosionInBucket(bucket: number, x: number, y: number, z: number, explosionType: number, damageScale: number, isAudible: boolean, isInvisible: boolean, cameraShake: number): void</c></remarks>
+            public static void AddExplosionInBucket(object bucket, object x, object y, object z, object explosionType, object damageScale, bool isAudible, bool isInvisible, object cameraShake) => Native.InvokeVoid("SixM.AddExplosionInBucket", new object?[] { bucket, x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake });
+            /// <remarks>From server.d.ts: <c>SixM.StartScriptFireInBucket(bucket: number, x: number, y: number, z: number, maxChildren: number, isGasFire: boolean): number</c></remarks>
+            public static int StartScriptFireInBucket(object bucket, object x, object y, object z, object maxChildren, bool isGasFire) => Native.Invoke<int>("SixM.StartScriptFireInBucket", new object?[] { bucket, x, y, z, maxChildren, isGasFire });
+            /// <remarks>From server.d.ts: <c>SixM.StopFireInRangeInBucket(bucket: number, x: number, y: number, z: number, radius: number): void</c></remarks>
+            public static void StopFireInRangeInBucket(object bucket, object x, object y, object z, object radius) => Native.InvokeVoid("SixM.StopFireInRangeInBucket", new object?[] { bucket, x, y, z, radius });
         }
     }
 }

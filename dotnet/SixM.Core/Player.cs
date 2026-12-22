@@ -22,6 +22,9 @@ namespace CitizenFX.Core
         public void Drop(string reason) => API.DropPlayer(Handle, reason);
         /// <summary>Sends an event to this player's client.</summary>
         public void TriggerEvent(string eventName, params object?[] args) => API.TriggerClientEvent(eventName, Handle, args);
+
+        /// <summary>Sends a large event to this player little by little. Returns its id.</summary>
+        public int TriggerLatentEvent(string eventName, int bytesPerSecond, params object?[] args) => API.TriggerLatentClientEvent(eventName, Handle, bytesPerSecond, args);
         public bool Equals(Player? o) => o != null && o.Handle == Handle;
         public override bool Equals(object? o) => o is Player p && Equals(p);
         public override int GetHashCode() => Handle.GetHashCode();

@@ -192,6 +192,16 @@ impl PlayerState {
         }
     }
 
+    /// SixM v0.2 (protocol 20): this state as a receiver decodes it: aim in wire steps, wire-only flags off.
+    /// Snapshot baselines must be this, not what the sender meant to send.
+    pub fn as_received(&self) -> Self {
+        let mut s = *self;
+        s.flags &= !(flags::VEH_COLOURS | flags::AIM_DIR | flags::VEH_EXT);
+        s.set(flags::IN_VEHICLE, s.vehicle.is_some());
+        s.aim = s.aim.map(|a| aim_from_wire(aim_to_wire(a)));
+        s
+    }
+
     pub fn decode(r: &mut Reader) -> Result<Self> {
         let flags = r.u16()?;
         let mut s = PlayerState {
@@ -235,6 +245,15 @@ impl PlayerState {
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
+/// Yaw and pitch as they go on the wire (pitch's i16 as its bits).
+pub(crate) fn aim_to_wire([yaw, pitch]: [f32; 2]) -> [u16; 2] {
+    [aim_yaw_to_wire(yaw), aim_pitch_to_wire(pitch) as u16]
+}
+
+pub(crate) fn aim_from_wire([yaw, pitch]: [u16; 2]) -> [f32; 2] {
+    [aim_yaw_from_wire(yaw), aim_pitch_from_wire(pitch as i16)]
+}
+
 /// B117: yaw in radians (any turn) to 2π/65536 steps; non-finite = 0.
 fn aim_yaw_to_wire(yaw: f32) -> u16 {
     if !yaw.is_finite() {
@@ -268,6 +287,22 @@ fn aim_pitch_from_wire(v: i16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SixM v0.2 (protocol 20): `as_received` is exactly what encoding and decoding gives, for every aim step.
+    #[test]
+    fn as_received_matches_the_wire() {
+        for i in 0..=u16::MAX {
+            let mut s = PlayerState { aim: Some([i as f32 * 0.000_37 - 9.0, i as f32 * 0.000_05 - 1.6]), flags: i, ..Default::default() };
+            if i % 2 == 0 {
+                s.vehicle = Some(VehicleState { colours: (i % 4 == 0).then_some([1; 4]), ..Default::default() });
+            }
+            let mut w = Writer::default();
+            s.encode(&mut w);
+            let wire = PlayerState::decode(&mut Reader::new(&w.buf)).unwrap();
+            assert_eq!(s.as_received(), wire);
+            assert_eq!(wire.as_received(), wire);
+        }
+    }
 
     #[test]
     fn flags_and_vehicle_stay_in_step() {

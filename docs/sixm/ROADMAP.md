@@ -85,6 +85,9 @@ v1.0 ledger rows 04 and 05.
 3. Build versioned full snapshots, acknowledged delta baselines, interpolation,
    periodic recovery and bounded late-join replay. Track encoded bytes, retry depth,
    missing baselines, correction distance and time to recover.
+   *Status (unreleased, protocol 20):* player snapshots are deltas from acknowledged states with
+   whole states as recovery ([protocol](../protocol.md), [measurements](CAPACITY.md)). Entity
+   writes and ambient entities are still sent whole; an in-game check remains.
 4. Define replicated state bags for global, player and entity state with FiveM's
    semantics: typed keys, size limits, write permissions, replicated and local-only
    values, revisions, change handlers and scope. Persist selected entity state
@@ -176,7 +179,8 @@ Discord account and check that a role change grants and revokes its principal.
    *Status (unreleased, protocol 5):* network events between server Lua and clients:
    `TriggerClientEvent` (a player or `-1`), `TriggerServerEvent` through `RegisterNetEvent` with
    `source`, validated MessagePack payloads up to 16 KiB, per-player rate and byte budgets, send
-   backlog caps, bucket-aware targets. Latent events and client scripts are open.
+   backlog caps, bucket-aware targets. Latent events (protocol 21) carry up to 4 MiB both ways at a
+   byte rate, with progress and cancelling.
 5. Expose a documented game control API, SixM's equivalent of FiveM's natives: GTA VI
    functions for client scripts and an authoritative subset for server scripts
    (entities, position, teleport, health, weapons, player model, vehicles, time and
