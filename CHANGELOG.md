@@ -1,5 +1,20 @@
 # SixM changelog
 
+## 0.0.92-sixm.6 (experimental) · Launcher 3.0.8
+
+Fixes updating from the launcher. The server and the game client are the same as in 0.0.92-sixm.5, the first public
+release, and both builds can play together.
+
+**Not checked in game.** Nobody has played this build or 0.0.92-sixm.5 in GTA VI yet. Their features pass automated
+tests with bots and a mock game.
+
+- The launcher's updater refused the 0.0.92-sixm.5 archive, because it holds the directory, the relay and the C# host
+  beside the server. Nothing was changed when that happened.
+- The updater also installs the C# host's settings files now.
+- **Launchers up to 3.0.7 can't install this update.** Download the ZIP by hand once and extract it into a new folder.
+  Later updates work from the launcher.
+- Every release archive is now installed with the launcher's own code before it is published.
+
 ## 0.0.92-sixm.5 (experimental) · Launcher 3.0.7
 
 The first public release. It speaks protocol 22, so every player and the server need this build.

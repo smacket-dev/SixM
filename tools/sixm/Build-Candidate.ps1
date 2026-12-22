@@ -57,7 +57,11 @@ try {
     $zip = @(Get-ChildItem -LiteralPath $Out -Filter "SixM-*-sixm.$Sixm.zip")
     if ($zip.Count -ne 1) { throw 'Expected exactly one archive for this revision' }
     & "$PSScriptRoot\Test-Release.ps1" -Zip $zip[0].FullName -Candidate -Revision $Sixm -TestTampering
+    # The launcher's updater must accept what is about to be released.
+    $env:SIXM_RELEASE_ZIP = $zip[0].FullName
+    Invoke-CheckedCargo @('test','--manifest-path','launcher/Cargo.toml','--locked','--lib','release_zip_installs','--','--ignored')
 } finally {
+    $env:SIXM_RELEASE_ZIP = $null
     $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
     $env:CARGO_TARGET_DIR = $oldTarget
     Pop-Location

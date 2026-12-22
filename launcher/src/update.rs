@@ -305,6 +305,8 @@ impl Unpacked {
                 servers += 1;
             } else if matches!(n.as_str(), LAUNCHER_EXE | OLD_LAUNCHER_EXE) {
                 launchers += 1;
+            } else if n.starts_with("server/") {
+                // SixM: the directory, the relay and the C# host ship beside the server.
             } else if n.to_ascii_lowercase().ends_with(".exe") || n.to_ascii_lowercase().ends_with(".dll") {
                 return Err(format!("unexpected executable {n}"));
             }
@@ -338,6 +340,10 @@ impl Unpacked {
 pub fn is_mod_file(rel: &str) -> bool {
     // Session settings and logs belong to the operator, even on rollback.
     let lower = rel.to_ascii_lowercase();
+    // SixM: the C# host's own .json files are part of the program.
+    if lower.starts_with("server/dotnet/") {
+        return true;
+    }
     if lower.ends_with(".log") || lower.ends_with(".json")
         || (lower.ends_with(".toml") && !lower.ends_with(".example.toml"))
     {
@@ -653,6 +659,49 @@ mod tests {
         let bad = format!("{}  mods/revived-0.0.81-lan.dll\n", sha256_bytes(b"something else"));
         std::fs::write(&zip, zip_of(&[("mods/revived-0.0.81-lan.dll", dll), ("SHA256SUMS.txt", bad.as_bytes())])).unwrap();
         assert!(unpack(&zip).unwrap().verified(is_mod_file).unwrap_err().contains("doesn't match"));
+    }
+
+    #[test]
+    fn programs_beside_the_server_are_installed_and_others_refused() {
+        let package = |extra: &str| {
+            let t = tempfile::tempdir().unwrap();
+            let names = [
+                "mods/sixm-0.0.92-sixm.6-lan.dll",
+                "server/sixm-server.exe",
+                "SixM-Launcher.exe",
+                "server/sixm-relay.exe",
+                "server/dotnet/SixM.Core.dll",
+                "server/dotnet/SixM.DotNetHost.runtimeconfig.json",
+                extra,
+            ];
+            let sums: String = names.iter().map(|n| format!("{}  {n}\n", sha256_bytes(b"x"))).collect();
+            let mut files: Vec<(&str, &[u8])> = names.iter().map(|n| (*n, b"x".as_slice())).collect();
+            files.push((MANIFEST, sums.as_bytes()));
+            let zip = t.path().join("p.zip");
+            std::fs::write(&zip, zip_of(&files)).unwrap();
+            unpack(&zip).unwrap().verified(is_mod_file).map(|f| f.into_iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>())
+        };
+        let got = package("server/sixm-directory.exe").unwrap();
+        for n in ["server/sixm-directory.exe", "server/sixm-relay.exe", "server/dotnet/SixM.Core.dll", "server/dotnet/SixM.DotNetHost.runtimeconfig.json"] {
+            assert!(got.iter().any(|g| g == n), "{n} is installed");
+        }
+        for n in ["other.exe", "mods/other.dll", "presets/other.dll"] {
+            assert!(package(n).unwrap_err().contains("unexpected executable"), "{n}");
+        }
+    }
+
+    /// The updater on a real archive: `SIXM_RELEASE_ZIP=<zip> cargo test release_zip_installs -- --ignored`.
+    /// Build-Candidate.ps1 runs it on every archive it makes.
+    #[test]
+    #[ignore = "needs SIXM_RELEASE_ZIP"]
+    fn release_zip_installs() {
+        let u = unpack(Path::new(&std::env::var_os("SIXM_RELEASE_ZIP").expect("set SIXM_RELEASE_ZIP"))).unwrap();
+        assert_eq!(u.verified(is_launcher_file).unwrap().len(), 1);
+        let home = tempfile::tempdir().unwrap();
+        install_mod(home.path(), &u.verified(is_mod_file).unwrap()).unwrap();
+        for (n, b) in u.files.iter().filter(|(n, _)| !is_launcher_file(n)) {
+            assert_eq!(std::fs::read(home.path().join(n)).ok().as_ref(), Some(b), "{n} is installed");
+        }
     }
 
     #[test]

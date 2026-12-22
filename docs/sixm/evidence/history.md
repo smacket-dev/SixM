@@ -2,7 +2,7 @@
 
 Dated results as they were recorded. For the current state see the [feature comparison](../FEATURE-PARITY.md).
 Pull request numbers, commits and CI runs here and in the other evidence files refer to SixM's original
-development repository, so they don't match this repository's own.
+development repository up to 2026-12-22, so they don't match this repository's own.
 
 Workspace 0.0.91 and launcher 3.0.6. The original release list held four
 prereleases: `v0.0.91-sixm.1` (launcher 3.0.3) from 426b23c, `v0.0.91-sixm.2`
@@ -236,3 +236,20 @@ Native game application and HUD checks are still open.
   recovery drill used two staged directories and restored one synthetic journal and
   config; it verified the bot artifact without running it. Neither establishes
   whole-host recovery, a native client, or release acceptance.
+
+## 2026-12-22 — First public release, 0.0.92-sixm.5
+
+Pull request numbers and commits from here on refer to this repository.
+
+- [v0.0.92-sixm.5](https://github.com/smacket-dev/SixM/releases/tag/v0.0.92-sixm.5), a prerelease with launcher 3.0.7 and
+  protocol 22, built from `89cadc33` by the
+  [release workflow](https://github.com/smacket-dev/SixM/actions/runs/51187916856).
+- Windows: 1,108 workspace and 70 launcher tests passed, 4 launcher tests ignored. All three bot sessions, the package
+  check and the tamper check passed. Linux: 1,044 workspace tests passed, and the packed server started on plain Debian.
+- Downloaded from the public release page: both archives match GitHub's digests, `SHA256SUMS.txt` matches every file in
+  the Windows one, and a build attestation exists for it.
+- The launcher's own updater code refused the Windows archive ("unexpected executable server/dotnet/SixM.Core.dll"), so no
+  launcher could update to it. Fixed in 0.0.92-sixm.6.
+- SHA-256: `10010bd81749e193488b5e52f2ce191b50168fd579d0eeca7bd71a78cfea3305` (Windows),
+  `9ccd2b4ba621aa6b79689c265c99dea3c09b81510ea6368083ffca887adbfb2c` (Linux).
+- Not verified in game, on two PCs or on a clean Windows machine.
