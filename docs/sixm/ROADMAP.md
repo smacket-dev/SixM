@@ -180,7 +180,7 @@ Discord account and check that a role change grants and revokes its principal.
    `TriggerClientEvent` (a player or `-1`), `TriggerServerEvent` through `RegisterNetEvent` with
    `source`, validated MessagePack payloads up to 16 KiB, per-player rate and byte budgets, send
    backlog caps, bucket-aware targets. Latent events (protocol 21) carry up to 4 MiB both ways at a
-   byte rate, with progress and cancelling.
+   byte rate, with progress and cancelling, in a bulk lane with its own congestion control (protocol 23).
 5. Expose a documented game control API, SixM's equivalent of FiveM's natives: GTA VI
    functions for client scripts and an authoritative subset for server scripts
    (entities, position, teleport, health, weapons, player model, vehicles, time and

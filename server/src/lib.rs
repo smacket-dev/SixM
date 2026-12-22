@@ -157,6 +157,13 @@ struct Player {
     delivery: delivery::Outgoing,
     /// SixM v0.4 (protocol 21): latent script events on their way to it. Moves with it between worlds.
     latent_out: revived_net::latent::LatentSender,
+    /// SixM v0.4 (protocol 23): latent events travel beside the other events, so after a join or a bucket move
+    /// they wait until its game has the world they may refer to.
+    settling: Settling,
+    /// Whether latent events or the download get the odd one of the bulk lane's packets next.
+    latent_turn: bool,
+    /// Broken bulk segments already reported (anticheat.rs).
+    bulk_broken: u64,
     /// SixM v0.4: a script moved it to this world (`SetPlayerRoutingBucket`), so a resent Hello stays here
     /// instead of following the name assignments.
     placed: bool,
@@ -183,6 +190,17 @@ struct Player {
 const PVP_STATE_SINCE: [u16; 3] = [0, 0, 79];
 /// A137: how often PvP states are checked for changes (countdowns end on their own).
 const PVP_STATE_EVERY_US: u64 = 500_000;
+
+/// SixM v0.4 (protocol 23): how far a player is in taking in a world it just entered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Settling {
+    /// Its backlog still goes out.
+    #[default]
+    Sending,
+    /// All of it went out; its game has it once it has everything before this mark ([`Connection::events_mark`]).
+    Until(u64),
+    Done,
+}
 
 /// B121: a player's join backlog is fed into its connection while fewer reliable events than this wait there.
 pub const BACKLOG_IN_FLIGHT: usize = 4;
@@ -743,7 +761,17 @@ impl Server {
         if p.header.session != pl.conn.session {
             return out;
         }
-        let Some(r) = pl.conn.receive(p) else { return out };
+        // SixM v0.4 (protocol 23): the bulk lane has its own numbers and acks.
+        let r = match pl.conn.receive_bulk(p, now_us) {
+            Ok((events, packets)) => {
+                out.extend(packets.into_iter().map(|p| (p, from)));
+                revived_net::Received { msg: Message::Events, events, newest: false }
+            }
+            Err(p) => {
+                let Some(r) = pl.conn.receive(p) else { return out };
+                r
+            }
+        };
         pl.last_heard_us = now_us;
         match r.msg {
             Message::State { state, health_rev, .. } if r.newest => {
@@ -1459,6 +1487,7 @@ impl Server {
                     self.anim_player_left(id); // SixM v0.2 (protocol 13): a restarted game has no props or tasks
                     let session = self.new_session();
                     let mut conn = Connection::new(session);
+                    conn.set_bulk_rate(u32::from(self.cfg.download_rate) * 1024); // SixM v0.4
                     let roster = self.roster_for(id);
                     send_roster_rest(&mut conn, &roster); // SixM v0.3 (protocol 22): first on the session
                     let mut backlog = self.queue_outfits(&mut conn, id);
@@ -1482,6 +1511,8 @@ impl Server {
                     pl.fighter.rev = 0;
                     pl.delivery.reset();
                     pl.latent_out.clear();
+                    pl.settling = Settling::Sending;
+                    pl.bulk_broken = 0;
                     let adopted = self.net.adopt_orphans(id);
                     self.net_changes(&adopted);
                     self.health_roster(id);
@@ -1546,6 +1577,7 @@ impl Server {
         // SixM v0.3: FiveM's identifier forms (made above); `ip:` stays on the server.
         let session = self.new_session();
         let mut conn = Connection::new(session);
+        conn.set_bulk_rate(u32::from(self.cfg.download_rate) * 1024); // SixM v0.4
         let roster = self.roster_for(id);
         send_roster_rest(&mut conn, &roster); // SixM v0.3 (protocol 22): first on the session
         // What a new player should know, reliably: motd, clock, weather.
@@ -1579,7 +1611,7 @@ impl Server {
         backlog.extend(self.anim_backlog(now_us)); // SixM v0.2 (protocol 13): animations and attachments
         self.broadcast(Event::Join { id, name: name.clone() }, None);
         self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), // SixM: fresh scope
-            id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(),
+            id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), settling: Settling::Sending, latent_turn: false, bulk_broken: 0,
             key, auth_nonce, identifiers: identifiers.clone(), placed: false, chat_muted: false,
             fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), sounds: combat::Bucket::new(sound::SOUND_BURST) });
         self.by_addr.insert(from, id);
@@ -1880,6 +1912,18 @@ impl Server {
             }
         }
         self.expire_fires(now_us); // SixM v0.2 (protocol 18)
+        // SixM v0.4 (protocol 23): once a tick, however many packets were broken.
+        let broken: Vec<u8> = self
+            .players
+            .values_mut()
+            .filter_map(|p| {
+                let n = p.conn.bulk_stats().broken;
+                (std::mem::replace(&mut p.bulk_broken, n) < n).then_some(p.id)
+            })
+            .collect();
+        for id in broken {
+            self.flag(id, anticheat::Check::Events, "sent bulk data that makes no sense".into(), now_us);
+        }
         if now_us.saturating_sub(self.last_pvp_us) >= PVP_STATE_EVERY_US {
             self.last_pvp_us = now_us;
             self.send_pvp_states(now_us);
@@ -1960,19 +2004,32 @@ impl Server {
                 let Some(ev) = p.backlog.pop_front() else { break };
                 p.conn.send_event(ev);
             }
-            // SixM v0.4 (protocol 6): wanted client script blobs, after the join backlog.
+            // SixM v0.4 (protocol 23): the bulk lane's room goes to latent events' parts that are due (protocol 21)
+            // and wanted client script blobs (protocol 6), half each while both have something to send. Latent events
+            // wait for the backlog and, after a join or a move, until all of it arrived.
             if p.backlog.is_empty() {
-                let files = &self.client_files;
-                while p.conn.unacked_events() < delivery::DELIVERY_IN_FLIGHT {
-                    let Some(ev) = p.delivery.next(files, &mut self.delivery_stats) else { break };
-                    p.conn.send_event(ev);
-                }
+                p.settling = match p.settling {
+                    Settling::Sending => Settling::Until(p.conn.events_mark()),
+                    Settling::Until(mark) if p.conn.events_arrived(mark) => Settling::Done,
+                    other => other,
+                };
             }
-            // SixM v0.4 (protocol 21): latent events' parts that are due, in the room all of that leaves.
-            // None while the join (or bucket) backlog drains: it only moves while fewer than BACKLOG_IN_FLIGHT wait.
-            let window = if p.backlog.is_empty() { revived_net::latent::LATENT_WINDOW } else { 0 };
-            let room = window.saturating_sub(p.conn.unacked_events());
-            for ev in p.latent_out.poll(now_us, room) {
+            let room = p.conn.bulk_room(now_us);
+            let latent = if !p.backlog.is_empty() || p.settling != Settling::Done {
+                0
+            } else if p.delivery.is_idle() || p.latent_out.is_empty() {
+                room
+            } else {
+                p.latent_turn ^= room % 2 == 1;
+                (room + usize::from(p.latent_turn)) / 2
+            };
+            let parts = p.latent_out.poll(now_us, latent);
+            let left = room - parts.len();
+            for ev in parts {
+                p.conn.send_event(ev);
+            }
+            for _ in 0..left {
+                let Some(ev) = p.delivery.next(&self.client_files, &mut self.delivery_stats) else { break };
                 p.conn.send_event(ev);
             }
             // SixM v0.2: stream transitions ride in this tick's snapshot packet.
@@ -2006,6 +2063,7 @@ impl Server {
             if p.conn.unacked_events() > 0 {
                 out.push((p.conn.build(Message::Events), p.addr));
             }
+            out.extend(p.conn.bulk_poll(now_us).into_iter().map(|q| (q, p.addr)));
         }
         out
     }

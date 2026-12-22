@@ -5,6 +5,13 @@
 - Editor typings for Lua scripts (docs/sixm/scripting.md#editor-typings), generated from the JavaScript typings, and release
   archives now carry both in `server/types/`. A natives parity list (docs/sixm/natives.md) shows which FiveM functions
   SixM has and which GTA VI natives have public names. No protocol change.
+- Faster script downloads and latent events (docs/protocol.md "Bulk lane"), **protocol 23** (messages 19-20; protocols
+  0-22 are refused). Both leave the ordinary reliable events for a lane of their own with full-size packets, a send
+  window that follows the connection and backs off when it fills up, and selective resends. With bots a player gets
+  about 210 to 240 KiB/s on links with up to 300 ms round trip or 5% loss, where it was 3 to 19, and chat and script events no
+  longer wait behind a download. Latent and ordinary events therefore keep no order between them: send the follow-up
+  from the latent event's handler. `download_rate` (256 KiB/s a player, 16-2048) caps it. `bot/soak/throughput.py`
+  measures it; bots simulate a narrow link with `--bandwidth-kbit` and `--queue-ms`. Not verified in game.
 - Stock `interiors` resource (docs/sixm/stock-resources.md), no protocol change. Resources list interiors with
   their IPLs and entity sets in JSON (`interior_list` in the manifest) or with `registerInteriors`, and scripts load
   and unload them per routing bucket with `loadInterior` and `unloadInterior`. Interiors that share an IPL give it

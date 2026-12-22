@@ -60,6 +60,10 @@ fn setup() -> Setup {
 }
 
 pub(super) fn setup_with(files: &[(&str, &str)]) -> Setup {
+    setup_as(files, Config::default())
+}
+
+pub(super) fn setup_as(files: &[(&str, &str)], config: Config) -> Setup {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!("sixm-clientscripts-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&dir);
@@ -78,7 +82,7 @@ pub(super) fn setup_with(files: &[(&str, &str)]) -> Setup {
     let mut console = Console::new(Perms::new(RolesConfig::default()), Some(m), dir);
     assert_eq!(console.run(Source::Console, "ensure demo"), ["started demo"]);
     assert_eq!(console.run(Source::Console, "ensure serveronly"), ["started serveronly"]);
-    let mut w = World::new(Config::default());
+    let mut w = World::new(config);
     let s = Scripting::attach(&mut w.server);
     Setup { w, console, s, res }
 }
@@ -103,7 +107,7 @@ pub(super) fn run(st: &mut Setup, clients: &mut [(usize, usize, ClientScripts)],
             for e in &evs {
                 scripts.on_link_event(e);
             }
-            scripts.set_backlog(st.w.clients[*ci].link.unacked_events());
+            scripts.set_latent_room(st.w.clients[*ci].link.bulk_room(st.w.now));
             for e in scripts.tick(st.w.now / 1000) {
                 st.w.clients[*ci].link.send_event(e);
             }
@@ -208,7 +212,7 @@ fn bad_wants_are_refused_and_big_files_arrive_whole() {
         steps += 10;
     }
     assert_eq!(clients[0].2.resources(), ["demo"]);
-    assert!(big.len() / DATA_CHUNK > 600);
+    assert!(big.len() / DATA_CHUNK > 250);
     assert_eq!(st.w.server.delivery_stats().refused_wants, 1);
 }
 

@@ -623,6 +623,7 @@ impl Server {
         backlog.extend(self.state_backlog());
         backlog.extend(self.anim_backlog(now_us)); // SixM v0.2 (protocol 13)
         p.backlog = backlog;
+        p.settling = crate::Settling::Sending;
         let carried = std::mem::take(&mut p.anims_carry);
         p.roster = self.roster_for(id);
         self.broadcast(Event::Join { id, name: p.name.clone() }, None);

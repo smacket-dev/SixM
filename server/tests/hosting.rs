@@ -10,8 +10,10 @@
 use std::net::SocketAddr;
 
 use revived_net::relay::link::Link;
+use revived_net::proto::Event;
 use revived_net::route::{Path, Route};
 use revived_net::{ClientConfig, ClientLink, Identity, LinkEvent, NatMode, Socket};
+use revived_server::netevent::EventTarget;
 use revived_server::{Config, Server, TICK_US};
 use sixm_relay::relay::{Options, Relay};
 
@@ -22,9 +24,12 @@ struct Outcome {
     dropped_credit: u64,
     identifiers: Vec<String>,
     nat_dropped: u64,
+    /// Seconds the download took.
+    took_s: f64,
 }
 
-fn run(nat: NatMode, with_relay: bool) -> Outcome {
+/// Joins, then has the server send a latent event of `download` bytes.
+fn run(nat: NatMode, with_relay: bool, download: usize) -> Outcome {
     let start = std::time::Instant::now();
     let now = || start.elapsed().as_micros() as u64;
     let mut relay = Relay::bind(Options { bind: "127.0.0.1:0".parse().unwrap(), ports: None, secret: Some(b"secret".to_vec()), ..Default::default() }).unwrap();
@@ -60,8 +65,15 @@ fn run(nat: NatMode, with_relay: bool) -> Outcome {
     });
     let mut joined = false;
     let mut next_tick = 0;
+    let (mut got, mut joined_at) = (0, None);
     let until = now() + 8_000_000;
-    while now() < until && !joined {
+    while now() < until && !(joined && got >= download) {
+        if joined && joined_at.is_none() {
+            joined_at = Some(now());
+            if download > 0 {
+                server.trigger_latent_client_event(EventTarget::All, 1, "big", vec![7; download], 0).unwrap();
+            }
+        }
         let t = now();
         for (b, to) in route.extra(t) {
             csock.send_raw(&b, to).unwrap();
@@ -90,6 +102,7 @@ fn run(nat: NatMode, with_relay: bool) -> Outcome {
                 for q in out {
                     let _ = csock.send(&q, route.target(now()));
                 }
+                got += ev.iter().map(|e| if let LinkEvent::Event(Event::Latent { data, .. }) = e { data.len() } else { 0 }).sum::<usize>();
                 joined |= ev.iter().any(|e| matches!(e, LinkEvent::Joined { .. }));
             }
         }
@@ -99,19 +112,19 @@ fn run(nat: NatMode, with_relay: bool) -> Outcome {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let identifiers = server.player_names().first().map(|p| p.0).and_then(|id| server.identifiers(id)).map(<[String]>::to_vec).unwrap_or_default();
-    Outcome { joined, path: route.path(), relayed_to_server: relay.stats.to_server, dropped_credit: relay.stats.dropped_credit, identifiers, nat_dropped: ssock.nat_dropped }
+    Outcome { joined, path: route.path(), relayed_to_server: relay.stats.to_server, dropped_credit: relay.stats.dropped_credit, identifiers, nat_dropped: ssock.nat_dropped, took_s: joined_at.map_or(0.0, |t| (now() - t) as f64 / 1e6) }
 }
 
 #[test]
 fn without_a_relay_a_server_behind_a_router_cant_be_joined() {
-    let o = run(NatMode::Restricted, false);
+    let o = run(NatMode::Restricted, false, 0);
     assert!(!o.joined);
     assert!(o.nat_dropped > 0, "the router dropped the Hellos");
 }
 
 #[test]
 fn hole_punching_gives_a_direct_path_through_a_cone_router() {
-    let o = run(NatMode::Restricted, true);
+    let o = run(NatMode::Restricted, true, 0);
     assert!(o.joined, "joined");
     assert_eq!(o.path, Path::Direct);
     assert_eq!(o.relayed_to_server, 0, "no game traffic went through the relay");
@@ -119,10 +132,19 @@ fn hole_punching_gives_a_direct_path_through_a_cone_router() {
 
 #[test]
 fn a_symmetric_router_falls_back_to_the_relay_with_the_real_address() {
-    let o = run(NatMode::Symmetric, true);
+    let o = run(NatMode::Symmetric, true, 0);
     assert!(o.joined, "joined through the relay");
     assert_eq!(o.path, Path::Relayed);
     assert!(o.relayed_to_server > 0);
     assert_eq!(o.dropped_credit, 0, "the client proved its address, so the relay held nothing back");
     assert!(o.identifiers.iter().any(|i| i == "ip:127.0.0.2"), "{:?}", o.identifiers);
+}
+
+/// SixM v0.4 (protocol 23): a download through the relay keeps inside the bytes it lets a server send a player.
+#[test]
+fn a_download_through_the_relay_earns_its_credit() {
+    let o = run(NatMode::Symmetric, true, 500_000);
+    assert_eq!(o.path, Path::Relayed);
+    assert_eq!(o.dropped_credit, 0);
+    assert!(o.took_s > 1.0 && o.took_s < 4.0, "500,000 bytes at 256 KiB/s: {} s", o.took_s);
 }

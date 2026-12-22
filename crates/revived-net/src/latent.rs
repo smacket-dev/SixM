@@ -3,22 +3,18 @@
 //! not its source.
 //!
 //! [`LatentSender`] holds what one side is sending to one peer and hands out parts at each event's byte rate, only
-//! while the peer's reliable connection is nearly empty, so ordinary events never wait behind a large payload.
+//! as many as the connection's bulk lane has room for, so what waits can still be cancelled and events take turns.
 //! [`LatentReceiver`] puts the parts back together and bounds what a peer can make it hold.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use revived_proto::netevent::{
-    valid_event_name, LatentPart, SendError, EVENT_CHUNK, INTERNAL_NAME_PREFIX, MAX_CLIENT_LATENT_OPEN_BYTES, MAX_LATENT_OPEN,
+    valid_event_name, LatentPart, SendError, EVENT_CHUNK, LATENT_CHUNK, LATENT_FIRST_CHUNK, INTERNAL_NAME_PREFIX, MAX_CLIENT_LATENT_OPEN_BYTES, MAX_LATENT_OPEN,
     MAX_LATENT_OPEN_BYTES, MAX_LATENT_PAYLOAD, SMALL_LATENT,
 };
 use revived_proto::Event;
 
-/// Parts are queued while fewer reliable events than this wait for the peer: enough to keep the connection's
-/// in-flight window full, and no more. It also bounds the speed: 8 parts of 480 bytes a round trip, some 38 KB/s at
-/// 100 ms, whatever rate an event asks for. A wider window wouldn't help, as the connection has no more in flight.
-pub const LATENT_WINDOW: usize = revived_proto::MAX_RELIABLE_IN_FLIGHT;
 /// Payload bytes a second a client sends at most over all its latent events. The server's budget is higher.
 pub const CLIENT_LATENT_RATE: f64 = 64.0 * 1024.0;
 /// Latent events a client starts a second on average, and at once. The server allows twice as many.
@@ -46,8 +42,13 @@ struct Rate {
 impl Rate {
     /// Payload bytes: keeps [`CREDIT_S`] of the rate, at least one part, and starts with one part.
     fn bytes(per_s: f64) -> Self {
-        let part = EVENT_CHUNK as f64;
+        let part = Self::part(per_s) as f64;
         Self { per_s, credit: part, cap: (per_s * CREDIT_S).max(part) }
+    }
+
+    /// The largest part at this rate: a slow event goes in smaller ones, so it doesn't pause for long between them.
+    fn part(per_s: f64) -> usize {
+        if per_s * CREDIT_S < LATENT_CHUNK as f64 { EVENT_CHUNK } else { LATENT_CHUNK }
     }
 
     fn earn(&mut self, dt_s: f64) {
@@ -74,7 +75,8 @@ impl Sending {
 
     /// Bytes of the next part if the event's own rate allows one now.
     fn due(&self, now_us: u64) -> Option<usize> {
-        let part = (self.payload.len() - self.sent).min(EVENT_CHUNK);
+        let most = self.rate.map_or(LATENT_CHUNK, |r| Rate::part(r.per_s)).min(if self.sent == 0 { LATENT_FIRST_CHUNK } else { LATENT_CHUNK });
+        let part = (self.payload.len() - self.sent).min(most);
         let Some(rate) = &self.rate else { return Some(part) };
         if rate.credit >= part as f64 {
             return Some(part);
@@ -425,7 +427,7 @@ mod tests {
     #[test]
     fn events_interleave_and_arrive_whole() {
         let (mut tx, mut rx) = (LatentSender::new(), LatentReceiver::default());
-        for (id, n) in [(1, 5000), (2, 1), (3, EVENT_CHUNK), (4, 3000)] {
+        for (id, n) in [(1, 5000), (2, 1), (3, LATENT_CHUNK), (4, 3000)] {
             tx.push(id, &format!("e{id}"), bytes(n), 0).unwrap();
         }
         let mut got = Vec::new();
@@ -459,7 +461,7 @@ mod tests {
         let n = ten_s(&mut tx);
         assert!((98_000..=101_000).contains(&n), "{n}");
         let sent: Vec<usize> = tx.progress().map(|(_, s, _)| s).collect();
-        assert!(sent[0].abs_diff(sent[1]) <= EVENT_CHUNK, "they share: {sent:?}");
+        assert!(sent[0].abs_diff(sent[1]) <= LATENT_CHUNK, "they share: {sent:?}");
     }
 
     #[test]

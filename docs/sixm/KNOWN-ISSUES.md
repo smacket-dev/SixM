@@ -1,5 +1,11 @@
 # SixM known issues
 
+## Unreleased
+
+- **Bulk lane.** Script downloads and latent events have been measured only with bots and simulated links. A line whose
+  queue is shorter than a server tick (50 ms) carries them at 40 to 60% of its speed ([measurements](CAPACITY.md)).
+- **Event order.** Latent and ordinary events keep no order between them ([scripting](scripting.md)).
+
 ## Experimental 0.0.92-sixm.6
 
 - **Not verified in game.** This build has not been played in GTA VI. Features added since
