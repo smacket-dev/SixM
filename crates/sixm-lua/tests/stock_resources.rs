@@ -1,11 +1,11 @@
 //! SixM's stock resources (resources/[sixm]) on the server through the real resource manager: chat routing,
 //! hooks and cancellation, function references into exports, map and game type changes with spawn points,
-//! the session host handshake and the player cap.
+//! the session host handshake, the player cap and interiors loaded per routing bucket.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use revived_proto::netevent::{unpack, Arg};
-use sixm_lua::{ClientEventTarget, ConnectOutcome, Limits, LuaRuntime, ScriptValue};
+use sixm_lua::{ClientEventTarget, ConnectOutcome, Limits, LuaRuntime, MapChange, ScriptValue, WorldOp};
 use sixm_resources::{Manager, Runtime};
 
 struct Fixture(PathBuf);
@@ -336,4 +336,208 @@ fn hardcap_refuses_joins_when_full() {
     m.runtime_mut().tick(20);
     let out = m.runtime_mut().take_connect_outcomes();
     assert!(matches!(&out[..], [ConnectOutcome::Done { temp: 1001, verdict: Err(why) }] if why.contains("full (2/2")), "{out:?}");
+}
+
+/// The map changes scripts queued, as `bucket name state` (entity sets with their point), sorted.
+fn map_ops(m: &mut Manager<LuaRuntime>) -> Vec<String> {
+    let mut out: Vec<String> = m
+        .runtime_mut()
+        .take_world_ops()
+        .into_iter()
+        .map(|op| match op {
+            WorldOp::Map { bucket, change: MapChange::Ipl { name, state } } => format!("{bucket} {name} {state}"),
+            WorldOp::Map { bucket, change: MapChange::EntitySet { pos, name, state } } => format!("{bucket} {pos:?} {name} {state}"),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// Every name here is made up: SixM ships no list of the game's IPLs.
+const TEST_INTERIORS: &str = r#"[
+    { "id": "club", "label": "Test club", "category": "venue", "x": 10.5, "y": -20.0, "z": 30.0,
+      "ipls": ["Fixture_Club"], "removeIpls": ["fixture_club_closed"], "entitySets": { "set_bar": true, "set_dust": false } },
+    { "id": "closed-club", "ipls": ["fixture_club_closed", "fixture_fence"] },
+    { "id": "club", "ipls": ["fixture_again"] },
+    { "id": "no-place", "entitySets": { "set_bar": true } },
+    { "id": "both", "ipls": ["fixture_a"], "removeIpls": ["FIXTURE_A"] },
+    { "id": "bad name", "ipls": ["fixture_a"] },
+    { "id": "empty" },
+    { "id": "control", "ipls": ["fixture\nname"] }
+]"#;
+
+const INTERIOR_PROBE: &str = r#"
+    AddEventHandler('fixture:load', function(id, bucket) print('load', id, exports.interiors:loadInterior(id, bucket)) end)
+    AddEventHandler('fixture:unload', function(id, bucket) print('unload', id, exports.interiors:unloadInterior(id, bucket)) end)
+    AddEventHandler('fixture:list', function(bucket)
+        local i = exports.interiors
+        print(table.concat(i:getInteriors(), ','), table.concat(i:getInteriors('venue'), ','),
+            table.concat(i:getLoadedInteriors(bucket), ','), i:isInteriorLoaded('club', bucket))
+    end)
+    AddEventHandler('fixture:info', function()
+        local c = exports.interiors:getInterior('club')
+        print(c.label, c.category, c.resource, c.x, c.ipls[1], c.removeIpls[1], c.entitySets.set_bar, c.entitySets.set_dust)
+        print(exports.interiors:getInterior('nope'), (pcall(function() exports.interiors:loadInterior('club', 256) end)))
+    end)
+    AddEventHandler('fixture:big', function()
+        local names = {}
+        for n = 1, 512 do names[n] = 'fixture_big_' .. n end
+        print('added', exports.interiors:registerInteriors({ { id = 'big', ipls = names } }))
+    end)
+"#;
+
+fn interiors_setup() -> (Fixture, Manager<LuaRuntime>) {
+    let (dir, mut m) = setup(|root| {
+        resource(root, "venues", "interior_list 'interiors.json'\ndependency 'interiors'", &[("interiors.json", TEST_INTERIORS)]);
+        resource(root, "probe", "server_script 'server.lua'", &[("server.lua", INTERIOR_PROBE)]);
+    });
+    for r in ["interiors", "probe", "venues"] {
+        run(&mut m, &format!("ensure {r}"));
+    }
+    (dir, m)
+}
+
+fn fire(m: &mut Manager<LuaRuntime>, event: &str, args: Vec<ScriptValue>) -> Vec<String> {
+    m.runtime_mut().trigger_event(event, args);
+    log(m)
+}
+
+#[test]
+fn interiors_reads_lists_and_skips_bad_entries() {
+    let (_dir, mut m) = interiors_setup();
+    let lines = log(&mut m);
+    assert_eq!(lines.iter().filter(|l| l.contains("skipped an interior")).count(), 6, "{lines:?}");
+    assert!(lines.contains(&"[interiors] venues lists 2 interiors".to_string()), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("club: resource venues already lists it")), "{lines:?}");
+    assert!(map_ops(&mut m).is_empty(), "listing an interior loads nothing");
+    assert_eq!(fire(&mut m, "fixture:list", vec![]), ["[probe] closed-club,club\tclub\t\tfalse"]);
+    assert_eq!(
+        fire(&mut m, "fixture:info", vec![]),
+        ["[probe] Test club\tvenue\tvenues\t10.5\tfixture_club\tfixture_club_closed\ttrue\tfalse", "[probe] nil\tfalse"]
+    );
+}
+
+#[test]
+fn interiors_load_per_bucket_and_give_back_shared_ipls() {
+    let (_dir, mut m) = interiors_setup();
+    log(&mut m);
+    let (club, closed) = (|| ScriptValue::str("club"), || ScriptValue::str("closed-club"));
+    let b3 = || ScriptValue::Int(3);
+
+    assert_eq!(fire(&mut m, "fixture:load", vec![closed(), b3()]), ["[probe] load\tclosed-club\ttrue"]);
+    assert_eq!(map_ops(&mut m), ["3 fixture_club_closed 1", "3 fixture_fence 1"]);
+    // The club wants the shared IPL removed, and was loaded last.
+    fire(&mut m, "fixture:load", vec![club(), b3()]);
+    assert_eq!(
+        map_ops(&mut m),
+        ["3 [10.5, -20.0, 30.0] set_bar 1", "3 [10.5, -20.0, 30.0] set_dust 2", "3 fixture_club 1", "3 fixture_club_closed 2"]
+    );
+    assert_eq!(fire(&mut m, "fixture:load", vec![club(), b3()]), ["[probe] load\tclub\ttrue"]);
+    assert!(map_ops(&mut m).is_empty(), "already loaded");
+    assert_eq!(fire(&mut m, "fixture:list", vec![b3()]), ["[probe] closed-club,club\tclub\tclosed-club,club\ttrue"]);
+    assert_eq!(fire(&mut m, "fixture:list", vec![]), ["[probe] closed-club,club\tclub\t\tfalse"], "bucket 0 is untouched");
+
+    // Unloading it puts the other interior's choice back and clears the rest.
+    fire(&mut m, "fixture:unload", vec![club(), b3()]);
+    assert_eq!(
+        map_ops(&mut m),
+        ["3 [10.5, -20.0, 30.0] set_bar 0", "3 [10.5, -20.0, 30.0] set_dust 0", "3 fixture_club 0", "3 fixture_club_closed 1"]
+    );
+    assert_eq!(fire(&mut m, "fixture:unload", vec![club(), b3()]), ["[probe] unload\tclub\tfalse"]);
+    assert_eq!(fire(&mut m, "fixture:load", vec![ScriptValue::str("nope")]), ["[probe] load\tnope\tfalse"]);
+    assert!(map_ops(&mut m).is_empty());
+
+    // The list goes with its resource, loaded interiors included.
+    run(&mut m, "stop venues");
+    assert_eq!(map_ops(&mut m), ["3 fixture_club_closed 0", "3 fixture_fence 0"]);
+    log(&mut m);
+    assert_eq!(fire(&mut m, "fixture:list", vec![b3()]), ["[probe] \t\t\tfalse"]);
+
+    // Stopping interiors clears what it holds: the server wouldn't.
+    run(&mut m, "ensure venues");
+    fire(&mut m, "fixture:load", vec![closed()]);
+    map_ops(&mut m);
+    run(&mut m, "stop interiors");
+    assert_eq!(map_ops(&mut m), ["0 fixture_club_closed 0", "0 fixture_fence 0"]);
+}
+
+#[test]
+fn interiors_that_do_not_fit_a_bucket_leave_it_as_it_was() {
+    let (_dir, mut m) = interiors_setup();
+    log(&mut m);
+    assert_eq!(fire(&mut m, "fixture:big", vec![]), ["[probe] added\t1"]);
+    fire(&mut m, "fixture:load", vec![ScriptValue::str("closed-club")]);
+    map_ops(&mut m);
+    let lines = fire(&mut m, "fixture:load", vec![ScriptValue::str("big")]);
+    assert!(lines.contains(&"[probe] load\tbig\tfalse".to_string()), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("doesn't fit in routing bucket 0")), "{lines:?}");
+    // Every IPL that went in came out again, and the other interior's stayed.
+    let ops = map_ops(&mut m);
+    let of = |state: &str| ops.iter().filter(|o| o.ends_with(state)).count();
+    assert_eq!((of(" 1"), of(" 0"), ops.len()), (510, 510, 1020));
+    assert!(ops.iter().all(|o| o.contains("fixture_big_")));
+    assert_eq!(fire(&mut m, "fixture:list", vec![]), ["[probe] big,closed-club,club\tclub\tclosed-club\tfalse"]);
+    // Alone in another bucket it fits.
+    assert_eq!(fire(&mut m, "fixture:load", vec![ScriptValue::str("big"), ScriptValue::Int(9)]), ["[probe] load\tbig\ttrue"]);
+}
+
+#[test]
+fn stopping_many_shared_interiors_clears_every_bucket() {
+    let (_dir, mut m) = setup(|root| {
+        resource(root, "many", "server_script 'server.lua'\ndependency 'interiors'", &[("server.lua", r#"
+            local list = {}
+            for i = 1, 300 do
+                list[i] = { id = ('i%03d'):format(i), ipls = { 'fixture_shared_1', 'fixture_shared_2', 'fixture_own_' .. i } }
+            end
+            print(exports.interiors:registerInteriors(list))
+            AddEventHandler('fixture:fill', function(bucket)
+                for i = 1, 300 do assert(exports.interiors:loadInterior(list[i].id, bucket)) end
+            end)
+        "#)]);
+    });
+    run(&mut m, "ensure interiors");
+    for stop in ["many", "interiors"] {
+        run(&mut m, "ensure many");
+        assert_eq!(log(&mut m), ["[many] 300"], "a restart lists them again");
+        for b in 0..4 {
+            assert!(fire(&mut m, "fixture:fill", vec![ScriptValue::Int(b)]).is_empty());
+        }
+        map_ops(&mut m);
+        run(&mut m, &format!("stop {stop}"));
+        let ops = map_ops(&mut m);
+        assert_eq!(ops.len(), 4 * 302, "one clear per IPL and bucket");
+        assert!(ops.iter().all(|o| o.ends_with(" 0")));
+        log(&mut m);
+    }
+}
+
+#[test]
+fn interiors_load_from_their_own_resource_and_odd_lists_are_refused() {
+    let (_dir, mut m) = setup(|root| {
+        let long: Vec<String> = (0..1500).map(|i| format!(r#"{{"id":"l{i}","ipls":["fixture_{i}"]}}"#)).collect();
+        let long = format!("[{}]", long.join(","));
+        resource(root, "own", "server_script 'server.lua'\ndependency 'interiors'\ninterior_list 'a.json'\ninterior_list 'long.json'", &[
+            ("a.json", r#"[{ "id": "a", "label": null, "category": null, "x": null, "removeIpls": null, "ipls": ["fixture_a"] },
+                { "id": "case", "x": 1, "y": 2, "z": 3, "entitySets": { "Set_A": true, "set_a": false } }]"#),
+            ("long.json", &long),
+            ("server.lua", r#"
+                AddEventHandler('onResourceStart', function(name)
+                    if name ~= GetCurrentResourceName() then return end
+                    local i = exports.interiors
+                    print(i:loadInterior('a'), i:getInterior('a').label, i:getInterior('a').category, i:getInterior('case'))
+                    print(i:registerInteriors({ { id = 'b', ipls = { 'fixture_b' } }, nil, { id = 'c', ipls = { 'fixture_c' } } }))
+                end)
+            "#),
+        ]);
+    });
+    run(&mut m, "ensure interiors");
+    run(&mut m, "ensure own");
+    let lines = log(&mut m);
+    assert!(lines.contains(&"[own] true\ta\tnil\tnil".to_string()), "{lines:?}");
+    assert!(lines.contains(&"[own] 0".to_string()), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("without gaps")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("entity set set_a is both true and false")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("can't use interior list long.json: ")), "{lines:?}");
+    assert_eq!(map_ops(&mut m), ["0 fixture_a 1"]);
 }

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Stock `interiors` resource (docs/sixm/stock-resources.md), no protocol change. Resources list interiors with
+  their IPLs and entity sets in JSON (`interior_list` in the manifest) or with `registerInteriors`, and scripts load
+  and unload them per routing bucket with `loadInterior` and `unloadInterior`. Interiors that share an IPL give it
+  back, and one that doesn't fit leaves the bucket unchanged. It ships no GTA VI map data. Not verified in game.
 - Latent events (docs/sixm/scripting.md), **protocol 21** (event 96; protocols 0-20 are refused).
   `TriggerLatentClientEvent` and `TriggerLatentServerEvent` send up to 4 MiB little by little at a byte rate, behind
   ordinary events, from Lua, JavaScript and server C#. They return an id for SixM's `SixM.GetLatentEventProgress` and
