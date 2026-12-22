@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 use revived_proto::{Event, Header, Message, Packet, SnapshotEntry, SnapshotUpdate, MAX_PACKET, MAX_RELIABLE_IN_FLIGHT};
 
 use crate::baseline::SentStates;
+use crate::bulk::BulkLane;
 use crate::seq::{seq_diff, seq_newer};
 
 /// How many sent packets we remember for acks. Must cover `ackbits` (32) plus slack.
@@ -71,6 +72,8 @@ pub struct Connection {
     /// SixM v0.2 (protocol 20): player states sent, for snapshot deltas. Here because it must live exactly as long
     /// as the sequence numbers it refers to.
     states: SentStates,
+    /// SixM v0.4 (protocol 23): script downloads and latent events, beside `in_flight` and `queued`.
+    pub(crate) bulk: BulkLane,
     pub stats: Stats,
 }
 
@@ -100,12 +103,18 @@ impl Connection {
             next_expected_rseq: 0,
             early: BTreeMap::new(),
             states: SentStates::default(),
+            bulk: BulkLane::default(),
             stats: Stats::default(),
         }
     }
 
     /// Queues a reliable event. It rides in every packet from now until acked.
+    /// SixM v0.4 (protocol 23): script downloads and latent events go to the bulk lane instead
+    /// ([`Connection::bulk_poll`]): in order among themselves, not with the other events.
     pub fn send_event(&mut self, ev: Event) {
+        if revived_proto::bulk::is_bulk(&ev) {
+            return self.bulk.tx.push(ev);
+        }
         // A123 (c93-81-dry: a broken display case reached a player who had just walked into the area 5 to
         // 18 s late, behind the area's ped outfits): what a player does goes ahead of bulk world data still
         // waiting here. Only events that name their subject on their own (no ambient key, whose meaning
@@ -135,6 +144,47 @@ impl Connection {
     /// Reliable events not yet acked, in flight or queued.
     pub fn unacked_events(&self) -> usize {
         self.in_flight.len() + self.queued.len()
+    }
+
+    /// SixM v0.4 (protocol 23): how many more [`revived_proto::bulk::BULK_CHUNK`]s of bulk data to queue now.
+    pub fn bulk_room(&mut self, now_us: u64) -> usize {
+        self.bulk.tx.room(now_us)
+    }
+
+    /// The most bytes a second the bulk lane sends.
+    pub fn set_bulk_rate(&mut self, bytes_per_s: u32) {
+        self.bulk.tx.set_rate(bytes_per_s);
+    }
+
+    pub fn bulk_stats(&self) -> crate::bulk::BulkStats {
+        self.bulk.stats()
+    }
+
+    /// Bulk data and acks due now. Call it every tick. They take no sequence numbers, so any number of them leaves the
+    /// acks of the other packets, 33 at a time, alone.
+    pub fn bulk_poll(&mut self, now_us: u64) -> Vec<Packet> {
+        let ack = self.bulk.rx.ack(true);
+        ack.into_iter().chain(self.bulk.tx.poll(now_us)).map(|msg| self.unsequenced(msg)).collect()
+    }
+
+    /// Takes in a `Bulk` or `BulkAck` of this session, which must not go to [`Connection::receive`]. Returns the events
+    /// now deliverable and packets to send right away. `Err` gives any other packet back.
+    pub fn receive_bulk(&mut self, p: Packet, now_us: u64) -> Result<(Vec<Event>, Vec<Packet>), Packet> {
+        match p.msg {
+            Message::Bulk { seq, data } => {
+                let events = self.bulk.rx.receive(seq, data);
+                Ok((events, self.bulk.rx.ack(false).map(|m| self.unsequenced(m)).into_iter().collect()))
+            }
+            Message::BulkAck { next, sack } => {
+                self.bulk.tx.acked(next, &sack, now_us);
+                Ok(Default::default())
+            }
+            _ => Err(p),
+        }
+    }
+
+    fn unsequenced(&self, msg: Message) -> Packet {
+        Packet { header: Header { session: self.session, ..Default::default() }, events: Vec::new(), msg }
     }
 
     fn fill_in_flight(&mut self) {

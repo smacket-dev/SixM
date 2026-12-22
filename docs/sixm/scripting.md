@@ -124,8 +124,9 @@ How SixM applies them:
   payload's size and how many players still get it, or nil once it is over.
   `SixM.CancelLatentEvent(id)` stops one of the resource's own events and answers whether it was
   still on its way. A player who leaves loses the rest; stopping the resource doesn't end it.
-  Events up to 64 KiB don't wait for larger ones. A connection carries roughly 19 KB/s at best
-  today, and less with a high ping, so 1 MiB takes about a minute. The server forgets a player's
+  Events up to 64 KiB don't wait for larger ones. A player's connection carries up to the server's
+  `download_rate` (256 KiB/s unless set otherwise, shared with script downloads) or what its line allows, so 1 MiB
+  takes 4 to 5 seconds at best; to the server it is 64 KiB/s. The server forgets a player's
   event when nothing of it came for a minute. See
   [the protocol](../protocol.md#latent-events-sixm-v04-protocol-21-revived_protonetevent-revived_netlatent-serversrcneteventrs)
   for the limits.

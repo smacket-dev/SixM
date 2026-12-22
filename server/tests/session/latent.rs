@@ -303,7 +303,7 @@ fn a_latent_event_does_not_hold_up_a_joining_or_moving_player() {
     let ari = p[0].0;
     run(&mut st, &mut p, 60);
     let ari_id = id_of(&st.w.clients[ari]);
-    fire(&mut st, "t:send", &[i64::from(ari_id), 100_000, 0]);
+    fire(&mut st, "t:send", &[i64::from(ari_id), 2_000_000, 0]);
     run(&mut st, &mut p, 5);
     let (now, before) = (st.w.now, st.w.clients[ari].events.len());
     assert!(st.w.server.set_player_bucket(ari_id, 3, now));

@@ -4,7 +4,12 @@ Implemented in `crates/revived-proto` (encoding) and `crates/revived-net` (acks,
 clock sync, interpolation). Any wire change bumps `PROTO` (`revived_proto::PROTO`) in the same commit
 as this file. Client and server refuse a different `PROTO`.
 
-**SixM protocol 22 (v0.3 up to 48 players):** `PROTO` is 22. Welcome (message 3) gains two trailing bytes: the
+**SixM protocol 23 (v0.4 bulk lane):** `PROTO` is 23. Adds messages 19 (Bulk) and 20 (BulkAck; below, "Bulk lane"):
+client script downloads (ResourceData) and latent events (Latent) leave the reliable part of packets for a lane of
+their own, in chunks of up to 1,120 bytes instead of 480. Older builds (protocols 0-22) are refused with WrongVersion
+in their own version.
+
+**SixM protocol 22 (v0.3 up to 48 players):** `PROTO` was 22. Welcome (message 3) gains two trailing bytes: the
 server's player limit (`max_players`, 1-48) and `more`, how many players already in it left out of its roster. A
 Welcome lists players while their entries (id, name length, name) fit in 900 bytes (`WELCOME_ROSTER_BUDGET`); the
 rest are queued as reliable Join events, first on the new session, ahead of the motd and everything else, so the
@@ -148,6 +153,8 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 16 | Voice | both | speaker u8, gen u8, epoch u8, target u8 (0 = normal talk, 1-30 = a voice target), range_dm u16, seq u16, len u16 (1-400) + one Opus frame (48 kHz mono, 20 ms). c→s: speaker, gen, epoch and range are ignored (the server fills them). s→c: the speaker's id and generation, the receiver's own epoch, the mode in `target` (0 proximity, 1 direct) and the falloff distance in decimetres. Unreliable, never resent (protocol 9) |
 | 17 | ModsRequest | s→c | nonce (32: this join's AuthChallenge nonce). The server has a client mod policy and waits for the game's mods. Sent once the proof is in and as the answer to every resent proof until the report is whole (protocol 19) |
 | 18 | ModsReport | c→s | nonce (32, echoed), total u16 (mods loaded; at most 128 are listed), part u8, count u8, count × (name: u8 len + utf8, ≤ 80; sha256 32 bytes, zeros = unreadable). Part *n* holds mods 8n to 8n+7 of those listed, so count must match; no mods is one empty part (protocol 19) |
+| 19 | Bulk | both | seq u32, then to the end of the packet: events as len u16 + (type u8 + body), only ResourceData and Latent. The packet has no reliable part; its header's seq, ack and ackbits are 0 (protocol 23; below, "Bulk lane") |
+| 20 | BulkAck | both | next u32 (every segment before it arrived), sack (64 bytes: bit *i*, lowest first, is segment next + 1 + *i*). Header as in Bulk (protocol 23) |
 
 ### Events (reliable part)
 | type | name | body |
@@ -189,7 +196,7 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 34 | ResourceStart | name str ≤ 64, list [u8; 32], size u32 (≤ 4 MiB). s→c: resource `name` has client scripts; `list` is the SHA-256 of its file list and `size` its length (protocol 6; below, "Client resources") |
 | 35 | ResourceStop | name str ≤ 64. s→c: resource `name` stopped (protocol 6) |
 | 36 | ResourceWant | n u8 (1-16), then n × [u8; 32]. c→s: send these blobs, by SHA-256 (protocol 6) |
-| 37 | ResourceData | part u8 (0 first, 1 more); first: digest [u8; 32], size u32 (≤ 4 MiB); then len u16 (≤ 480) + bytes. s→c: one chunk of a wanted blob (protocol 6) |
+| 37 | ResourceData | part u8 (0 first, 1 more); first: digest [u8; 32], size u32 (≤ 4 MiB); then len u16 (≤ 1120) + bytes. s→c, in the bulk lane: one chunk of a wanted blob (protocol 6) |
 | 38 | Loadout | rev u16, current u32 (weapon in hand, 0 none), count u8 (≤ 64), count × (weapon hash u32, ammo u16). c→s: the sender's weapons as its game has them, after applying loadout revision `rev`; s→c: the server's list after a script changed it, under a new `rev` (protocol 7) |
 | 39 | Projectile | id u8, weapon u32, model u32, origin f64×3, velocity f32×3 (m/s). Both ways: a grenade, rocket or other projectile (protocol 7) |
 | 40 | Explosion | id u8, kind u16 (the game's explosion type), place f64×3, damage scale f32, camera shake f32, flags u8 (1 audible, 2 invisible, 4 made by a server script: id 0, every game deals its damage; protocol 18), owner u32 (network id, script form; 0 none). Both ways (protocol 7) |
@@ -220,7 +227,7 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 81 | SoundStop | id u8 (c→s 0), sound u16. c→s: the sound was stopped, released or finished; s→c: stop it (protocol 15) |
 | 88 | WantedSet | level u8 (0..6). s→c to the player itself: the server set its wanted level (a server script, or a report above its bucket's maximum); its game takes it and reports it back with Wanted (protocol 17) |
 | 89 | WantedRules | max u8 (0..6), dispatch_off u32 (bit n = FiveM dispatch service n is off; bits 1-15 only). s→c on join, on a routing bucket move and on every change: the rules of the receiver's bucket (protocol 17) |
-| 96 | Latent | id u32 (the sender's number for the event), part u8 (0 first, 1 more, 2 cancel); first: name str ≤ 128, total u32 (1 to 4 MiB); first and more: len u16 (1-480) + bytes. Both ways: one part of a latent script event (protocol 21; below, "Latent events") |
+| 96 | Latent | id u32 (the sender's number for the event), part u8 (0 first, 1 more, 2 cancel); first: name str ≤ 128, total u32 (1 to 4 MiB); first and more: len u16 (1-1120) + bytes. Both ways, in the bulk lane: one part of a latent script event (protocol 21; below, "Latent events") |
 
 Ids in Chat, Outfit, Shot and Hit are the sender's: clients send 0, the server fills them in.
 
@@ -315,19 +322,47 @@ Behaviour follows FiveM's public documentation of network events (`TriggerClient
 - **Not yet:** typed arguments (vectors travel as tables) and function references. Client scripts send and receive these events since
   protocol 6 (below); the bot's `--net-event` and `--listen` send and log them too.
 
+## Bulk lane (SixM v0.4, protocol 23; `revived_proto::bulk`, `revived_net::bulk`)
+Client script downloads and latent events, both of which may take thousands of packets. They used to share the reliable
+part's 8 events in flight, which carried 19 KB/s at best, less with every millisecond of ping, and made ordinary
+events wait behind them.
+- **Segments.** Whole events are packed into segments of up to 1,176 bytes, one to a packet. A segment is resent as it
+  was until acknowledged. The receiver delivers segments in order, whatever the order of the ordinary events: the two
+  lanes never wait for each other, and nothing orders an event of one against an event of the other.
+- **Outside the sequence.** Bulk and BulkAck packets take no `seq` and ack nothing in their header, so a burst of them
+  can't push other packets out of the 33 an ack names. They count as a sign of life.
+- **Acks.** The receiver acks every second segment at once and the rest on its next poll (client) or tick (server),
+  naming everything that arrived. At most 512 segments are on their way or waiting for a gap. An ack is always 88
+  bytes: a relay passes a player 32 bytes for each byte the player sends (docs/sixm/hosting.md), so two segments' ack
+  earns the next two.
+- **Loss.** A segment is lost when a later one was acknowledged and its own ack is overdue by the usual round trip plus
+  four times its variation (at least 40 ms), or after more than twice that with no later ack, doubling with every
+  silence.
+- **Window.** 10 segments at first, at least 4. It doubles every round trip until the path shows a limit, then grows by
+  a sixteenth (at least one segment) for each round that used it up. It shrinks when even the quickest round trip of a
+  round is longer than the shortest one of the last 10 to 20 s by a quarter and 25 ms (a queue is building up), or when
+  more than 3% of 40 or more segments were lost. So a download backs off before it delays the game's own packets, and
+  the random loss of a bad link hardly slows it.
+- **Rate.** On top of the window, the server sends each player at most `download_rate` KiB/s (256; 16-2048), resent
+  segments included. Clients send at 256 KiB/s at most and keep latent events to their own budget (below).
+- **Sharing.** Ordinary packets go out first each tick. A download and latent events to one player get half the room
+  each while both have something to send. Only what may go out now is queued, so the rest can still be cancelled.
+- **Limits.** A receiver ignores segments past the 512 and acks of segments never sent. A segment that doesn't decode,
+  or holds any other event, is skipped; from a player it is evidence for the anticheat's `events` check.
+
+Speeds measured with bots are in [the capacity notes](sixm/CAPACITY.md#2026-12-22-bulk-lane-throughput).
+
 ## Latent events (SixM v0.4, protocol 21; `revived_proto::netevent`, `revived_net::latent`, `server/src/netevent.rs`)
 FiveM's `TriggerLatentClientEvent(name, player, bps, ...)` and `TriggerLatentServerEvent(name, bps, ...)`, from their
 public documentation. The payload is packed as for a network event and delivered to the same handlers.
-- **Parts.** Up to 4 MiB in Latent parts of up to 480 bytes: the first names the event and its size, the rest carry
+- **Parts.** Up to 4 MiB in Latent parts of up to 1,120 bytes (992 in the first; 480 for events slower than
+  4,480 bytes a second): the first names the event and its size, the rest carry
   bytes. Every part names its event by the sender's id, so several latent events and ordinary events interleave. An
   empty part, a size of 0 or over 4 MiB, or a name starting `__sixm_internal:` is refused on decode.
 - **Rate.** Each event earns `bps` payload bytes a second per receiver, kept for at most 0.25 s (or one part). 0 or less
-  sets no limit of its own. Parts are queued only while fewer than 8 reliable events wait for that peer, after the
-  join backlog and client script downloads, so an ordinary event waits behind at most 8 parts. Concurrent events take
-  turns. An event so slow that it earns no part in 15 s sends the bytes it has earned.
-- **Speed.** The connection carries about two parts per server tick, some 19 KB/s each way with no latency or loss, so
-  higher rates are reached only in part. The 8 parts are also the most in flight for a round trip: at 100 ms no more
-  than 38 KB/s could get through, at 200 ms 19 KB/s, whatever `bps` says.
+  sets no limit of its own. Parts travel in the bulk lane (above) as it has room, so ordinary events don't wait for
+  them. Concurrent events take turns. An event so slow that it earns no part in 15 s sends the bytes it has earned.
+- **Speed.** What the bulk lane carries: up to `download_rate` to a player, and the budget below from one.
 - **Limits.** One side has at most 16 events part-sent to a peer, in two lanes that never wait for each other: 8 small
   ones (up to 64 KiB) and 8 larger ones, which hold at most 8 MiB in all from the server to a client and 4 MiB from a
   client to the server. Further ones wait their turn. An event may start before an older one of its lane that doesn't
@@ -361,9 +396,9 @@ content. SixM does that over the game connection:
   (`sixm-cache/resources/` next to its DLL), one file per digest, read back only if the contents still match. A
   rejoin downloads only what changed.
 - **Send.** The server answers wants only for digests of resources it announces now (others are counted and
-  ignored), at most 1,024 waiting per player. Each blob goes as consecutive ResourceData chunks of up to 480 bytes,
-  the first with its digest and size. Chunks are fed into a player's reliable connection while fewer than 24 reliable
-  events wait, after the join backlog, so chat and script events still get through during a large download.
+  ignored), at most 1,024 waiting per player. Each blob goes as consecutive ResourceData chunks of up to 1,120
+  bytes, the first with its digest and size, in the bulk lane (above), so chat and script events get through during a
+  large download.
 - **Check and start.** The client checks every whole blob against its SHA-256 and drops one that doesn't match, and
   refuses a list with a bad path or size (that resource never starts). It starts resources in announced order: one
   still downloading holds back those after it, as they may depend on it. ResourceStart for a running resource
@@ -768,7 +803,7 @@ Packets before Welcome have `session` 0, `seq`/`ack` 0 and no reliable part.
   newer (`server_time_us`) than the last one it passed on for that player, from any packet; per player, times only
   go forward.
 - Config file `revived-server.toml` (flat `key = value`): `port` (7777), `bind` ("0.0.0.0"),
-  `password` (""), `max_players` (16, valid range 1–48 since protocol 22), `motd`, `exe_sha256` (""),
+  `password` (""), `max_players` (16, valid range 1–48 since protocol 22), `download_rate` (256 KiB/s a player, 16–2048; protocol 23), `motd`, `exe_sha256` (""),
   `clock_start` (720), `seconds_per_minute` (2.0), `weather` (0 = none), `ambient` (false), `pvp` ("on"; also
   `--pvp RULE`, B129), `identity_scope` (64 hex digits, "" = `sixm-server.identity`; SixM v0.3), `record` ("" = off;
   B107: a folder; each run writes `session-<unix time>/<nn>-<name>.path`, one path file per player stint at

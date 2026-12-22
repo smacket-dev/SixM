@@ -103,7 +103,7 @@ pub(super) fn run(st: &mut Setup, clients: &mut [(usize, usize, ClientScripts)],
             for e in &evs {
                 scripts.on_link_event(e);
             }
-            scripts.set_backlog(st.w.clients[*ci].link.unacked_events());
+            scripts.set_latent_room(st.w.clients[*ci].link.bulk_room(st.w.now));
             for e in scripts.tick(st.w.now / 1000) {
                 st.w.clients[*ci].link.send_event(e);
             }
@@ -208,7 +208,7 @@ fn bad_wants_are_refused_and_big_files_arrive_whole() {
         steps += 10;
     }
     assert_eq!(clients[0].2.resources(), ["demo"]);
-    assert!(big.len() / DATA_CHUNK > 600);
+    assert!(big.len() / DATA_CHUNK > 250);
     assert_eq!(st.w.server.delivery_stats().refused_wants, 1);
 }
 

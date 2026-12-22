@@ -5,8 +5,8 @@
 //! ([`Server::set_client_resources`], in start order). The server announces them to every player
 //! (`ResourceStart`), on joins and new sessions too, and withdraws stopped ones (`ResourceStop`). A player
 //! asks for the blobs it doesn't hold by digest (`ResourceWant`); only digests of the current set are
-//! served. Each player's wanted blobs are fed into its reliable connection a few chunks at a time, so chat,
-//! script events and the join backlog still get through while a large resource downloads.
+//! served. Each player's wanted blobs go into its connection's bulk lane as that has room, so chat, script events
+//! and the join backlog never wait for a large download.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -17,8 +17,6 @@ use revived_net::Connection;
 
 use crate::Server;
 
-/// Chunks fed into a player's connection while fewer reliable events than this wait there.
-pub const DELIVERY_IN_FLIGHT: usize = 24;
 /// Most blobs one player may have waiting; further wants are ignored (and counted).
 pub const MAX_WANTED: usize = 1024;
 

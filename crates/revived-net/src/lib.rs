@@ -5,6 +5,7 @@
 //! µs. That keeps them testable (see the loss/reorder simulation in tests/) and usable from the
 //! client's net thread, the server and the bot alike.
 
+pub mod bulk; // SixM v0.4: the bulk lane (protocol 23)
 mod baseline; // SixM v0.2: acknowledged states for snapshot deltas (protocol 20)
 mod client;
 mod clock;

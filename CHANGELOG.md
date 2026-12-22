@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Faster script downloads and latent events (docs/protocol.md "Bulk lane"), **protocol 23** (messages 19-20; protocols
+  0-22 are refused). Both leave the ordinary reliable events for a lane of their own with full-size packets, a send
+  window that follows the connection and backs off when it fills up, and selective resends. With bots a player gets
+  213 to 241 KiB/s on links with up to 300 ms round trip or 5% loss, where it was 3 to 19, and chat and script events no
+  longer wait behind a download. `download_rate` (256 KiB/s a player, 16-2048) caps it. `bot/soak/throughput.py`
+  measures it; bots simulate a narrow link with `--bandwidth-kbit` and `--queue-ms`. Not verified in game.
 - Latent events (docs/sixm/scripting.md), **protocol 21** (event 96; protocols 0-20 are refused).
   `TriggerLatentClientEvent` and `TriggerLatentServerEvent` send up to 4 MiB little by little at a byte rate, behind
   ordinary events, from Lua, JavaScript and server C#. They return an id for SixM's `SixM.GetLatentEventProgress` and

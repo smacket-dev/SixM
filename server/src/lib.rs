@@ -743,7 +743,19 @@ impl Server {
         if p.header.session != pl.conn.session {
             return out;
         }
-        let Some(r) = pl.conn.receive(p) else { return out };
+        // SixM v0.4 (protocol 23): the bulk lane has its own numbers and acks.
+        let broken = pl.conn.bulk_stats().broken;
+        let r = match pl.conn.receive_bulk(p, now_us) {
+            Ok((events, packets)) => {
+                out.extend(packets.into_iter().map(|p| (p, from)));
+                revived_net::Received { msg: Message::Events, events, newest: false }
+            }
+            Err(p) => {
+                let Some(r) = pl.conn.receive(p) else { return out };
+                r
+            }
+        };
+        let broken = pl.conn.bulk_stats().broken > broken;
         pl.last_heard_us = now_us;
         match r.msg {
             Message::State { state, health_rev, .. } if r.newest => {
@@ -785,6 +797,9 @@ impl Server {
                 }
             }
             _ => {}
+        }
+        if broken {
+            self.flag(id, anticheat::Check::Events, "sent bulk data that makes no sense".into(), now_us);
         }
         for ev in r.events {
             match ev {
@@ -1459,6 +1474,7 @@ impl Server {
                     self.anim_player_left(id); // SixM v0.2 (protocol 13): a restarted game has no props or tasks
                     let session = self.new_session();
                     let mut conn = Connection::new(session);
+                    conn.set_bulk_rate(u32::from(self.cfg.download_rate) * 1024); // SixM v0.4
                     let roster = self.roster_for(id);
                     send_roster_rest(&mut conn, &roster); // SixM v0.3 (protocol 22): first on the session
                     let mut backlog = self.queue_outfits(&mut conn, id);
@@ -1546,6 +1562,7 @@ impl Server {
         // SixM v0.3: FiveM's identifier forms (made above); `ip:` stays on the server.
         let session = self.new_session();
         let mut conn = Connection::new(session);
+        conn.set_bulk_rate(u32::from(self.cfg.download_rate) * 1024); // SixM v0.4
         let roster = self.roster_for(id);
         send_roster_rest(&mut conn, &roster); // SixM v0.3 (protocol 22): first on the session
         // What a new player should know, reliably: motd, clock, weather.
@@ -1960,19 +1977,17 @@ impl Server {
                 let Some(ev) = p.backlog.pop_front() else { break };
                 p.conn.send_event(ev);
             }
-            // SixM v0.4 (protocol 6): wanted client script blobs, after the join backlog.
-            if p.backlog.is_empty() {
-                let files = &self.client_files;
-                while p.conn.unacked_events() < delivery::DELIVERY_IN_FLIGHT {
-                    let Some(ev) = p.delivery.next(files, &mut self.delivery_stats) else { break };
-                    p.conn.send_event(ev);
-                }
+            // SixM v0.4 (protocol 23): the bulk lane's room goes to latent events' parts that are due (protocol 21)
+            // and wanted client script blobs (protocol 6), half each while both have something to send.
+            let room = p.conn.bulk_room(now_us);
+            let latent = if p.delivery.is_idle() { room } else { room.div_ceil(2) };
+            let parts = p.latent_out.poll(now_us, latent);
+            let left = room - parts.len();
+            for ev in parts {
+                p.conn.send_event(ev);
             }
-            // SixM v0.4 (protocol 21): latent events' parts that are due, in the room all of that leaves.
-            // None while the join (or bucket) backlog drains: it only moves while fewer than BACKLOG_IN_FLIGHT wait.
-            let window = if p.backlog.is_empty() { revived_net::latent::LATENT_WINDOW } else { 0 };
-            let room = window.saturating_sub(p.conn.unacked_events());
-            for ev in p.latent_out.poll(now_us, room) {
+            for _ in 0..left {
+                let Some(ev) = p.delivery.next(&self.client_files, &mut self.delivery_stats) else { break };
                 p.conn.send_event(ev);
             }
             // SixM v0.2: stream transitions ride in this tick's snapshot packet.
@@ -2006,6 +2021,7 @@ impl Server {
             if p.conn.unacked_events() > 0 {
                 out.push((p.conn.build(Message::Events), p.addr));
             }
+            out.extend(p.conn.bulk_poll(now_us).into_iter().map(|q| (q, p.addr)));
         }
         out
     }

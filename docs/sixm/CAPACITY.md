@@ -418,6 +418,72 @@ also every row's worst state age (about 10 s).
 Logs and per-window perf lines for all four rows are in the project files under `capacity/soak-2026-12-22/`.
 These are bots on one machine over loopback, not players, games or real uplinks.
 
+## 2026-12-22 bulk lane throughput
+
+Protocol 23 moves client script downloads and latent events into the [bulk lane](../protocol.md). Real UDP over
+loopback, release profile, one server and two bots per link, several links at a time on a cloud Linux container
+(4 shared vCPUs), server ticks at 20 Hz. The measured bot simulates its link in both directions; the delay is one way and random
+within the ±. It downloads a client script, gets a latent event with no rate of its own, then sends one, while a small
+event goes to the server and back every 200 ms. "Before" is 833d6d9 (protocol 22).
+
+```sh
+cargo build --release -p revived-server -p revived-bot
+python3 bot/soak/throughput.py
+```
+
+| Link: delay, loss | Script download (KiB/s) | Latent to client (KiB/s) | Latent to server (KiB/s) | Small event round trip during the download, mean / worst (ms) |
+| --- | --- | --- | --- | --- |
+| 0 ± 0 ms, 0% | 19 → 241 | 19 → 238 | 19 → 66 | 481 / 547 → 53 / 82 |
+| 30 ± 5 ms, 0% | 9 → 239 | 9 → 237 | 8 → 65 | 989 / 1262 → 109 / 147 |
+| 30 ± 5 ms, 1% | 9 → 234 | 9 → 236 | 9 → 65 | 1000 / 1342 → 105 / 140 |
+| 30 ± 5 ms, 5% | 9 → 226 | 9 → 226 | 8 → 64 | 1016 / 1305 → 113 / 164 |
+| 80 ± 20 ms, 0% | 5 → 234 | 5 → 235 | 5 → 64 | 1613 / 2203 → 210 / 247 |
+| 80 ± 20 ms, 2% | 5 → 225 | 5 → 230 | 4 → 65 | 1602 / 2293 → 205 / 268 |
+| 80 ± 20 ms, 5% | 4 → 220 | 5 → 213 | 5 → 63 | 1638 / 2358 → 197 / 256 |
+| 150 ± 20 ms, 2% | 3 → 221 | 3 → 227 | under 1 → 62 | 2235 / 4025 → 337 / 392 |
+
+Before: 256 KiB each to the client and 128 KiB to the server; after: 2 MiB and 512 KiB. The last "to server" cell of
+the old build had not finished when the 200 s limit for the whole run was up.
+
+**Narrow links**, the same `download_rate`. Each direction carries the given rate, headers included, and queues packets for at most
+the given time before it drops them:
+
+| Link: delay, loss, rate, queue | Script download (KiB/s) | Latent to client (KiB/s) | Small event round trip, mean / worst (ms) | Worst snapshot gap (ms) |
+| --- | --- | --- | --- | --- |
+| 30 ± 5 ms, 0%, 1 Mbit/s, 100 ms | 113 | 111 | 136 / 192 | 97 |
+| 30 ± 5 ms, 0%, 1 Mbit/s, 30 ms | 72 | 70 | 110 / 157 | 59 |
+| 30 ± 5 ms, 0%, 1 Mbit/s, 400 ms | 113 | 111 | 129 / 225 | 124 |
+| 30 ± 5 ms, 2%, 1.5 Mbit/s, 50 ms | 133 | 127 | 114 / 137 | 150 |
+| 80 ± 20 ms, 0%, 0.5 Mbit/s, 100 ms | 51 | 50 | 235 / 335 | 129 |
+| 10 ± 2 ms, 0%, 2 Mbit/s, 20 ms | 94 | 96 | 72 / 111 | 54 |
+
+**`download_rate = 2048`**, 4,000 KiB each way down:
+
+| Link: delay, loss | Script download (KiB/s) | Latent to client (KiB/s) | Worst snapshot gap (ms) |
+| --- | --- | --- | --- |
+| 0 ± 0 ms, 0% | 1855 | 1909 | 64 |
+| 30 ± 5 ms, 0% | 1625 | 1862 | 59 |
+| 80 ± 20 ms, 0% | 1198 | 1096 | 80 |
+| 80 ± 20 ms, 2% | 706 | 889 | 113 |
+
+- **Ping no longer sets the speed.** The old window of 8 events went out about once per round trip and tick. The new one
+  grows until the rate, the line or its queue stops it. To the server, the client's own budget for latent events
+  (64 KiB/s) is the limit.
+- **Ordinary events don't wait.** During a download their round trip was 0.5 to 2.2 s on average; now it is the link's
+  own plus a tick or two.
+- **A download leaves room.** On a 1 Mbit/s link with an ordinary or an oversized queue it takes about 90% of the line
+  and keeps the queue short. On a queue shorter than a server tick (30 ms or less) it reaches 40 to 60% of the line,
+  because the server sends in bursts, one a tick. In a simulation of a 60 ms queue about 15% of its packets were dropped
+  (`the_window_fits_itself_to_a_narrow_link`). Spreading a tick's packets out would help there.
+- **Many at once.** 16 bots that joined together and each downloaded 2 MiB (30 ± 5 ms) all had it within 9.1 s. The
+  server sent 4.1 MB/s with a mean tick of 1.1 to 1.4 ms, a worst tick of 28.7 ms and none late. A home uplink can't
+  carry that: each player's window finds its share, and a lower `download_rate` keeps more of the line free.
+- **Through a relay**, a player that proved its address gets the full rate with nothing dropped for lack of credit
+  (`a_download_through_the_relay_earns_its_credit`). One that joins the relay's port directly, without the proof, stays
+  at the relay's 3 bytes for each byte sent, too little for a large script.
+
+These are simulated links, not real ones, and no game client took part.
+
 ## Not measured yet
 
 Latency, jitter, chat and long runs over real UDP (the bot script covers layouts and loss
