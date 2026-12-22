@@ -9,6 +9,59 @@
   longer wait behind a download. Latent and ordinary events therefore keep no order between them: send the follow-up
   from the latent event's handler. `download_rate` (256 KiB/s a player, 16-2048) caps it. `bot/soak/throughput.py`
   measures it; bots simulate a narrow link with `--bandwidth-kbit` and `--queue-ms`. Not verified in game.
+- Stock `interiors` resource (docs/sixm/stock-resources.md), no protocol change. Resources list interiors with
+  their IPLs and entity sets in JSON (`interior_list` in the manifest) or with `registerInteriors`, and scripts load
+  and unload them per routing bucket with `loadInterior` and `unloadInterior`. Interiors that share an IPL give it
+  back, and one that doesn't fit leaves the bucket unchanged. It ships no GTA VI map data. Not verified in game.
+
+## 0.0.92-sixm.6 (experimental) · Launcher 3.0.8
+
+Fixes updating from the launcher. The server and the game client are the same as in 0.0.92-sixm.5, the first public
+release, and both builds can play together.
+
+**Not checked in game.** Nobody has played this build or 0.0.92-sixm.5 in GTA VI yet. Their features pass automated
+tests with bots and a mock game.
+
+- The launcher's updater refused the 0.0.92-sixm.5 archive, because it holds the directory, the relay and the C# host
+  beside the server. Nothing was changed when that happened.
+- The updater also installs the C# host's settings files now.
+- **Launchers up to 3.0.7 can't install this update.** Download the ZIP by hand once and extract it into a new folder.
+  Later updates work from the launcher.
+- Every release archive is now installed with the launcher's own code before it is published.
+
+## 0.0.92-sixm.5 (experimental) · Launcher 3.0.7
+
+The first public release. It speaks protocol 22, so every player and the server need this build.
+
+**Not checked in game.** Nobody has played this build in GTA VI yet, and most features below have never been seen
+in the game: they pass automated tests with bots and a mock game. Earlier builds were tried in game on 13 and 14
+December, on one PC with bots. Seen on screen: joining and leaving through VODKA, a bot's body and a bot as a
+passenger. Seen only in logs: streaming players out, identity, Lua server scripts and state bags. SixM has never been
+tested by two people on two PCs.
+
+- **Scripting:** FiveM-style resources with server scripts in Lua, JavaScript and C#, and client scripts in Lua and
+  JavaScript, with events, exports, state bags, commands and convars.
+- **Shared world:** weapons and damage, vehicles, animations, explosions, wanted levels, population, map state and
+  separate worlds (routing buckets), for up to 48 players.
+- **Interfaces:** browser UI, blips, key mappings, subtitles and loading screens. Markers and text drawn by scripts need
+  `SIXM_OVERLAY=1` in the launcher's extra settings.
+- **Server tools:** web dashboard, in-game admin menu, bans, allowlist, join queue, cheat detection, client mod
+  policy, scheduled restarts and signed server updates.
+- **Stock resources:** the chat, spawn, map and admin menu resources and the examples are not in the ZIPs. Copy
+  `resources` from this release's source code download.
+- **Joining:** server directory, join codes, router port forwarding, a self-hosted relay and proximity voice.
+- **Launcher:** the updater no longer takes a release's Linux server archive for the Windows one.
+- **Linux:** the server is also released as a Linux archive, now with the relay.
+
+### Every change since 0.0.91-sixm.4
+
+- Up to 48 players (docs/sixm/CAPACITY.md), **protocol 22** (protocols 0-21 are refused). A full Welcome roster is
+  split into the Welcome and the session's first reliable joins. `max_players` stays 16 by default. Measured with bots
+  on one PC, not with real players.
+- Smaller snapshots (docs/protocol.md), **protocol 20**. The server sends each receiver what changed since the last state
+  it acknowledged, and whole states again when that is missing. Not verified in game.
+- Easier hosting (docs/sixm/hosting.md), no protocol change. `upnp = true` asks the router to forward the game port, and
+  a self-hosted `sixm-relay` introduces players for a direct path or relays them. Not verified in game or on real routers.
 - Latent events (docs/sixm/scripting.md), **protocol 21** (event 96; protocols 0-20 are refused).
   `TriggerLatentClientEvent` and `TriggerLatentServerEvent` send up to 4 MiB little by little at a byte rate, behind
   ordinary events, from Lua, JavaScript and server C#. They return an id for SixM's `SixM.GetLatentEventProgress` and

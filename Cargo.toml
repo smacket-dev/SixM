@@ -22,7 +22,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.91"          # SixM workspace version, separate from the launcher version
+version = "0.0.92"          # SixM workspace version, separate from the launcher version
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false

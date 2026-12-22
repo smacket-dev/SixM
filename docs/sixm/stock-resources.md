@@ -17,6 +17,7 @@ ensure spawnmanager
 ensure sessionmanager
 ensure mapmanager
 ensure adminmenu     # in-game admin menu, see admin-menu.md
+# ensure interiors   # loads interiors from your own lists
 # ensure hardcap
 ensure race          # your game type
 ensure city-track    # your map
@@ -113,6 +114,73 @@ Server export: `getSessionHost()` (SixM's own).
 Refuses a join with "This server is full (n/max players)" once `sv_maxClients` players are in. Without
 it, SixM's own join queue holds extra players until a slot frees up.
 
+## interiors
+
+Loads and unloads interiors and map variants (IPLs) per routing bucket, from lists your resources bring, on
+top of the [map state natives](map-state.md). FiveM has no stock equivalent. **It ships no map data:** SixM
+doesn't include a list of GTA VI's IPLs or interiors, so you add the ones you know.
+
+A resource names its lists in its manifest and depends on `interiors`, so it starts after it:
+
+```lua
+-- fxmanifest.lua
+fx_version 'cerulean'
+game 'gta6'
+dependency 'interiors'
+interior_list 'interiors.json'
+```
+
+```json
+[
+  {
+    "id": "my-club",
+    "label": "My club",
+    "category": "venue",
+    "x": 10.5, "y": -20.0, "z": 30.0,
+    "ipls": ["my_club_interior"],
+    "removeIpls": ["my_club_boarded_up"],
+    "entitySets": { "set_bar": true, "set_dust": false }
+  }
+]
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Required and unique across resources: 1 to 64 letters, digits, `_`, `-`, `.` or `:` |
+| `label`, `category` | For your menus. `label` defaults to the ID |
+| `x`, `y`, `z` | A point inside the interior. Required with `entitySets` |
+| `ipls`, `removeIpls` | IPLs to request and to remove while it is loaded |
+| `entitySets` | Entity sets to turn on (`true`) or off (`false`) while it is loaded |
+
+An interior needs at least one IPL or entity set. Bad entries are logged and skipped. The names above are
+placeholders, and SixM can't check that a name exists in the game.
+
+| Server export | What it does |
+| --- | --- |
+| `loadInterior(id, bucket)` | Sets it on the routing bucket (0 if left out) for everyone there, late joiners included. False for an unknown ID, or if the bucket can't hold all of it, which leaves the bucket as it was |
+| `unloadInterior(id, bucket)` | Takes it off again. False if it wasn't loaded |
+| `isInteriorLoaded(id, bucket)`, `getLoadedInteriors(bucket)` | What is loaded |
+| `getInteriors(category)`, `getInterior(id)` | The IDs listed (all, or one category's), and one interior's fields with its `resource` |
+| `registerInteriors(list)` | Adds a Lua list with the same fields for the calling resource; returns how many were added |
+
+```lua
+-- A resource's own lists are read right after its scripts first run, so load them when it has started.
+AddEventHandler('onResourceStart', function(name)
+    if name ~= GetCurrentResourceName() then return end
+    exports.interiors:loadInterior('my-club')      -- everyone in bucket 0
+    exports.interiors:loadInterior('my-club', 7)   -- one instance
+end)
+```
+
+- A JSON file can be 64 KiB with 4,096 values in all (every field and name counts). Split a longer list over several
+  `interior_list` lines. At most 2,048 interiors can be listed.
+- Listing an interior doesn't load it. A script loads it.
+- When two loaded interiors want the same IPL or entity set, the one loaded last decides, and unloading it
+  puts the other's choice back. Don't also set those names with `SetRoutingBucketIpl` yourself.
+- An interior is unloaded when the resource that listed it stops, and all of them when `interiors` stops.
+  After a restart of `interiors`, load them again.
+- The game client holds this state but doesn't apply it in GTA VI yet (see [map state](map-state.md#status)).
+
 ## adminmenu
 
 An in-game moderation menu (players, spectate, teleports, heal, revive, freeze, noclip, warn, kick, ban,
@@ -128,8 +196,9 @@ the resource that passed it.
 ## Testing
 
 - `cargo test -p sixm-lua --test stock_resources`: chat hooks, routing and cancellation, function
-  references, map and game type changes with spawn points and rotation, the session host handshake and
-  the player cap, through the real resource manager.
+  references, map and game type changes with spawn points and rotation, the session host handshake, the
+  player cap, and interior lists, loading per bucket, shared IPLs and full buckets (made-up names), through
+  the real resource manager.
 - `cargo test -p sixm-lua-client --test stock`: chat rendering, templates and `/help`, spawn points,
   `loadSpawns`, auto-spawn after death with a callback, and map spawn points, against the mock game.
 - `cargo test -p revived-server --test session stock_chat`: typed lines over the encoded wire reach the

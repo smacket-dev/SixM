@@ -17,6 +17,7 @@
 </p>
 
 <p align="center">
+  <b><a href="https://smacket-dev.github.io/SixM/">Website</a></b> &nbsp;·&nbsp;
   <b><a href="https://github.com/smacket-dev/SixM/releases">Releases</a></b> &nbsp;·&nbsp;
   <b><a href="docs/README.md">Documentation</a></b> &nbsp;·&nbsp;
   <b><a href="docs/sixm/PLAN.md">Roadmap</a></b> &nbsp;·&nbsp;
@@ -28,8 +29,7 @@
 JavaScript or C#, and build custom game modes the way you would on FiveM.
 
 > [!WARNING]
-> SixM is experimental. The features below describe the development version on `main`; the latest release has only
-> part of them. Most are tested with automated clients and have not yet been verified in game.
+> SixM is experimental. The features below describe the development version on `main`. Most are tested with automated clients and have not yet been verified in game.
 > The [feature comparison](docs/sixm/FEATURE-PARITY.md) shows the evidence for each one, and
 > [known issues](docs/sixm/KNOWN-ISSUES.md) lists the current limits.
 
@@ -50,9 +50,9 @@ JavaScript or C#, and build custom game modes the way you would on FiveM.
 
 ## Get started
 
-**Play or host.** Download a build from [Releases](https://github.com/smacket-dev/SixM/releases) and follow the
-[setup guide](tools/sixm/START-HERE.md). You need [VODKA](https://github.com/skuza-oss/vodka) and your own copy
-of the game. Every player and the server must use the same SixM build.
+**Play or host.** Download the latest test build from [Releases](https://github.com/smacket-dev/SixM/releases) and
+follow the [setup guide](tools/sixm/START-HERE.md).
+You need [VODKA](https://github.com/skuza-oss/vodka) and your own copy of the game. Every player and the server must use the same SixM build.
 
 **Write scripts.** Read the [scripting guide](docs/sixm/scripting.md), then start from an example in
 [`resources/`](resources).

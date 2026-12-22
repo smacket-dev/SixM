@@ -383,9 +383,21 @@ Choose a fresh output directory. This runs both test suites, builds native relea
 binaries with remapped paths, checks the loopback session and produces a ZIP and
 release notes. Candidate validation checks the exact file list, Windows binary
 headers, launcher version, test report, manifest coverage, hashes and a deliberately
-modified file in a temporary copy. Run the same command through the manual
-SixM Windows validation workflow when Actions minutes are available. It has read-only
+modified file in a temporary copy. The manual SixM Windows validation workflow runs the same command. It has read-only
 repository access and does not publish releases.
+
+### Publishing a release
+
+1. Set the workspace version, and the launcher's if it changed. Head the first sections of `CHANGELOG.md` and
+   `KNOWN-ISSUES.md` with the new version. The release notes show the changelog section up to its first `###`
+   heading, so say there what was not checked in game.
+2. Run the **SixM release** workflow on the branch with the new revision and `publish` off. It runs the tests and
+   builds the Windows and Linux archives from that commit.
+3. After the merge, run it on `main` with `publish` on. It builds again, attests where the archives were built and
+   uploads a draft, downloads it again to compare every file, then publishes it as a prerelease with its tag. It never replaces a published version.
+4. Record the release in the [history](evidence/history.md).
+
+Anyone can check a download with `gh attestation verify <file> --repo smacket-dev/SixM`.
 
 For downloaded assets place the ZIP beside the matching release notes file and run
 `./tools/sixm/Test-Release.ps1 -Zip <path> -Candidate -Sha256 <trusted-digest>`.
