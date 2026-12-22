@@ -134,7 +134,7 @@ fn split(stmt: &str, ns: Option<&str>, doc: Option<String>) -> Option<Decl> {
 }
 
 /// Splits a parameter list at top-level commas.
-fn params(list: &str) -> Vec<String> {
+pub fn split_params(list: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut depth = 0;
     let mut cur = String::new();
@@ -236,7 +236,7 @@ pub fn generate(sources: &[(&str, &str)]) -> String {
             let mut sig = Vec::new();
             let mut fixed = Vec::new();
             let mut rest = None;
-            for p in params(&d.params) {
+            for p in split_params(&d.params) {
                 let (lhs, ty) = match p.split_once(':') {
                     Some((l, t)) => (l.trim().to_string(), t.trim().to_string()),
                     None => (p.clone(), "any".into()),

@@ -44,6 +44,9 @@ def main() -> int:
         (server / shipped).chmod(0o755)
     for f in ("LICENSE", "LEGAL.md", "tools/sixm/sixm-server.example.toml"):
         shutil.copyfile(ROOT / f, server / Path(f).name)
+    # Editor typings for script authors (docs/sixm/scripting.md#editor-typings).
+    shutil.copytree(ROOT / "crates/sixm-lua-core/types", server / "types/lua")
+    shutil.copytree(ROOT / "crates/sixm-js/types", server / "types/js")
     if a.dotnet:
         shutil.copytree(a.dotnet, server / "dotnet", ignore=shutil.ignore_patterns("*.pdb"))
     (server / "BUILD.txt").write_text(version + "\n")

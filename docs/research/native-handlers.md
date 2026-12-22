@@ -5,8 +5,8 @@ Behaviour of selected native handlers in game build 1.0.2.1, read statically and
 ## The tool: `tools/analysis/natdis.py`
 Disassembles native handlers of `game_scarlett_master.exe` 1.0.2.1 (PE timestamp 1794606036, image base
 `0x140000000`, plain x86-64, not encrypted) by RVA. Names and RVAs come from the public
-[scripthook-vi NativeDB](https://github.com/modpapi/scripthook-vi/tree/main/nativedb/db/1794606036)
-(6,829 natives for this exact build, 2,258 named; GPL-3.0). The exe is staged from a local copy for
+scripthook-vi NativeDB (`github.com/modpapi/scripthook-vi`, no longer online; 6,829 natives for this exact
+build, 2,258 named; the database is CC BY 4.0, [names SixM keeps](../../crates/sixm-natives/data/README.md)). The exe is staged from a local copy for
 the session only and never committed.
 
 ```

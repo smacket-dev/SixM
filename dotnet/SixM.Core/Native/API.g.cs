@@ -31,8 +31,8 @@ namespace CitizenFX.Core.Native
         public static int GetGameTimer() => Native.Invoke<int>("GetGameTimer", System.Array.Empty<object?>());
         /// <remarks>From shared.d.ts: <c>LoadResourceFile(resourceName: string, fileName: string): string | null</c></remarks>
         public static string? LoadResourceFile(string resourceName, string fileName) => Native.Invoke<string?>("LoadResourceFile", new object?[] { resourceName, fileName });
-        /// <remarks>From shared.d.ts: <c>SaveResourceFile(resourceName: string, fileName: string, data: string, dataLength: number): boolean</c></remarks>
-        public static bool SaveResourceFile(string resourceName, string fileName, string data, object dataLength) => Native.Invoke<bool>("SaveResourceFile", new object?[] { resourceName, fileName, data, dataLength });
+        /// <remarks>From shared.d.ts: <c>SaveResourceFile(resourceName: string, fileName: string, data: string, dataLength?: number): boolean</c></remarks>
+        public static bool SaveResourceFile(string resourceName, string fileName, string data, object? dataLength = null) => Native.Invoke<bool>("SaveResourceFile", new object?[] { resourceName, fileName, data, dataLength });
         /// <remarks>From shared.d.ts: <c>SetResourceKvp(key: string, value: string): void</c></remarks>
         public static void SetResourceKvp(string key, string value) => Native.InvokeVoid("SetResourceKvp", new object?[] { key, value });
         /// <remarks>From shared.d.ts: <c>SetResourceKvpNoSync(key: string, value: string): void</c></remarks>
@@ -75,8 +75,6 @@ namespace CitizenFX.Core.Native
         public static string? GetPlayerName(object player) => Native.Invoke<string?>("GetPlayerName", new object?[] { player });
         /// <remarks>From shared.d.ts: <c>GetPlayerPed(player: number | string): number</c></remarks>
         public static int GetPlayerPed(object player) => Native.Invoke<int>("GetPlayerPed", new object?[] { player });
-        /// <remarks>From shared.d.ts: <c>SetEntityCoords(entity: number, x: number, y: number, z: number, ...rest: any[]): void</c></remarks>
-        public static void SetEntityCoords(object entity, object x, object y, object z, params object[] rest) => Native.InvokeVoid("SetEntityCoords", Native.Concat(new object?[] { entity, x, y, z }, rest));
         /// <remarks>From server.d.ts: <c>GetPlayers(): string[]</c></remarks>
         public static string[] GetPlayers() => Native.Invoke<string[]>("GetPlayers", System.Array.Empty<object?>());
         /// <remarks>From server.d.ts: <c>GetPlayerIdentifiers(player: number | string): string[]</c></remarks>
@@ -250,6 +248,8 @@ namespace CitizenFX.Core.Native
         public static void ClearPedSecondaryTask(object ped) => Native.InvokeVoid("ClearPedSecondaryTask", new object?[] { ped });
         /// <remarks>From server.d.ts: <c>TaskStartScenarioInPlace(ped: number, name: string, timeToLeave: number, playEnterAnim: boolean): void</c></remarks>
         public static void TaskStartScenarioInPlace(object ped, string name, object timeToLeave, bool playEnterAnim) => Native.InvokeVoid("TaskStartScenarioInPlace", new object?[] { ped, name, timeToLeave, playEnterAnim });
+        /// <remarks>From server.d.ts: <c>SetEntityCoords(entity: number, x: number, y: number, z: number, ...rest: any[]): void</c></remarks>
+        public static void SetEntityCoords(object entity, object x, object y, object z, params object[] rest) => Native.InvokeVoid("SetEntityCoords", Native.Concat(new object?[] { entity, x, y, z }, rest));
         /// <remarks>From server.d.ts: <c>TaskStartScenarioAtPosition(ped: number, name: string, x: number, y: number, z: number, heading: number, duration: number, sittingScenario: boolean, teleport: boolean): void</c></remarks>
         public static void TaskStartScenarioAtPosition(object ped, string name, object x, object y, object z, object heading, object duration, bool sittingScenario, bool teleport) => Native.InvokeVoid("TaskStartScenarioAtPosition", new object?[] { ped, name, x, y, z, heading, duration, sittingScenario, teleport });
         /// <remarks>From server.d.ts: <c>AttachEntityToEntity(entity1: number, entity2: number, boneIndex: number, xPos: number, yPos: number, zPos: number, xRot: number, yRot: number, zRot: number, p9: boolean, useSoftPinning: boolean, collision: boolean, isPed: boolean, vertexIndex: number, fixedRot: boolean): void</c></remarks>

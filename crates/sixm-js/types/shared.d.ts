@@ -101,7 +101,7 @@ declare function RemoveStateBagChangeHandler(cookie: number): void;
 // Resource files (docs/sixm/assets.md): null for a missing file or a path leaving the resource.
 declare function LoadResourceFile(resourceName: string, fileName: string): string | null;
 // Server only (false on the client): writes into the calling resource's own folder. dataLength -1 writes all of data.
-declare function SaveResourceFile(resourceName: string, fileName: string, data: string, dataLength: number): boolean;
+declare function SaveResourceFile(resourceName: string, fileName: string, data: string, dataLength?: number): boolean;
 
 // Resource KVP (kept on disk across restarts).
 declare function SetResourceKvp(key: string, value: string): void;
@@ -127,4 +127,3 @@ declare function GetEntityHeading(entity: number): number;
 declare function GetEntityModel(entity: number): number;
 declare function GetPlayerName(player: number | string): string | null;
 declare function GetPlayerPed(player: number | string): number;
-declare function SetEntityCoords(entity: number, x: number, y: number, z: number, ...rest: any[]): void;

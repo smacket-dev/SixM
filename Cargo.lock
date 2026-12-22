@@ -1380,6 +1380,7 @@ dependencies = [
  "sixm-http",
  "sixm-js",
  "sixm-lua-core",
+ "sixm-natives",
  "sixm-resources",
 ]
 
@@ -1394,6 +1395,7 @@ dependencies = [
  "sixm-crash",
  "sixm-js",
  "sixm-lua-core",
+ "sixm-natives",
  "sixm-nui",
  "sixm-resources",
  "sixm-voice",
@@ -1408,6 +1410,15 @@ dependencies = [
  "revived-proto",
  "serde_json",
  "sixm-resources",
+]
+
+[[package]]
+name = "sixm-natives"
+version = "0.0.92"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sixm-dotnet",
 ]
 
 [[package]]

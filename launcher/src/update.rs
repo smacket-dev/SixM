@@ -672,6 +672,8 @@ mod tests {
                 "server/sixm-relay.exe",
                 "server/dotnet/SixM.Core.dll",
                 "server/dotnet/SixM.DotNetHost.runtimeconfig.json",
+                "server/types/lua/shared.lua",
+                "server/types/js/shared.d.ts",
                 extra,
             ];
             let sums: String = names.iter().map(|n| format!("{}  {n}\n", sha256_bytes(b"x"))).collect();
@@ -682,7 +684,7 @@ mod tests {
             unpack(&zip).unwrap().verified(is_mod_file).map(|f| f.into_iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>())
         };
         let got = package("server/sixm-directory.exe").unwrap();
-        for n in ["server/sixm-directory.exe", "server/sixm-relay.exe", "server/dotnet/SixM.Core.dll", "server/dotnet/SixM.DotNetHost.runtimeconfig.json"] {
+        for n in ["server/sixm-directory.exe", "server/sixm-relay.exe", "server/dotnet/SixM.Core.dll", "server/dotnet/SixM.DotNetHost.runtimeconfig.json", "server/types/lua/shared.lua", "server/types/js/shared.d.ts"] {
             assert!(got.iter().any(|g| g == n), "{n} is installed");
         }
         for n in ["other.exe", "mods/other.dll", "presets/other.dll"] {

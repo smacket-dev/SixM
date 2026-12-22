@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Editor typings for Lua scripts (docs/sixm/scripting.md#editor-typings), generated from the JavaScript typings, and release
+  archives now carry both in `server/types/`. A natives parity list (docs/sixm/natives.md) shows which FiveM functions
+  SixM has and which GTA VI natives have public names. No protocol change.
 - Faster script downloads and latent events (docs/protocol.md "Bulk lane"), **protocol 23** (messages 19-20; protocols
   0-22 are refused). Both leave the ordinary reliable events for a lane of their own with full-size packets, a send
   window that follows the connection and backs off when it fills up, and selective resends. With bots a player gets

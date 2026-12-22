@@ -459,6 +459,17 @@ fn the_typescript_typings_declare_every_server_native() {
 }
 
 #[test]
+fn the_lua_typings_match_the_server_natives() {
+    let dir = folder(&[("d", "", &[("main.lua", "")])]);
+    let mut m = manager(&dir, Limits::default());
+    ensure(&mut m, "d");
+    let mut natives = m.runtime_mut().engine().host().natives("d");
+    natives.push("Entity".into()); // Lua's own: not forwarded to other languages.
+    let types = concat!(include_str!("../../sixm-lua-core/types/shared.lua"), include_str!("../../sixm-lua-core/types/server.lua"));
+    assert_eq!(sixm_natives::lua::gaps(&natives, types), (vec![], vec![]), "(untyped, typed but missing): see crates/sixm-natives/src/lua.rs");
+}
+
+#[test]
 fn checked_in_race_scores_in_quickjs() {
     // Discover only the shipped race, even if other resources are installed.
     let manifest = include_str!("../../../resources/race/fxmanifest.lua");

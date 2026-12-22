@@ -214,6 +214,7 @@ declare function ClearPedTasks(ped: number): void;
 declare function ClearPedTasksImmediately(ped: number): void;
 declare function ClearPedSecondaryTask(ped: number): void;
 declare function TaskStartScenarioInPlace(ped: number, name: string, timeToLeave: number, playEnterAnim: boolean): void;
+declare function SetEntityCoords(entity: number, x: number, y: number, z: number, ...rest: any[]): void;
 declare function TaskStartScenarioAtPosition(ped: number, name: string, x: number, y: number, z: number, heading: number, duration: number, sittingScenario: boolean, teleport: boolean): void;
 declare function AttachEntityToEntity(entity1: number, entity2: number, boneIndex: number, xPos: number, yPos: number, zPos: number, xRot: number, yRot: number, zRot: number, p9: boolean, useSoftPinning: boolean, collision: boolean, isPed: boolean, vertexIndex: number, fixedRot: boolean): void;
 declare function DetachEntity(entity: number, dynamic: boolean, collision: boolean): void;

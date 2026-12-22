@@ -244,6 +244,15 @@ fn the_typescript_typings_declare_every_client_native() {
     assert!(missing.is_empty(), "add these to crates/sixm-js/types/client.d.ts (or shared.d.ts): {missing:?}");
 }
 
+#[test]
+fn the_lua_typings_match_the_client_natives() {
+    let (mut c, _) = setup(Limits::default());
+    deliver(&mut c, "d", &[("c.lua", "")]);
+    let natives = c.engine().host().natives("d");
+    let types = concat!(include_str!("../../sixm-lua-core/types/shared.lua"), include_str!("../../sixm-lua-core/types/client.lua"));
+    assert_eq!(sixm_natives::lua::gaps(&natives, types), (vec![], vec![]), "(untyped, typed but missing): see crates/sixm-natives/src/lua.rs");
+}
+
 /// SixM v0.3 (protocol 9): voice natives change the shared controls, and the voice engine turns them into what
 /// the server must know; a JS script reaches the same natives.
 #[test]

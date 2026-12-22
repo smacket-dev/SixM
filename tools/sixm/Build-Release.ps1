@@ -93,6 +93,10 @@ Copy-Item 'tools\sixm\kit\locations.tsv' "$dir\presets\"
 Copy-Item -LiteralPath 'LICENSE', 'LEGAL.md', 'launcher\NOTICE.md' -Destination $dir
 Copy-Item -LiteralPath 'CHANGELOG.md','tools\sixm\UPGRADE.md' -Destination $dir
 Copy-Item -LiteralPath 'tools\sixm\sixm-server.example.toml' -Destination "$dir\server"
+# Editor typings for script authors (docs/sixm/scripting.md#editor-typings).
+New-Item -ItemType Directory -Force "$dir\server\types" | Out-Null
+Copy-Item -Recurse 'crates\sixm-lua-core\types' "$dir\server\types\lua"
+Copy-Item -Recurse 'crates\sixm-js\types' "$dir\server\types\js"
 # SixM v0.4: the C# runtime's managed host, beside the server (crates/sixm-dotnet finds it in server\dotnet).
 if (Get-Command dotnet -ErrorAction SilentlyContinue) {
     # The .NET 10 SDK on Windows rejects an -o folder named "dotnet" (MSB1008: it passes the path as a
