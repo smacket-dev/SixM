@@ -1,5 +1,12 @@
 # SixM changelog
 
+## Unreleased
+
+- Stock `interiors` resource (docs/sixm/stock-resources.md), no protocol change. Resources list interiors with
+  their IPLs and entity sets in JSON (`interior_list` in the manifest) or with `registerInteriors`, and scripts load
+  and unload them per routing bucket with `loadInterior` and `unloadInterior`. Interiors that share an IPL give it
+  back, and one that doesn't fit leaves the bucket unchanged. It ships no GTA VI map data. Not verified in game.
+
 ## 0.0.92-sixm.6 (experimental) · Launcher 3.0.8
 
 Fixes updating from the launcher. The server and the game client are the same as in 0.0.92-sixm.5, the first public

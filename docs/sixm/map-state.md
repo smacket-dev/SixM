@@ -45,6 +45,9 @@ SetRoutingBucketDoorState(0, 'mrpd_front', 1)
 SetRoutingBucketIpl(7, 'hei_carrier', false) -- a heist instance without the carrier
 ```
 
+The stock [`interiors`](stock-resources.md#interiors) resource loads named sets of IPLs and entity sets from
+lists you write.
+
 ## Client natives
 
 Client scripts get FiveM's names, acting on their own game only: `RequestIpl`, `RemoveIpl`, `IsIplActive`,
