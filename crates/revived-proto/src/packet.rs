@@ -36,10 +36,12 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"RVV0");
 /// 21 (SixM v0.4): latent script events (`Latent`, event 96).
 /// 22 (SixM v0.3): up to 48 players. `Welcome` adds the server's player limit and how many players already in
 /// were left out of its roster (they follow as reliable `Join` events, ahead of anything else on the session).
+/// 23 (SixM v0.4): the bulk lane (`Bulk`, `BulkAck`; messages 19-20). `Latent` and `ResourceData` travel there, in
+/// chunks of up to [`crate::bulk::BULK_CHUNK`] bytes.
 /// The header, Hello (kind 1) and Refuse (kind 4) keep their v0 layout in every version, so a
 /// server can read a Hello of any version and answer it with a Refuse the sender can read
 /// ([`Packet::decode_mismatched`], [`Packet::encode_as`]).
-pub const PROTO: u16 = 22;
+pub const PROTO: u16 = 23;
 /// Largest UDP payload we send or accept.
 pub const MAX_PACKET: usize = 1200;
 /// Header bytes before the reliable part and the body.
@@ -245,6 +247,12 @@ pub enum Message {
     /// SixM v0.5 (protocol 19), c→s: part `part` of the mods loaded in the player's game: `total` in all (at most
     /// [`crate::mods::MAX_MODS`] of them listed), [`crate::mods::MAX_MODS_PER_MSG`] to a part, the last part the rest.
     ModsReport { nonce: [u8; 32], total: u16, part: u8, mods: Vec<ModEntry> },
+    /// SixM v0.4 (protocol 23), both ways: segment `seq` of the bulk lane ([`crate::bulk`]): whole events, encoded by
+    /// [`crate::bulk::pack`]. Its packet stands outside the connection's sequence: its header carries no `seq` or acks.
+    Bulk { seq: u32, data: Vec<u8> },
+    /// SixM v0.4 (protocol 23), both ways, outside the sequence too: every segment before `next` arrived, and bit `i` of
+    /// `sack` (byte `i / 8`, lowest bit first) says whether segment `next + 1 + i` did.
+    BulkAck { next: u32, sack: [u8; crate::bulk::SACK_BYTES] },
 }
 
 /// SixM v0.3: how long an [`Message::AuthChallenge`] nonce stays good.
@@ -271,6 +279,8 @@ impl Message {
             Message::Voice { .. } => 16,
             Message::ModsRequest { .. } => 17,
             Message::ModsReport { .. } => 18,
+            Message::Bulk { .. } => 19,
+            Message::BulkAck { .. } => 20,
         }
     }
 
@@ -318,6 +328,14 @@ impl Message {
                 w.u64(*t1);
             }
             Message::Events => {}
+            Message::Bulk { seq, data } => {
+                w.u32(*seq);
+                w.bytes(data);
+            }
+            Message::BulkAck { next, sack } => {
+                w.u32(*next);
+                w.bytes(sack);
+            }
             Message::Bye { reason } => w.u8(*reason),
             Message::Ambient { time_us, entities } => {
                 w.u64(*time_us);
@@ -405,6 +423,8 @@ impl Message {
             }
             7 => Message::Ping { t0: r.u64()? },
             8 => Message::Events,
+            19 => Message::Bulk { seq: r.u32()?, data: r.take(r.remaining())?.to_vec() },
+            20 => Message::BulkAck { next: r.u32()?, sack: r.array()? },
             9 => Message::Bye { reason: r.u8()? },
             10 => Message::Pong { t0: r.u64()?, t1: r.u64()? },
             11 => {
@@ -1723,6 +1743,8 @@ mod tests {
             Message::Ping { t0: 1 },
             Message::Pong { t0: 1, t1: 2 },
             Message::Events,
+            Message::Bulk { seq: 70_000, data: vec![1, 2, 3] },
+            Message::BulkAck { next: 9, sack: [0xa5; crate::bulk::SACK_BYTES] },
             Message::Bye { reason: 0 },
             Message::Ambient { time_us: 5, entities: (0..12).map(ambient).collect() },
             Message::Entities { time_us: 6, writes: (1..=16).map(write).collect() },

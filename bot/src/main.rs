@@ -4,6 +4,7 @@
 //! revived-bot [--server 127.0.0.1:7777] [--name bot] [--password PW] [--path FILE]
 //!             [--circle X,Y,Z] [--offset X,Y,Z] [--exe-sha256 HEX] [--seconds N] [--chat TEXT]
 //!             [--latency-ms MS] [--jitter-ms MS] [--loss FRACTION] [--seed N]
+//!             [--bandwidth-kbit N [--queue-ms MS]]
 //!             [--die-at S] [--respawn-after S] [--vanish-at S [--return-after S]] [--rejoin-after S] [--model HEX32]
 //!             [--speed M/S] [--vehicle HEX32 --drive-from S --drive-to S] [--vehicle-shape bot|client|client-0.0.34] [--outfit H:V,H:V,...]
 //! `--outfit` (A77): sends that outfit (item hash hex : variant) on join and every 10 s.
@@ -62,7 +63,8 @@
 //! to respawn (8 m from where it is) every second until the server agrees (after `respawn_delay_ms`).
 //! `--latency-ms`/`--jitter-ms`/`--loss` simulate a bad link (A75 row 6): every packet in either
 //! direction is dropped with probability FRACTION (0..1), else held for MS +- jitter before it is
-//! sent or handed to the link. `--seed` makes the drops repeatable (default 1).
+//! sent or handed to the link. `--seed` makes the drops repeatable (default 1). `--bandwidth-kbit` caps each
+//! direction at that rate, IP and UDP headers included: packets queue for up to `--queue-ms` (default 100), then drop.
 //! `--vanish-at S` (B109): S s after joining, stops sending and reading anything, no Bye, like a crashed larp.
 //! `--return-after S`: S s later it comes back from a new port under the same name (B106's takeover).
 //! `--rejoin-after S` (SixM): when the server ends the session (shutdown Bye, another Bye or 10 s of silence), waits
@@ -98,7 +100,7 @@ use revived_net::{ClientConfig, ClientLink, LinkEvent, Socket};
 
 const USAGE: &str = "usage: revived-bot [--server HOST:PORT] [--relay HOST:PORT] [--local-bind IP] [--name NAME] [--password PW] [--path FILE] \
 [--identity FILE] [--circle X,Y,Z] [--offset X,Y,Z] [--exe-sha256 HEX] [--seconds N] [--chat TEXT] [--mods NAME[=SHA256],...|silent] \
-[--latency-ms MS] [--jitter-ms MS] [--loss FRACTION] [--seed N] [--die-at S] [--respawn-after S] [--rejoin-after S] [--model HEX32] [--speed M/S] [--vehicle HEX32 --drive-from S --drive-to S] [--vehicle-shape bot|client|client-0.0.34] [--outfit H:V,...] [--weapon HEX --shoot-every S [--shoot-at NAME_OR_ID]] [--hit-target NAME_OR_ID --hit-every S --hit-damage N] [--vehicle-colours P,S,PE,W] [--vehicle-class TYPE] [--wanted N] [--ambient-host N] [--ambient-models HEX32,...] [--ambient-swap-every S] [--ambient-paths DIR] [--ride-with NAME_OR_ID [--ride-seat N] [--ride-lag-ms MS]] [--state-every S [--state-count N]] [--net-event NAME[=TEXT]] [--listen NAME,...] [--client-scripts on|DIR] [--cheat KIND,...] [--voice-tone HZ [--voice-target N]] [--voice-range M] [--voice-channel N] [--voice-listen on]";
+[--latency-ms MS] [--jitter-ms MS] [--loss FRACTION] [--seed N] [--bandwidth-kbit N [--queue-ms MS]] [--die-at S] [--respawn-after S] [--rejoin-after S] [--model HEX32] [--speed M/S] [--vehicle HEX32 --drive-from S --drive-to S] [--vehicle-shape bot|client|client-0.0.34] [--outfit H:V,...] [--weapon HEX --shoot-every S [--shoot-at NAME_OR_ID]] [--hit-target NAME_OR_ID --hit-every S --hit-damage N] [--vehicle-colours P,S,PE,W] [--vehicle-class TYPE] [--wanted N] [--ambient-host N] [--ambient-models HEX32,...] [--ambient-swap-every S] [--ambient-paths DIR] [--ride-with NAME_OR_ID [--ride-seat N] [--ride-lag-ms MS]] [--state-every S [--state-count N]] [--net-event NAME[=TEXT]] [--listen NAME,...] [--client-scripts on|DIR] [--cheat KIND,...] [--voice-tone HZ [--voice-target N]] [--voice-range M] [--voice-channel N] [--voice-listen on]";
 const SEND_EVERY_US: u64 = 50_000;
 
 struct Args {
@@ -175,11 +177,15 @@ struct BadLink {
     loss: f64,
     rng: u64,
     dropped: u64,
+    /// Bits a second each way (0: no limit), the longest queue, and when each direction (out, in) is free again.
+    bps: u64,
+    queue_us: u64,
+    free_us: [u64; 2],
 }
 
 impl BadLink {
     fn active(&self) -> bool {
-        self.latency_us > 0 || self.jitter_us > 0 || self.loss > 0.0
+        self.latency_us > 0 || self.jitter_us > 0 || self.loss > 0.0 || self.bps > 0
     }
     fn next(&mut self) -> f64 {
         // xorshift64*
@@ -189,7 +195,19 @@ impl BadLink {
         (self.rng.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) as f64 / (1u64 << 53) as f64
     }
     /// None = dropped, Some(when) = deliver at that time.
-    fn due(&mut self, now_us: u64) -> Option<u64> {
+    fn due(&mut self, now_us: u64, incoming: bool, p: &revived_net::proto::Packet) -> Option<u64> {
+        let mut now_us = now_us;
+        if self.bps > 0 {
+            let free = &mut self.free_us[usize::from(incoming)];
+            let start = now_us.max(*free);
+            if start - now_us > self.queue_us {
+                self.dropped += 1;
+                return None;
+            }
+            let bytes = p.encode().map_or(0, |b| b.len() + 28) as u64;
+            *free = start + bytes * 8_000_000 / self.bps;
+            now_us = *free;
+        }
         if self.loss > 0.0 && self.next() < self.loss {
             self.dropped += 1;
             return None;
@@ -251,7 +269,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut cheat: Vec<String> = Vec::new();
     let mut client_scripts = None;
     let (mut voice_tone, mut voice_target, mut voice_range, mut voice_channel, mut voice_listen) = (None, 0u8, None, 0u32, false);
-    let mut bad = BadLink { latency_us: 0, jitter_us: 0, loss: 0.0, rng: 1, dropped: 0 };
+    let mut bad = BadLink { latency_us: 0, jitter_us: 0, loss: 0.0, rng: 1, dropped: 0, bps: 0, queue_us: 100_000, free_us: [0; 2] };
     let ms = |f: &str, v: &str| -> Result<u64, String> {
         let x: f64 = v.parse().map_err(|_| format!("{f}: {v:?} is not a number"))?;
         if x < 0.0 { return Err(format!("{f}: must be >= 0")); }
@@ -300,6 +318,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--client-scripts" => client_scripts = Some(if v == "on" { None } else { Some(std::path::PathBuf::from(&v)) }),
             "--latency-ms" => bad.latency_us = ms(flag, &v)?,
             "--jitter-ms" => bad.jitter_us = ms(flag, &v)?,
+            "--bandwidth-kbit" => bad.bps = v.parse::<u64>().map_err(|_| format!("--bandwidth-kbit: {v:?} is not a number"))? * 1000,
+            "--queue-ms" => bad.queue_us = v.parse::<u64>().map_err(|_| format!("--queue-ms: {v:?} is not a number"))? * 1000,
             "--loss" => {
                 bad.loss = v.parse().map_err(|_| format!("--loss: {v:?} is not a number"))?;
                 if !(0.0..=1.0).contains(&bad.loss) {
@@ -738,7 +758,7 @@ fn main() -> ExitCode {
         ($p:expr) => {{
             let p = $p;
             if bad.active() {
-                if let Some(d) = bad.due(now_us()) {
+                if let Some(d) = bad.due(now_us(), false, &p) {
                     outq.0.push((d, p));
                 }
             } else {
@@ -923,7 +943,7 @@ fn main() -> ExitCode {
             match sock.recv() {
                 Ok(Some((p, from))) if route.borrow_mut().heard(from) => {
                     if bad.active() {
-                        if let Some(d) = bad.due(now_us()) {
+                        if let Some(d) = bad.due(now_us(), true, &p) {
                             inq.0.push((d, p));
                         }
                     } else {
@@ -964,7 +984,7 @@ fn main() -> ExitCode {
             for e in &events {
                 cs.on_link_event(e);
             }
-            cs.set_backlog(link.unacked_events());
+            cs.set_latent_room(link.bulk_room(now_us()));
             for ev in cs.tick(now_us() / 1000) {
                 link.send_event(ev);
             }
@@ -1164,7 +1184,10 @@ fn main() -> ExitCode {
                         }
                         _ => {}
                     }
-                    log(format!("event: {ev:?}"))
+                    // A download or latent event would fill the log.
+                    if !revived_net::proto::bulk::is_bulk(&ev) {
+                        log(format!("event: {ev:?}"))
+                    }
                 }
                 LinkEvent::Ambient { entities, .. } => ambient_got += entities.len() as u64,
                 LinkEvent::Voice { speaker, .. } => *voice_heard.entry(speaker).or_default() += 1,

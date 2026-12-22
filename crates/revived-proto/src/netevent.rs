@@ -18,6 +18,9 @@ pub const MAX_EVENT_NAME: usize = 128;
 pub const MAX_EVENT_PAYLOAD: usize = 16 * 1024;
 /// Most payload bytes one chunk carries. Small enough to ride beside a full snapshot batch.
 pub const EVENT_CHUNK: usize = 480;
+/// Most payload bytes one later part of a latent event carries, and its first part, which also names the event.
+pub const LATENT_CHUNK: usize = crate::bulk::BULK_CHUNK;
+pub const LATENT_FIRST_CHUNK: usize = LATENT_CHUNK - MAX_EVENT_NAME;
 /// Deepest nesting of arrays and maps in one argument.
 pub const MAX_ARG_DEPTH: usize = 32;
 /// Most values one payload may hold (every array element, map key and map value counts). Twice the entries
@@ -74,7 +77,7 @@ pub(crate) fn encode_latent(w: &mut Writer, id: u32, part: &LatentPart, data: &[
             return;
         }
     }
-    let n = data.len().min(EVENT_CHUNK);
+    let n = data.len().min(LATENT_CHUNK);
     w.u16(n as u16);
     w.bytes(&data[..n]);
 }
@@ -99,7 +102,7 @@ pub(crate) fn decode_latent(r: &mut Reader) -> Result<Event> {
     };
     let n = r.u16()? as usize;
     // Every part moves the event forward, so empty ones can't keep it open.
-    if n == 0 || n > EVENT_CHUNK {
+    if n == 0 || n > LATENT_CHUNK {
         return Err(Error::BadValue("latent event part size"));
     }
     Ok(Event::Latent { id, part, data: r.take(n)?.to_vec() })

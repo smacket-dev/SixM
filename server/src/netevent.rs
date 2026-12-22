@@ -351,7 +351,7 @@ impl Server {
 mod tests {
     use super::*;
     use revived_net::latent::CLIENT_LATENT_RATE;
-    use revived_net::proto::netevent::EVENT_CHUNK;
+    use revived_net::proto::netevent::LATENT_CHUNK;
 
     fn first(total: usize) -> LatentPart {
         LatentPart::First { name: "x".into(), total: total as u32 }
@@ -364,7 +364,7 @@ mod tests {
         let (mut sent, mut now, mut whole) = (0, 1, None);
         while sent < total {
             let part = if sent == 0 { first(total) } else { LatentPart::More };
-            let n = EVENT_CHUNK.min(total - sent);
+            let n = LATENT_CHUNK.min(total - sent);
             whole = rx.push_latent(1, part, &vec![7; n], now, &mut stats);
             sent += n;
             now += (n as f64 / CLIENT_LATENT_RATE * 1e6) as u64;
@@ -386,10 +386,10 @@ mod tests {
     #[test]
     fn a_latent_flood_is_dropped_once_and_frees_its_memory() {
         let (mut rx, mut stats) = (Inbound::default(), ScriptEventStats::default());
-        let total = EVENT_CHUNK * 1000;
+        let total = LATENT_CHUNK * 1000;
         for i in 0..1000 {
             let part = if i == 0 { first(total) } else { LatentPart::More };
-            assert_eq!(rx.push_latent(1, part, &[7; EVENT_CHUNK], 1, &mut stats), None);
+            assert_eq!(rx.push_latent(1, part, &[7; LATENT_CHUNK], 1, &mut stats), None);
         }
         assert_eq!((stats.rate_dropped, stats.broken, rx.latent.pending()), (1, 0, 0));
         // Later events are judged on their own.

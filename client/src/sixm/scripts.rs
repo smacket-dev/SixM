@@ -711,9 +711,9 @@ impl GameHost for TickHost {
 /// SixM v0.2 (protocol 15): why sounds don't play in this game build.
 const NO_AUDIO: &str = "GTA VI's audio natives aren't mapped for this build yet";
 
-/// SixM v0.4 (protocol 21): reliable events waiting in the connection, as the net thread last saw it. Latent events
-/// only use the room that leaves.
-pub static NET_BACKLOG: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// SixM v0.4 (protocol 21): how many parts of latent events the connection has room for, as the net thread last
+/// saw it. The scripts take it all, so it is used once.
+pub static LATENT_ROOM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The client script runtime as the session holds it.
 pub struct Scripts {
@@ -827,7 +827,7 @@ impl Scripts {
         }
         self.take_assets();
         self.nui_before_tick();
-        self.rt.set_backlog(NET_BACKLOG.load(Relaxed));
+        self.rt.set_latent_room(LATENT_ROOM.swap(0, Relaxed));
         let out = self.rt.tick(now_us / 1000);
         self.nui_after_tick();
         self.send_uploads();

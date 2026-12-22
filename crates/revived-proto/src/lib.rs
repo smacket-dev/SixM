@@ -6,6 +6,7 @@
 mod ambient;
 pub mod anim; // SixM v0.2: scripted animations and attachments (protocol 13)
 mod auth;
+pub mod bulk; // SixM v0.4: the bulk lane (protocol 23)
 mod codec;
 mod delta; // SixM v0.2: snapshot deltas (protocol 20)
 pub mod effects; // SixM v0.2: script fires and particle effects (protocol 18)

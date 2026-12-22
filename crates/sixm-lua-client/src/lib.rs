@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
 
-use revived_net::latent::{LatentReceiver, LatentSender, LATENT_WINDOW};
+use revived_net::latent::{LatentReceiver, LatentSender};
 use revived_net::proto::netevent::{pack, split, unpack, Arg, Reassembly, AMBIENT_REMOVE_EVENT, MAX_EVENT_PAYLOAD};
 use revived_net::proto::{BagId, Event, Value as Wire};
 use revived_net::resources::{ClientResources, ResourceAction};
@@ -311,10 +311,10 @@ pub struct ClientScripts {
     side: Rc<ClientSide>,
     downloads: ClientResources,
     reassembly: Reassembly,
-    /// SixM v0.4 (protocol 21): latent events both ways, and how many reliable events wait in the connection.
+    /// SixM v0.4 (protocol 21): latent events both ways, and how many parts the connection has room for.
     latent_in: LatentReceiver,
     latent_out: LatentSender,
-    backlog: usize,
+    latent_room: usize,
     state: StateView,
     changes: mpsc::Receiver<StateChange>,
     outbox: Vec<Event>,
@@ -383,7 +383,7 @@ impl ClientScripts {
             reassembly: Reassembly::default(),
             latent_in: LatentReceiver::default(),
             latent_out: LatentSender::client(),
-            backlog: 0,
+            latent_room: 0,
             state,
             changes: rx,
             outbox: Vec::new(),
@@ -779,10 +779,10 @@ impl ClientScripts {
         std::mem::take(&mut self.outbox)
     }
 
-    /// SixM v0.4 (protocol 21): how many reliable events wait in the connection (`ClientLink::unacked_events`).
-    /// Tell it before every [`ClientScripts::tick`]: latent events only use the room ordinary ones leave.
-    pub fn set_backlog(&mut self, events: usize) {
-        self.backlog = events;
+    /// SixM v0.4 (protocol 21): how many parts of latent events the connection has room for (`ClientLink::bulk_room`).
+    /// Tell it before every [`ClientScripts::tick`], which uses it up: without it none are sent.
+    pub fn set_latent_room(&mut self, parts: usize) {
+        self.latent_room = parts;
     }
 
     /// Chunks and latent parts from the server that made no sense.
@@ -806,7 +806,7 @@ impl ClientScripts {
         for id in cancels {
             self.outbox.extend(self.latent_out.cancel(id).1);
         }
-        let room = LATENT_WINDOW.saturating_sub(self.backlog + self.outbox.len());
+        let room = std::mem::take(&mut self.latent_room);
         self.outbox.extend(self.latent_out.poll(now_ms.saturating_mul(1000), room));
         let mut book = self.side.latent.borrow_mut();
         if !book.is_empty() {

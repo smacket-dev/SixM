@@ -27,8 +27,8 @@ pub const MAX_BLOB: usize = 4 * 1024 * 1024;
 pub const MAX_RESOURCE_BYTES: usize = 16 * 1024 * 1024;
 /// Most digests one [`Event::ResourceWant`] carries.
 pub const MAX_WANT: usize = 16;
-/// Most bytes one [`Event::ResourceData`] chunk carries (as script event chunks).
-pub const DATA_CHUNK: usize = 480;
+/// Most bytes one [`Event::ResourceData`] chunk carries.
+pub const DATA_CHUNK: usize = crate::bulk::BULK_CHUNK;
 
 pub type Digest = [u8; 32];
 
@@ -346,7 +346,7 @@ mod tests {
 
     #[test]
     fn blobs_split_and_join_with_digest_checks() {
-        let blob: Vec<u8> = (0..2000u32).map(|i| (i * 7) as u8).collect();
+        let blob: Vec<u8> = (0..DATA_CHUNK as u32 * 4 + 9).map(|i| (i * 7) as u8).collect();
         let mut a = BlobAssembly::default();
         let chunks = split(&blob);
         assert_eq!(chunks.len(), 5);

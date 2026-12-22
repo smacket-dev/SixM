@@ -81,7 +81,14 @@ fn answer(mut s: TcpStream, status: u16, body: &str, delay: Duration) {
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
-    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+    // The body too: closing a connection with bytes left unread resets it, and the client may lose the answer.
+    let whole = |buf: &[u8]| {
+        let Some(head) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { return false };
+        let text = String::from_utf8_lossy(&buf[..head]).to_ascii_lowercase();
+        let body: usize = text.lines().find_map(|l| l.strip_prefix("content-length:")).map_or(0, |n| n.trim().parse().unwrap());
+        buf.len() >= head + 4 + body
+    };
+    while !whole(&buf) {
         match s.read(&mut chunk) {
             Ok(0) | Err(_) => return,
             Ok(n) => buf.extend_from_slice(&chunk[..n]),

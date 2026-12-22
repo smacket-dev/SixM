@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 use revived_proto::{Event, Header, Message, Packet, SnapshotEntry, SnapshotUpdate, MAX_PACKET, MAX_RELIABLE_IN_FLIGHT};
 
 use crate::baseline::SentStates;
+use crate::bulk::BulkLane;
 use crate::seq::{seq_diff, seq_newer};
 
 /// How many sent packets we remember for acks. Must cover `ackbits` (32) plus slack.
@@ -71,6 +72,8 @@ pub struct Connection {
     /// SixM v0.2 (protocol 20): player states sent, for snapshot deltas. Here because it must live exactly as long
     /// as the sequence numbers it refers to.
     states: SentStates,
+    /// SixM v0.4 (protocol 23): script downloads and latent events, beside `in_flight` and `queued`.
+    pub(crate) bulk: BulkLane,
     pub stats: Stats,
 }
 
@@ -100,12 +103,18 @@ impl Connection {
             next_expected_rseq: 0,
             early: BTreeMap::new(),
             states: SentStates::default(),
+            bulk: BulkLane::default(),
             stats: Stats::default(),
         }
     }
 
     /// Queues a reliable event. It rides in every packet from now until acked.
+    /// SixM v0.4 (protocol 23): script downloads and latent events go to the bulk lane instead
+    /// ([`Connection::bulk_poll`]): in order among themselves, not with the other events.
     pub fn send_event(&mut self, ev: Event) {
+        if revived_proto::bulk::is_bulk(&ev) {
+            return self.bulk.tx.push(ev);
+        }
         // A123 (c93-81-dry: a broken display case reached a player who had just walked into the area 5 to
         // 18 s late, behind the area's ped outfits): what a player does goes ahead of bulk world data still
         // waiting here. Only events that name their subject on their own (no ambient key, whose meaning
@@ -135,6 +144,57 @@ impl Connection {
     /// Reliable events not yet acked, in flight or queued.
     pub fn unacked_events(&self) -> usize {
         self.in_flight.len() + self.queued.len()
+    }
+
+    /// SixM v0.4 (protocol 23): stands for every reliable event sent so far; see [`Connection::events_arrived`].
+    pub fn events_mark(&self) -> u64 {
+        self.stats.events_sent + self.queued.len() as u64
+    }
+
+    /// Whether the peer has every reliable event sent before `mark` was taken.
+    pub fn events_arrived(&self, mark: u64) -> bool {
+        self.in_flight.front().is_none_or(|(oldest, _)| self.stats.events_sent - u64::from(self.next_rseq.wrapping_sub(*oldest)) >= mark)
+    }
+
+    /// SixM v0.4 (protocol 23): how many more [`revived_proto::bulk::BULK_CHUNK`]s of bulk data to queue now.
+    pub fn bulk_room(&mut self, now_us: u64) -> usize {
+        self.bulk.tx.room(now_us)
+    }
+
+    /// The most bytes a second the bulk lane sends.
+    pub fn set_bulk_rate(&mut self, bytes_per_s: u32) {
+        self.bulk.tx.set_rate(bytes_per_s);
+    }
+
+    pub fn bulk_stats(&self) -> crate::bulk::BulkStats {
+        self.bulk.stats()
+    }
+
+    /// Bulk data and acks due now. Call it every tick. They take no sequence numbers, so any number of them leaves the
+    /// acks of the other packets, 33 at a time, alone.
+    pub fn bulk_poll(&mut self, now_us: u64) -> Vec<Packet> {
+        let ack = self.bulk.rx.ack(true);
+        ack.into_iter().chain(self.bulk.tx.poll(now_us)).map(|msg| self.unsequenced(msg)).collect()
+    }
+
+    /// Takes in a `Bulk` or `BulkAck` of this session, which must not go to [`Connection::receive`]. Returns the events
+    /// now deliverable and packets to send right away. `Err` gives any other packet back.
+    pub fn receive_bulk(&mut self, p: Packet, now_us: u64) -> Result<(Vec<Event>, Vec<Packet>), Packet> {
+        match p.msg {
+            Message::Bulk { seq, data } => {
+                let events = self.bulk.rx.receive(seq, data);
+                Ok((events, self.bulk.rx.ack(false).map(|m| self.unsequenced(m)).into_iter().collect()))
+            }
+            Message::BulkAck { next, sack } => {
+                self.bulk.tx.acked(next, &sack, now_us);
+                Ok(Default::default())
+            }
+            _ => Err(p),
+        }
+    }
+
+    fn unsequenced(&self, msg: Message) -> Packet {
+        Packet { header: Header { session: self.session, ..Default::default() }, events: Vec::new(), msg }
     }
 
     fn fill_in_flight(&mut self) {
@@ -259,8 +319,13 @@ impl Connection {
         }
         let mut events = Vec::new();
         while let Some(ev) = self.early.remove(&self.next_expected_rseq) {
-            events.push(ev);
             self.next_expected_rseq = self.next_expected_rseq.wrapping_add(1);
+            // SixM v0.4 (protocol 23): only the bulk lane carries these.
+            if revived_proto::bulk::is_bulk(&ev) {
+                self.bulk.rx.broken += 1;
+                continue;
+            }
+            events.push(ev);
         }
         self.stats.events_delivered += events.len() as u64;
         Some(Received { msg: p.msg, events, newest })
@@ -338,6 +403,32 @@ mod tests {
         a.receive(ping(&mut b));
         assert_eq!(a.unacked_events(), 0);
         assert!(ping(&mut a).events.is_empty());
+    }
+
+    #[test]
+    fn a_mark_is_reached_once_what_was_sent_before_it_arrived() {
+        let (mut a, mut b) = (Connection::new(0), Connection::new(0));
+        assert!(a.events_arrived(a.events_mark()));
+        (0..10).for_each(|id| a.send_event(Event::Leave { id }));
+        let mark = a.events_mark();
+        a.send_event(Event::Leave { id: 10 });
+        for arrived in [false, true] {
+            b.receive(ping(&mut a)).unwrap();
+            a.receive(ping(&mut b));
+            assert_eq!(a.events_arrived(mark), arrived, "8 at a time");
+        }
+        a.send_event(Event::Leave { id: 11 });
+        assert!(a.events_arrived(mark) && !a.events_arrived(a.events_mark()));
+    }
+
+    #[test]
+    fn events_of_the_bulk_lane_are_refused_outside_it() {
+        let (mut a, mut b) = (Connection::new(0), Connection::new(0));
+        let part = Event::Latent { id: 1, part: revived_proto::netevent::LatentPart::More, data: vec![1] };
+        let mut p = ping(&mut a);
+        p.events = vec![(0, part), (1, Event::Leave { id: 3 })];
+        assert_eq!(b.receive(p).unwrap().events, [Event::Leave { id: 3 }]);
+        assert_eq!(b.bulk_stats().broken, 1);
     }
 
     #[test]

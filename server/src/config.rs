@@ -27,6 +27,8 @@
 //! admins = ""                 #   host, admins, moderators, guests = comma-separated names
 //! default_role = "player"     #   everyone not named; nodes.<role> = "+node, -node.*" changes a role's nodes
 //! ace = "add_ace group.vip trainer.self.god allow"   # v0.3: FiveM-style ACE lines, repeatable, see ace.rs
+//! download_rate = 256         # SixM v0.4: KiB a second each player gets of client scripts and latent events at most
+//!                             # (16..2048); a slower connection gets what it can carry
 //! perf_every = 0              # SixM: log tick time and traffic every N seconds (0 = off)
 //! resources = ""              # SixM: resources folder ("" = no resources); see docs/sixm/resources.md
 //! server_cfg = ""             # SixM: console lines run at boot (convars, ACE, exec, ensure); see docs/sixm/console.md
@@ -121,6 +123,8 @@ pub struct Config {
     pub discovery_player_names: bool,
     /// B127 (P3.1): who has which role, and each role's permission nodes.
     pub roles: perms::RolesConfig,
+    /// SixM v0.4 (protocol 23): the most KiB a second of client scripts and latent events sent to one player.
+    pub download_rate: u16,
     /// SixM: log tick timing and traffic every this many seconds (0 = off).
     pub perf_every: u16,
     /// SixM: resources folder; empty means the resource manager is off.
@@ -212,6 +216,7 @@ impl Default for Config {
             lobby: 0,
             discovery_player_names: true,
             roles: perms::RolesConfig::default(),
+            download_rate: (revived_net::bulk::DEFAULT_RATE / 1024) as u16,
             perf_every: 0,
             resources: String::new(),
             required_resource: String::new(),
@@ -521,6 +526,12 @@ impl Config {
                 }
                 "relay_secret" => c.relay_secret = string()?,
                 "record" => c.record = string()?,
+                "download_rate" => {
+                    c.download_rate = num(k, v, line)?;
+                    if !(16..=2048).contains(&c.download_rate) {
+                        return Err(err("download_rate: expected 16..2048 KiB a second".into()));
+                    }
+                }
                 "perf_every" => c.perf_every = num(k, v, line)?,
                 // SixM v0.6: monitoring and scheduled restarts.
                 "health_port" => c.health_port = num(k, v, line)?,
@@ -718,6 +729,7 @@ mod tests {
             password = "p#w \"x\""   # hash inside quotes is kept
             max_players = 4
             perf_every = 5
+            download_rate = 512
             motd = "hi"
             exe_sha256 = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
             clock_start = 90
@@ -737,6 +749,9 @@ mod tests {
         assert_eq!(c.password, "p#w \"x\"");
         assert_eq!(c.max_players, 4);
         assert_eq!(c.perf_every, 5);
+        assert_eq!(c.download_rate, 512);
+        assert_eq!(Config::default().download_rate, 256);
+        assert!(Config::parse("download_rate = 15").is_err() && Config::parse("download_rate = 2049").is_err());
         assert_eq!(c.exe_sha256.unwrap()[0], 0xba);
         assert_eq!((c.clock_start, c.seconds_per_minute, c.weather), (90, 0.5, 12345));
         assert!(c.ambient);

@@ -298,6 +298,9 @@ impl ClientLink {
             }
             _ => {}
         }
+        if self.player_id().is_some() {
+            out.extend(self.conn.bulk_poll(now_us)); // SixM v0.4 (protocol 23)
+        }
         (out, None)
     }
 
@@ -339,6 +342,11 @@ impl ClientLink {
 
     pub fn send_event(&mut self, ev: Event) {
         self.conn.send_event(ev);
+    }
+
+    /// SixM v0.4 (protocol 23): how many more latent event parts to queue now ([`Connection::bulk_room`]).
+    pub fn bulk_room(&mut self, now_us: u64) -> usize {
+        self.conn.bulk_room(now_us)
     }
 
     /// Reliable events sent and not yet acknowledged by the server.
@@ -450,6 +458,16 @@ impl ClientLink {
                 if p.header.session != self.conn.session {
                     return (out, evs);
                 }
+                // SixM v0.4 (protocol 23): the bulk lane has its own numbers and acks.
+                let p = match self.conn.receive_bulk(Packet { header: p.header, events: p.events, msg }, now_us) {
+                    Ok((events, packets)) => {
+                        self.last_heard_us = Some(now_us);
+                        evs.extend(events.into_iter().map(LinkEvent::Event));
+                        return (packets, evs);
+                    }
+                    Err(p) => p,
+                };
+                let msg = p.msg;
                 // Same-session Welcome resent after we joined (our first packets were lost): it
                 // goes through `receive` like any packet and is otherwise ignored.
                 let seq = p.header.seq;
