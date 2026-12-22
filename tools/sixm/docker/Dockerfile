@@ -14,7 +14,7 @@ FROM rust:1-bookworm AS build
 ARG REVISION=
 WORKDIR /src
 COPY . .
-RUN cargo build --release --locked -p revived-server -p sixm-directory
+RUN cargo build --release --locked -p revived-server -p sixm-directory -p sixm-relay
 RUN python3 tools/sixm/Pack-Server.py --bin target/release ${REVISION:+--revision "$REVISION"} --out /out
 
 FROM scratch AS archive

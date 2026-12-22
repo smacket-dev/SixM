@@ -1,7 +1,38 @@
 # SixM changelog
 
-## Unreleased
+## 0.0.92-sixm.5 (experimental) · Launcher 3.0.7
 
+The first public release. It speaks protocol 22, so every player and the server need this build.
+
+**Not checked in game.** Nobody has played this build in GTA VI yet, and most features below have never been seen
+in the game: they pass automated tests with bots and a mock game. Earlier builds were tried in game on 13 and 14
+December, on one PC with bots. Seen on screen: joining and leaving through VODKA, a bot's body and a bot as a
+passenger. Seen only in logs: streaming players out, identity, Lua server scripts and state bags. SixM has never been
+tested by two people on two PCs.
+
+- **Scripting:** FiveM-style resources with server scripts in Lua, JavaScript and C#, and client scripts in Lua and
+  JavaScript, with events, exports, state bags, commands and convars.
+- **Shared world:** weapons and damage, vehicles, animations, explosions, wanted levels, population, map state and
+  separate worlds (routing buckets), for up to 48 players.
+- **Interfaces:** browser UI, blips, key mappings, subtitles and loading screens. Markers and text drawn by scripts need
+  `SIXM_OVERLAY=1` in the launcher's extra settings.
+- **Server tools:** web dashboard, in-game admin menu, bans, allowlist, join queue, cheat detection, client mod
+  policy, scheduled restarts and signed server updates.
+- **Stock resources:** the chat, spawn, map and admin menu resources and the examples are not in the ZIPs. Copy
+  `resources` from this release's source code download.
+- **Joining:** server directory, join codes, router port forwarding, a self-hosted relay and proximity voice.
+- **Launcher:** the updater no longer takes a release's Linux server archive for the Windows one.
+- **Linux:** the server is also released as a Linux archive, now with the relay.
+
+### Every change since 0.0.91-sixm.4
+
+- Up to 48 players (docs/sixm/CAPACITY.md), **protocol 22** (protocols 0-21 are refused). A full Welcome roster is
+  split into the Welcome and the session's first reliable joins. `max_players` stays 16 by default. Measured with bots
+  on one PC, not with real players.
+- Smaller snapshots (docs/protocol.md), **protocol 20**. The server sends each receiver what changed since the last state
+  it acknowledged, and whole states again when that is missing. Not verified in game.
+- Easier hosting (docs/sixm/hosting.md), no protocol change. `upnp = true` asks the router to forward the game port, and
+  a self-hosted `sixm-relay` introduces players for a direct path or relays them. Not verified in game or on real routers.
 - Latent events (docs/sixm/scripting.md), **protocol 21** (event 96; protocols 0-20 are refused).
   `TriggerLatentClientEvent` and `TriggerLatentServerEvent` send up to 4 MiB little by little at a byte rate, behind
   ordinary events, from Lua, JavaScript and server C#. They return an id for SixM's `SixM.GetLatentEventProgress` and

@@ -13,6 +13,6 @@
    old server with its saved configuration. Check the loaded version before playing.
    Restore settings from the backup if needed. Keep saves separate from program files.
 
-Private release checks require GitHub CLI access and opting into private releases.
-Experimental builds also require prerelease selection. Automatic rollback between
-published builds is still awaiting validation.
+The launcher offers experimental builds only with **Test builds** selected under **Settings > Updates**.
+If a launcher up to 3.0.6 says a release has no `SHA256SUMS.txt`, download the Windows ZIP by hand.
+Rolling back between published builds has been tested on one PC only.

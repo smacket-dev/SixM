@@ -1,0 +1,109 @@
+name: SixM release
+# Builds the Windows and Linux archives from one commit. With "publish" on (main only) it also creates the tag and a
+# GitHub prerelease. See "Publishing a release" in docs/sixm/TESTING.md.
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: The N of -sixm.N
+        required: true
+      publish:
+        description: Publish a prerelease (main only). Off builds and tests only.
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+jobs:
+  windows:
+    uses: ./.github/workflows/sixm-windows.yml
+    with:
+      revision: ${{ inputs.revision }}
+  linux-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo test --workspace --exclude revived --locked
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      REVISION: ${{ inputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the server archive in the Dockerfile
+        run: docker build -f tools/sixm/docker/Dockerfile --build-arg "REVISION=$REVISION" --target archive --output out .
+      - name: Start the packed programs on plain Debian
+        run: |
+          mkdir check
+          unzip -q out/SixM-*-linux-x86_64.zip -d check
+          mv check/* check/kit
+          cat check/kit/server/BUILD.txt
+          docker run --rm -v "$PWD/check/kit/server:/s:ro" debian:bookworm-slim sh -euc '
+            cp -r /s /tmp/s && cd /tmp/s && chmod +x sixm-*
+            ./sixm-server --version
+            ./sixm-server --check-config sixm-server.example.toml
+            for p in sixm-server sixm-directory sixm-relay; do if ldd ./$p | grep "not found"; then exit 1; fi; done
+            echo quit | timeout 20 ./sixm-server --config sixm-server.example.toml'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SixM-linux-${{ github.sha }}
+          path: out/*.zip
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    needs: [windows, linux-tests, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - name: Check the archives and finish the notes
+        id: files
+        run: |
+          set -euo pipefail
+          cd files
+          windows=$(ls SixM-*.zip | grep -v -- -linux-)
+          version=${windows#SixM-}; version=${version%.zip}
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-sixm\.[1-9][0-9]*$ ]]
+          linux=SixM-$version-linux-x86_64.zip
+          test -f "$linux"
+          sed 's/^\xEF\xBB\xBF//; s/\r$//' "SixM-$version-release-notes.md" > ../notes.md
+          grep -qF "SHA-256 of the zip: \`$(sha256sum "$windows" | cut -d' ' -f1)\`" ../notes.md
+          printf '\nSHA-256 of the Linux server zip: `%s`\n' "$(sha256sum "$linux" | cut -d' ' -f1)" >> ../notes.md
+          rm "SixM-$version-release-notes.md"
+          tags=$(gh api "repos/$GH_REPO/git/matching-refs/tags/v$version" --jq '.[].ref')
+          if grep -qx "refs/tags/v$version" <<< "$tags"; then
+            echo "v$version already exists. Published versions are never replaced." >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: files/*.zip
+      - name: Upload a draft, compare the downloads and publish
+        env:
+          VERSION: ${{ steps.files.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release create "v$VERSION" "files/SixM-$VERSION.zip" "files/SixM-$VERSION-linux-x86_64.zip" \
+            --target "$GITHUB_SHA" --draft --prerelease --title "SixM $VERSION" --notes-file notes.md
+          gh release download "v$VERSION" --dir downloaded
+          diff -r files downloaded
+          gh release edit "v$VERSION" --draft=false

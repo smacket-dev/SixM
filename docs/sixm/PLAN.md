@@ -75,7 +75,7 @@ Each milestone closes only when its exit test in the [roadmap](ROADMAP.md) passe
 | v0.9 Release candidates | Frozen v1 APIs, completed guides and numbered candidates. | — |
 | v1.0 Stable | All acceptance ledger gates pass with dated evidence. | — |
 
-Milestone names are labels while builds use `0.0.91-sixm.N`. After the launcher migration to
+Milestone names are labels while builds use `0.0.x-sixm.N`. After the launcher migration to
 SemVer is tested, finishing a milestone produces release `X.Y.0` (for example `0.1.0`).
 
 ## Release and design decisions

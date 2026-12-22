@@ -54,9 +54,10 @@ impl Release {
             if rest.starts_with(|c: char| c.is_ascii_digit()) { parse_version(rest) } else { None }
         })
     }
-    /// The Windows zip of this release.
+    /// The Windows zip of this release. SixM: never the Linux server's (`SixM-<v>-linux-<arch>.zip`) beside it.
     pub fn zip(&self) -> Option<&Asset> {
-        self.assets.iter().find(|a| a.name.ends_with("-Multiplayer-Windows.zip")).or_else(|| self.assets.iter().find(|a| a.name.ends_with(".zip")))
+        let zip = |a: &&Asset| a.name.ends_with(".zip") && !a.name.contains("-linux-");
+        self.assets.iter().find(|a| a.name.ends_with("-Multiplayer-Windows.zip")).or_else(|| self.assets.iter().find(zip))
     }
     /// The notes as short bullet lines (markdown list markers and headings stripped), at most `n`.
     pub fn bullets(&self, n: usize) -> Vec<String> {
@@ -583,6 +584,16 @@ mod tests {
         assert_eq!(stable.bullets(5), vec!["Launcher 2.9.0", "trainer", "PvP", "Files"]);
         assert_eq!(latest(&l, true).unwrap().tag, "v0.0.82");
         assert!(parse_releases(r#"{"message":"API rate limit exceeded"}"#).unwrap_err().contains("rate limit"));
+    }
+
+    #[test]
+    fn the_linux_server_is_not_the_windows_zip() {
+        let asset = |n: &str| Asset { name: n.into(), ..Default::default() };
+        let linux = asset("SixM-0.0.92-sixm.5-linux-x86_64.zip");
+        let mut r = Release { assets: vec![asset("SHA256SUMS.txt"), linux.clone(), asset("SixM-0.0.92-sixm.5.zip")], ..Default::default() };
+        assert_eq!(r.zip().unwrap().name, "SixM-0.0.92-sixm.5.zip");
+        r.assets = vec![linux];
+        assert!(r.zip().is_none());
     }
 
     fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
