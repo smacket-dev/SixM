@@ -1959,7 +1959,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "revived-launcher"
-version = "3.0.6"
+version = "3.0.7"
 dependencies = [
  "chrono",
  "eframe",
@@ -1980,7 +1980,7 @@ dependencies = [
 
 [[package]]
 name = "revived-proto"
-version = "0.0.91"
+version = "0.0.92"
 dependencies = [
  "ed25519-dalek",
  "sha2",
@@ -2207,7 +2207,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "sixm-directory"
-version = "0.0.91"
+version = "0.0.92"
 dependencies = [
  "getrandom 0.2.17",
  "revived-proto",

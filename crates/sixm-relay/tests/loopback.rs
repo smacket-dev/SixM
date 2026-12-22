@@ -314,11 +314,12 @@ fn session_caps_and_rate_limits_hold() {
     assert_eq!(got.len(), 2, "the third player is over the cap");
     assert_eq!(rig.relay.stats.dropped_cap, 1);
     // A flood from one address is cut to the burst allowance (twice the per-second rate).
-    for _ in 0..300 {
-        players[0].send_to(b"flood", public).unwrap();
-    }
+    // Sent in parts, so the socket's receive buffer (its size differs between systems) drops none of it.
     let mut through = 0;
     for _ in 0..5 {
+        for _ in 0..60 {
+            players[0].send_to(b"flood", public).unwrap();
+        }
         through += rig.step().len();
     }
     assert!(through <= 110, "{through} got through");

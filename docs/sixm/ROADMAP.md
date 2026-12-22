@@ -70,7 +70,7 @@ v1.0 ledger rows 04 and 05.
 1. Define server-issued network IDs with lifetime generations, separate from local
    handles. Implement creation, ownership, validation of owner writes, migration,
    removal and cleanup. Reject delayed writes from a prior owner or reused ID.
-   *Status (unreleased, protocol 1):* the server registry, wire events, receiver view and
+   *Status (protocol 1):* the server registry, wire events, receiver view and
    encoded-wire tests are in place ([protocol, "Network entities"](../protocol.md)).
    Client game binding, ownership requests and the exit test remain.
 2. Add configurable interest radii, hysteresis, routing buckets and explicit
@@ -78,14 +78,14 @@ v1.0 ledger rows 04 and 05.
    entities, set entity lockdown and population per bucket, and isolate every
    channel. Today's name-based groups are the starting point. Distinguish leaving
    visibility from leaving the session. Today's distant updates and local body release cover only part of this behavior.
-   *Status (unreleased, protocol 4):* explicit player stream-in and stream-out, radii, hysteresis and
+   *Status (protocol 4):* explicit player stream-in and stream-out, radii, hysteresis and
    distant sample rate per bucket, and distant players bridged over lost samples
    ([scoped sync](scoped-sync.md)). Entity and state bag culling, live bucket changes, per-bucket
    lockdown and population, and an in-game check remain.
 3. Build versioned full snapshots, acknowledged delta baselines, interpolation,
    periodic recovery and bounded late-join replay. Track encoded bytes, retry depth,
    missing baselines, correction distance and time to recover.
-   *Status (unreleased, protocol 20):* player snapshots are deltas from acknowledged states with
+   *Status (protocol 20):* player snapshots are deltas from acknowledged states with
    whole states as recovery ([protocol](../protocol.md), [measurements](CAPACITY.md)). Entity
    writes and ambient entities are still sent whole; an in-game check remains.
 4. Define replicated state bags for global, player and entity state with FiveM's
@@ -93,7 +93,7 @@ v1.0 ledger rows 04 and 05.
    values, revisions, change handlers and scope. Persist selected entity state
    across restarts with schema migration. Test deletion, restore and isolation
    across buckets.
-   *Status (unreleased, protocol 2):* bags, limits, permissions, revisions, handlers,
+   *Status (protocol 2):* bags, limits, permissions, revisions, handlers,
    replay and bucket isolation are in place with encoded-wire and bot tests
    ([protocol, "State bags"](../protocol.md)). Persistence, interest culling and the
    scripting binding remain.
@@ -176,7 +176,7 @@ Discord account and check that a role change grants and revokes its principal.
    network events, exports, commands, key mappings, convars, timers, callbacks and
    replicated state. Validate sender, schema, rate, authority and destination on the server. Give developers a console,
    per-resource logs, error context, execution timings, reference and examples.
-   *Status (unreleased, protocol 5):* network events between server Lua and clients:
+   *Status (protocol 5):* network events between server Lua and clients:
    `TriggerClientEvent` (a player or `-1`), `TriggerServerEvent` through `RegisterNetEvent` with
    `source`, validated MessagePack payloads up to 16 KiB, per-player rate and byte budgets, send
    backlog caps, bucket-aware targets. Latent events (protocol 21) carry up to 4 MiB both ways at a
@@ -311,10 +311,10 @@ retest if the intended stable binaries differ.
   inspection and install/update tests within available no-cost capacity. Distinguish
   skipped tests from passes. Version incompatible wire changes alongside the protocol
   specification and test both supported peers and explicit mismatch rejection.
-- Milestone names are labels while builds use `0.0.91-sixm.N`. After the SemVer
+- Milestone names are labels while builds use `0.0.x-sixm.N`. After the SemVer
   migration, finishing milestone vX.Y produces release `X.Y.0`.
 - Keep the existing [packager](../../tools/sixm/Build-Release.ps1) naming until
-  a bridge launcher understands both `0.0.91-sixm.N` revisions and SemVer. Test
+  a bridge launcher understands both `0.0.x-sixm.N` revisions and SemVer. Test
   numeric ordering, prerelease opt-in, RC-to-stable with the same version triple,
   mixed DLL folders, legacy settings, independent launcher versions and the
   `Launcher x.y.z` notes field. Verify signed-in private update and rollback with

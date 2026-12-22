@@ -2,7 +2,7 @@
 
 Start with [test history](evidence/history.md), the [test guide](TESTING.md),
 [known issues](KNOWN-ISSUES.md), and the [roadmap](ROADMAP.md). Use matched server and bot
-builds from the same commit. Keep workspace 0.0.91 and the launcher 3.0.x line until the
+builds from the same commit. Keep the workspace 0.0.x and the launcher 3.0.x line until the
 migration tests cover both legacy ordering and SemVer prereleases.
 
 1. Continue executable server and headless work against the [feature comparison](FEATURE-PARITY.md),

@@ -84,7 +84,8 @@ function Start-SessionBot([string]$Name, [int]$Seconds, [string]$Chat = '', [swi
     return @{ Name = $Name; Id = $id; Process = $bot; Output = $output }
 }
 
-function Read-SessionBot($Bot, [string]$Roster, [string]$PeerId, [string[]]$Events = @(), [switch]$TimeoutObserver) {
+function Read-SessionBot($Bot, [string]$Roster, [string]$PeerId, [string[]]$Events = @(), [switch]$TimeoutObserver, [int]$Visits = 1) {
+    # The bot forgets a peer that leaves, so it reports a returning one as alive once per visit.
     if (!$Bot.Process.WaitForExit(12000)) { throw "$($Bot.Name) failed to exit" }
     $log = $Bot.Output.Result
     $joined = [regex]::Matches($log, 'joined as #\d+; already in: [^\r\n]+')
@@ -106,7 +107,7 @@ function Read-SessionBot($Bot, [string]$Roster, [string]$PeerId, [string[]]$Even
     if ($Bot.Process.ExitCode -ne 0 -or $log -notmatch 'done \(--seconds reached\)' -or
         $log -match 'send failed|recv error' -or
         $joined.Count -ne 1 -or $joined[0].Value -cne "joined as #$($Bot.Id); already in: $Roster" -or
-        $peers.Count -ne 1 -or $peers[0].Groups[1].Value -ne $PeerId -or
+        $peers.Count -ne $Visits -or @($peers | Where-Object { $_.Groups[1].Value -ne $PeerId }).Count -or
         ($actual -join '|') -cne ($Events -join '|')) {
         throw "Unexpected $($Bot.Name) session. Expected roster $Roster, peer $PeerId and events $Events. Received $log"
     }
@@ -134,7 +135,7 @@ function Test-WorldIsolation {
         ('Join { id: ' + $back.Id + ', name: "Bea" }')
         ('Chat { id: ' + $back.Id + ', text: "second-visit" }')
         "Leave { id: $($back.Id) }"
-    )
+    ) -Visits 2
     Read-SessionBot $cam '[]' $dee.Id @(
         ('Join { id: ' + $dee.Id + ', name: "Dee" }')
         ('Chat { id: ' + $dee.Id + ', text: "local-world" }')

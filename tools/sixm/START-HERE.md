@@ -1,6 +1,6 @@
 # SixM on VODKA: start here
 
-SixM is multiplayer for GTA VI on **VODKA** (v0.7.0). Everyone needs the same SixM build:
+SixM is multiplayer for GTA VI on **VODKA** (https://github.com/skuza-oss/vodka, tried with v0.7.0 and v0.7.1). Everyone needs the same SixM build:
 client and server from this ZIP.
 
 ## Easiest: the launcher
@@ -13,7 +13,7 @@ client and server from this ZIP.
    sharing it. The launcher does not upload it.
 
 For another session close VODKA first. Each player needs a separate PC. Set graphics and console
-options in VODKA. To update, click **Check now** under **Settings > Updates**, or extract the next ZIP into a new folder.
+options in VODKA. To update, select **Test builds** and click **Check now** under **Settings > Updates**, or extract the next ZIP into a new folder.
 
 ## Or the scripts
 **Joining (every player):**
