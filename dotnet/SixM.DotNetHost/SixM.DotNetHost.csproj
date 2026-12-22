@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The process the SixM server starts for each C# resource: `dotnet SixM.DotNetHost.dll`. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>SixM.DotNetHost</AssemblyName>
+    <RootNamespace>SixM.DotNetHost</RootNamespace>
+    <UseAppHost>false</UseAppHost>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <TieredPGO>false</TieredPGO>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../SixM.Core/SixM.Core.csproj" />
+  </ItemGroup>
+</Project>

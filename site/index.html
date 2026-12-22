@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SixM: multiplayer for GTA VI on PC</title>
+<meta name="description" content="SixM is an open-source multiplayer framework for GTA VI on PC. Run your own server, script it in Lua, JavaScript or C#, and build your own game modes. In development, unofficial fan project.">
+<link rel="canonical" href="https://smacket-dev.github.io/SixM/">
+<meta name="theme-color" content="#BC401A">
+<meta property="og:type" content="website">
+<meta property="og:title" content="SixM: multiplayer for GTA VI on PC">
+<meta property="og:description" content="An open-source framework for running your own GTA VI servers. In development, unofficial fan project.">
+<meta property="og:url" content="https://smacket-dev.github.io/SixM/">
+<meta property="og:image" content="https://smacket-dev.github.io/SixM/assets/social.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="assets/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<div class="hero">
+  <svg class="mark" viewBox="0 0 100 100" aria-hidden="true">
+    <path class="below" d="M-900 458.6L900 -344.2V1000H-900Z"/>
+    <path fill="#fff" fill-rule="evenodd" d="M48 3H71L56 28L25 42ZM19 52L71 29L92 95H9L5 84ZM32 78H68L61 58L39 68Z"/>
+  </svg>
+  <header class="wrap">
+    <a class="logo" href="./" aria-label="SixM home">
+      <svg viewBox="0 0 190 76" aria-hidden="true"><path fill="#fff" d="M49 24H41.5C40.6 16 35.5 12 26 12C17 12 12 16 12 22C12 28 16.5 30 28.5 33C44 36.6 51 40.6 51 51.5C51 64 41 71 26.5 71C11.5 71 2 63.5 1.5 49.5H9.5C10.2 59 16.5 64 27 64C37 64 43 59.7 43 52.5C43 46 38 43.5 25 40.5C11 37.2 4 33.5 4 23C4 12 13.3 5 26.5 5C40 5 48.3 12 49 24ZM60 8H67.5V17H60ZM60 23H67.5V70H60ZM74 23H83L95 40L107 23H115.5L99.3 45.5L117 70H108L95 51.5L82 70H73.5L90.8 45.8ZM124 70V6H134L155.5 60L177 6H187V70H180V16L159 70H152L131 16V70Z"/></svg>
+    </a>
+    <nav aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="#scripting">Scripting</a>
+      <a href="#status">Status</a>
+      <a href="https://github.com/smacket-dev/SixM">GitHub</a>
+    </nav>
+  </header>
+  <div class="wrap intro">
+    <h1>Multiplayer for GTA&nbsp;VI on PC</h1>
+    <p>SixM is an open-source framework for running your own GTA VI servers, with your own scripts, rules and game modes. If you have run a FiveM server, it is meant to feel familiar.</p>
+    <p class="actions">
+      <a class="button" href="https://github.com/smacket-dev/SixM">View on GitHub</a>
+      <a class="button quiet" href="#status">See what works</a>
+    </p>
+    <p class="note">In development. There is no stable release yet.</p>
+  </div>
+</div>
+
+<main id="main">
+  <section id="features" class="wrap">
+    <h2>One framework for players, hosts and scripters</h2>
+    <div class="three">
+      <div>
+        <h3>Join a server</h3>
+        <p>The SixM Launcher finds servers on your network, keeps your favourites and takes join codes from friends. It can also back up your saves.</p>
+      </div>
+      <div>
+        <h3>Run your own</h3>
+        <p>You host the server yourself, with no account or outside service. Permissions, bans, an allowlist, a join queue and separate worlds are part of the server.</p>
+      </div>
+      <div>
+        <h3>Build a game mode</h3>
+        <p>Resources, manifests, events, exports and state bags follow the names FiveM scripters already use. Change a script and restart it without rebuilding the client.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap shots" aria-label="Screenshots">
+    <figure class="wide">
+      <img src="assets/dashboard.webp" width="1600" height="840" alt="The SixM web dashboard listing resources, each with its state and buttons to start, restart or stop it" loading="lazy">
+      <figcaption><b>Web dashboard.</b> Manage players, resources, bans and the console from a browser on the server's own PC.</figcaption>
+    </figure>
+    <figure>
+      <img src="assets/admin-menu.webp" width="1200" height="780" alt="The in-game admin menu with a player list and buttons to spectate, heal, freeze, warn, kick or ban" loading="lazy">
+      <figcaption><b>Admin menu.</b> Help or moderate players without leaving the game.</figcaption>
+    </figure>
+    <figure>
+      <img src="assets/launcher.webp" width="1200" height="780" alt="The SixM Launcher's Quick Join page with ping and player count filters" loading="lazy">
+      <figcaption><b>Launcher.</b> Pick a ping and player count, and let it choose a server.</figcaption>
+    </figure>
+    <p class="note">Screens from development builds, shown outside the game with sample players.</p>
+  </section>
+
+  <section id="scripting" class="band">
+    <div class="wrap split">
+      <div>
+        <h2>Two short files make a resource</h2>
+        <p>Put them in <code>resources/hello</code>, add <code>ensure hello</code> to <code>server.cfg</code> and start the server.</p>
+        <p>Lua and JavaScript run on the server and in the game. C# runs on the server. Each resource has its own sandbox and limits on memory and time, so one runaway script can be stopped without taking the server down.</p>
+        <p>Resources can also open HTML pages in the game for menus and HUDs, save data and make web requests.</p>
+        <ul class="links">
+          <li><a href="https://github.com/smacket-dev/SixM/blob/main/docs/sixm/scripting.md">Scripting guide</a></li>
+          <li><a href="https://github.com/smacket-dev/SixM/blob/main/docs/sixm/resources.md">Resource manifests</a></li>
+          <li><a href="https://github.com/smacket-dev/SixM/tree/main/resources">Example resources</a></li>
+        </ul>
+      </div>
+      <div class="code">
+        <p id="f1">fxmanifest.lua</p>
+        <pre tabindex="0" aria-labelledby="f1"><code>fx_version <i>'cerulean'</i>
+game <i>'gta6'</i>
+server_script <i>'server.lua'</i></code></pre>
+        <p id="f2">server.lua</p>
+        <pre tabindex="0" aria-labelledby="f2"><code>AddEventHandler(<i>'playerJoining'</i>, <b>function</b>()
+    <b>local</b> src = source
+    print(GetPlayerName(src) .. <i>' joined'</i>)
+    Player(src).state.score = 0
+<b>end</b>)
+
+RegisterCommand(<i>'score'</i>, <b>function</b>(src, args)
+    <b>if</b> src == 0 <b>then</b> <b>return</b> <b>end</b>
+    Player(src).state.score = tonumber(args[1]) <b>or</b> 0
+<b>end</b>, <b>false</b>)</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="status" class="wrap">
+    <h2>{{progress}}% of the way to version 1.0</h2>
+    <div class="progress" role="img" aria-label="{{progress}} percent complete"><span style="width:{{progress}}%"></span></div>
+    <p class="lead">Most of SixM so far has been tested with automated players and a simulated game. Very little has been checked inside GTA VI itself, and sustained play between two PCs has not been tested.</p>
+    <ul class="key">{{key}}</ul>
+    <div class="areas">{{status}}</div>
+    <p>These lists come from the project's <a href="https://github.com/smacket-dev/SixM/blob/main/docs/sixm/FEATURE-PARITY.md">feature comparison</a>, which has the evidence for each line. The <a href="https://github.com/smacket-dev/SixM/blob/main/docs/sixm/PLAN.md">plan</a> covers what comes next.</p>
+  </section>
+
+  <section id="questions" class="wrap">
+    <h2>Questions</h2>
+    <dl>
+      <div><dt>Can I play it now?</dt><dd>Not as a finished product. There are early test builds, and they can crash or lose saves. The code is open if you want to follow along or help.</dd></div>
+      <div><dt>What do I need?</dt><dd>A copy of GTA VI you have the right to use, Windows 10 or 11, and VODKA, the separate open-source program that SixM loads into. SixM does not include, link to or help with getting the game.</dd></div>
+      <div><dt>Is it FiveM?</dt><dd>No. SixM is a separate project with its own code and no connection to FiveM or Cfx.re. It aims to work the same way for people who know FiveM. FiveM servers and GTA V content do not carry over.</dd></div>
+      <div><dt>Does it touch GTA Online?</dt><dd>No. SixM never connects to Rockstar's services. You only play on servers that players host themselves.</dd></div>
+      <div><dt>What does it cost?</dt><dd>Nothing. SixM is free software under the GPL, with no ads, donations or paid features.</dd></div>
+      <div><dt>What does it collect?</dt><dd>The project collects nothing. The server you join sees your player name, network address and in-game state. The <a href="https://github.com/smacket-dev/SixM/blob/main/LEGAL.md">legal page</a> has the details.</dd></div>
+    </dl>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p><b>SixM is an unofficial fan project.</b> It is not affiliated with, endorsed by or sponsored by Rockstar Games, Take-Two Interactive, Cfx.re or Microsoft. GTA VI and Grand Theft Auto are trademarks of Take-Two Interactive. Other names belong to their owners. It is also separate from other projects named SixM, including sixm.win and getsixm.com. SixM grew out of the open-source project ReVIvedMP.</p>
+    <p>
+      <a href="https://github.com/smacket-dev/SixM">GitHub</a>
+      <a href="https://github.com/smacket-dev/SixM/issues">Report a problem</a>
+      <a href="https://github.com/smacket-dev/SixM/blob/main/LICENSE">GPL-3.0-or-later</a>
+      <a href="https://github.com/smacket-dev/SixM/blob/main/LEGAL.md">Legal and credits</a>
+    </p>
+  </div>
+</footer>
+</body>
+</html>

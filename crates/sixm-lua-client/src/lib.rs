@@ -1,0 +1,914 @@
+//! SixM's client-side Lua runtime: runs the `shared_scripts` and `client_scripts` of the server's resources.
+//!
+//! [`ClientScripts`] is everything a client needs between its connection and the game:
+//!
+//! - it downloads resources' client files from the server and starts and stops them as the server says
+//!   (protocol 6, [`revived_net::resources`]);
+//! - it runs them in the shared engine ([`sixm_lua_core`]): the same sandbox, time and memory budgets and
+//!   cleanup as the server's scripts;
+//! - it carries network events both ways (`TriggerServerEvent`, and server events to handlers of resources
+//!   that called `RegisterNetEvent`, with `source` 65535 as FiveM documents), and state bags
+//!   (`LocalPlayer.state`, `Player(id).state`, `GlobalState`) through [`revived_net::statebag::StateView`];
+//! - game natives (entities, health and armour, weapons, models, spawning, vehicles, clock, weather, notifications
+//!   and help text) go through [`GameHost`], which the game client implements; [`MockHost`] stands in for the
+//!   game in tests and the bot. A group the host turns off does nothing and logs why once per native;
+//! - map and screen helpers (blips, markers, 2D and 3D text, rectangles, subtitles) go through the same host,
+//!   and key mappings (`RegisterKeyMapping`, [`keys`]) run commands from the keys the host reads, with the
+//!   player's bindings saved where [`ClientScripts::with_key_bindings`] says.
+//!
+//! No I/O and no clock: the caller feeds it every [`LinkEvent`], calls [`ClientScripts::tick`] once a frame
+//! and sends the events it returns. The script API follows FiveM's public documentation, not its source.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::mpsc;
+
+use revived_net::proto::netevent::{pack, split, unpack, Arg, Reassembly, AMBIENT_REMOVE_EVENT, MAX_EVENT_PAYLOAD};
+use revived_net::proto::{BagId, Event, Value as Wire};
+use revived_net::resources::{ClientResources, ResourceAction};
+use revived_net::statebag::{StateChange, StateView};
+use revived_net::LinkEvent;
+use sixm_lua_core::mlua::{self, Lua, MultiValue, Table, Value};
+use sixm_lua_core::{script_error as lua_err, Bag, Engine, Extension, ResHandle, ScriptValue, Side, SERVER_SOURCE};
+
+pub use sixm_lua_core::{FileSource, Limits, LogLine, ResourceStats};
+
+const CLIENT_PRELUDE: &str = include_str!("client.lua");
+
+pub mod captures; // SixM v0.6: screenshots and crash reports
+mod voice; // SixM v0.3: voice natives (protocol 9)
+mod game;
+mod nui; // SixM v0.5: browser UI natives
+mod host;
+pub mod map; // SixM v0.2 (protocol 12): the server's map state for the player's routing bucket
+pub mod keys;
+
+pub use game::{hash_key, MAX_BLIPS, MAX_DRAWS};
+pub use nui::{CALLBACK_EVENT_PREFIX, NUI_JSON};
+pub use sixm_nui;
+pub use host::{
+    remote_ped, remote_player, AnimPlay, AttachTo, ScenarioPlay, BONE_TAG, REMOTE_PED_BASE,
+    Align, Anchor, Blip, BlipAt, BlipInfo, ClearArea, Density, Draw, Entity, EntityInfo, EntityKind, Feature, Frame, GameHost, HostError, HostResult, Key, Mapper, Marker,
+    MockArms, MockHost, ModelInfo, SoundHandle, SoundSource, SoundSpec, TextStyle, VehicleControl, Weather, FIRST_BLIP, LOCAL_PED,
+};
+pub use keys::{Device, KeyMapping, Rebind};
+pub use map::MapSync;
+
+/// A state bag value as scripts see it. A vector becomes `{ x = .., y = .., z = .. }`.
+pub fn from_wire(v: &Wire) -> ScriptValue {
+    match v {
+        Wire::Bool(b) => ScriptValue::Bool(*b),
+        Wire::Int(i) => ScriptValue::Int(*i),
+        Wire::Float(f) => ScriptValue::Num(*f),
+        Wire::Str(s) => ScriptValue::str(s),
+        Wire::Bytes(b) => ScriptValue::Str(b.clone()),
+        Wire::Vec3(p) => ScriptValue::Table(
+            ["x", "y", "z"].iter().zip(p).map(|(k, c)| (ScriptValue::str(k), ScriptValue::Num(f64::from(*c)))).collect(),
+        ),
+    }
+}
+
+/// A script value the state bag protocol can carry.
+pub fn to_wire(v: &ScriptValue) -> Option<Wire> {
+    Some(match v {
+        ScriptValue::Bool(b) => Wire::Bool(*b),
+        ScriptValue::Int(i) => Wire::Int(*i),
+        ScriptValue::Num(n) => Wire::Float(*n),
+        ScriptValue::Str(b) => match std::str::from_utf8(b) {
+            Ok(s) => Wire::Str(s.to_string()),
+            Err(_) => Wire::Bytes(b.clone()),
+        },
+        ScriptValue::Nil | ScriptValue::Table(_) => return None,
+    })
+}
+
+fn bag_id(b: Bag) -> Option<BagId> {
+    match b {
+        Bag::Global => Some(BagId::Global),
+        Bag::Player(id) => Some(BagId::Player(id)),
+        Bag::Entity(_) => None,
+    }
+}
+
+/// What only the client's scripts reach.
+pub(crate) struct ClientSide {
+    host: RefCell<Box<dyn GameHost>>,
+    me: Cell<Option<u8>>,
+    /// Players this client knows (itself included), by server ID.
+    players: RefCell<BTreeMap<u8, String>>,
+    /// `TriggerServerEvent` calls: (resource, name, packed arguments).
+    server_events: RefCell<Vec<(String, String, Vec<u8>)>>,
+    /// Entities each resource created (deleted when it stops).
+    owned: RefCell<BTreeMap<String, BTreeSet<Entity>>>,
+    /// Models each resource asked for (released when it stops).
+    models: RefCell<BTreeMap<String, BTreeSet<u64>>>,
+    /// Blips scripts made: handle -> (resource, what it is now).
+    blips: RefCell<BTreeMap<Blip, (String, BlipInfo)>>,
+    next_blip: Cell<Blip>,
+    /// What scripts drew this tick.
+    draws: RefCell<Vec<Draw>>,
+    /// Key mappings and the player's bindings.
+    keys: RefCell<keys::Keys>,
+    /// Keys whose "can't read" reason was logged.
+    keys_said: RefCell<BTreeSet<String>>,
+    /// SixM v0.3: voice controls, shared with the voice engine (voice.rs).
+    voice: RefCell<sixm_voice::Control>,
+    /// SixM v0.5: the browser UI (pages, messages, callbacks, focus).
+    nui: RefCell<sixm_nui::Nui>,
+    /// SixM v0.2 (protocol 15): scripts' sound ids, other players' sounds playing here, events for the server.
+    sounds: RefCell<game::sound::Sounds>,
+    /// The game client finished (or skipped) its asset sync: loading screens may close once resources start.
+    assets_ready: Cell<bool>,
+    /// SixM v0.2 (protocol 13): animations, scenarios, props and attachments (game/anim.rs).
+    anims: RefCell<game::anim::Book>,
+    /// SixM v0.2 (protocol 17): other players' wanted levels as the server relays them, the wanted rules of this
+    /// player's routing bucket (max, services off), and the limits client scripts set on top of them.
+    wanted_seen: RefCell<BTreeMap<u8, u8>>,
+    wanted_server: Cell<(u8, u32)>,
+    wanted_script: Cell<(u8, u32)>,
+    /// SixM v0.2: this frame's density multipliers (lowest set), the last ones given to the host, and the scenario
+    /// types scripts turned off.
+    density: RefCell<Density>,
+    density_sent: Cell<Density>,
+    scenarios_off: RefCell<BTreeSet<u32>>,
+}
+
+impl ClientSide {
+    /// SixM v0.2 (protocol 17): on join and on close, forget the last server's wanted rules, other players'
+    /// levels and the limits client scripts set there, and give the game back the title's own maximum and police
+    /// dispatch. A limit a script set on one server must not apply on the next.
+    fn wanted_reset(&self) {
+        let none = (revived_net::proto::MAX_WANTED_LEVEL, 0);
+        self.wanted_seen.borrow_mut().clear();
+        self.wanted_server.set(none);
+        if self.wanted_script.replace(none) != none {
+            let _ = self.host.borrow_mut().set_wanted_limits(none.0, none.1);
+        }
+    }
+}
+
+impl Extension for ClientExt {
+    fn natives(&self, res: &ResHandle, lua: &Lua, n: &Table) -> mlua::Result<()> {
+        client_natives(&self.0, res, lua, n)?;
+        voice::install(&self.0, res, lua, n)?; // SixM v0.3: voice targets, channels, ranges, volumes
+        game::natives(&self.0, res, lua, n)?;
+        nui::natives(&self.0, res, lua, n)
+    }
+    fn prelude(&self) -> &'static str {
+        CLIENT_PRELUDE
+    }
+    fn check_state_write(&self, bag: Bag) -> Result<(), String> {
+        match bag {
+            Bag::Player(id) if self.0.me.get() == Some(id) => Ok(()),
+            Bag::Player(_) => Err("a client may only write its own player's state bag (LocalPlayer.state)".into()),
+            Bag::Global => Err("GlobalState is read-only on clients".into()),
+            Bag::Entity(_) => Err("entity state is available only to server Lua".into()),
+        }
+    }
+}
+
+struct ClientExt(Rc<ClientSide>);
+
+/// A player argument as a server ID: an integer, a float with no fraction, or a numeric string.
+fn player_arg(v: &Value) -> Option<i64> {
+    match v {
+        Value::Integer(i) => Some(*i),
+        Value::Number(n) if n.fract() == 0.0 => Some(*n as i64),
+        Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse().ok()),
+        _ => None,
+    }
+}
+
+fn client_natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Table) -> mlua::Result<()> {
+    let w = Rc::downgrade(side);
+    let ctx = {
+        let res = res.clone();
+        move || -> mlua::Result<(Rc<ClientSide>, ResHandle)> {
+            res.check()?;
+            let side = w.upgrade().ok_or_else(|| lua_err("the script runtime has shut down"))?;
+            Ok((side, res.clone()))
+        }
+    };
+
+    let c = ctx.clone();
+    n.set("trigger_server", lua.create_function(move |_, (event, args): (String, MultiValue)| {
+        let (side, res) = c()?;
+        let payload = sixm_lua_core::pack_event(&event, &args).map_err(|e| lua_err(format!("TriggerServerEvent {event}: {e}")))?;
+        side.server_events.borrow_mut().push((res.name().to_string(), event, payload));
+        Ok(())
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("me", lua.create_function(move |_, ()| Ok(c()?.0.me.get().map_or(-1, i64::from)))?)?;
+
+    let c = ctx.clone();
+    n.set("server_id", lua.create_function(move |_, p: Value| {
+        let (side, _) = c()?;
+        Ok(match player_arg(&p) {
+            Some(-1) => side.me.get().map_or(-1, i64::from),
+            Some(id) if u8::try_from(id).is_ok_and(|id| side.players.borrow().contains_key(&id)) => id,
+            _ => -1,
+        })
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("from_server_id", lua.create_function(move |_, p: Value| {
+        let (side, _) = c()?;
+        Ok(match player_arg(&p) {
+            Some(id) if u8::try_from(id).is_ok_and(|id| side.players.borrow().contains_key(&id)) => id,
+            _ => -1,
+        })
+    })?)?;
+
+    // SixM v0.2: another player's ped handle (host::remote_ped); 0 for a player this client doesn't know.
+    let c = ctx.clone();
+    n.set("remote_ped", lua.create_function(move |_, p: Value| {
+        let (side, _) = c()?;
+        Ok(match player_arg(&p).and_then(|id| u8::try_from(id).ok()) {
+            Some(id) if side.me.get() != Some(id) && side.players.borrow().contains_key(&id) => host::remote_ped(id),
+            _ => 0,
+        })
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("active_players", lua.create_function(move |lua, ()| {
+        let (side, _) = c()?;
+        let ids: Vec<i64> = side.players.borrow().keys().map(|i| i64::from(*i)).collect();
+        lua.create_sequence_from(ids)
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("player_name", lua.create_function(move |_, p: Value| {
+        let (side, _) = c()?;
+        let id = match player_arg(&p) {
+            Some(-1) => side.me.get(),
+            Some(id) => u8::try_from(id).ok(),
+            None => None,
+        };
+        Ok(id.and_then(|id| side.players.borrow().get(&id).cloned()))
+    })?)?;
+
+    let c = ctx;
+    n.set("chat_line", lua.create_function(move |_, text: String| {
+        let (side, _) = c()?;
+        side.host.borrow_mut().chat_line(&text);
+        Ok(())
+    })?)?;
+    Ok(())
+}
+
+/// The most a screenshot may be, whatever the server says (`sixm_assets::upload::HARD_MAX`).
+const MAX_UPLOAD: usize = 16 << 20;
+
+/// Counters for logs and tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClientScriptStats {
+    /// Server events no resource registered (dropped, as FiveM does).
+    pub unregistered_events: u64,
+    /// Server events whose arguments didn't unpack.
+    pub malformed_events: u64,
+    /// `TriggerServerEvent` calls sent.
+    pub sent_events: u64,
+    /// SixM v0.2: ambient spawns the server's scripts canceled and asked this game to delete.
+    pub ambient_removed: u64,
+}
+
+/// The client's script runtime: downloads, engine, events and state bags. See the crate docs.
+pub struct ClientScripts {
+    engine: Engine,
+    side: Rc<ClientSide>,
+    downloads: ClientResources,
+    reassembly: Reassembly,
+    state: StateView,
+    changes: mpsc::Receiver<StateChange>,
+    outbox: Vec<Event>,
+    log: Vec<String>,
+    pub stats: ClientScriptStats,
+    /// SixM v0.6: screenshots and crash reports for the game client to send.
+    uploads: Vec<captures::Upload>,
+    crash: Option<CrashState>,
+}
+
+/// SixM v0.6: the player's crash reports and their choice about sending them.
+struct CrashState {
+    reports: sixm_crash::Reports,
+    consent: captures::CrashConsent,
+    /// Offered to this session's server already (at most once a session).
+    offered: bool,
+}
+
+impl ClientScripts {
+    /// `cache` keeps downloaded files between sessions (see [`ClientResources::with_cache`]).
+    pub fn new(limits: Limits, host: Box<dyn GameHost>, cache: Option<PathBuf>) -> Self {
+        let side = Rc::new(ClientSide {
+            host: RefCell::new(host),
+            me: Cell::new(None),
+            players: RefCell::default(),
+            server_events: RefCell::default(),
+            owned: RefCell::default(),
+            models: RefCell::default(),
+            blips: RefCell::default(),
+            next_blip: Cell::new(FIRST_BLIP),
+            draws: RefCell::default(),
+            keys: RefCell::default(),
+            keys_said: RefCell::default(),
+            voice: RefCell::default(),
+            nui: RefCell::new(sixm_nui::Nui::new()),
+            sounds: RefCell::default(),
+            assets_ready: Cell::new(false),
+            anims: RefCell::default(),
+            wanted_seen: RefCell::new(BTreeMap::new()),
+            wanted_server: Cell::new((revived_net::proto::MAX_WANTED_LEVEL, 0)),
+            wanted_script: Cell::new((revived_net::proto::MAX_WANTED_LEVEL, 0)),
+            density: RefCell::default(),
+            density_sent: Cell::new(Density::default()),
+            scenarios_off: RefCell::default(),
+        });
+        // Client scripts come from the server, not a folder: the root is never read.
+        let mut engine = Engine::new(std::path::Path::new(""), limits, Side::Client, Rc::new(ClientExt(side.clone())));
+        // SixM v0.4: `.js` client and shared scripts run beside Lua, in the same registry.
+        sixm_js::JsRuntime::install(&mut engine);
+        let (tx, rx) = mpsc::channel();
+        let mut state = StateView::default();
+        state.add_change_handler(None, None, move |c| {
+            let _ = tx.send(c.clone());
+        });
+        let downloads = match cache {
+            Some(dir) => ClientResources::with_cache(dir),
+            None => ClientResources::new(),
+        };
+        Self {
+            engine,
+            side,
+            downloads,
+            reassembly: Reassembly::default(),
+            state,
+            changes: rx,
+            outbox: Vec::new(),
+            log: Vec::new(),
+            stats: Default::default(),
+            uploads: Vec::new(),
+            crash: None,
+        }
+    }
+
+    /// SixM v0.6: crash reports the game client keeps in `reports`, offered to servers as `consent` says.
+    pub fn with_crash_reports(mut self, reports: sixm_crash::Reports, consent: captures::CrashConsent) -> Self {
+        self.crash = Some(CrashState { reports, consent, offered: false });
+        self
+    }
+
+    /// SixM v0.6: screenshots and crash reports to send to the server's asset port, in order.
+    pub fn take_uploads(&mut self) -> Vec<captures::Upload> {
+        std::mem::take(&mut self.uploads)
+    }
+
+    /// A runtime-owned event to the server.
+    fn internal_to_server(&mut self, name: &str, args: &[Arg]) {
+        self.side.server_events.borrow_mut().push(("sixm".into(), name.to_string(), pack(args)));
+    }
+
+    /// A line in the player's chat, and the log.
+    fn tell(&mut self, text: &str) {
+        self.side.host.borrow_mut().chat_line(text);
+        self.log.push(text.to_string());
+    }
+
+    /// SixM v0.6: a screenshot the server asked for: tell the player, capture, encode, queue the upload.
+    fn screenshot(&mut self, args: &[Arg]) {
+        let text = |a: Option<&Arg>| match a {
+            Some(Arg::Str(b)) => String::from_utf8_lossy(b).into_owned(),
+            _ => String::new(),
+        };
+        let token = text(args.first());
+        if token.len() != 32 || !token.bytes().all(|c| c.is_ascii_hexdigit()) {
+            self.stats.malformed_events += 1;
+            return;
+        }
+        let reason: String = text(args.get(1)).chars().filter(|c| !c.is_control()).take(200).collect();
+        let max = match args.get(2) {
+            Some(Arg::Int(n)) if *n > 0 => (*n as usize).min(MAX_UPLOAD),
+            _ => 2 << 20,
+        };
+        let notice = captures::notice(&reason);
+        self.tell(&notice);
+        let _ = self.side.host.borrow_mut().notify(&notice);
+        let shot = self.side.host.borrow_mut().capture_screen();
+        let result = match shot {
+            Ok(f) if captures::all_black(&f) => Err("the captured screen was all black (exclusive full screen or a minimised game)".to_string()),
+            Ok(f) => captures::encode_jpeg(&f, max),
+            Err(e) => Err(e.to_string()),
+        };
+        match result {
+            Ok(body) => {
+                self.log.push(format!("screenshot: {} bytes for the server", body.len()));
+                self.uploads.push(captures::Upload { path: format!("/sixm/upload/v1/{token}"), content_type: "image/jpeg", body, report: None });
+            }
+            Err(why) => {
+                self.log.push(format!("screenshot: couldn't take it: {why}"));
+                self.internal_to_server(captures::SCREENSHOT_FAILED_EVENT, &[Arg::Str(token.into_bytes()), Arg::Str(why.into_bytes())]);
+            }
+        }
+    }
+
+    /// SixM v0.6: on joining, says there are crash reports (or sends them, with consent `always`).
+    fn crash_on_join(&mut self) {
+        let Some(c) = &mut self.crash else { return };
+        c.offered = false;
+        let consent = c.consent;
+        let n = c.reports.pending().len();
+        if n == 0 || consent == captures::CrashConsent::Never {
+            return;
+        }
+        if consent == captures::CrashConsent::Always {
+            self.offer_crash_reports();
+            return;
+        }
+        let s = if n == 1 { "" } else { "s" };
+        self.tell(&format!(
+            "[SixM] The game saved {n} crash report{s} from an earlier session. Type /{} send to share {} with this server's admins (file paths, addresses and tokens are removed), /{0} show to read {1} first, or /{0} delete.",
+            captures::CRASH_COMMAND,
+            if n == 1 { "it" } else { "them" },
+        ));
+    }
+
+    fn offer_crash_reports(&mut self) {
+        let Some(c) = &mut self.crash else { return };
+        let n = c.reports.pending().len().min(captures::MAX_REPORTS_PER_OFFER);
+        if n == 0 || c.offered || self.side.me.get().is_none() {
+            return;
+        }
+        c.offered = true;
+        self.internal_to_server(captures::CRASH_OFFER_EVENT, &[Arg::Int(n as i64)]);
+    }
+
+    /// `/sixm_crash send|show|delete`.
+    fn crash_command(&mut self, args: &[&str]) {
+        let Some(c) = &self.crash else {
+            self.tell("[SixM] Crash reports are off in this game.");
+            return;
+        };
+        let pending = c.reports.pending();
+        match args.first().map(|a| a.to_ascii_lowercase()).as_deref() {
+            Some("send") if pending.is_empty() => self.tell("[SixM] There are no crash reports to send."),
+            Some("send") if self.crash.as_ref().is_some_and(|c| c.offered) => self.tell("[SixM] The crash reports were already offered to this server."),
+            Some("send") => {
+                self.offer_crash_reports();
+                self.tell("[SixM] Offering the crash reports to the server...");
+            }
+            Some("delete") => {
+                let n = pending.iter().filter(|p| c.reports.delete(&p.name).is_ok()).count();
+                self.tell(&format!("[SixM] Deleted {n} crash reports."));
+            }
+            Some("show") => {
+                if pending.is_empty() {
+                    self.tell("[SixM] There are no crash reports.");
+                }
+                let lines: Vec<String> = pending
+                    .iter()
+                    .map(|p| {
+                        let summary = p.text.lines().find(|l| l.starts_with("message:") || l.starts_with("fault:")).unwrap_or("").trim().to_string();
+                        format!("[SixM] {}: {summary} ({} bytes; the whole report is in the sixm-crash-reports folder)", p.name, p.text.len())
+                    })
+                    .collect();
+                for l in lines {
+                    self.tell(&l);
+                }
+            }
+            _ => self.tell(&format!("[SixM] Usage: /{} send | show | delete", captures::CRASH_COMMAND)),
+        }
+    }
+
+    /// SixM v0.6: the server's tickets for an offer: one upload per pending report, oldest first.
+    fn crash_tickets(&mut self, args: &[Arg]) {
+        let Some(c) = &self.crash else { return };
+        let max = match args.first() {
+            Some(Arg::Int(n)) if *n > 0 => *n as usize,
+            _ => return,
+        };
+        let tokens: Vec<String> = args[1..]
+            .iter()
+            .filter_map(|a| match a {
+                Arg::Str(b) if b.len() == 32 && b.iter().all(u8::is_ascii_hexdigit) => Some(String::from_utf8_lossy(b).into_owned()),
+                _ => None,
+            })
+            .take(captures::MAX_REPORTS_PER_OFFER)
+            .collect();
+        let mut queued = 0;
+        for (token, mut report) in tokens.iter().zip(c.reports.pending()) {
+            sixm_crash::cut(&mut report.text, max);
+            self.uploads.push(captures::Upload {
+                path: format!("/sixm/upload/v1/{token}"),
+                content_type: "text/plain",
+                body: report.text.into_bytes(),
+                report: Some(report.name),
+            });
+            queued += 1;
+        }
+        if queued > 0 {
+            self.tell(&format!("[SixM] Sending {queued} crash reports to the server. Thank you."));
+        }
+    }
+
+    /// SixM v0.3: share voice controls with the voice engine (the game client's net thread).
+    pub fn with_voice(self, control: sixm_voice::Control) -> Self {
+        *self.side.voice.borrow_mut() = control;
+        self
+    }
+
+    /// The voice controls scripts change.
+    pub fn voice(&self) -> sixm_voice::Control {
+        self.side.voice.borrow().clone()
+    }
+
+    /// The game host, for tests and for the game client to update.
+    pub fn with_host<R>(&self, f: impl FnOnce(&mut dyn GameHost) -> R) -> R {
+        f(&mut **self.side.host.borrow_mut())
+    }
+
+    /// The engine, for stats and tests.
+    pub fn engine(&mut self) -> &mut Engine {
+        &mut self.engine
+    }
+
+    /// Running resources.
+    pub fn resources(&self) -> Vec<String> {
+        self.engine.resources()
+    }
+
+    /// Resources announced and still downloading (or waiting for one that is).
+    pub fn downloading(&self) -> Vec<&str> {
+        self.downloads.waiting()
+    }
+
+    /// The download counters.
+    pub fn download_stats(&self) -> revived_net::resources::DeliveryStats {
+        self.downloads.stats
+    }
+
+    /// State bags as this client holds them.
+    pub fn state(&self) -> &StateView {
+        &self.state
+    }
+
+    /// Feed it every [`LinkEvent`] from the connection, in order.
+    pub fn on_link_event(&mut self, ev: &LinkEvent) {
+        match ev {
+            LinkEvent::Joined { player_id, players } => {
+                self.side.me.set(Some(*player_id));
+                let mut p = self.side.players.borrow_mut();
+                p.clear();
+                p.extend(players.iter().cloned());
+                p.insert(*player_id, String::new());
+                drop(p);
+                self.state.clear();
+                self.state.me = Some(*player_id);
+                self.reassembly.reset();
+                self.crash_on_join();
+                game::anim::reset(&self.side);
+                game::sound::reset_remote(&self.side);
+                self.side.wanted_reset();
+            }
+            LinkEvent::Closed(_) => {
+                self.side.wanted_reset();
+                game::anim::reset(&self.side);
+                game::sound::reset_remote(&self.side);
+                self.side.me.set(None);
+                self.side.players.borrow_mut().clear();
+                self.side.nui.borrow_mut().shutdown();
+            }
+            LinkEvent::Event(Event::Join { id, name }) => {
+                self.side.players.borrow_mut().insert(*id, name.clone());
+            }
+            LinkEvent::Event(ev @ Event::Leave { id }) => {
+                if self.side.me.get() != Some(*id) {
+                    self.side.players.borrow_mut().remove(id);
+                    game::anim::player_left(&self.side, *id);
+                }
+                self.side.wanted_seen.borrow_mut().remove(id);
+                game::sound::on_event(&self.side, ev);
+            }
+            // SixM v0.2 (protocol 17): `GetPlayerWantedLevel` of other players, and the bucket's wanted rules.
+            LinkEvent::Event(Event::Wanted { id, level }) => {
+                if self.side.players.borrow().contains_key(id) {
+                    self.side.wanted_seen.borrow_mut().insert(*id, *level);
+                }
+            }
+            LinkEvent::Event(Event::WantedRules { max, dispatch_off }) => {
+                self.side.wanted_server.set((*max, *dispatch_off));
+            }
+            // SixM v0.2 (protocol 15): sounds other players' scripts play near this one.
+            LinkEvent::Event(ev @ (Event::SoundPlay { .. } | Event::SoundStop { .. })) => game::sound::on_event(&self.side, ev),
+            LinkEvent::Event(Event::ScriptEvent { head, data }) => {
+                if let Some((name, payload)) = self.reassembly.push(head.clone(), data.clone()) {
+                    self.server_event(&name, &payload);
+                }
+            }
+            // SixM v0.2 (protocol 13): other players' and server scripts' animations and attachments.
+            LinkEvent::Event(e) if game::anim::server_event(&self.side, e) => {}
+            LinkEvent::Event(e) => {
+                self.state.apply_event(e);
+            }
+            _ => {}
+        }
+        for action in self.downloads.on_link_event(ev) {
+            self.drain_log();
+            match action {
+                ResourceAction::Start { name, files } => {
+                    // The page opens first, so messages sent while the scripts start wait for it.
+                    self.side.nui.borrow_mut().resource_started(&name);
+                    if let Err(e) = self.engine.start_sources(&name, files) {
+                        self.side.nui.borrow_mut().resource_stopped(&name);
+                        self.log.push(format!("[{name}] couldn't start: {e}"));
+                    } else {
+                        self.log.push(format!("started {name}"));
+                    }
+                }
+                ResourceAction::Stop { name } => {
+                    if self.engine.resources().contains(&name) {
+                        self.engine.stop_named(&name);
+                        self.side.nui.borrow_mut().resource_stopped(&name);
+                        self.drain_log();
+                        let c = game::cleanup(&self.side, &name);
+                        if c.entities + c.models + c.blips > 0 {
+                            self.log.push(format!(
+                                "[{name}] cleanup: {} entities deleted, {} model requests released, {} blips removed",
+                                c.entities, c.models, c.blips
+                            ));
+                        }
+                        if c.anims > 0 {
+                            self.log.push(format!("[{name}] cleanup: {} animations, scenarios and attachments ended", c.anims));
+                        }
+                        self.log.push(format!("stopped {name}"));
+                    }
+                }
+            }
+        }
+        self.outbox.extend(self.downloads.wants());
+        self.flush();
+    }
+
+    fn server_event(&mut self, name: &str, payload: &[u8]) {
+        // SixM v0.2: the server canceled one of our ambient spawns (`entityCreating`): the game deletes it. No
+        // resource can register this name, so scripts never see it.
+        if name == AMBIENT_REMOVE_EVENT {
+            match unpack(payload).as_deref() {
+                Ok([Arg::Int(kind), Arg::Int(key)]) if (0..=1).contains(kind) && (0..=i64::from(u16::MAX)).contains(key) => {
+                    self.stats.ambient_removed += 1;
+                    if let Err(e) = self.side.host.borrow_mut().remove_ambient(*kind as u8, *key as u16) {
+                        if self.stats.ambient_removed == 1 {
+                            self.log.push(format!("the server asked to remove an ambient spawn, but {e}"));
+                        }
+                    }
+                }
+                _ => self.stats.malformed_events += 1,
+            }
+            return;
+        }
+        // SixM v0.6: the runtime's own events never reach scripts.
+        if name.starts_with(sixm_lua_core::INTERNAL_EVENT_PREFIX) {
+            let Ok(args) = unpack(payload) else {
+                self.stats.malformed_events += 1;
+                return;
+            };
+            match name {
+                captures::SCREENSHOT_EVENT => self.screenshot(&args),
+                captures::CRASH_TICKETS_EVENT => self.crash_tickets(&args),
+                _ => self.stats.unregistered_events += 1,
+            }
+            self.flush();
+            return;
+        }
+        if !self.engine.is_net_event(name) {
+            self.stats.unregistered_events += 1;
+            return;
+        }
+        match unpack(payload) {
+            Ok(args) => {
+                self.engine.trigger_net_event(SERVER_SOURCE, name, args.iter().map(ScriptValue::from_arg).collect());
+            }
+            Err(why) => {
+                self.stats.malformed_events += 1;
+                self.drain_log();
+                self.log.push(format!("network event {name} from the server was dropped: {why}"));
+            }
+        }
+    }
+
+    /// SixM v0.2 (protocol 13): copies of other players' props this game shows now.
+    pub fn prop_copies(&self) -> usize {
+        game::anim::copies(&self.side)
+    }
+
+    /// Once a frame: runs due threads and timeouts at `now_ms` (what `GetGameTimer` returns), then returns
+    /// the events to send to the server, in order.
+    pub fn tick(&mut self, now_ms: u64) -> Vec<Event> {
+        self.side.host.borrow_mut().begin_frame();
+        game::anim::tick(&self.side, now_ms);
+        // Draws made since the last tick (also by events and commands between ticks) belong to this frame.
+        self.poll_keys();
+        game::sound::tick(&self.side, now_ms);
+        self.engine.tick(now_ms);
+        self.nui_tick(now_ms);
+        self.flush();
+        // SixM v0.2: density multipliers last a frame; the host hears them when they change.
+        if let Some(d) = game::take_density(&self.side) {
+            let _ = self.side.host.borrow_mut().set_density(d);
+        }
+        let draws = std::mem::take(&mut *self.side.draws.borrow_mut());
+        self.side.host.borrow_mut().draw(&draws);
+        std::mem::take(&mut self.outbox)
+    }
+
+    /// Reads the keys of every key mapping and runs the commands of those pressed (and the `-` twins of
+    /// `+` commands let go).
+    fn poll_keys(&mut self) {
+        let run = {
+            let host = self.side.host.borrow();
+            let mut said = self.side.keys_said.borrow_mut();
+            self.side.keys.borrow_mut().poll(|k| host.key_down(k).map_err(|e| e.to_string()), &mut said)
+        };
+        self.drain_log();
+        self.log.append(&mut self.side.keys.borrow_mut().log);
+        for (res, cmd) in run {
+            if sixm_resources::Runtime::command(&self.engine, &cmd).is_none() {
+                // FiveM only runs `-` twins that exist; a mapped command nobody registered is noted once.
+                if !cmd.starts_with('-') && self.side.keys_said.borrow_mut().insert(format!("cmd:{cmd}")) {
+                    self.drain_log();
+                    self.log.push(format!("[{res}] key mapping: no client command /{cmd} is registered"));
+                }
+                continue;
+            }
+            self.run_command(&cmd);
+        }
+    }
+
+    /// Every key mapping of running resources, for a settings list.
+    pub fn key_mappings(&self) -> Vec<KeyMapping> {
+        self.side.keys.borrow().list()
+    }
+
+    /// The player's change to a key mapping; saved at once (see [`ClientScripts::with_key_bindings`]).
+    pub fn rebind(&mut self, resource: &str, command: &str, device: Device, to: Rebind) -> Result<(), String> {
+        let r = self.side.keys.borrow_mut().rebind(resource, command, device, to);
+        self.log.append(&mut self.side.keys.borrow_mut().log);
+        r
+    }
+
+    /// Loads the player's key bindings from `path` and saves changes there.
+    pub fn with_key_bindings(self, path: PathBuf) -> Self {
+        self.side.keys.borrow_mut().load(path);
+        self
+    }
+
+    /// Blips scripts have on the map now: (handle, resource, blip).
+    pub fn blips(&self) -> Vec<(Blip, String, BlipInfo)> {
+        self.side.blips.borrow().iter().map(|(id, (r, b))| (*id, r.clone(), b.clone())).collect()
+    }
+
+    /// Runs a script command typed by this player (`/name args` in chat or a console line), as FiveM's
+    /// client `RegisterCommand` commands. Returns false if no client script registered it, so the line
+    /// can go on to the server.
+    pub fn run_command(&mut self, line: &str) -> bool {
+        use sixm_resources::Runtime;
+        let line = line.trim().trim_start_matches('/');
+        let mut words = line.split_whitespace();
+        let Some(name) = words.next() else { return false };
+        if name.eq_ignore_ascii_case(captures::CRASH_COMMAND) {
+            let args: Vec<&str> = words.collect();
+            self.crash_command(&args);
+            self.flush();
+            return true;
+        }
+        if self.engine.command(name).is_none() {
+            return false;
+        }
+        let args: Vec<String> = words.map(str::to_string).collect();
+        let source = self.side.me.get().map_or(0, u32::from);
+        if let Err(e) = self.engine.run_command(source, name, &args, line) {
+            self.log.push(format!("/{name}: {e}"));
+        }
+        self.flush();
+        true
+    }
+
+    /// Log lines since the last call: script output and errors (`[resource] ...`), starts and stops.
+    pub fn take_log(&mut self) -> Vec<String> {
+        self.drain_log();
+        std::mem::take(&mut self.log)
+    }
+
+    /// Moves script output into the log, so lines keep the order things happened in.
+    fn drain_log(&mut self) {
+        self.log.extend(self.downloads.take_log());
+        self.log.extend(self.engine.take_log().iter().map(ToString::to_string));
+        self.log.extend(self.side.nui.borrow_mut().take_log());
+        self.log.extend(self.side.sounds.borrow_mut().take_log());
+    }
+
+    /// SixM v0.5: the server's pages and the files they read (after each asset sync).
+    pub fn nui_snapshot(&mut self, snap: sixm_nui::Snapshot) {
+        self.side.nui.borrow_mut().set_snapshot(snap);
+    }
+
+    /// SixM v0.5: the asset sync finished, or there is none (an older server). Loading screens without
+    /// `loadscreen_manual_shutdown` close once every announced resource has started too.
+    pub fn set_assets_ready(&mut self, ready: bool) {
+        self.side.assets_ready.set(ready);
+    }
+
+    /// SixM v0.5: download progress for the loading screen (0..1).
+    pub fn loading_progress(&mut self, fraction: f64) {
+        self.side.nui.borrow_mut().loading_progress(fraction);
+    }
+
+    /// SixM v0.5: an event from the browser. Callbacks run their resource's handler at once.
+    pub fn nui_event(&mut self, ev: sixm_nui::Event) {
+        self.side.nui.borrow_mut().on_event(ev);
+        self.run_nui_calls();
+        self.flush();
+    }
+
+    /// SixM v0.5: what the browser must do, in order. Call after every tick and [`Self::nui_event`].
+    pub fn nui_commands(&mut self) -> Vec<sixm_nui::Command> {
+        self.side.nui.borrow_mut().take_commands()
+    }
+
+    /// SixM v0.5: who has the keyboard and cursor now.
+    pub fn nui_focus(&self) -> sixm_nui::FocusState {
+        self.side.nui.borrow().focus().clone()
+    }
+
+    /// SixM v0.5: the browser state, for tests and logs.
+    pub fn with_nui<R>(&self, f: impl FnOnce(&mut sixm_nui::Nui) -> R) -> R {
+        f(&mut self.side.nui.borrow_mut())
+    }
+
+    fn nui_tick(&mut self, now_ms: u64) {
+        let joined = self.side.me.get().is_some();
+        let loading = !(joined && self.side.assets_ready.get() && self.downloads.waiting().is_empty());
+        let mut nui = self.side.nui.borrow_mut();
+        nui.set_loading(loading);
+        nui.tick(now_ms);
+        drop(nui);
+        self.run_nui_calls();
+    }
+
+    fn run_nui_calls(&mut self) {
+        let calls = self.side.nui.borrow_mut().take_calls();
+        for c in calls {
+            let body = ScriptValue::Str(c.body);
+            let id = ScriptValue::Int(c.request as i64);
+            self.engine.trigger_event_in(&c.resource, &format!("{CALLBACK_EVENT_PREFIX}{}", c.name), vec![body, id]);
+        }
+    }
+
+    /// Moves what scripts did into the outbox and runs state bag handlers, a few rounds.
+    fn flush(&mut self) {
+        for _ in 0..8 {
+            let mut busy = false;
+            for w in self.engine.take_state_writes() {
+                busy = true;
+                let value = w.value.as_ref().and_then(to_wire);
+                let Some(bag) = bag_id(w.bag) else { continue };
+                if let Some(ev) = self.state.set(bag, &w.key, value, w.replicated) {
+                    self.outbox.push(ev);
+                }
+            }
+            while let Ok(c) = self.changes.try_recv() {
+                busy = true;
+                let bag = match c.bag {
+                    BagId::Global => Bag::Global,
+                    BagId::Player(id) => Bag::Player(id),
+                    BagId::Entity(_) => continue, // no Entity(...).state for scripts yet
+                };
+                self.engine.state_changed(bag, &c.key, c.value.as_ref().map(from_wire), c.replicated);
+            }
+            let sounds = self.side.sounds.borrow_mut().take_out();
+            if !sounds.is_empty() {
+                busy = true;
+                self.outbox.extend(sounds);
+            }
+            // SixM v0.2 (protocol 13): what scripts did to the local ped and its props, for the other games.
+            let anims = game::anim::take_out(&self.side);
+            busy |= !anims.is_empty();
+            self.outbox.extend(anims);
+            for (res, name, payload) in std::mem::take(&mut *self.side.server_events.borrow_mut()) {
+                busy = true;
+                debug_assert!(payload.len() <= MAX_EVENT_PAYLOAD);
+                match split(&name, &payload) {
+                    Ok(chunks) => {
+                        self.stats.sent_events += 1;
+                        self.outbox.extend(chunks);
+                    }
+                    Err(e) => self.log.push(format!("[{res}] TriggerServerEvent {name}: {e}")),
+                }
+            }
+            if !busy {
+                break;
+            }
+        }
+    }
+}

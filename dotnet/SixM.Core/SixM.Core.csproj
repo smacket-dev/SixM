@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Resources reference this assembly (SixM.Core.dll) to build C# scripts for SixM servers. -->
+  <PropertyGroup>
+    <AssemblyName>SixM.Core</AssemblyName>
+    <RootNamespace>CitizenFX.Core</RootNamespace>
+    <Description>SixM's C# scripting API (BaseScript, events, exports, natives), written from FiveM's public C# documentation.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SixM.DotNetHost" />
+  </ItemGroup>
+</Project>

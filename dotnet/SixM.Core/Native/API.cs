@@ -1,0 +1,40 @@
+// SixM: natives that take C# delegates, written by hand. The rest are generated (API.g.cs).
+using System;
+using System.Collections.Generic;
+using CitizenFX.Core.Host;
+
+namespace CitizenFX.Core.Native
+{
+    public static partial class API
+    {
+        /// <summary>Registers <c>/name</c>; <paramref name="handler"/> gets <c>(int source, List&lt;object&gt; args, string raw)</c>
+        /// (source 0 for the server console), or a <c>[FromSource] Player</c> first.</summary>
+        public static void RegisterCommand(string commandName, Delegate handler, bool restricted)
+        {
+            var what = $"command /{commandName}";
+            Runtime.Register(Op.RegisterCommand, Calls.Handler(Calls.For(handler, what, sourceFirst: true), what), commandName, restricted);
+        }
+
+        /// <summary>Calls <paramref name="handler"/> <c>(string bagName, string key, dynamic value, int reserved, bool replicated)</c>
+        /// when a matching state bag key changes (null matches any). Returns the cookie for <see cref="RemoveStateBagChangeHandler"/>.</summary>
+        public static int AddStateBagChangeHandler(string? keyFilter, string? bagFilter, Delegate handler)
+        {
+            var what = "state bag handler";
+            var id = Runtime.Register(Op.AddStateHandler, Calls.Handler(Calls.For(handler, what), what), keyFilter, bagFilter);
+            return unchecked((int)id);
+        }
+
+        public static void RemoveStateBagChangeHandler(int cookie) => Runtime.Unregister(unchecked((ulong)(uint)cookie));
+
+        /// <summary>Sends an event to player <paramref name="target"/> (a server ID), or to everyone with -1.</summary>
+        public static void TriggerClientEvent(string eventName, object target, params object?[] args)
+            => Native.InvokeVoid("TriggerClientEvent", Native.Concat(new object?[] { eventName, target }, args));
+
+        /// <summary>Not in SixM yet: throws.</summary>
+        public static void TriggerLatentClientEvent(string eventName, object target, int bytesPerSecond, params object?[] args)
+            => throw new NotSupportedException("latent events are not in SixM yet; use TriggerClientEvent");
+
+        /// <summary>Runs every handler of the event on this side (as <see cref="BaseScript.TriggerEvent"/>).</summary>
+        public static void TriggerEvent(string eventName, params object?[] args) => BaseScript.TriggerEvent(eventName, args);
+    }
+}

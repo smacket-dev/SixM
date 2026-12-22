@@ -1,0 +1,1122 @@
+//! SixM v0.4: the server's client scripts, run in the game client (`crates/sixm-lua-client`).
+//!
+//! The session feeds [`Scripts`] what the net thread passes on (joins, events, the end of a session) and ticks it
+//! once a tick with the local player as the game last read it. Scripts reach the game through [`TickHost`]: reads
+//! come from the game side's latest [`Snapshot`] (`game_bridge`), and what scripts ask the game to do becomes an
+//! [`Op`] the game thread applies on its next frame. Chat lines and the local player's teleport go through the
+//! `crate::game` statics the rest of the session uses.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex};
+
+use revived_net::proto::{Event, PlayerState};
+use revived_net::LinkEvent;
+use sixm_lua_client::{
+    remote_player, AnimPlay, AttachTo, ScenarioPlay,
+    Blip, BlipAt, BlipInfo, ClearArea, ClientScripts, Density, Draw, Entity, EntityInfo, EntityKind, Feature, GameHost, HostError, HostResult, Key, KeyMapping,
+    Limits, Mapper, ModelInfo, SoundHandle, SoundSpec, Weather, LOCAL_PED,
+};
+
+use crate::game::Camera;
+
+use super::game_bridge::{self as bridge, Op, Snapshot};
+
+/// Script entities one client may have at once (each is a real ped or vehicle in this game).
+pub const MAX_SCRIPT_ENTITIES: usize = 256;
+/// Ops waiting for the game thread beyond this are dropped (the game isn't ticking: loading, a stall).
+const MAX_QUEUED_OPS: usize = 4096;
+/// Handles scripts get for entities they make start here (1 is the local ped).
+const FIRST_HANDLE: Entity = 0x100;
+
+/// What scripts see of the game this tick, and what they asked of it.
+#[derive(Default)]
+struct HostState {
+    local: Option<PlayerState>,
+    snap: Arc<Snapshot>,
+    /// The snapshot with the expected effect of every op the game hasn't applied yet.
+    entities: BTreeMap<Entity, EntityInfo>,
+    weapons: BTreeMap<Entity, std::collections::BTreeSet<u32>>,
+    clock: Option<[u8; 3]>,
+    weather: Option<Weather>,
+    /// Ops sent and not yet applied by the game (sequence, op), and ops of this tick, not yet sent.
+    pending: Vec<(u64, Op)>,
+    out: Vec<(u64, Op)>,
+    seq: u64,
+    next_handle: Entity,
+    /// Entities scripts made that are still theirs (until deleted), by kind.
+    made: BTreeMap<Entity, EntityKind>,
+    teleport: Option<[f64; 3]>,
+    /// SixM v0.6: entities scripts asked `FreezeEntityPosition` to hold.
+    frozen: std::collections::BTreeSet<Entity>,
+    chat: Vec<String>,
+    /// The game camera as the session last read it (for `GetScreenCoordFromWorldCoord`).
+    camera: Option<Camera>,
+    /// The overlay draws scripts' markers and text (`overlay = true`).
+    overlay: bool,
+    /// Pad buttons read this tick (read at the first pad mapping, once a tick).
+    pad: std::cell::Cell<Option<u32>>,
+}
+
+impl HostState {
+    fn rebuild(&mut self) {
+        let s = self.snap.clone();
+        self.pending.retain(|(n, _)| *n > s.applied);
+        self.entities = s.entities.clone();
+        self.weapons = s.weapons.clone();
+        self.clock = s.clock;
+        self.weather = s.weather;
+        let ops: Vec<Op> = self.pending.iter().chain(&self.out).map(|(_, o)| o.clone()).collect();
+        for op in &ops {
+            self.expect(op);
+        }
+    }
+
+    /// Shows what `op` will do once the game applies it.
+    fn expect(&mut self, op: &Op) {
+        match op {
+            Op::SetCoords(e, p) => {
+                if let Some(i) = self.entities.get_mut(e) {
+                    i.pos = *p;
+                }
+            }
+            Op::SetHeading(e, h) => {
+                if let Some(i) = self.entities.get_mut(e) {
+                    i.heading = *h;
+                }
+            }
+            Op::SetHealth(e, h) => {
+                if let Some(i) = self.entities.get_mut(e) {
+                    i.health = *h;
+                }
+            }
+            Op::SetArmour(e, a) => {
+                if let Some(i) = self.entities.get_mut(e) {
+                    i.armour = *a;
+                }
+            }
+            Op::GiveWeapon { ped, weapon, equip, .. } => {
+                self.weapons.entry(*ped).or_default().insert(*weapon);
+                if *equip {
+                    if let Some(i) = self.entities.get_mut(ped) {
+                        i.weapon = *weapon;
+                    }
+                }
+            }
+            Op::RemoveWeapon(ped, w) => {
+                self.weapons.entry(*ped).or_default().remove(w);
+                if let Some(i) = self.entities.get_mut(ped).filter(|i| i.weapon == *w) {
+                    i.weapon = 0;
+                }
+            }
+            Op::RemoveAllWeapons(ped) => {
+                self.weapons.remove(ped);
+                if let Some(i) = self.entities.get_mut(ped) {
+                    i.weapon = 0;
+                }
+            }
+            Op::SelectWeapon(ped, w) => {
+                if let Some(i) = self.entities.get_mut(ped) {
+                    i.weapon = *w;
+                }
+            }
+            Op::Delete(e) => {
+                self.entities.remove(e);
+                for i in self.entities.values_mut() {
+                    if i.vehicle == *e {
+                        i.vehicle = 0;
+                    }
+                }
+            }
+            Op::EnterVehicle { ped, vehicle, .. } => {
+                if self.entities.contains_key(vehicle) {
+                    if let Some(i) = self.entities.get_mut(ped) {
+                        i.vehicle = *vehicle;
+                    }
+                }
+            }
+            Op::SetClock(t) => self.clock = Some(*t),
+            Op::SetWeather(w, _) => self.weather = Some(Weather { from: *w, to: *w, blend: 0.0 }),
+            _ => {}
+        }
+    }
+
+    fn send(&mut self, op: Op) {
+        self.seq += 1;
+        self.expect(&op);
+        self.out.push((self.seq, op));
+    }
+
+    fn on(&self, f: Feature) -> HostResult<()> {
+        // Drawing and input don't go through the game thread.
+        match f {
+            Feature::Draw if !self.overlay => return Err(HostError::unsupported("SixM's overlay is off (overlay = false / REVIVED_OVERLAY=0)")),
+            Feature::Draw | Feature::Input => return Ok(()),
+            Feature::Sounds => return Err(HostError::unsupported(NO_AUDIO)),
+            _ => {}
+        }
+        if self.snap.applied == 0 && self.snap.entities.is_empty() && self.snap.off.is_empty() && self.snap.models.is_none() {
+            // No snapshot yet: the game side isn't running (not in the world yet, or SixM's game hooks are off).
+            return Err(HostError::failed("the game isn't ready yet"));
+        }
+        self.snap.off.get(&f).map_or(Ok(()), |why| Err(HostError::Unsupported(why.clone())))
+    }
+
+    /// As [`HostState::on`], but before the game side's first snapshot it accepts: the op waits in the queue
+    /// and the game thread checks the group when it applies it. For what resources typically do as they
+    /// start (blips, subtitles), when the game side hasn't run yet.
+    fn on_or_queue(&self, f: Feature) -> HostResult<()> {
+        match self.on(f) {
+            Err(HostError::Failed(_)) => Ok(()),
+            r => r,
+        }
+    }
+
+    fn ped(&self, e: Entity) -> HostResult<()> {
+        // SixM v0.2: another player's body; the game side checks it is there when it applies the op.
+        if remote_player(e).is_some() {
+            return Ok(());
+        }
+        match self.entity(e) {
+            Some(i) if i.kind == EntityKind::Ped => Ok(()),
+            Some(_) => Err(HostError::failed(format!("entity {e} is not a ped"))),
+            None => Err(HostError::failed(format!("no entity {e}"))),
+        }
+    }
+
+    fn entity(&self, e: Entity) -> Option<EntityInfo> {
+        if e == LOCAL_PED {
+            let s = self.local?;
+            return self.entities.get(&e).copied().or_else(|| {
+                Some(EntityInfo {
+                    kind: EntityKind::Ped,
+                    model: u64::from(s.model),
+                    pos: s.pos,
+                    heading: f64::from(s.heading).to_degrees().rem_euclid(360.0),
+                    health: i32::from(s.health),
+                    max_health: 100,
+                    armour: 0,
+                    vehicle: 0,
+                    weapon: s.weapon,
+                })
+            });
+        }
+        self.entities.get(&e).copied()
+    }
+
+    fn model(&self, hash: u64) -> HostResult<Option<ModelInfo>> {
+        self.on(Feature::Models)?;
+        let index = self.snap.models.as_ref().ok_or_else(|| HostError::failed("the game's model list isn't read yet"))?;
+        Ok(index.full(hash).map(|h| ModelInfo { hash: h, kind: index.kinds[&h], loaded: self.snap.loaded.contains(&h) }))
+    }
+
+    fn create(&mut self, kind: EntityKind, model: u64, pos: [f64; 3], heading: f64) -> HostResult<Entity> {
+        self.on(Feature::Spawning)?;
+        let what = match kind {
+            EntityKind::Ped => "ped",
+            EntityKind::Vehicle => "vehicle",
+            EntityKind::Object => "object",
+        };
+        let info = self.model(model)?.filter(|m| m.kind == kind).ok_or_else(|| HostError::failed(format!("{model:#x} is not a {what} model")))?;
+        if !info.loaded {
+            return Err(HostError::failed(format!("model {:#x} isn't loaded (RequestModel, then wait for HasModelLoaded)", info.hash)));
+        }
+        if self.made.len() >= MAX_SCRIPT_ENTITIES {
+            return Err(HostError::failed(format!("scripts already have {MAX_SCRIPT_ENTITIES} entities in this game")));
+        }
+        let handle = self.next_handle.max(FIRST_HANDLE);
+        self.next_handle = handle + 1;
+        self.made.insert(handle, kind);
+        self.send(Op::Create { handle, kind, model: info.hash, pos, heading });
+        Ok(handle)
+    }
+}
+
+#[derive(Clone, Default)]
+struct TickHost(Rc<RefCell<HostState>>);
+
+impl GameHost for TickHost {
+    fn local_player(&self) -> Option<PlayerState> {
+        self.0.borrow().local
+    }
+    fn begin_frame(&mut self) {
+        let snap = bridge::SNAPSHOT.lock().ok().and_then(|s| s.clone());
+        let mut s = self.0.borrow_mut();
+        if let Some(snap) = snap {
+            s.snap = snap;
+        }
+        s.pad.set(None);
+        s.rebuild();
+        // Entities the game no longer has (deleted by the game, or by a session change) are no longer scripts'.
+        let gone: Vec<Entity> = s.made.keys().copied().filter(|e| !s.snap.entities.contains_key(e) && s.snap.applied >= s.seq && !s.out.iter().any(|(_, o)| matches!(o, Op::Create { handle, .. } if handle == e))).collect();
+        for e in gone {
+            s.made.remove(&e);
+        }
+    }
+    fn feature(&self, f: Feature) -> Result<(), String> {
+        // Off only when the game side says so; "not ready yet" is for each call to say.
+        match self.0.borrow().on_or_queue(f) {
+            Ok(()) => Ok(()),
+            Err(HostError::Unsupported(w) | HostError::Failed(w)) => Err(w),
+        }
+    }
+    fn entity(&self, e: Entity) -> Option<EntityInfo> {
+        self.0.borrow().entity(e)
+    }
+    fn teleport(&mut self, pos: [f64; 3]) -> bool {
+        let mut s = self.0.borrow_mut();
+        if s.local.is_none() {
+            return false;
+        }
+        s.teleport = Some(pos);
+        true
+    }
+    fn chat_line(&mut self, text: &str) {
+        self.0.borrow_mut().chat.push(text.to_string());
+    }
+    fn set_coords(&mut self, e: Entity, pos: [f64; 3]) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        if e == LOCAL_PED && s.frozen.contains(&e) {
+            // SixM v0.6: held (an admin menu's noclip): moved at once by the game side, no long teleport.
+            if s.local.is_none() {
+                return Err(HostError::failed("the player isn't in the world"));
+            }
+            s.send(Op::SetCoords(e, pos));
+            if let Some(i) = s.entities.get_mut(&e) {
+                i.pos = pos;
+            }
+            return Ok(());
+        }
+        if e == LOCAL_PED {
+            // Works before the game side runs too: the long teleport is the menu's.
+            if s.local.is_none() {
+                return Err(HostError::failed("the player isn't in the world"));
+            }
+            s.teleport = Some(pos);
+            if let Some(i) = s.entities.get_mut(&e) {
+                i.pos = pos;
+            }
+            return Ok(());
+        }
+        s.on(Feature::Entities)?;
+        s.entity(e).ok_or_else(|| HostError::failed(format!("no entity {e}")))?;
+        s.send(Op::SetCoords(e, pos));
+        Ok(())
+    }
+    fn set_heading(&mut self, e: Entity, degrees: f64) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Entities)?;
+        s.entity(e).ok_or_else(|| HostError::failed(format!("no entity {e}")))?;
+        s.send(Op::SetHeading(e, degrees));
+        Ok(())
+    }
+    fn freeze(&mut self, e: Entity, on: bool) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Freeze)?;
+        s.entity(e).ok_or_else(|| HostError::failed(format!("no entity {e}")))?;
+        s.send(Op::Freeze(e, on));
+        if on {
+            s.frozen.insert(e);
+        } else {
+            s.frozen.remove(&e);
+        }
+        Ok(())
+    }
+    fn frozen(&self, e: Entity) -> bool {
+        self.0.borrow().frozen.contains(&e)
+    }
+    fn capture_screen(&mut self) -> HostResult<sixm_lua_client::Frame> {
+        self.0.borrow().on_or_queue(Feature::Screenshot)?;
+        #[cfg(windows)]
+        return crate::sixm::capture::screen().map_err(HostError::failed);
+        #[cfg(not(windows))]
+        Err(HostError::unsupported("screen capture is only built for Windows"))
+    }
+    fn spectate(&mut self, _target: Option<u8>) -> HostResult<()> {
+        self.0.borrow().on(Feature::Spectate)?;
+        Err(HostError::unsupported("GTA VI's spectator camera isn't mapped for build 1.0.2.1 yet"))
+    }
+    fn set_health(&mut self, e: Entity, health: i32) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Health)?;
+        s.entity(e).ok_or_else(|| HostError::failed(format!("no entity {e}")))?;
+        s.send(Op::SetHealth(e, health));
+        Ok(())
+    }
+    fn set_armour(&mut self, ped: Entity, armour: i32) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Armour)?;
+        s.ped(ped)?;
+        s.send(Op::SetArmour(ped, armour));
+        Ok(())
+    }
+    fn give_weapon(&mut self, ped: Entity, weapon: u32, ammo: i32, equip: bool) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Weapons)?;
+        s.ped(ped)?;
+        if !s.snap.weapon_types.is_empty() && !s.snap.weapon_types.contains(&weapon) {
+            return Err(HostError::failed(format!("the game has no weapon {weapon:#010x}")));
+        }
+        s.send(Op::GiveWeapon { ped, weapon, ammo, equip });
+        Ok(())
+    }
+    fn remove_weapon(&mut self, ped: Entity, weapon: u32) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Weapons)?;
+        s.ped(ped)?;
+        s.send(Op::RemoveWeapon(ped, weapon));
+        Ok(())
+    }
+    fn remove_all_weapons(&mut self, ped: Entity) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Weapons)?;
+        s.ped(ped)?;
+        s.send(Op::RemoveAllWeapons(ped));
+        Ok(())
+    }
+    fn has_weapon(&self, ped: Entity, weapon: u32) -> HostResult<bool> {
+        let s = self.0.borrow();
+        s.on(Feature::Weapons)?;
+        s.ped(ped)?;
+        Ok(s.weapons.get(&ped).is_some_and(|w| w.contains(&weapon)))
+    }
+    fn select_weapon(&mut self, ped: Entity, weapon: u32) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Weapons)?;
+        s.ped(ped)?;
+        if weapon != 0 && !s.weapons.get(&ped).is_some_and(|w| w.contains(&weapon)) {
+            return Err(HostError::failed(format!("the ped has no weapon {weapon:#010x}")));
+        }
+        s.send(Op::SelectWeapon(ped, weapon));
+        Ok(())
+    }
+    fn model(&self, hash: u64) -> HostResult<Option<ModelInfo>> {
+        self.0.borrow().model(hash)
+    }
+    fn model_by_name(&self, name: &str) -> HostResult<Option<u64>> {
+        let s = self.0.borrow();
+        s.on(Feature::Models)?;
+        let index = s.snap.models.as_ref().ok_or_else(|| HostError::failed("the game's model list isn't read yet"))?;
+        Ok(index.names.get(&name.trim().to_lowercase()).copied())
+    }
+    fn request_model(&mut self, hash: u64) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        let info = s.model(hash)?.ok_or_else(|| HostError::failed(format!("the game has no model {hash:#x}")))?;
+        s.send(Op::RequestModel(info.hash));
+        Ok(())
+    }
+    fn release_model(&mut self, hash: u64) {
+        let mut s = self.0.borrow_mut();
+        if s.on(Feature::Models).is_ok() {
+            s.send(Op::ReleaseModel(hash));
+        }
+    }
+    fn create_vehicle(&mut self, model: u64, pos: [f64; 3], heading: f64) -> HostResult<Entity> {
+        self.0.borrow_mut().create(EntityKind::Vehicle, model, pos, heading)
+    }
+    fn create_ped(&mut self, model: u64, pos: [f64; 3], heading: f64) -> HostResult<Entity> {
+        self.0.borrow_mut().create(EntityKind::Ped, model, pos, heading)
+    }
+    fn delete_entity(&mut self, e: Entity) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Spawning)?;
+        if s.made.remove(&e).is_none() {
+            return Err(HostError::failed(format!("entity {e} wasn't made by a script")));
+        }
+        s.send(Op::Delete(e));
+        Ok(())
+    }
+    fn request_anim_dict(&mut self, dict: &str) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on_or_queue(Feature::Animations)?;
+        if !s.snap.anim_dicts.contains(dict) {
+            s.send(Op::RequestAnimDict(dict.to_string()));
+        }
+        Ok(())
+    }
+    fn anim_dict_loaded(&self, dict: &str) -> HostResult<bool> {
+        let s = self.0.borrow();
+        s.on(Feature::Animations)?;
+        Ok(s.snap.anim_dicts.contains(dict))
+    }
+    fn remove_anim_dict(&mut self, dict: &str) {
+        let mut s = self.0.borrow_mut();
+        if s.on(Feature::Animations).is_ok() {
+            s.send(Op::RemoveAnimDict(dict.to_string()));
+        }
+    }
+    fn play_anim(&mut self, ped: Entity, anim: &AnimPlay) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Animations)?;
+        s.ped(ped)?;
+        s.send(Op::PlayAnim(ped, anim.clone()));
+        Ok(())
+    }
+    fn stop_anim(&mut self, ped: Entity, dict: &str, name: &str, blend_out: f32) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Animations)?;
+        s.ped(ped)?;
+        s.send(Op::StopAnim { ped, dict: dict.to_string(), name: name.to_string(), blend_out });
+        Ok(())
+    }
+    fn clear_tasks(&mut self, ped: Entity, how: u8) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Animations)?;
+        s.ped(ped)?;
+        s.send(Op::ClearTasks(ped, how));
+        Ok(())
+    }
+    fn start_scenario(&mut self, ped: Entity, sc: &ScenarioPlay) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::ScenarioTasks)?;
+        s.ped(ped)?;
+        s.send(Op::Scenario(ped, sc.clone()));
+        Ok(())
+    }
+    fn attach(&mut self, e: Entity, a: &AttachTo) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Attachments)?;
+        let known = |h: Entity| remote_player(h).is_some() || s.entity(h).is_some();
+        if !known(e) || !known(a.to) {
+            return Err(HostError::failed(format!("no entity {} or {}", e, a.to)));
+        }
+        s.send(Op::Attach(e, *a));
+        Ok(())
+    }
+    fn detach(&mut self, e: Entity, flags: u8) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Attachments)?;
+        s.send(Op::Detach(e, flags));
+        Ok(())
+    }
+    fn create_object(&mut self, model: u64, pos: [f64; 3], heading: f64) -> HostResult<Entity> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Objects)?;
+        s.create(EntityKind::Object, model, pos, heading)
+    }
+    fn enter_vehicle(&mut self, ped: Entity, vehicle: Entity, seat: i32, warp: bool) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::EnterVehicle)?;
+        if !(ped == LOCAL_PED || s.made.get(&ped) == Some(&EntityKind::Ped)) {
+            return Err(HostError::failed(format!("{ped} is not the player's ped or a ped a script made")));
+        }
+        if s.made.get(&vehicle) != Some(&EntityKind::Vehicle) {
+            return Err(HostError::failed(format!("{vehicle} is not a vehicle a script made")));
+        }
+        s.send(Op::EnterVehicle { ped, vehicle, seat, warp });
+        Ok(())
+    }
+    fn vehicle_class_state(&self, veh: Entity) -> HostResult<(u8, revived_proto::VehicleExt)> {
+        let s = self.0.borrow();
+        s.on(Feature::Entities)?;
+        s.snap.vehicles.get(&veh).copied().ok_or_else(|| HostError::failed(format!("{veh} is not a vehicle a script made")))
+    }
+    fn control_vehicle(&mut self, veh: Entity, c: sixm_lua_client::VehicleControl) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(c.feature())?;
+        if s.made.get(&veh) != Some(&EntityKind::Vehicle) {
+            return Err(HostError::failed(format!("{veh} is not a vehicle a script made")));
+        }
+        s.send(Op::Vehicle(veh, c));
+        Ok(())
+    }
+    // SixM v0.2 (protocol 17): the game side applies these once a second with the server's rules (wanted_rules_tick).
+    fn wanted_level(&self) -> HostResult<u8> {
+        self.0.borrow().on(Feature::Wanted)?;
+        Ok(crate::game::WANTED_LOCAL.load(std::sync::atomic::Ordering::Relaxed) as u8)
+    }
+    fn set_wanted_level(&mut self, level: u8) -> HostResult<()> {
+        self.0.borrow().on(Feature::Wanted)?;
+        if let Ok(mut w) = crate::game::WANTED_SCRIPT_SET.lock() {
+            *w = Some(level);
+        }
+        Ok(())
+    }
+    fn set_wanted_limits(&mut self, max: u8, dispatch_off: u32) -> HostResult<()> {
+        self.0.borrow().on(Feature::Wanted)?;
+        crate::game::WANTED_SCRIPT_LIMITS.store(crate::game::pack_wanted(max, dispatch_off), std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+    fn clock(&self) -> HostResult<[u8; 3]> {
+        let s = self.0.borrow();
+        s.on(Feature::Clock)?;
+        s.clock.ok_or_else(|| HostError::failed("the clock isn't read yet"))
+    }
+    fn set_clock(&mut self, hms: [u8; 3]) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Clock)?;
+        s.send(Op::SetClock(hms));
+        Ok(())
+    }
+    fn release_clock(&mut self) {
+        self.0.borrow_mut().send(Op::ReleaseClock);
+    }
+    fn weather(&self) -> HostResult<Weather> {
+        let s = self.0.borrow();
+        s.on(Feature::Weather)?;
+        s.weather.ok_or_else(|| HostError::failed("the weather isn't read yet"))
+    }
+    fn set_weather(&mut self, hash: u32, seconds: f32) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Weather)?;
+        if !s.snap.weather_types.is_empty() && !s.snap.weather_types.contains(&hash) {
+            return Err(HostError::failed(format!("the game has no weather type {hash:#010x}")));
+        }
+        s.send(Op::SetWeather(hash, seconds));
+        Ok(())
+    }
+    fn release_weather(&mut self) {
+        self.0.borrow_mut().send(Op::ReleaseWeather);
+    }
+    fn notify(&mut self, text: &str) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Text)?;
+        s.send(Op::Notify(text.chars().filter(|c| !c.is_control() || *c == '\n').take(200).collect()));
+        Ok(())
+    }
+    fn help_text(&mut self, text: &str, ms: i32) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Text)?;
+        s.send(Op::Help(text.chars().filter(|c| !c.is_control() || *c == '\n').take(400).collect(), ms));
+        Ok(())
+    }
+    fn subtitle(&mut self, text: &str, ms: i32) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on_or_queue(Feature::Text)?;
+        s.send(Op::Subtitle(text.chars().filter(|c| !c.is_control()).take(400).collect(), ms));
+        Ok(())
+    }
+    fn set_blip(&mut self, id: Blip, info: &BlipInfo) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on_or_queue(Feature::Blips)?;
+        match info.at {
+            BlipAt::Radius(..) => s.on_or_queue(Feature::RadiusBlips)?,
+            BlipAt::Entity(e) if s.entity(e).is_none() => return Err(HostError::failed(format!("no entity {e}"))),
+            _ => {}
+        }
+        if info.route {
+            s.on_or_queue(Feature::BlipRoutes)?;
+        }
+        s.send(Op::SetBlip(id, info.clone()));
+        Ok(())
+    }
+    fn remove_blip(&mut self, id: Blip) {
+        self.0.borrow_mut().send(Op::RemoveBlip(id));
+    }
+    fn draw(&mut self, items: &[Draw]) {
+        if !self.0.borrow().overlay {
+            return;
+        }
+        if let Ok(mut d) = bridge::DRAWS.lock() {
+            if !(d.is_empty() && items.is_empty()) {
+                *d = items.to_vec();
+            }
+        }
+    }
+    fn world_to_screen(&self, pos: [f64; 3]) -> Option<[f32; 2]> {
+        let s = self.0.borrow();
+        let p = s.camera?.project(pos)?;
+        p.iter().all(|v| (0.0..=1.0).contains(v)).then_some(p)
+    }
+    fn key_down(&self, key: &Key) -> HostResult<bool> {
+        let s = self.0.borrow();
+        let pad = if key.mapper == Mapper::PadDigitalButton {
+            let bits = s.pad.get().unwrap_or_else(super::input::pad_bits);
+            s.pad.set(Some(bits));
+            bits
+        } else {
+            0
+        };
+        super::input::key_down(key, pad).map_err(HostError::Unsupported)
+    }
+    // SixM v0.2 (protocol 15): no GTA VI audio native (PLAY_SOUND_FROM_COORD, PLAY_SOUND_FRONTEND, STOP_SOUND...)
+    // is named for this build yet (tools/shvi/shvi_native_names.json has none), so sounds don't play in this game.
+    // Networked sounds still reach the server and other players; the scripts' logs say why once per native.
+    fn play_sound(&mut self, _id: SoundHandle, _sound: &SoundSpec) -> HostResult<()> {
+        Err(HostError::unsupported(NO_AUDIO))
+    }
+    fn sound_finished(&self, _id: SoundHandle) -> HostResult<bool> {
+        Err(HostError::unsupported(NO_AUDIO))
+    }
+    fn set_sound_variable(&mut self, _id: SoundHandle, _name: &str, _value: f32) -> HostResult<()> {
+        Err(HostError::unsupported(NO_AUDIO))
+    }
+    // SixM v0.2: population control goes straight to the game side (`game::population`), not through OPS.
+    fn set_density(&mut self, d: Density) -> HostResult<()> {
+        self.0.borrow().on_or_queue(Feature::Population)?;
+        bridge::population(|p| p.density = d);
+        Ok(())
+    }
+    fn clear_area(&mut self, c: ClearArea) -> HostResult<()> {
+        self.0.borrow().on_or_queue(Feature::Population)?;
+        bridge::population(|p| {
+            if p.clears.len() < bridge::MAX_POPULATION_QUEUE {
+                p.clears.push(c);
+            }
+        });
+        Ok(())
+    }
+    fn set_scenarios_off(&mut self, types: &std::collections::BTreeSet<u32>) -> HostResult<()> {
+        self.0.borrow().on_or_queue(Feature::Scenarios)?;
+        bridge::population(|p| p.scenarios_off = types.clone());
+        Ok(())
+    }
+    fn remove_ambient(&mut self, kind: u8, key: u16) -> HostResult<()> {
+        // From the server, with or without client scripts: the game side checks it hosts and finds the entity.
+        bridge::population(|p| {
+            if p.removals.len() < bridge::MAX_POPULATION_QUEUE {
+                p.removals.push((kind, key));
+            }
+        });
+        Ok(())
+    }
+}
+
+/// SixM v0.2 (protocol 15): why sounds don't play in this game build.
+const NO_AUDIO: &str = "GTA VI's audio natives aren't mapped for this build yet";
+
+/// The client script runtime as the session holds it.
+pub struct Scripts {
+    rt: ClientScripts,
+    host: TickHost,
+    /// The key mapping list as last published for the F8 menu.
+    published: Vec<KeyMapping>,
+    /// SixM v0.4: the asset set last given to scripts (`crate::sixm::assets::ACTIVE`), and to which resources.
+    assets_seen: u64,
+    assets_for: Vec<String>,
+    /// SixM v0.5: the browser UI: the newest set and pages seen, the browser thread once started, and its log.
+    ui_seen: u64,
+    set: Option<Arc<sixm_assets::ActiveSet>>,
+    ui: Option<Arc<sixm_assets::UiIndex>>,
+    nui: Option<crate::sixm::nui::Link>,
+    nui_tried: bool,
+    nui_log: Arc<Mutex<Vec<String>>>,
+    /// SixM v0.6: what the upload threads said.
+    upload_log: Arc<Mutex<Vec<String>>>,
+    crash_reports: Option<sixm_crash::Reports>,
+}
+
+// SAFETY: `ClientScripts` and `TickHost` hold `Rc`s and Lua states, which are not `Send` because they must never be
+// used from two threads at once, and their `Rc`s must never be cloned on one thread while another holds a clone.
+// Every `Rc` and Lua handle stays inside this struct (nothing is handed out), and `Scripts` lives in the `Session`
+// inside the `Ticker`'s `Mutex` (core/tick.rs), which both the game thread (frame mode) and `revived-main` lock
+// before touching it. So only one thread uses it at a time, and the mutex orders each use after the last one.
+// Lua itself keeps no thread-local state, so a state may move between threads between calls.
+unsafe impl Send for Scripts {}
+
+impl Scripts {
+    /// `cache` keeps downloaded files between sessions and games.
+    pub fn new(cache: Option<PathBuf>) -> Self {
+        let host = TickHost::default();
+        host.0.borrow_mut().overlay = true;
+        // SixM v0.3: voice natives share the voice engine's controls (sixm/voice.rs).
+        Self {
+            rt: ClientScripts::new(Limits::default(), Box::new(host.clone()), cache).with_voice(crate::sixm::voice::control().clone()),
+            host,
+            published: Vec::new(),
+            assets_seen: 0,
+            assets_for: Vec::new(),
+            ui_seen: 0,
+            set: None,
+            ui: None,
+            nui: None,
+            nui_tried: false,
+            nui_log: Arc::default(),
+            upload_log: Arc::default(),
+            crash_reports: None,
+        }
+    }
+
+    /// SixM v0.6: crash reports kept in `reports`, offered to servers on join as `consent` says.
+    pub fn with_crash_reports(mut self, reports: sixm_crash::Reports, consent: sixm_lua_client::captures::CrashConsent) -> Self {
+        self.rt = self.rt.with_crash_reports(reports.clone(), consent);
+        self.crash_reports = Some(reports);
+        self
+    }
+
+    /// SixM v0.6: screenshots and crash reports for the server, each on a thread of its own.
+    fn send_uploads(&mut self) {
+        for u in self.rt.take_uploads() {
+            let log = self.upload_log.clone();
+            crate::sixm::uploads::send(u, self.crash_reports.clone(), move |l| {
+                if let Ok(mut q) = log.lock() {
+                    q.push(l);
+                }
+            });
+        }
+    }
+
+    /// Whether SixM's overlay window runs (it draws scripts' markers and text).
+    pub fn with_overlay(self, on: bool) -> Self {
+        self.host.0.borrow_mut().overlay = on;
+        self
+    }
+
+    /// Where the player's key bindings for script key mappings are kept.
+    pub fn with_key_bindings(mut self, path: PathBuf) -> Self {
+        self.rt = self.rt.with_key_bindings(path);
+        self
+    }
+
+    /// One link event the net thread passed on.
+    pub fn on_link_event(&mut self, ev: &LinkEvent) {
+        self.rt.on_link_event(ev);
+    }
+
+    /// Runs due script threads with the local player as the game last read it. Returns events for the server.
+    pub fn tick(&mut self, local: Option<PlayerState>, camera: Option<Camera>, now_us: u64) -> Vec<Event> {
+        {
+            let mut s = self.host.0.borrow_mut();
+            s.local = local;
+            s.camera = camera;
+        }
+        // The player's changes in F8 > Settings > Server key bindings.
+        for (res, cmd, dev, to) in bridge::REBINDS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default() {
+            if let Err(why) = self.rt.rebind(&res, &cmd, dev, to) {
+                self.rt.engine().log(&res, false, format!("key bindings: {why}"));
+            }
+        }
+        self.take_assets();
+        self.nui_before_tick();
+        let out = self.rt.tick(now_us / 1000);
+        self.nui_after_tick();
+        self.send_uploads();
+        let maps = self.rt.key_mappings();
+        if maps != self.published {
+            if let Ok(mut m) = bridge::KEY_MAPPINGS.lock() {
+                m.clone_from(&maps);
+            }
+            self.published = maps;
+        }
+        let (teleport, chat, ops) = {
+            let mut s = self.host.0.borrow_mut();
+            let ops = std::mem::take(&mut s.out);
+            s.pending.extend(ops.iter().cloned());
+            (s.teleport.take(), std::mem::take(&mut s.chat), ops)
+        };
+        bridge::ACTIVE.store(!self.rt.resources().is_empty(), Relaxed);
+        if !ops.is_empty() {
+            if let Ok(mut q) = bridge::OPS.lock() {
+                q.extend(ops);
+                if q.len() > MAX_QUEUED_OPS {
+                    let extra = q.len() - MAX_QUEUED_OPS;
+                    q.drain(..extra);
+                }
+            }
+        }
+        if let Some(p) = teleport {
+            if let Ok(mut t) = crate::game::SCRIPT_TELEPORT.lock() {
+                *t = Some(p);
+            }
+        }
+        if !chat.is_empty() {
+            if let Ok(mut q) = crate::game::CHAT_LINES.lock() {
+                for line in chat {
+                    q.push_back((0, line));
+                }
+                while q.len() > 8 {
+                    q.pop_front();
+                }
+            }
+        }
+        out
+    }
+
+    /// SixM v0.4: lets `LoadResourceFile` read the newest downloaded files, once per new set.
+    /// SixM v0.5: and gives the browser UI the newest files and pages.
+    fn take_assets(&mut self) {
+        let newest = match crate::sixm::assets::ACTIVE.try_lock() {
+            Ok(a) => a.as_ref().filter(|(n, _)| *n != self.assets_seen).cloned(),
+            Err(_) => None,
+        };
+        let ui = match crate::sixm::assets::UI.try_lock() {
+            Ok(u) => u.as_ref().filter(|(n, _)| *n != self.ui_seen).cloned(),
+            Err(_) => None,
+        };
+        let changed = newest.is_some() || ui.is_some();
+        if let Some((n, set)) = newest {
+            self.assets_seen = n;
+            self.apply_assets(&set);
+            self.set = Some(set);
+        }
+        if let Some((n, ui)) = ui {
+            self.ui_seen = n;
+            self.ui = Some(ui);
+        }
+        if changed {
+            let ui = self.ui.as_deref().cloned().unwrap_or_default();
+            let snap = match &self.set {
+                Some(set) => sixm_lua_client::sixm_nui::Snapshot::from_set(set, ui),
+                None => sixm_lua_client::sixm_nui::Snapshot { ui, ..Default::default() },
+            };
+            let wants_browser = !snap.ui.entries.is_empty();
+            self.rt.nui_snapshot(snap);
+            if wants_browser && !self.nui_tried {
+                self.nui_tried = true;
+                let log = self.nui_log.clone();
+                match crate::sixm::nui::start(move |l| {
+                    if let Ok(mut q) = log.lock() {
+                        if q.len() < 256 {
+                            q.push(l);
+                        }
+                    }
+                }) {
+                    Ok(link) => self.nui = Some(link),
+                    Err(why) => self.rt.nui_event(sixm_lua_client::sixm_nui::Event::Gone(why)),
+                }
+            }
+        }
+    }
+
+    /// SixM v0.5: what the browser reported, the asset sync's state, before scripts run.
+    fn nui_before_tick(&mut self) {
+        self.rt.set_assets_ready(crate::sixm::assets::READY.load(Relaxed));
+        if let Some(p) = crate::sixm::assets::PROGRESS.try_lock().ok().and_then(|mut p| p.take()) {
+            self.rt.loading_progress(p);
+        }
+        if let Some(link) = &self.nui {
+            for ev in link.events() {
+                self.rt.nui_event(ev);
+            }
+        }
+    }
+
+    /// SixM v0.5: hands the browser what scripts asked for, and turns script key mappings off while a page
+    /// has the keyboard.
+    fn nui_after_tick(&mut self) {
+        let cmds = self.rt.nui_commands();
+        if let Some(link) = &self.nui {
+            link.send(cmds);
+        }
+        crate::sixm::nui::set_blocks_input(self.rt.nui_focus().blocks_game_input());
+    }
+
+    fn apply_assets(&mut self, set: &sixm_assets::ActiveSet) {
+        let engine = self.rt.engine();
+        for name in std::mem::take(&mut self.assets_for) {
+            engine.set_file_source(&name, None);
+        }
+        for name in set.resources() {
+            engine.set_file_source(&name, Some(sixm_lua_client::FileSource::Files(set.files_of(&name))));
+            self.assets_for.push(name);
+        }
+    }
+
+    /// A `/command` this player typed: true if a client script registered it (it ran here).
+    pub fn run_command(&mut self, line: &str) -> bool {
+        line.starts_with('/') && self.rt.run_command(line)
+    }
+
+    /// Script output, errors, starts and stops since the last call, for the log.
+    pub fn take_log(&mut self) -> Vec<String> {
+        let mut out: Vec<String> = self.rt.take_log().into_iter().map(|l| format!("scripts: {l}")).collect();
+        if let Ok(mut q) = self.nui_log.lock() {
+            out.extend(q.drain(..).map(|l| format!("scripts: {l}")));
+        }
+        if let Ok(mut q) = self.upload_log.lock() {
+            out.append(&mut q);
+        }
+        out
+    }
+
+    /// SixM v0.5: the session ended: pages close and the game gets its input back.
+    pub fn close_ui(&mut self) {
+        self.rt.with_nui(|n| n.shutdown());
+        self.nui_after_tick();
+    }
+
+    pub fn resources(&self) -> Vec<String> {
+        self.rt.resources()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use revived_net::proto::resource::{self, FileList};
+
+    /// These tests share the bridge statics (SNAPSHOT, OPS, SCRIPT_TELEPORT): one at a time.
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn scripts_read_the_tick_snapshot_and_hand_teleports_and_chat_to_the_game() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        *bridge::SNAPSHOT.lock().unwrap() = None;
+        let mut s = Scripts::new(None);
+        s.on_link_event(&LinkEvent::Joined { player_id: 3, players: vec![] });
+        let files = vec![("c.lua".to_string(), b"CreateThread(function() Wait(0) local p = GetEntityCoords(PlayerPedId()) SixM.ChatLine(('at %.0f'):format(p.x)) SetEntityCoords(PlayerPedId(), 1.0, 2.0, 3.0) end)".to_vec())];
+        let list = FileList::of(&files).encode();
+        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "t".into(), list: resource::digest(&list), size: list.len() as u32 }));
+        for blob in [&list, &files[0].1] {
+            for ev in resource::split(blob) {
+                s.on_link_event(&LinkEvent::Event(ev));
+            }
+        }
+        assert_eq!(s.resources(), ["t"]);
+        let me = PlayerState { pos: [42.0, 0.0, 0.0], ..Default::default() };
+        let _ = s.tick(Some(me), None, 1_000);
+        let _ = s.tick(Some(me), None, 2_000);
+        assert_eq!(crate::game::SCRIPT_TELEPORT.lock().unwrap().take(), Some([1.0, 2.0, 3.0]));
+        assert!(crate::game::CHAT_LINES.lock().unwrap().iter().any(|(id, l)| *id == 0 && l == "at 42"));
+        assert_eq!(s.take_log(), ["scripts: started t"]);
+    }
+
+    #[test]
+    fn game_natives_become_ops_and_read_back_from_the_game_side_snapshot() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        use sixm_lua_client::{EntityInfo, EntityKind, Feature};
+        use std::sync::Arc;
+        let mut index = bridge::ModelIndex::default();
+        index.insert(0xAAAA_0000_1234_5678, EntityKind::Vehicle);
+        let me = EntityInfo { kind: EntityKind::Ped, model: 7, pos: [1.0, 2.0, 3.0], heading: 0.0, health: 150, max_health: 200, armour: 0, vehicle: 0, weapon: 0 };
+        let mut snap = bridge::Snapshot { models: Some(Arc::new(index)), clock: Some([8, 30, 0]), ..Default::default() };
+        snap.entities.insert(1, me);
+        snap.off.insert(Feature::Armour, "GET_PED_ARMOUR isn't in this game".into());
+        *bridge::SNAPSHOT.lock().unwrap() = Some(Arc::new(snap.clone()));
+        bridge::OPS.lock().unwrap().clear();
+
+        let mut s = Scripts::new(None);
+        s.on_link_event(&LinkEvent::Joined { player_id: 3, players: vec![] });
+        let files = vec![("c.lua".to_string(), br#"
+            CreateThread(function()
+                local ped = PlayerPedId()
+                SetEntityHealth(ped, 90); SetPedArmour(ped, 5)
+                print(GetEntityHealth(ped), GetClockHours(), GetClockMinutes())
+                local car = 0x12345678
+                print(CreateVehicle(car, 0, 0, 0, 0))
+                RequestModel(car)
+                while not HasModelLoaded(car) do Wait(0) end
+                veh = CreateVehicle(car, 5.0, 0.0, 0.0, 90.0)
+                print(veh, DoesEntityExist(veh))
+                while not DoesEntityExist(veh) do Wait(0) end
+                SetPedIntoVehicle(ped, veh, -1)
+                print('in', GetVehiclePedIsIn(ped) == veh)
+            end)
+        "#.to_vec())];
+        let list = FileList::of(&files).encode();
+        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "g".into(), list: resource::digest(&list), size: list.len() as u32 }));
+        for blob in [&list, &files[0].1] {
+            for ev in resource::split(blob) {
+                s.on_link_event(&LinkEvent::Event(ev));
+            }
+        }
+        let local = Some(PlayerState { pos: [1.0, 2.0, 3.0], ..Default::default() });
+        let _ = s.tick(local, None, 1_000);
+        let ops: Vec<Op> = bridge::OPS.lock().unwrap().drain(..).map(|(_, o)| o).collect();
+        assert_eq!(ops, [Op::SetHealth(1, 90), Op::RequestModel(0xAAAA_0000_1234_5678)]);
+        assert!(bridge::ACTIVE.load(Relaxed));
+        // The game side applied both and loaded the model.
+        snap.applied = 2;
+        snap.loaded.insert(0xAAAA_0000_1234_5678);
+        snap.entities.get_mut(&1).unwrap().health = 90;
+        *bridge::SNAPSHOT.lock().unwrap() = Some(Arc::new(snap.clone()));
+        let _ = s.tick(local, None, 2_000);
+        let ops: Vec<(u64, Op)> = bridge::OPS.lock().unwrap().drain(..).collect();
+        assert!(matches!(ops.as_slice(), [(3, Op::Create { handle: 0x100, kind: EntityKind::Vehicle, model: 0xAAAA_0000_1234_5678, .. })]), "{ops:?}");
+        // The car exists once the game side reports it.
+        snap.applied = 3;
+        snap.entities.insert(0x100, EntityInfo { kind: EntityKind::Vehicle, model: 0xAAAA_0000_1234_5678, pos: [5.0, 0.0, 0.0], heading: 90.0, health: 1000, max_health: 1000, armour: 0, vehicle: 0, weapon: 0 });
+        *bridge::SNAPSHOT.lock().unwrap() = Some(Arc::new(snap.clone()));
+        let _ = s.tick(local, None, 3_000);
+        let ops: Vec<Op> = bridge::OPS.lock().unwrap().drain(..).map(|(_, o)| o).collect();
+        assert_eq!(ops, [Op::EnterVehicle { ped: 1, vehicle: 0x100, seat: -1, warp: true }]);
+        let log = s.take_log();
+        assert_eq!(&log[1..], [
+            "scripts: [g] SetPedArmour is turned off in this game (GET_PED_ARMOUR isn't in this game); calls do nothing",
+            "scripts: [g] 90\t8\t30",
+            "scripts: [g] CreateVehicle: model 0xaaaa000012345678 isn't loaded (RequestModel, then wait for HasModelLoaded) (logged once)",
+            "scripts: [g] 0",
+            "scripts: [g] 256\tfalse",
+            "scripts: [g] in\ttrue",
+        ]);
+        bridge::ACTIVE.store(false, Relaxed);
+        *bridge::SNAPSHOT.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn blips_subtitles_draws_and_key_mappings_cross_to_the_game_side() {
+        use sixm_lua_client::{Device, Rebind};
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut snap = bridge::Snapshot::default();
+        snap.off.insert(Feature::BlipRoutes, "GPS routes aren't mapped".into());
+        snap.entities.insert(1, EntityInfo { kind: EntityKind::Ped, model: 7, pos: [1.0, 2.0, 3.0], heading: 0.0, health: 150, max_health: 200, armour: 0, vehicle: 0, weapon: 0 });
+        *bridge::SNAPSHOT.lock().unwrap() = Some(Arc::new(snap));
+        bridge::OPS.lock().unwrap().clear();
+        bridge::KEY_MAPPINGS.lock().unwrap().clear();
+
+        let mut s = Scripts::new(None);
+        s.on_link_event(&LinkEvent::Joined { player_id: 3, players: vec![] });
+        let files = vec![("c.lua".to_string(), br#"
+            RegisterKeyMapping('+aim', 'Aim', 'keyboard', 'q')
+            local b = AddBlipForCoord(1.0, 2.0, 3.0)
+            SetBlipColour(b, 2)
+            RegisterCommand('route', function() SetBlipRoute(b, true) end, false)
+            BeginTextCommandPrint('STRING'); AddTextComponentSubstringPlayerName('hi'); EndTextCommandPrint(1000, true)
+            CreateThread(function() while true do DrawRect(0.5, 0.5, 0.1, 0.1, 255, 0, 0, 255) Wait(0) end end)
+        "#.to_vec())];
+        let list = FileList::of(&files).encode();
+        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "k".into(), list: resource::digest(&list), size: list.len() as u32 }));
+        for blob in [&list, &files[0].1] {
+            for ev in resource::split(blob) {
+                s.on_link_event(&LinkEvent::Event(ev));
+            }
+        }
+        let local = Some(PlayerState { pos: [1.0, 2.0, 3.0], ..Default::default() });
+        let _ = s.tick(local, None, 1_000);
+        let ops: Vec<Op> = bridge::OPS.lock().unwrap().drain(..).map(|(_, o)| o).collect();
+        assert!(matches!(&ops[..], [Op::SetBlip(65536, _), Op::SetBlip(65536, b), Op::Subtitle(t, 1000)] if b.colour == 2 && !b.route && t == "hi"), "{ops:?}");
+        assert_eq!(bridge::DRAWS.lock().unwrap().len(), 1);
+        let maps = bridge::KEY_MAPPINGS.lock().unwrap().clone();
+        assert_eq!((maps.len(), maps[0].key.as_ref().unwrap().name.as_str()), (1, "Q"));
+        // The F8 menu rebinds it; the next tick takes it and publishes the new list.
+        bridge::REBINDS.lock().unwrap().push(("k".into(), "+aim".into(), Device::KeyboardMouse, Rebind::Clear));
+        let _ = s.tick(local, None, 2_000);
+        assert_eq!(bridge::KEY_MAPPINGS.lock().unwrap()[0].key, None);
+        // Once the game side has a snapshot, a route it can't draw is refused with its reason.
+        assert!(s.run_command("/route"));
+        let log = s.take_log();
+        assert!(log.iter().any(|l| l.contains("SetBlipRoute is turned off in this game (GPS routes aren't mapped)")), "{log:?}");
+        bridge::ACTIVE.store(false, Relaxed);
+        *bridge::SNAPSHOT.lock().unwrap() = None;
+        bridge::DRAWS.lock().unwrap().clear();
+    }
+
+    /// Client scripts read the files the asset thread downloaded, and can't save or leave the resource.
+    #[test]
+    fn client_scripts_load_downloaded_files() {
+        let base = std::env::temp_dir().join(format!("sixm-client-assets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("resources");
+        std::fs::create_dir_all(root.join("t")).unwrap();
+        std::fs::write(root.join("t/fxmanifest.lua"), "fx_version 'cerulean'\ngame 'gta6'\nfile 'cfg.json'\n").unwrap();
+        std::fs::write(root.join("t/cfg.json"), "{\"laps\":3}").unwrap();
+        std::fs::write(base.join("secret.txt"), "no").unwrap();
+        let server = sixm_assets::serve("127.0.0.1:0".parse().unwrap(), Default::default()).unwrap();
+        let found = sixm_resources::discover(&root);
+        let (p, _) = sixm_assets::build(&root, &found.resources.iter().collect::<Vec<_>>(), &Default::default(), &mut Default::default());
+        server.publish(p);
+        let cache = sixm_assets::Cache::open(&base.join("cache"), 1 << 20).unwrap();
+        cache.sync(&sixm_assets::HttpFetch::new(server.addr), "k", &Default::default(), &mut |_| {}).unwrap();
+
+        let mut s = Scripts::new(None);
+        s.on_link_event(&LinkEvent::Joined { player_id: 3, players: vec![] });
+        s.apply_assets(&cache.active("k").unwrap());
+        let files = vec![("c.lua".to_string(), b"print(LoadResourceFile('t', 'cfg.json')) print(LoadResourceFile('t', '../../secret.txt')) print(SaveResourceFile('t', 'x.txt', 'x', -1))".to_vec())];
+        let list = FileList::of(&files).encode();
+        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "t".into(), list: resource::digest(&list), size: list.len() as u32 }));
+        for blob in [&list, &files[0].1] {
+            for ev in resource::split(blob) {
+                s.on_link_event(&LinkEvent::Event(ev));
+            }
+        }
+        let _ = s.tick(None, None, 1_000);
+        let log = s.take_log();
+        assert!(log.iter().any(|l| l.ends_with("{\"laps\":3}")), "{log:?}");
+        assert!(log.iter().any(|l| l.contains("LoadResourceFile(t, ../../secret.txt)")), "{log:?}");
+        assert!(log.iter().any(|l| l.contains("files can only be saved by server scripts")), "{log:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

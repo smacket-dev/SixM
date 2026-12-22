@@ -1,0 +1,1842 @@
+//! What client scripts may ask of the game: the [`GameHost`] trait the game client implements, its types, and
+//! [`MockHost`], a stand-in game for tests and the bot.
+//!
+//! Every method has a default body, so a host that predates a method still builds: readers answer `None` and
+//! actions answer [`HostError::Unsupported`]. A script that calls a native its host can't serve gets FiveM's
+//! "nothing happened" value and one log line per resource and native (see `game.rs`), never an error that
+//! stops it.
+//!
+//! Semantics are GTA VI's, named the way FiveM's public documentation names them:
+//!
+//! - **Entities** are script handles (`i64`). [`LOCAL_PED`] is the local player's ped while it is in the world;
+//!   entities scripts create get handles from the host, never reused while the game runs. 0 is "none".
+//! - **Models** are GTA VI's 64-bit model hashes. A value that fits in 32 bits is the low half of one (what the
+//!   wire's `PlayerState.model` carries); hosts look those up by their low 32 bits. Model names have no public
+//!   64-bit hash, so a string is looked up by the name the game shows for it, where the host knows one.
+//! - **Weapons** and **weather types** are 32-bit name hashes (joaat, what `GetHashKey` returns).
+//! - **Heading** is in degrees, 0..360, counter-clockwise from +y (FiveM's convention).
+//! - **Health and armour** are in the game's own units: whatever `GetEntityHealth` reads is what
+//!   `SetEntityHealth` takes.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use revived_net::proto::PlayerState;
+
+/// A script entity handle. 0 = none.
+pub type Entity = i64;
+
+/// The handle `PlayerPedId()` returns for the local player's ped.
+pub const LOCAL_PED: Entity = 1;
+
+/// SixM v0.2: handles for other players' peds (`GetPlayerPed(player)`): this plus the player's server ID. Scripts
+/// may animate nothing on them, but they are what `AttachEntityToEntity` hangs a ped or prop on, and what
+/// `IsEntityPlayingAnim` and `GetEntityAttachedTo` read other players' animations and attachments from.
+pub const REMOTE_PED_BASE: Entity = 0x7E00_0000_0000;
+
+/// The handle of player `id`'s ped in this game.
+pub fn remote_ped(id: u8) -> Entity {
+    REMOTE_PED_BASE + Entity::from(id)
+}
+
+/// The player behind a [`remote_ped`] handle.
+pub fn remote_player(e: Entity) -> Option<u8> {
+    e.checked_sub(REMOTE_PED_BASE).and_then(|i| u8::try_from(i).ok())
+}
+
+/// SixM v0.2: `GetPedBoneIndex` answers this plus the bone's id (its tag, `SKEL_R_Hand` = 57005...), and every
+/// game turns it into its own skeleton's index when it attaches: bone indexes differ between skeletons, ids
+/// don't. A bone argument below it is an index as the game numbers it.
+pub const BONE_TAG: i32 = 0x4000_0000;
+
+/// SixM v0.2: what `TaskPlayAnim` asks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimPlay {
+    pub dict: String,
+    pub name: String,
+    pub blend_in: f32,
+    pub blend_out: f32,
+    /// Milliseconds; -1 the clip's own length.
+    pub duration_ms: i32,
+    /// FiveM's animation flags (`revived_proto::anim::anim_flags`).
+    pub flags: u32,
+    pub rate: f32,
+}
+
+/// SixM v0.2: what `TaskStartScenarioInPlace` or `TaskStartScenarioAtPosition` asks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScenarioPlay {
+    pub name: String,
+    /// At a place and heading (degrees) rather than where the ped stands.
+    pub at: Option<([f32; 3], f32)>,
+    pub play_enter: bool,
+}
+
+/// SixM v0.2: what `AttachEntityToEntity` asks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttachTo {
+    pub to: Entity,
+    /// A bone index of `to`'s, or [`BONE_TAG`] plus a bone id; 0 or -1 the entity's root.
+    pub bone: i32,
+    pub offset: [f32; 3],
+    /// Degrees.
+    pub rot: [f32; 3],
+    /// `revived_proto::anim::attach_flags`.
+    pub flags: u8,
+}
+
+/// What an entity is, numbered as FiveM's `GetEntityType` (1 ped, 2 vehicle, 3 object).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EntityKind {
+    Ped = 1,
+    Vehicle = 2,
+    Object = 3,
+}
+
+/// One entity as the game holds it now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EntityInfo {
+    pub kind: EntityKind,
+    /// The 64-bit model hash (or its low 32 bits, where that is all the host knows).
+    pub model: u64,
+    pub pos: [f64; 3],
+    /// Degrees, 0..360.
+    pub heading: f64,
+    pub health: i32,
+    pub max_health: i32,
+    /// Peds only (0 for others).
+    pub armour: i32,
+    /// Peds: the vehicle they sit in (0 = none, or one scripts have no handle for).
+    pub vehicle: Entity,
+    /// Peds: the weapon in hand (0 = none or unarmed).
+    pub weapon: u32,
+}
+
+/// What the game knows about a model hash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModelInfo {
+    /// The full 64-bit hash the game files it under.
+    pub hash: u64,
+    pub kind: EntityKind,
+    /// Streamed in: entities of it can be made now.
+    pub loaded: bool,
+}
+
+/// Groups of natives a host serves. A host turns a group off as a whole when the game build doesn't match
+/// what it needs (see [`GameHost::feature`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Feature {
+    /// Reading entities, moving and turning them.
+    Entities,
+    /// `SetEntityHealth`.
+    Health,
+    /// `GetPedArmour`, `SetPedArmour`.
+    Armour,
+    /// Giving, removing and selecting weapons.
+    Weapons,
+    /// Looking models up and streaming them in.
+    Models,
+    /// `CreateVehicle`, `CreatePed`, `DeleteEntity`.
+    Spawning,
+    /// `SetPedIntoVehicle`, `TaskEnterVehicle`.
+    EnterVehicle,
+    /// Reading and setting the game clock.
+    Clock,
+    /// Reading and setting the weather.
+    Weather,
+    /// Feed notifications, help text and subtitles.
+    Text,
+    /// Map blips at a point or on an entity (`AddBlipForCoord`, `AddBlipForEntity`, their setters).
+    Blips,
+    /// `SetBlipRoute`: a GPS route to a blip.
+    BlipRoutes,
+    /// `AddBlipForRadius`: an area on the map.
+    RadiusBlips,
+    /// Per-frame drawing: markers, 2D and 3D text, rectangles, and projecting world points to the screen.
+    Draw,
+    /// Reading keys, mouse buttons and controller buttons for key mappings.
+    Input,
+    /// SixM v0.2: population density multipliers, clearing an area of NPCs and traffic, and the server's removal
+    /// of a canceled ambient spawn (`entityCreating`).
+    Population,
+    /// SixM v0.2: `SetScenarioTypeEnabled`: NPCs using a scenario type scripts turned off are removed.
+    Scenarios,
+    /// SixM v0.6: `FreezeEntityPosition`: holding an entity (the player's ped too) where it is.
+    Freeze,
+    /// SixM v0.6: watching another player through the game's camera (`SixM.SpectatePlayer`).
+    Spectate,
+    /// SixM v0.2: `RequestAnimDict`, `TaskPlayAnim`, `StopAnimTask`, `ClearPedTasks`.
+    Animations,
+    /// SixM v0.2: `TaskStartScenarioInPlace`, `TaskStartScenarioAtPosition`.
+    ScenarioTasks,
+    /// SixM v0.2: `AttachEntityToEntity`, `DetachEntity`.
+    Attachments,
+    /// SixM v0.2: `CreateObject` (props), and the copies of other players' props.
+    Objects,
+    /// SixM v0.2 (protocol 11): landing gear, rotor speed and VTOL nozzles (`ControlLandingGear`,
+    /// `SetHeliBladesSpeed`, `SetVehicleFlightNozzlePosition`), and `IsThisModelAPlane`/`AHeli`.
+    Aircraft,
+    /// SixM v0.2 (protocol 11): `SetBoatAnchor`, `IsThisModelABoat`.
+    Boats,
+    /// SixM v0.2 (protocol 11): train speed, cruise speed and station stops, `IsThisModelATrain`.
+    Trains,
+    /// SixM v0.2 (protocol 15): playing and stopping game sounds (`PlaySoundFrontend`, `PlaySoundFromCoord`,
+    /// `PlaySoundFromEntity`, `StopSound`, `HasSoundFinished`, `SetVariableOnSound`), and sounds other players'
+    /// scripts play near this one.
+    Sounds,
+    /// SixM v0.2 (protocol 12): map variants (`RequestIpl`, `RemoveIpl`, `IsIplActive`).
+    Ipls,
+    /// SixM v0.2 (protocol 12): interiors and their entity sets (`GetInteriorAtCoords`,
+    /// `ActivateInteriorEntitySet`, `RefreshInterior`).
+    Interiors,
+    /// SixM v0.2 (protocol 12): the door system (`AddDoorToSystem`, `DoorSystemSetDoorState`, ...).
+    Doors,
+    /// SixM v0.2 (protocol 17): the local player's wanted level, the maximum wanted level and police dispatch
+    /// (`SetPlayerWantedLevel`, `SetMaxWantedLevel`, `EnableDispatchService`).
+    Wanted,
+    /// SixM v0.6: capturing the game's screen for a moderator's screenshot request.
+    Screenshot,
+}
+
+impl Feature {
+    pub const ALL: [Feature; 32] = [
+        Feature::Entities,
+        Feature::Health,
+        Feature::Armour,
+        Feature::Weapons,
+        Feature::Models,
+        Feature::Spawning,
+        Feature::EnterVehicle,
+        Feature::Clock,
+        Feature::Weather,
+        Feature::Text,
+        Feature::Blips,
+        Feature::BlipRoutes,
+        Feature::RadiusBlips,
+        Feature::Draw,
+        Feature::Input,
+        Feature::Population,
+        Feature::Scenarios,
+        Feature::Freeze,
+        Feature::Spectate,
+        Feature::Animations,
+        Feature::ScenarioTasks,
+        Feature::Attachments,
+        Feature::Objects,
+        Feature::Aircraft,
+        Feature::Boats,
+        Feature::Trains,
+        Feature::Ipls,
+        Feature::Interiors,
+        Feature::Doors,
+        Feature::Sounds,
+        Feature::Wanted,
+        Feature::Screenshot,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Feature::Entities => "entities",
+            Feature::Health => "health",
+            Feature::Armour => "armour",
+            Feature::Weapons => "weapons",
+            Feature::Models => "models",
+            Feature::Spawning => "spawning",
+            Feature::EnterVehicle => "enter-vehicle",
+            Feature::Clock => "clock",
+            Feature::Weather => "weather",
+            Feature::Text => "text",
+            Feature::Blips => "blips",
+            Feature::BlipRoutes => "blip-routes",
+            Feature::RadiusBlips => "radius-blips",
+            Feature::Draw => "draw",
+            Feature::Input => "input",
+            Feature::Population => "population",
+            Feature::Scenarios => "scenarios",
+            Feature::Freeze => "freeze",
+            Feature::Spectate => "spectate",
+            Feature::Screenshot => "screenshot",
+            Feature::Animations => "animations",
+            Feature::ScenarioTasks => "scenario-tasks",
+            Feature::Attachments => "attachments",
+            Feature::Objects => "objects",
+            Feature::Aircraft => "aircraft",
+            Feature::Boats => "boats",
+            Feature::Trains => "trains",
+            Feature::Ipls => "ipls",
+            Feature::Interiors => "interiors",
+            Feature::Doors => "doors",
+            Feature::Sounds => "sounds",
+            Feature::Wanted => "wanted",
+        }
+    }
+}
+
+/// SixM v0.2 (protocol 15): a sound the game plays, by handle. Scripts' handles (`GetSoundId`) are 1 to 65535;
+/// sounds other players' scripts play here get handles from 65536 up. A handle is used again only after
+/// [`GameHost::stop_sound`].
+pub type SoundHandle = i32;
+
+/// SixM v0.2 (protocol 15): where a sound plays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SoundSource {
+    /// Not in the world: the player hears it as part of the interface (`PlaySoundFrontend`, `PlaySound`).
+    Frontend,
+    /// At a fixed place.
+    Coord([f64; 3]),
+    /// On an entity scripts hold a handle for (it moves with it).
+    Entity(Entity),
+    /// On another player's ped, by server ID; `pos` is where the server last saw them (play there if the host
+    /// can't find their ped).
+    Player { id: u8, pos: [f64; 3] },
+}
+
+/// SixM v0.2 (protocol 15): one sound to play: its name, its sound set (`audioRef`; may be empty), where, and the
+/// range scripts gave (0 = the game's default for that sound).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoundSpec {
+    pub name: String,
+    pub set: String,
+    pub source: SoundSource,
+    pub range: f32,
+}
+
+/// SixM v0.2 (protocol 11): what a script asks of a boat, aircraft or train.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VehicleControl {
+    /// `ControlLandingGear`: 0 deploy (at once), 1 retract (moving), 2 deploy (moving), 3 retract (at once).
+    Gear(u8),
+    /// `SetHeliBladesSpeed` (0..1), `SetHeliBladesFullSpeed` (1).
+    Rotor(f32),
+    /// `SetVehicleFlightNozzlePosition` (0 forward flight .. 1 hover).
+    Nozzle(f32),
+    /// `SetBoatAnchor`.
+    Anchor(bool),
+    /// `SetVehicleEngineOn`.
+    Engine { on: bool, instantly: bool },
+    /// `SetTrainSpeed`, m/s.
+    TrainSpeed(f32),
+    /// `SetTrainCruiseSpeed`, m/s.
+    TrainCruise(f32),
+    /// `SetTrainStopsForStations`.
+    TrainStops(bool),
+}
+
+impl VehicleControl {
+    /// The group a host must serve for it ([`Feature::Entities`] for the engine, which every class has).
+    pub fn feature(&self) -> Feature {
+        match self {
+            VehicleControl::Gear(_) | VehicleControl::Rotor(_) | VehicleControl::Nozzle(_) => Feature::Aircraft,
+            VehicleControl::Anchor(_) => Feature::Boats,
+            VehicleControl::Engine { .. } => Feature::Entities,
+            VehicleControl::TrainSpeed(_) | VehicleControl::TrainCruise(_) | VehicleControl::TrainStops(_) => Feature::Trains,
+        }
+    }
+}
+
+/// Why a host didn't do what a script asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostError {
+    /// Turned off on this game (build mismatch, a game function not found) or not implemented by this host.
+    Unsupported(String),
+    /// Not possible now (no such entity, model not loaded, pool full...). FiveM fails these quietly.
+    Failed(String),
+}
+
+impl HostError {
+    pub fn unsupported(why: impl Into<String>) -> Self {
+        HostError::Unsupported(why.into())
+    }
+    pub fn failed(why: impl Into<String>) -> Self {
+        HostError::Failed(why.into())
+    }
+}
+
+impl std::fmt::Display for HostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HostError::Unsupported(w) => write!(f, "not supported on this game: {w}"),
+            HostError::Failed(w) => f.write_str(w),
+        }
+    }
+}
+
+pub type HostResult<T> = Result<T, HostError>;
+
+/// The weather as the game blends it: from, to (32-bit name hashes) and how far (0..1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Weather {
+    pub from: u32,
+    pub to: u32,
+    pub blend: f32,
+}
+
+/// SixM v0.2: FiveM's per-frame population density multipliers as scripts set them this frame: 0 = none, 1 = the
+/// game's own (the default). The game resets them every frame, so a script sets them in every frame it wants
+/// them; the lowest value set in a frame counts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Density {
+    /// Pedestrians walking about (`SetPedDensityMultiplierThisFrame`).
+    pub peds: f32,
+    /// NPCs at scenario points (`SetScenarioPedDensityMultiplierThisFrame`).
+    pub scenario_peds: f32,
+    /// Moving traffic (`SetRandomVehicleDensityMultiplierThisFrame`, `SetVehicleDensityMultiplierThisFrame`).
+    pub vehicles: f32,
+    /// Parked cars (`SetParkedVehicleDensityMultiplierThisFrame`, `SetVehicleDensityMultiplierThisFrame`).
+    pub parked: f32,
+}
+
+impl Default for Density {
+    fn default() -> Self {
+        Density { peds: 1.0, scenario_peds: 1.0, vehicles: 1.0, parked: 1.0 }
+    }
+}
+
+/// SixM v0.2: what `ClearArea` and its variants remove: the game's own NPCs and cars (never players, their
+/// bodies, script entities or copies of another player's NPCs) within `radius` metres of `pos`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClearArea {
+    pub pos: [f64; 3],
+    pub radius: f32,
+    pub peds: bool,
+    pub vehicles: bool,
+}
+
+/// A map blip handle, chosen by the script runtime (from [`FIRST_BLIP`] up, never reused while it runs). 0 = none.
+pub type Blip = i64;
+
+/// Blip handles start here.
+pub const FIRST_BLIP: Blip = 0x1_0000;
+
+/// Where a blip sits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BlipAt {
+    /// A fixed point (`AddBlipForCoord`).
+    Coord([f64; 3]),
+    /// On an entity, following it (`AddBlipForEntity`). The host moves it.
+    Entity(Entity),
+    /// An area: centre and radius in metres (`AddBlipForRadius`).
+    Radius([f64; 3], f32),
+}
+
+/// A blip as scripts set it. Sprites and colours are FiveM's numbers (GTA V's blip ids); a host maps
+/// them to the game's own blip types and colour styles as well as it can (see `docs/sixm/scripting.md`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlipInfo {
+    pub at: BlipAt,
+    pub sprite: i32,
+    pub colour: i32,
+    pub scale: f32,
+    pub alpha: u8,
+    pub short_range: bool,
+    pub route: bool,
+    pub route_colour: i32,
+    pub flashes: bool,
+    /// `SetBlipDisplay`'s value (FiveM: 2 = map and minimap, 3 = map only, 5 = minimap only...).
+    pub display: i32,
+    /// The name shown on the map (`BeginTextCommandSetBlipName`); empty = the game's default.
+    pub name: String,
+}
+
+impl BlipInfo {
+    pub fn new(at: BlipAt) -> Self {
+        BlipInfo { at, sprite: 1, colour: 0, scale: 1.0, alpha: 255, short_range: false, route: false, route_colour: 0, flashes: false, display: 2, name: String::new() }
+    }
+}
+
+/// A point on screen: a normalised screen position (0,0 top-left .. 1,1 bottom-right), or a world point
+/// projected to the screen plus an offset (FiveM's `SetDrawOrigin`). A host skips a world point behind
+/// the camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Anchor {
+    Screen([f32; 2]),
+    World([f64; 3], [f32; 2]),
+}
+
+/// How text lines up on its x.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Align {
+    #[default]
+    Left,
+    Centre,
+    /// Right edge at the wrap's right end (FiveM's `SetTextRightJustify`).
+    Right,
+}
+
+/// Text style, as FiveM's `SetText*` natives set it for the next text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextStyle {
+    pub font: i32,
+    /// `SetTextScale`'s size (FiveM's second argument), 1.0 = about 1/20 of the screen's height.
+    pub scale: f32,
+    pub rgba: [u8; 4],
+    pub align: Align,
+    /// Left and right ends a line may use (0..1).
+    pub wrap: [f32; 2],
+    pub outline: bool,
+    pub shadow: bool,
+}
+
+impl Default for TextStyle {
+    fn default() -> Self {
+        TextStyle { font: 0, scale: 0.35, rgba: [255, 255, 255, 255], align: Align::Left, wrap: [0.0, 1.0], outline: false, shadow: false }
+    }
+}
+
+/// A `DrawMarker` call: FiveM's argument meanings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Marker {
+    /// FiveM's marker type (0 = upside-down cone, 1 = cylinder, 2 = chevron, 20s = arrows, 25-27 = rings...).
+    pub kind: i32,
+    pub pos: [f64; 3],
+    pub dir: [f32; 3],
+    pub rot: [f32; 3],
+    pub scale: [f32; 3],
+    pub rgba: [u8; 4],
+    pub bob: bool,
+    pub face_camera: bool,
+    pub rotate: bool,
+}
+
+/// One thing to draw this frame.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Draw {
+    Marker(Marker),
+    /// `EndTextCommandDisplayText` at `at` (x, y as FiveM: the text's left, or centre with [`Align::Centre`]).
+    Text { text: String, at: Anchor, style: TextStyle },
+    /// `DrawRect`: centre and size, normalised.
+    Rect { at: Anchor, size: [f32; 2], rgba: [u8; 4] },
+}
+
+/// What a key mapping listens to (FiveM's input mappers, docs.fivem.net "input mapper parameter ids").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Mapper {
+    Keyboard,
+    MouseButton,
+    MouseWheel,
+    PadDigitalButton,
+}
+
+impl Mapper {
+    /// FiveM's mapper name, uppercase.
+    pub fn name(self) -> &'static str {
+        match self {
+            Mapper::Keyboard => "KEYBOARD",
+            Mapper::MouseButton => "MOUSE_BUTTON",
+            Mapper::MouseWheel => "MOUSE_WHEEL",
+            Mapper::PadDigitalButton => "PAD_DIGITALBUTTON",
+        }
+    }
+}
+
+/// A key, mouse button or controller button: its mapper and FiveM's parameter name (uppercase, such as
+/// `E`, `F5`, `MOUSE_LEFT`, `RUP_INDEX`).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Key {
+    pub mapper: Mapper,
+    pub name: String,
+}
+
+/// What client scripts may ask of the game. The game client implements it; every call happens on the thread
+/// that runs [`crate::ClientScripts::tick`] and [`crate::ClientScripts::on_link_event`], and must be cheap
+/// (a host on another thread than the game answers from a snapshot and queues actions).
+/// SixM v0.6: a captured screen: `width * height` pixels, 3 bytes each (red, green, blue), top row first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+}
+
+pub trait GameHost {
+    /// The local player as it is now, or `None` when not in the world (loading, menus).
+    fn local_player(&self) -> Option<PlayerState>;
+
+    /// Called once at the start of every [`crate::ClientScripts::tick`], before scripts run.
+    fn begin_frame(&mut self) {}
+
+    /// Whether a group of natives works on this game: `Err(why)` turns it off with that reason. The default
+    /// serves reading and moving the local ped (through [`GameHost::local_player`] and
+    /// [`GameHost::teleport`]) and nothing else.
+    fn feature(&self, f: Feature) -> Result<(), String> {
+        match f {
+            Feature::Entities => Ok(()),
+            _ => Err("this game host doesn't implement it".into()),
+        }
+    }
+
+    /// An entity as it is now; `None` if there's no such entity (or it's gone).
+    fn entity(&self, e: Entity) -> Option<EntityInfo> {
+        if e != LOCAL_PED {
+            return None;
+        }
+        self.local_player().map(|s| EntityInfo {
+            kind: EntityKind::Ped,
+            model: u64::from(s.model),
+            pos: s.pos,
+            heading: f64::from(s.heading).to_degrees().rem_euclid(360.0),
+            health: i32::from(s.health),
+            max_health: 100,
+            armour: i32::from(s.armor),
+            vehicle: 0,
+            weapon: s.weapon,
+        })
+    }
+
+    /// Moves the local player (`SetEntityCoords(PlayerPedId(), ...)`). Returns false if it can't now.
+    fn teleport(&mut self, _pos: [f64; 3]) -> bool {
+        false
+    }
+
+    /// Shows a line in this player's chat box.
+    fn chat_line(&mut self, _text: &str) {}
+
+    /// `SetEntityCoords`. The default moves the local ped with [`GameHost::teleport`].
+    fn set_coords(&mut self, e: Entity, pos: [f64; 3]) -> HostResult<()> {
+        if e != LOCAL_PED {
+            return Err(HostError::unsupported("only the local player's ped can be moved by this host"));
+        }
+        if self.teleport(pos) {
+            Ok(())
+        } else {
+            Err(HostError::failed("the player isn't in the world"))
+        }
+    }
+
+    /// `SetEntityHeading`, degrees.
+    fn set_heading(&mut self, _e: Entity, _degrees: f64) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// SixM v0.6: `FreezeEntityPosition`: holds the entity where it is (`on`) or lets it go. While held,
+    /// `SetEntityCoords` moves it at once to the new place (no long teleport for the local ped) and holds it there.
+    fn freeze(&mut self, _e: Entity, _on: bool) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// SixM v0.6: whether [`GameHost::freeze`] holds the entity.
+    fn frozen(&self, _e: Entity) -> bool {
+        false
+    }
+
+    /// SixM v0.6: watches player `target` (a server ID) through the camera, or the local player again (`None`).
+    fn spectate(&mut self, _target: Option<u8>) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// SixM v0.6: the player [`GameHost::spectate`] watches.
+    fn spectating(&self) -> Option<u8> {
+        None
+    }
+
+    /// SixM v0.6: what the player sees now, for a screenshot a server operator asked for (the player is told).
+    fn capture_screen(&mut self) -> HostResult<Frame> {
+        Err(HostError::unsupported("this game host can't capture the screen"))
+    }
+
+    /// `SetEntityHealth`, in the units `entity().health` reads.
+    fn set_health(&mut self, _e: Entity, _health: i32) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// `SetPedArmour`.
+    fn set_armour(&mut self, _ped: Entity, _armour: i32) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// `GiveWeaponToPed`: adds the weapon (if missing) with `ammo`, and puts it in hand if `equip`.
+    fn give_weapon(&mut self, _ped: Entity, _weapon: u32, _ammo: i32, _equip: bool) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// `RemoveWeaponFromPed`.
+    fn remove_weapon(&mut self, _ped: Entity, _weapon: u32) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// `RemoveAllPedWeapons`.
+    fn remove_all_weapons(&mut self, _ped: Entity) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// `HasPedGotWeapon`.
+    fn has_weapon(&self, _ped: Entity, _weapon: u32) -> HostResult<bool> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// `SetCurrentPedWeapon`: puts a weapon the ped has in hand.
+    fn select_weapon(&mut self, _ped: Entity, _weapon: u32) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// A model by hash (64-bit, or the low 32 bits of one). `Ok(None)`: the game has no such model.
+    fn model(&self, _hash: u64) -> HostResult<Option<ModelInfo>> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// A model by the name the game shows for it (vehicles), where the host knows names.
+    fn model_by_name(&self, _name: &str) -> HostResult<Option<u64>> {
+        Err(HostError::unsupported("this game host doesn't know model names"))
+    }
+
+    /// `RequestModel`: starts streaming it in, and holds it until [`GameHost::release_model`].
+    fn request_model(&mut self, _hash: u64) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// `SetModelAsNoLongerNeeded`.
+    fn release_model(&mut self, _hash: u64) {}
+
+    /// `CreateVehicle`: the model must be loaded. The handle is valid at once; `DoesEntityExist` may stay false
+    /// for a frame or two while the game makes it.
+    fn create_vehicle(&mut self, _model: u64, _pos: [f64; 3], _heading: f64) -> HostResult<Entity> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// `CreatePed`, as [`GameHost::create_vehicle`].
+    fn create_ped(&mut self, _model: u64, _pos: [f64; 3], _heading: f64) -> HostResult<Entity> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// `DeleteEntity`: only entities scripts created (never the player's ped or the game's own).
+    fn delete_entity(&mut self, _e: Entity) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// `SetPedIntoVehicle` (`warp`) or `TaskEnterVehicle`. `seat`: -1 driver, 0 front passenger, 1.. the rest.
+    fn enter_vehicle(&mut self, _ped: Entity, _vehicle: Entity, _seat: i32, _warp: bool) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// The game clock: [hours, minutes, seconds].
+    fn clock(&self) -> HostResult<[u8; 3]> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// Sets the game clock and holds it against the server's clock sync until [`GameHost::release_clock`].
+    fn set_clock(&mut self, _hms: [u8; 3]) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// Hands the clock back to the server's clock sync (`NetworkClearClockTimeOverride`).
+    fn release_clock(&mut self) {}
+
+    /// The weather now.
+    fn weather(&self) -> HostResult<Weather> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// Changes the weather to `hash` over `seconds` (0 = at once) and holds it against the server's weather sync
+    /// until [`GameHost::release_weather`]. `Failed` if the game has no such weather type.
+    fn set_weather(&mut self, _hash: u32, _seconds: f32) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// Lets the weather cycle again and follow the server's weather sync.
+    fn release_weather(&mut self) {}
+
+    /// A feed notification (`EndTextCommandThefeedPostTicker`), plain text.
+    fn notify(&mut self, _text: &str) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// Help text (`EndTextCommandDisplayHelp`), shown for `ms` (FiveM's -1 = about 5 s; 0 = this frame only).
+    fn help_text(&mut self, _text: &str, _ms: i32) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// A subtitle at the bottom of the screen (`EndTextCommandPrint`) for `ms`; a new one replaces it.
+    fn subtitle(&mut self, _text: &str, _ms: i32) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// Creates blip `id`, or brings it in line with `info` if it exists.
+    fn set_blip(&mut self, _id: Blip, _info: &BlipInfo) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// Takes blip `id` off the map. Unknown ids are ignored.
+    fn remove_blip(&mut self, _id: Blip) {}
+
+    /// Called once at the end of every tick with what scripts drew in it (often nothing). FiveM's draw
+    /// natives last one frame: the host shows these until the next call.
+    fn draw(&mut self, _items: &[Draw]) {}
+
+    /// Where a world point is on screen (0..1 each way), `None` when it's behind the camera or off screen,
+    /// or the host can't tell (`GetScreenCoordFromWorldCoord`).
+    fn world_to_screen(&self, _pos: [f64; 3]) -> Option<[f32; 2]> {
+        None
+    }
+
+    /// SixM v0.2 (protocol 11): a vehicle's class (`revived_proto::veh_class`) and its boat, aircraft or train
+    /// state as the game has it now.
+    fn vehicle_class_state(&self, _veh: Entity) -> HostResult<(u8, revived_net::proto::VehicleExt)> {
+        Err(HostError::unsupported("this game host doesn't read vehicle classes"))
+    }
+
+    /// SixM v0.2 (protocol 11): change a boat, aircraft or train ([`VehicleControl`]).
+    fn control_vehicle(&mut self, _veh: Entity, _c: VehicleControl) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't control boats, aircraft or trains"))
+    }
+
+    /// SixM v0.2 (protocol 11): the class of a vehicle model (`IsThisModelAPlane` and the others).
+    fn model_class(&self, _model: u64) -> HostResult<u8> {
+        Err(HostError::unsupported("this game host doesn't know model classes"))
+    }
+
+    /// SixM v0.2 (protocol 17): the local player's wanted level as its game has it now (0..=6).
+    fn wanted_level(&self) -> HostResult<u8> {
+        Err(HostError::unsupported("this game host doesn't read wanted levels"))
+    }
+
+    /// SixM v0.2 (protocol 17): give the local player wanted level `level` (0 clears it). The caller has capped it
+    /// at the scripts' and the server's maximum.
+    fn set_wanted_level(&mut self, _level: u8) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't set wanted levels"))
+    }
+
+    /// SixM v0.2 (protocol 17): the limits client scripts set for this game: the maximum wanted level and the
+    /// dispatch services that are off (bit n = service n). The host applies them on top of the server's rules for
+    /// the player's routing bucket (the lower maximum, every service either turns off).
+    fn set_wanted_limits(&mut self, _max: u8, _dispatch_off: u32) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't change wanted limits"))
+    }
+
+    /// Whether a key, mouse button or controller button is held now, for key mappings. A host answers
+    /// false while the game isn't in front or the player is typing or in a SixM menu.
+    fn key_down(&self, _key: &Key) -> HostResult<bool> {
+        Err(HostError::unsupported("this game host doesn't read input"))
+    }
+
+    /// SixM v0.2 (protocol 15): plays a sound under `id` (a handle not playing now).
+    fn play_sound(&mut self, _id: SoundHandle, _sound: &SoundSpec) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't play sounds"))
+    }
+
+    /// SixM v0.2 (protocol 15): stops sound `id` and frees its handle. Nothing happens for a handle not playing.
+    fn stop_sound(&mut self, _id: SoundHandle) {}
+
+    /// SixM v0.2 (protocol 15): whether sound `id` has ended on its own (or was never played). An error: the host
+    /// can't tell.
+    fn sound_finished(&self, _id: SoundHandle) -> HostResult<bool> {
+        Err(HostError::unsupported("this game host doesn't play sounds"))
+    }
+
+    /// SixM v0.2 (protocol 15): sets a sound's variable (`SetVariableOnSound`), such as a siren's pitch.
+    fn set_sound_variable(&mut self, _id: SoundHandle, _name: &str, _value: f32) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't play sounds"))
+    }
+
+    /// SixM v0.2: streams an animation dictionary in (`RequestAnimDict`).
+    fn request_anim_dict(&mut self, _dict: &str) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't play animations"))
+    }
+
+    /// Whether an animation dictionary is in memory (`HasAnimDictLoaded`).
+    fn anim_dict_loaded(&self, _dict: &str) -> HostResult<bool> {
+        Err(HostError::unsupported("this game host doesn't play animations"))
+    }
+
+    /// Lets a dictionary go (`RemoveAnimDict`).
+    fn remove_anim_dict(&mut self, _dict: &str) {}
+
+    /// `TaskPlayAnim` on the local ped, a script ped or another player's ped ([`remote_ped`]). A host may wait
+    /// for the dictionary to load before it plays (other players' animations arrive without a request).
+    fn play_anim(&mut self, _ped: Entity, _anim: &AnimPlay) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't play animations"))
+    }
+
+    /// `StopAnimTask`.
+    fn stop_anim(&mut self, _ped: Entity, _dict: &str, _name: &str, _blend_out: f32) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't play animations"))
+    }
+
+    /// `ClearPedTasks` (0), `ClearPedTasksImmediately` (1), `ClearPedSecondaryTask` (2).
+    fn clear_tasks(&mut self, _ped: Entity, _how: u8) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't clear tasks"))
+    }
+
+    /// `TaskStartScenarioInPlace`, `TaskStartScenarioAtPosition`.
+    fn start_scenario(&mut self, _ped: Entity, _s: &ScenarioPlay) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't start scenarios"))
+    }
+
+    /// `AttachEntityToEntity`.
+    fn attach(&mut self, _e: Entity, _a: &AttachTo) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't attach entities"))
+    }
+
+    /// `DetachEntity` (`revived_proto::anim::detach_flags`).
+    fn detach(&mut self, _e: Entity, _flags: u8) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't attach entities"))
+    }
+
+    /// `CreateObject`: a prop of a loaded object model. Deleted with [`GameHost::delete_entity`].
+    fn create_object(&mut self, _model: u64, _pos: [f64; 3], _heading: f64) -> HostResult<Entity> {
+        Err(HostError::unsupported("this game host doesn't make objects"))
+    }
+
+    /// SixM v0.2 (protocol 12): whether IPL (map variant) `name` is loaded (`IsIplActive`).
+    fn ipl_active(&self, _name: &str) -> HostResult<bool> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// Loads (`RequestIpl`) or unloads (`RemoveIpl`) IPL `name`. `Failed` if the game has no such IPL.
+    fn set_ipl(&mut self, _name: &str, _active: bool) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// The interior at a point (`GetInteriorAtCoords`), 0 if there is none there or it isn't loaded.
+    fn interior_at(&self, _pos: [f64; 3]) -> HostResult<i64> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// Whether entity set `name` of `interior` is on (`IsInteriorEntitySetActive`).
+    fn entity_set_active(&self, _interior: i64, _name: &str) -> HostResult<bool> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// Turns entity set `name` of `interior` on or off (`ActivateInteriorEntitySet`, `DeactivateInteriorEntitySet`).
+    /// It shows after [`GameHost::refresh_interior`].
+    fn set_entity_set(&mut self, _interior: i64, _name: &str, _active: bool) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// `RefreshInterior`.
+    fn refresh_interior(&mut self, _interior: i64) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// `AddDoorToSystem`: door `hash` is the door of `model` nearest `pos`, unlocked. A hash added again moves.
+    fn add_door(&mut self, _hash: u32, _model: u32, _pos: [f64; 3]) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// `RemoveDoorFromSystem`. Unknown hashes are `Failed`.
+    fn remove_door(&mut self, _hash: u32) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// Door `hash`'s lock state (`DoorSystemGetDoorState`, numbered as `revived_proto::map::door_state`) and open
+    /// ratio (`DoorSystemGetOpenRatio`), `None` if it isn't in the door system.
+    fn door(&self, _hash: u32) -> HostResult<Option<(u8, f32)>> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// `DoorSystemSetDoorState`. `Failed` if the door isn't in the door system.
+    fn set_door_state(&mut self, _hash: u32, _state: u8) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// `DoorSystemSetOpenRatio`, -1..1. `Failed` if the door isn't in the door system.
+    fn set_door_ratio(&mut self, _hash: u32, _ratio: f32) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// SixM v0.2: this frame's density multipliers. Called at the end of a tick whenever they differ from the
+    /// last call (so once with the default when scripts stop setting them).
+    fn set_density(&mut self, _d: Density) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't control population"))
+    }
+
+    /// SixM v0.2: `ClearArea`, `ClearAreaOfPeds`, `ClearAreaOfVehicles`: once, now.
+    fn clear_area(&mut self, _c: ClearArea) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't control population"))
+    }
+
+    /// SixM v0.2: the scenario types (name hashes) scripts turned off, all of them, whenever that changes.
+    fn set_scenarios_off(&mut self, _types: &BTreeSet<u32>) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't control scenarios"))
+    }
+
+    /// SixM v0.2: `SetScenarioGroupEnabled`. No host maps scenario groups yet.
+    fn set_scenario_group(&mut self, _group: u32, _enabled: bool) -> HostResult<()> {
+        Err(HostError::unsupported("GTA VI's scenario groups aren't mapped for build 1.0.2.1 yet"))
+    }
+
+    /// SixM v0.2: the server's scripts canceled one of this game's ambient NPCs or cars (`entityCreating`): `kind`
+    /// and `key` as this game reported it (kind 0 vehicle, 1 ped). Only an ambient host gets this.
+    fn remove_ambient(&mut self, _kind: u8, _key: u16) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't control population"))
+    }
+}
+
+/// A mock-game entity's weapons: owned hashes and ammo, and the one in hand.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct MockArms {
+    pub owned: BTreeMap<u32, i32>,
+    pub selected: u32,
+}
+
+/// A game for tests and the bot: a local player that is wherever the test puts it, entities, models that load
+/// a frame after they're asked for, weapons, a clock and the weather; and a record of what scripts did.
+#[derive(Debug, Clone)]
+pub struct MockHost {
+    pub player: Option<PlayerState>,
+    pub teleports: Vec<[f64; 3]>,
+    pub chat: Vec<String>,
+    /// Groups the test turned off, with the reason.
+    pub off: BTreeMap<Feature, String>,
+    /// Entities scripts made (the local ped is `player`).
+    pub entities: BTreeMap<Entity, EntityInfo>,
+    /// Local ped extras the wire state doesn't carry.
+    pub local_armour: i32,
+    pub local_vehicle: Entity,
+    pub arms: BTreeMap<Entity, MockArms>,
+    /// Models the game defines (full hash -> kind) and optional display names.
+    pub models: BTreeMap<u64, EntityKind>,
+    pub model_names: BTreeMap<String, u64>,
+    pub loaded: BTreeSet<u64>,
+    /// Requested, loading at the next frame.
+    pub requested: BTreeSet<u64>,
+    pub released: Vec<u64>,
+    /// Weapon hashes the game knows.
+    pub weapon_types: BTreeSet<u32>,
+    pub weather_types: BTreeSet<u32>,
+    pub clock: [u8; 3],
+    pub clock_held: bool,
+    pub weather: Weather,
+    pub weather_held: bool,
+    pub notifications: Vec<String>,
+    pub help: Vec<(String, i32)>,
+    pub subtitles: Vec<(String, i32)>,
+    /// Blips on the map.
+    pub blips: BTreeMap<Blip, BlipInfo>,
+    /// What scripts drew in the last tick.
+    pub drawn: Vec<Draw>,
+    /// Ticks that drew anything.
+    pub draw_frames: u64,
+    /// `world_to_screen`: on when set; then a point projects to `((x - cam.x) / 100 + 0.5, 0.5 - (z - cam.z) / 100)`
+    /// if `y > cam.y` (the camera looks along +y).
+    pub camera: Option<[f64; 3]>,
+    /// Keys held now ("KEYBOARD:E", "PAD_DIGITALBUTTON:RDOWN_INDEX"...). The mouse wheel is unsupported.
+    pub held: BTreeSet<String>,
+    pub frames: u64,
+    pub next_handle: Entity,
+    /// SixM v0.2: the newest density multipliers, every clear-area call, the scenario types turned off and every
+    /// ambient removal the server asked for (kind, key).
+    pub density: Density,
+    pub density_calls: u64,
+    pub cleared: Vec<ClearArea>,
+    pub scenarios_off: BTreeSet<u32>,
+    pub ambient_removed: Vec<(u8, u16)>,
+    /// SixM v0.6: entities `FreezeEntityPosition` holds.
+    pub frozen: BTreeSet<Entity>,
+    /// SixM v0.6: the player the camera watches.
+    pub spectating: Option<u8>,
+    /// SixM v0.6: screens captured.
+    pub captures: u64,
+    /// SixM v0.2: animation dictionaries asked for (loading at the next frame) and in memory.
+    pub dicts_requested: BTreeSet<String>,
+    pub dicts: BTreeSet<String>,
+    /// What each ped plays now, its scenario, and what hangs on what.
+    pub playing: BTreeMap<Entity, Vec<AnimPlay>>,
+    pub scenarios: BTreeMap<Entity, ScenarioPlay>,
+    pub attached: BTreeMap<Entity, AttachTo>,
+    /// Every `clear_tasks`: (ped, how).
+    pub tasks_cleared: Vec<(Entity, u8)>,
+    /// Other players' peds this game shows.
+    pub remote_peds: BTreeSet<u8>,
+    /// SixM v0.2 (protocol 11): vehicle models' classes (default: car), and each vehicle's class state.
+    pub model_classes: BTreeMap<u64, u8>,
+    pub vehicle_states: BTreeMap<Entity, (u8, revived_net::proto::VehicleExt)>,
+    /// SixM v0.2 (protocol 15): sounds playing now (handle -> sound, frame it started), every sound played and
+    /// stopped in order, variables set, and how many frames a sound lasts (0: until stopped).
+    pub sounds: BTreeMap<SoundHandle, (SoundSpec, u64)>,
+    pub sounds_played: Vec<(SoundHandle, SoundSpec)>,
+    pub sounds_stopped: Vec<SoundHandle>,
+    pub sound_vars: Vec<(SoundHandle, String, f32)>,
+    pub sound_frames: u64,
+    /// SixM v0.2 (protocol 12): IPLs the game knows, and the loaded ones. An empty `ipl_names` knows every name.
+    pub ipl_names: BTreeSet<String>,
+    pub ipls: BTreeSet<String>,
+    /// Interiors: (handle, centre); a point within 30 m of a centre is in it. With `interiors_everywhere`, every
+    /// point is in an interior whose handle comes from the point rounded to 10 m (for the bot).
+    pub interiors: Vec<(i64, [f64; 3])>,
+    pub interiors_everywhere: bool,
+    /// (interior, lowercased set name) of entity sets that are on, and refreshes asked for.
+    pub entity_sets: BTreeSet<(i64, String)>,
+    pub refreshed: Vec<i64>,
+    /// The door system: hash -> (model, place, state, open ratio).
+    pub doors: BTreeMap<u32, (u32, [f64; 3], u8, f32)>,
+    /// SixM v0.2 (protocol 17): the local player's wanted level, and the limits scripts set (max, services off).
+    pub wanted: u8,
+    pub wanted_limits: (u8, u32),
+}
+
+impl Default for MockHost {
+    fn default() -> Self {
+        Self {
+            player: None,
+            teleports: Vec::new(),
+            chat: Vec::new(),
+            off: BTreeMap::new(),
+            entities: BTreeMap::new(),
+            local_armour: 0,
+            local_vehicle: 0,
+            arms: BTreeMap::new(),
+            models: BTreeMap::new(),
+            model_names: BTreeMap::new(),
+            loaded: BTreeSet::new(),
+            requested: BTreeSet::new(),
+            released: Vec::new(),
+            weapon_types: BTreeSet::new(),
+            weather_types: BTreeSet::new(),
+            clock: [12, 0, 0],
+            clock_held: false,
+            weather: Weather { from: 0, to: 0, blend: 0.0 },
+            weather_held: false,
+            notifications: Vec::new(),
+            help: Vec::new(),
+            subtitles: Vec::new(),
+            blips: BTreeMap::new(),
+            drawn: Vec::new(),
+            draw_frames: 0,
+            camera: None,
+            held: BTreeSet::new(),
+            frames: 0,
+            next_handle: 0x100,
+            density: Density::default(),
+            density_calls: 0,
+            cleared: Vec::new(),
+            scenarios_off: BTreeSet::new(),
+            ambient_removed: Vec::new(),
+            frozen: BTreeSet::new(),
+            spectating: None,
+            captures: 0,
+            dicts_requested: BTreeSet::new(),
+            dicts: BTreeSet::new(),
+            playing: BTreeMap::new(),
+            scenarios: BTreeMap::new(),
+            attached: BTreeMap::new(),
+            tasks_cleared: Vec::new(),
+            remote_peds: BTreeSet::new(),
+            model_classes: BTreeMap::new(),
+            vehicle_states: BTreeMap::new(),
+            sounds: BTreeMap::new(),
+            sounds_played: Vec::new(),
+            sounds_stopped: Vec::new(),
+            sound_vars: Vec::new(),
+            sound_frames: 0,
+            ipl_names: BTreeSet::new(),
+            ipls: BTreeSet::new(),
+            interiors: Vec::new(),
+            interiors_everywhere: false,
+            entity_sets: BTreeSet::new(),
+            refreshed: Vec::new(),
+            doors: BTreeMap::new(),
+            wanted: 0,
+            wanted_limits: (revived_net::proto::MAX_WANTED_LEVEL, 0),
+        }
+    }
+}
+
+impl MockHost {
+    fn on(&self, f: Feature) -> HostResult<()> {
+        self.feature(f).map_err(HostError::Unsupported)
+    }
+
+    /// The full hash for a 64-bit hash or the low 32 bits of one.
+    fn full(&self, hash: u64) -> Option<u64> {
+        if self.models.contains_key(&hash) {
+            return Some(hash);
+        }
+        (hash <= u64::from(u32::MAX)).then(|| self.models.keys().find(|h| **h as u32 == hash as u32).copied()).flatten()
+    }
+
+    fn ped(&self, e: Entity) -> HostResult<()> {
+        if remote_player(e).is_some_and(|id| self.remote_peds.contains(&id)) {
+            return Ok(());
+        }
+        match self.entity(e) {
+            Some(i) if i.kind == EntityKind::Ped => Ok(()),
+            Some(_) => Err(HostError::failed(format!("entity {e} is not a ped"))),
+            None => Err(HostError::failed(format!("no entity {e}"))),
+        }
+    }
+
+    fn create(&mut self, kind: EntityKind, model: u64, pos: [f64; 3], heading: f64) -> HostResult<Entity> {
+        self.on(Feature::Spawning)?;
+        let full = self.full(model).filter(|h| self.models[h] == kind).ok_or_else(|| HostError::failed(format!("{model:#x} is not a {kind:?} model")))?;
+        if !self.loaded.contains(&full) {
+            return Err(HostError::failed(format!("model {full:#x} isn't loaded (RequestModel, then wait for HasModelLoaded)")));
+        }
+        let h = self.next_handle;
+        self.next_handle += 1;
+        let health = if kind == EntityKind::Ped { 200 } else { 1000 };
+        self.entities.insert(h, EntityInfo { kind, model: full, pos, heading: heading.rem_euclid(360.0), health, max_health: health, armour: 0, vehicle: 0, weapon: 0 });
+        if kind == EntityKind::Vehicle {
+            use revived_net::proto::{gear, veh_class, VehicleExt};
+            let class = self.model_classes.get(&full).copied().unwrap_or(veh_class::CAR);
+            let ext = VehicleExt { gear: if class == veh_class::PLANE { gear::DEPLOYED } else { gear::NONE }, ..Default::default() };
+            self.vehicle_states.insert(h, (class, ext));
+        }
+        Ok(h)
+    }
+}
+
+impl GameHost for MockHost {
+    fn local_player(&self) -> Option<PlayerState> {
+        self.player
+    }
+    fn begin_frame(&mut self) {
+        self.frames += 1;
+        let ready = std::mem::take(&mut self.requested);
+        self.loaded.extend(ready);
+        let dicts = std::mem::take(&mut self.dicts_requested);
+        self.dicts.extend(dicts);
+    }
+    fn feature(&self, f: Feature) -> Result<(), String> {
+        self.off.get(&f).map_or(Ok(()), |why| Err(why.clone()))
+    }
+    fn entity(&self, e: Entity) -> Option<EntityInfo> {
+        if self.feature(Feature::Entities).is_err() {
+            return None;
+        }
+        if e == LOCAL_PED {
+            let s = self.player?;
+            return Some(EntityInfo {
+                kind: EntityKind::Ped,
+                model: self.full(u64::from(s.model)).unwrap_or(u64::from(s.model)),
+                pos: s.pos,
+                heading: f64::from(s.heading).to_degrees().rem_euclid(360.0),
+                health: i32::from(s.health),
+                max_health: 200,
+                armour: self.local_armour,
+                vehicle: self.local_vehicle,
+                weapon: self.arms.get(&e).map_or(0, |a| a.selected),
+            });
+        }
+        let mut i = *self.entities.get(&e)?;
+        if i.kind == EntityKind::Ped {
+            i.weapon = self.arms.get(&e).map_or(0, |a| a.selected);
+        }
+        Some(i)
+    }
+    fn teleport(&mut self, pos: [f64; 3]) -> bool {
+        self.teleports.push(pos);
+        if let Some(p) = &mut self.player {
+            p.pos = pos;
+            true
+        } else {
+            false
+        }
+    }
+    fn chat_line(&mut self, text: &str) {
+        self.chat.push(text.to_string());
+    }
+    fn set_coords(&mut self, e: Entity, pos: [f64; 3]) -> HostResult<()> {
+        self.on(Feature::Entities)?;
+        if e == LOCAL_PED && self.frozen.contains(&e) {
+            // Held: moved at once, no long teleport (an admin menu's noclip).
+            let p = self.player.as_mut().ok_or_else(|| HostError::failed("the player isn't in the world"))?;
+            p.pos = pos;
+            return Ok(());
+        }
+        if e == LOCAL_PED {
+            return if self.teleport(pos) { Ok(()) } else { Err(HostError::failed("the player isn't in the world")) };
+        }
+        let i = self.entities.get_mut(&e).ok_or_else(|| HostError::failed(format!("no entity {e}")))?;
+        i.pos = pos;
+        Ok(())
+    }
+    fn set_heading(&mut self, e: Entity, degrees: f64) -> HostResult<()> {
+        self.on(Feature::Entities)?;
+        if e == LOCAL_PED {
+            let p = self.player.as_mut().ok_or_else(|| HostError::failed("the player isn't in the world"))?;
+            p.heading = degrees.to_radians() as f32;
+            return Ok(());
+        }
+        let i = self.entities.get_mut(&e).ok_or_else(|| HostError::failed(format!("no entity {e}")))?;
+        i.heading = degrees.rem_euclid(360.0);
+        Ok(())
+    }
+    fn freeze(&mut self, e: Entity, on: bool) -> HostResult<()> {
+        self.on(Feature::Freeze)?;
+        if self.entity(e).is_none() {
+            return Err(HostError::failed(format!("no entity {e}")));
+        }
+        if on {
+            self.frozen.insert(e);
+        } else {
+            self.frozen.remove(&e);
+        }
+        Ok(())
+    }
+    fn frozen(&self, e: Entity) -> bool {
+        self.frozen.contains(&e)
+    }
+    fn spectate(&mut self, target: Option<u8>) -> HostResult<()> {
+        self.on(Feature::Spectate)?;
+        self.spectating = target;
+        Ok(())
+    }
+    fn spectating(&self) -> Option<u8> {
+        self.spectating
+    }
+    fn capture_screen(&mut self) -> HostResult<Frame> {
+        self.on(Feature::Screenshot)?;
+        if self.player.is_none() {
+            return Err(HostError::failed("the player isn't in the world"));
+        }
+        self.captures += 1;
+        // A small picture that changes with the frame count: rows of colour bands.
+        let (width, height) = (320u32, 180u32);
+        let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                rgb.extend_from_slice(&[(x * 255 / width) as u8, (y * 255 / height) as u8, (self.frames as u8).wrapping_mul(37)]);
+            }
+        }
+        Ok(Frame { width, height, rgb })
+    }
+    fn set_health(&mut self, e: Entity, health: i32) -> HostResult<()> {
+        self.on(Feature::Health)?;
+        if e == LOCAL_PED {
+            let p = self.player.as_mut().ok_or_else(|| HostError::failed("the player isn't in the world"))?;
+            p.health = health.clamp(0, 255) as u8;
+            return Ok(());
+        }
+        let i = self.entities.get_mut(&e).ok_or_else(|| HostError::failed(format!("no entity {e}")))?;
+        i.health = health.max(0);
+        Ok(())
+    }
+    fn set_armour(&mut self, ped: Entity, armour: i32) -> HostResult<()> {
+        self.on(Feature::Armour)?;
+        self.ped(ped)?;
+        if ped == LOCAL_PED {
+            self.local_armour = armour.max(0);
+        } else if let Some(i) = self.entities.get_mut(&ped) {
+            i.armour = armour.max(0);
+        }
+        Ok(())
+    }
+    fn give_weapon(&mut self, ped: Entity, weapon: u32, ammo: i32, equip: bool) -> HostResult<()> {
+        self.on(Feature::Weapons)?;
+        self.ped(ped)?;
+        if !self.weapon_types.contains(&weapon) {
+            return Err(HostError::failed(format!("the game has no weapon {weapon:#010x}")));
+        }
+        let a = self.arms.entry(ped).or_default();
+        *a.owned.entry(weapon).or_insert(0) += ammo.max(0);
+        if equip {
+            a.selected = weapon;
+        }
+        Ok(())
+    }
+    fn remove_weapon(&mut self, ped: Entity, weapon: u32) -> HostResult<()> {
+        self.on(Feature::Weapons)?;
+        self.ped(ped)?;
+        let a = self.arms.entry(ped).or_default();
+        a.owned.remove(&weapon);
+        if a.selected == weapon {
+            a.selected = 0;
+        }
+        Ok(())
+    }
+    fn remove_all_weapons(&mut self, ped: Entity) -> HostResult<()> {
+        self.on(Feature::Weapons)?;
+        self.ped(ped)?;
+        self.arms.remove(&ped);
+        Ok(())
+    }
+    fn has_weapon(&self, ped: Entity, weapon: u32) -> HostResult<bool> {
+        self.on(Feature::Weapons)?;
+        self.ped(ped)?;
+        Ok(self.arms.get(&ped).is_some_and(|a| a.owned.contains_key(&weapon)))
+    }
+    fn select_weapon(&mut self, ped: Entity, weapon: u32) -> HostResult<()> {
+        self.on(Feature::Weapons)?;
+        self.ped(ped)?;
+        let a = self.arms.entry(ped).or_default();
+        if weapon != 0 && !a.owned.contains_key(&weapon) {
+            return Err(HostError::failed(format!("the ped has no weapon {weapon:#010x}")));
+        }
+        a.selected = weapon;
+        Ok(())
+    }
+    fn model(&self, hash: u64) -> HostResult<Option<ModelInfo>> {
+        self.on(Feature::Models)?;
+        Ok(self.full(hash).map(|h| ModelInfo { hash: h, kind: self.models[&h], loaded: self.loaded.contains(&h) }))
+    }
+    fn model_by_name(&self, name: &str) -> HostResult<Option<u64>> {
+        self.on(Feature::Models)?;
+        Ok(self.model_names.get(&name.to_ascii_lowercase()).copied())
+    }
+    fn request_model(&mut self, hash: u64) -> HostResult<()> {
+        self.on(Feature::Models)?;
+        let full = self.full(hash).ok_or_else(|| HostError::failed(format!("the game has no model {hash:#x}")))?;
+        if !self.loaded.contains(&full) {
+            self.requested.insert(full);
+        }
+        Ok(())
+    }
+    fn release_model(&mut self, hash: u64) {
+        if let Some(full) = self.full(hash) {
+            self.released.push(full);
+        }
+    }
+    fn create_vehicle(&mut self, model: u64, pos: [f64; 3], heading: f64) -> HostResult<Entity> {
+        self.create(EntityKind::Vehicle, model, pos, heading)
+    }
+    fn create_ped(&mut self, model: u64, pos: [f64; 3], heading: f64) -> HostResult<Entity> {
+        self.create(EntityKind::Ped, model, pos, heading)
+    }
+    fn delete_entity(&mut self, e: Entity) -> HostResult<()> {
+        self.on(Feature::Spawning)?;
+        self.entities.remove(&e).ok_or_else(|| HostError::failed(format!("entity {e} wasn't made by a script")))?;
+        self.arms.remove(&e);
+        self.playing.remove(&e);
+        self.scenarios.remove(&e);
+        self.attached.remove(&e);
+        self.attached.retain(|_, a| a.to != e);
+        if self.local_vehicle == e {
+            self.local_vehicle = 0;
+        }
+        for i in self.entities.values_mut() {
+            if i.vehicle == e {
+                i.vehicle = 0;
+            }
+        }
+        Ok(())
+    }
+    fn enter_vehicle(&mut self, ped: Entity, vehicle: Entity, _seat: i32, _warp: bool) -> HostResult<()> {
+        self.on(Feature::EnterVehicle)?;
+        self.ped(ped)?;
+        if self.entities.get(&vehicle).is_none_or(|i| i.kind != EntityKind::Vehicle) {
+            return Err(HostError::failed(format!("{vehicle} is not a vehicle")));
+        }
+        if ped == LOCAL_PED {
+            self.local_vehicle = vehicle;
+        } else if let Some(i) = self.entities.get_mut(&ped) {
+            i.vehicle = vehicle;
+        }
+        Ok(())
+    }
+    fn clock(&self) -> HostResult<[u8; 3]> {
+        self.on(Feature::Clock)?;
+        Ok(self.clock)
+    }
+    fn set_clock(&mut self, hms: [u8; 3]) -> HostResult<()> {
+        self.on(Feature::Clock)?;
+        self.clock = hms;
+        self.clock_held = true;
+        Ok(())
+    }
+    fn release_clock(&mut self) {
+        self.clock_held = false;
+    }
+    fn weather(&self) -> HostResult<Weather> {
+        self.on(Feature::Weather)?;
+        Ok(self.weather)
+    }
+    fn set_weather(&mut self, hash: u32, _seconds: f32) -> HostResult<()> {
+        self.on(Feature::Weather)?;
+        if !self.weather_types.contains(&hash) {
+            return Err(HostError::failed(format!("the game has no weather type {hash:#010x}")));
+        }
+        self.weather = Weather { from: hash, to: hash, blend: 0.0 };
+        self.weather_held = true;
+        Ok(())
+    }
+    fn release_weather(&mut self) {
+        self.weather_held = false;
+    }
+    fn notify(&mut self, text: &str) -> HostResult<()> {
+        self.on(Feature::Text)?;
+        self.notifications.push(text.to_string());
+        Ok(())
+    }
+    fn help_text(&mut self, text: &str, ms: i32) -> HostResult<()> {
+        self.on(Feature::Text)?;
+        self.help.push((text.to_string(), ms));
+        Ok(())
+    }
+    fn subtitle(&mut self, text: &str, ms: i32) -> HostResult<()> {
+        self.on(Feature::Text)?;
+        self.subtitles.push((text.to_string(), ms));
+        Ok(())
+    }
+    fn set_blip(&mut self, id: Blip, info: &BlipInfo) -> HostResult<()> {
+        self.on(Feature::Blips)?;
+        if matches!(info.at, BlipAt::Radius(..)) {
+            self.on(Feature::RadiusBlips)?;
+        }
+        if info.route {
+            self.on(Feature::BlipRoutes)?;
+        }
+        if let BlipAt::Entity(e) = info.at {
+            if self.entity(e).is_none() {
+                return Err(HostError::failed(format!("no entity {e}")));
+            }
+        }
+        self.blips.insert(id, info.clone());
+        Ok(())
+    }
+    fn remove_blip(&mut self, id: Blip) {
+        self.blips.remove(&id);
+    }
+    fn draw(&mut self, items: &[Draw]) {
+        if self.feature(Feature::Draw).is_ok() {
+            self.drawn = items.to_vec();
+            if !items.is_empty() {
+                self.draw_frames += 1;
+            }
+        }
+    }
+    fn world_to_screen(&self, pos: [f64; 3]) -> Option<[f32; 2]> {
+        let c = self.camera.filter(|_| self.feature(Feature::Draw).is_ok())?;
+        if pos[1] <= c[1] {
+            return None;
+        }
+        let p = [((pos[0] - c[0]) / 100.0 + 0.5) as f32, (0.5 - (pos[2] - c[2]) / 100.0) as f32];
+        p.iter().all(|v| (0.0..=1.0).contains(v)).then_some(p)
+    }
+    fn key_down(&self, key: &Key) -> HostResult<bool> {
+        self.on(Feature::Input)?;
+        if key.mapper == Mapper::MouseWheel {
+            return Err(HostError::unsupported("the mock can't scroll"));
+        }
+        Ok(self.held.contains(&format!("{}:{}", key.mapper.name(), key.name)))
+    }
+    fn request_anim_dict(&mut self, dict: &str) -> HostResult<()> {
+        self.on(Feature::Animations)?;
+        if !self.dicts.contains(dict) {
+            self.dicts_requested.insert(dict.to_string());
+        }
+        Ok(())
+    }
+    fn anim_dict_loaded(&self, dict: &str) -> HostResult<bool> {
+        self.on(Feature::Animations)?;
+        Ok(self.dicts.contains(dict))
+    }
+    fn remove_anim_dict(&mut self, dict: &str) {
+        self.dicts.remove(dict);
+    }
+    fn play_anim(&mut self, ped: Entity, anim: &AnimPlay) -> HostResult<()> {
+        self.on(Feature::Animations)?;
+        self.ped(ped)?;
+        let list = self.playing.entry(ped).or_default();
+        if anim.flags & 16 == 0 {
+            list.retain(|a| a.flags & 16 != 0);
+            self.scenarios.remove(&ped);
+        }
+        list.retain(|a| (a.dict.as_str(), a.name.as_str()) != (anim.dict.as_str(), anim.name.as_str()));
+        list.push(anim.clone());
+        Ok(())
+    }
+    fn stop_anim(&mut self, ped: Entity, dict: &str, name: &str, _blend_out: f32) -> HostResult<()> {
+        self.on(Feature::Animations)?;
+        self.ped(ped)?;
+        if let Some(l) = self.playing.get_mut(&ped) {
+            l.retain(|a| (a.dict.as_str(), a.name.as_str()) != (dict, name));
+        }
+        Ok(())
+    }
+    fn clear_tasks(&mut self, ped: Entity, how: u8) -> HostResult<()> {
+        self.on(Feature::Animations)?;
+        self.ped(ped)?;
+        self.tasks_cleared.push((ped, how));
+        if how == 2 {
+            if let Some(l) = self.playing.get_mut(&ped) {
+                l.retain(|a| a.flags & 16 == 0);
+            }
+        } else {
+            self.playing.remove(&ped);
+            self.scenarios.remove(&ped);
+        }
+        Ok(())
+    }
+    fn start_scenario(&mut self, ped: Entity, s: &ScenarioPlay) -> HostResult<()> {
+        self.on(Feature::ScenarioTasks)?;
+        self.ped(ped)?;
+        self.playing.remove(&ped);
+        self.scenarios.insert(ped, s.clone());
+        Ok(())
+    }
+    fn attach(&mut self, e: Entity, a: &AttachTo) -> HostResult<()> {
+        self.on(Feature::Attachments)?;
+        let known = |h: Entity| self.entity(h).is_some() || remote_player(h).is_some_and(|id| self.remote_peds.contains(&id));
+        if !known(e) || !known(a.to) {
+            return Err(HostError::failed(format!("no entity {} or {}", e, a.to)));
+        }
+        self.attached.insert(e, *a);
+        Ok(())
+    }
+    fn detach(&mut self, e: Entity, _flags: u8) -> HostResult<()> {
+        self.on(Feature::Attachments)?;
+        self.attached.remove(&e);
+        Ok(())
+    }
+    fn create_object(&mut self, model: u64, pos: [f64; 3], heading: f64) -> HostResult<Entity> {
+        self.on(Feature::Objects)?;
+        self.create(EntityKind::Object, model, pos, heading)
+    }
+    fn set_density(&mut self, d: Density) -> HostResult<()> {
+        self.on(Feature::Population)?;
+        self.density = d;
+        self.density_calls += 1;
+        Ok(())
+    }
+    fn clear_area(&mut self, c: ClearArea) -> HostResult<()> {
+        self.on(Feature::Population)?;
+        self.cleared.push(c);
+        Ok(())
+    }
+    fn set_scenarios_off(&mut self, types: &BTreeSet<u32>) -> HostResult<()> {
+        self.on(Feature::Scenarios)?;
+        self.scenarios_off = types.clone();
+        Ok(())
+    }
+    fn remove_ambient(&mut self, kind: u8, key: u16) -> HostResult<()> {
+        self.on(Feature::Population)?;
+        self.ambient_removed.push((kind, key));
+        Ok(())
+    }
+    fn vehicle_class_state(&self, veh: Entity) -> HostResult<(u8, revived_net::proto::VehicleExt)> {
+        self.on(Feature::Entities)?;
+        let veh = if veh == LOCAL_PED { self.local_vehicle } else { veh };
+        self.vehicle_states.get(&veh).copied().ok_or_else(|| HostError::failed(format!("entity {veh} is not a vehicle")))
+    }
+    fn control_vehicle(&mut self, veh: Entity, c: VehicleControl) -> HostResult<()> {
+        use revived_net::proto::{ext_bits, gear, veh_class};
+        self.on(c.feature())?;
+        let Some((class, ext)) = self.vehicle_states.get_mut(&veh) else { return Err(HostError::failed(format!("entity {veh} is not a vehicle"))) };
+        let fits = match c {
+            VehicleControl::Gear(_) | VehicleControl::Nozzle(_) => *class == veh_class::PLANE,
+            VehicleControl::Rotor(_) => veh_class::is_aircraft(*class),
+            VehicleControl::Anchor(_) => veh_class::is_boat(*class),
+            VehicleControl::TrainSpeed(_) | VehicleControl::TrainCruise(_) | VehicleControl::TrainStops(_) => veh_class::is_train(*class),
+            VehicleControl::Engine { .. } => true,
+        };
+        if !fits {
+            return Err(HostError::failed(format!("entity {veh} is not that kind of vehicle")));
+        }
+        match c {
+            VehicleControl::Gear(g) => ext.gear = match g { 0 | 2 => gear::DEPLOYED, _ => gear::RETRACTED },
+            VehicleControl::Rotor(v) => ext.set_rotor_speed(v),
+            VehicleControl::Nozzle(v) => ext.set_nozzle_position(v),
+            VehicleControl::Anchor(on) => ext.set(ext_bits::ANCHORED, on),
+            VehicleControl::Engine { on, .. } => ext.set(ext_bits::ENGINE_ON, on),
+            VehicleControl::TrainSpeed(_) => {}
+            VehicleControl::TrainCruise(v) => ext.cruise = v.clamp(-revived_net::proto::MAX_TRAIN_SPEED, revived_net::proto::MAX_TRAIN_SPEED),
+            VehicleControl::TrainStops(on) => ext.set(ext_bits::TRAIN_STOPS, on),
+        }
+        Ok(())
+    }
+    fn wanted_level(&self) -> HostResult<u8> {
+        self.on(Feature::Wanted)?;
+        Ok(self.wanted)
+    }
+    fn set_wanted_level(&mut self, level: u8) -> HostResult<()> {
+        self.on(Feature::Wanted)?;
+        self.wanted = level.min(self.wanted_limits.0);
+        Ok(())
+    }
+    fn set_wanted_limits(&mut self, max: u8, dispatch_off: u32) -> HostResult<()> {
+        self.on(Feature::Wanted)?;
+        self.wanted_limits = (max, dispatch_off);
+        self.wanted = self.wanted.min(max);
+        Ok(())
+    }
+    fn model_class(&self, model: u64) -> HostResult<u8> {
+        self.on(Feature::Models)?;
+        let full = self.full(model).filter(|h| self.models[h] == EntityKind::Vehicle).ok_or_else(|| HostError::failed(format!("{model:#x} is not a vehicle model")))?;
+        Ok(self.model_classes.get(&full).copied().unwrap_or(revived_net::proto::veh_class::CAR))
+    }
+    fn play_sound(&mut self, id: SoundHandle, sound: &SoundSpec) -> HostResult<()> {
+        self.on(Feature::Sounds)?;
+        if let SoundSource::Entity(e) = sound.source {
+            self.entity(e).ok_or_else(|| HostError::failed(format!("no entity {e}")))?;
+        }
+        self.sounds.insert(id, (sound.clone(), self.frames));
+        self.sounds_played.push((id, sound.clone()));
+        Ok(())
+    }
+    fn stop_sound(&mut self, id: SoundHandle) {
+        if self.sounds.remove(&id).is_some() {
+            self.sounds_stopped.push(id);
+        }
+    }
+    fn sound_finished(&self, id: SoundHandle) -> HostResult<bool> {
+        self.on(Feature::Sounds)?;
+        Ok(match self.sounds.get(&id) {
+            None => true,
+            Some((_, at)) => self.sound_frames > 0 && self.frames.saturating_sub(*at) >= self.sound_frames,
+        })
+    }
+    fn set_sound_variable(&mut self, id: SoundHandle, name: &str, value: f32) -> HostResult<()> {
+        self.on(Feature::Sounds)?;
+        if !self.sounds.contains_key(&id) {
+            return Err(HostError::failed(format!("sound {id} isn't playing")));
+        }
+        self.sound_vars.push((id, name.to_string(), value));
+        Ok(())
+    }
+
+    fn ipl_active(&self, name: &str) -> HostResult<bool> {
+        self.on(Feature::Ipls)?;
+        Ok(self.ipls.contains(&name.to_ascii_lowercase()))
+    }
+    fn set_ipl(&mut self, name: &str, active: bool) -> HostResult<()> {
+        self.on(Feature::Ipls)?;
+        let name = name.to_ascii_lowercase();
+        if !self.ipl_names.is_empty() && !self.ipl_names.contains(&name) {
+            return Err(HostError::failed(format!("no IPL {name:?} in this game")));
+        }
+        if active {
+            self.ipls.insert(name);
+        } else {
+            self.ipls.remove(&name);
+        }
+        Ok(())
+    }
+    fn interior_at(&self, pos: [f64; 3]) -> HostResult<i64> {
+        self.on(Feature::Interiors)?;
+        if self.interiors_everywhere {
+            let cell = pos.map(|c| (c / 10.0).round() as i64 & 0xFFFF);
+            return Ok(1 << 48 | cell[0] << 32 | cell[1] << 16 | cell[2]);
+        }
+        let near = |c: &[f64; 3]| (0..3).map(|i| (c[i] - pos[i]).powi(2)).sum::<f64>() <= 30.0 * 30.0;
+        Ok(self.interiors.iter().find(|(_, c)| near(c)).map_or(0, |(h, _)| *h))
+    }
+    fn entity_set_active(&self, interior: i64, name: &str) -> HostResult<bool> {
+        self.on(Feature::Interiors)?;
+        Ok(self.entity_sets.contains(&(interior, name.to_ascii_lowercase())))
+    }
+    fn set_entity_set(&mut self, interior: i64, name: &str, active: bool) -> HostResult<()> {
+        self.on(Feature::Interiors)?;
+        if interior == 0 {
+            return Err(HostError::failed("no interior"));
+        }
+        let key = (interior, name.to_ascii_lowercase());
+        if active {
+            self.entity_sets.insert(key);
+        } else {
+            self.entity_sets.remove(&key);
+        }
+        Ok(())
+    }
+    fn refresh_interior(&mut self, interior: i64) -> HostResult<()> {
+        self.on(Feature::Interiors)?;
+        self.refreshed.push(interior);
+        Ok(())
+    }
+    fn add_door(&mut self, hash: u32, model: u32, pos: [f64; 3]) -> HostResult<()> {
+        self.on(Feature::Doors)?;
+        let old = self.doors.get(&hash).map_or((0, 0.0), |d| (d.2, d.3));
+        self.doors.insert(hash, (model, pos, old.0, old.1));
+        Ok(())
+    }
+    fn remove_door(&mut self, hash: u32) -> HostResult<()> {
+        self.on(Feature::Doors)?;
+        self.doors.remove(&hash).map(|_| ()).ok_or_else(|| HostError::failed(format!("no door {hash:#x}")))
+    }
+    fn door(&self, hash: u32) -> HostResult<Option<(u8, f32)>> {
+        self.on(Feature::Doors)?;
+        Ok(self.doors.get(&hash).map(|d| (d.2, d.3)))
+    }
+    fn set_door_state(&mut self, hash: u32, state: u8) -> HostResult<()> {
+        self.on(Feature::Doors)?;
+        let d = self.doors.get_mut(&hash).ok_or_else(|| HostError::failed(format!("no door {hash:#x}")))?;
+        d.2 = state;
+        Ok(())
+    }
+    fn set_door_ratio(&mut self, hash: u32, ratio: f32) -> HostResult<()> {
+        self.on(Feature::Doors)?;
+        let d = self.doors.get_mut(&hash).ok_or_else(|| HostError::failed(format!("no door {hash:#x}")))?;
+        d.3 = ratio.clamp(-1.0, 1.0);
+        Ok(())
+    }
+}
+
+/// A mock the test keeps a handle to (`Rc<RefCell<MockHost>>`), to look at what scripts did.
+macro_rules! forward {
+    ($($name:ident(&self $(, $a:ident: $t:ty)*) -> $r:ty;)* ; $($mname:ident(&mut self $(, $ma:ident: $mt:ty)*) -> $mr:ty;)*) => {
+        impl GameHost for std::rc::Rc<std::cell::RefCell<MockHost>> {
+            $(fn $name(&self $(, $a: $t)*) -> $r { self.borrow().$name($($a),*) })*
+            $(fn $mname(&mut self $(, $ma: $mt)*) -> $mr { self.borrow_mut().$mname($($ma),*) })*
+        }
+    };
+}
+
+forward! {
+    local_player(&self) -> Option<PlayerState>;
+    feature(&self, f: Feature) -> Result<(), String>;
+    entity(&self, e: Entity) -> Option<EntityInfo>;
+    has_weapon(&self, ped: Entity, weapon: u32) -> HostResult<bool>;
+    model(&self, hash: u64) -> HostResult<Option<ModelInfo>>;
+    model_by_name(&self, name: &str) -> HostResult<Option<u64>>;
+    clock(&self) -> HostResult<[u8; 3]>;
+    weather(&self) -> HostResult<Weather>;
+    world_to_screen(&self, pos: [f64; 3]) -> Option<[f32; 2]>;
+    key_down(&self, key: &Key) -> HostResult<bool>;
+    frozen(&self, e: Entity) -> bool;
+    spectating(&self) -> Option<u8>;
+    anim_dict_loaded(&self, dict: &str) -> HostResult<bool>;
+    vehicle_class_state(&self, veh: Entity) -> HostResult<(u8, revived_net::proto::VehicleExt)>;
+    model_class(&self, model: u64) -> HostResult<u8>;
+    sound_finished(&self, id: SoundHandle) -> HostResult<bool>;
+    ipl_active(&self, name: &str) -> HostResult<bool>;
+    interior_at(&self, pos: [f64; 3]) -> HostResult<i64>;
+    entity_set_active(&self, interior: i64, name: &str) -> HostResult<bool>;
+    door(&self, hash: u32) -> HostResult<Option<(u8, f32)>>;
+    wanted_level(&self) -> HostResult<u8>;
+    ;
+    begin_frame(&mut self) -> ();
+    teleport(&mut self, pos: [f64; 3]) -> bool;
+    chat_line(&mut self, text: &str) -> ();
+    set_coords(&mut self, e: Entity, pos: [f64; 3]) -> HostResult<()>;
+    set_heading(&mut self, e: Entity, degrees: f64) -> HostResult<()>;
+    freeze(&mut self, e: Entity, on: bool) -> HostResult<()>;
+    spectate(&mut self, target: Option<u8>) -> HostResult<()>;
+    capture_screen(&mut self) -> HostResult<Frame>;
+    set_health(&mut self, e: Entity, health: i32) -> HostResult<()>;
+    set_armour(&mut self, ped: Entity, armour: i32) -> HostResult<()>;
+    give_weapon(&mut self, ped: Entity, weapon: u32, ammo: i32, equip: bool) -> HostResult<()>;
+    remove_weapon(&mut self, ped: Entity, weapon: u32) -> HostResult<()>;
+    remove_all_weapons(&mut self, ped: Entity) -> HostResult<()>;
+    select_weapon(&mut self, ped: Entity, weapon: u32) -> HostResult<()>;
+    request_model(&mut self, hash: u64) -> HostResult<()>;
+    release_model(&mut self, hash: u64) -> ();
+    create_vehicle(&mut self, model: u64, pos: [f64; 3], heading: f64) -> HostResult<Entity>;
+    create_ped(&mut self, model: u64, pos: [f64; 3], heading: f64) -> HostResult<Entity>;
+    delete_entity(&mut self, e: Entity) -> HostResult<()>;
+    enter_vehicle(&mut self, ped: Entity, vehicle: Entity, seat: i32, warp: bool) -> HostResult<()>;
+    set_clock(&mut self, hms: [u8; 3]) -> HostResult<()>;
+    release_clock(&mut self) -> ();
+    set_weather(&mut self, hash: u32, seconds: f32) -> HostResult<()>;
+    release_weather(&mut self) -> ();
+    notify(&mut self, text: &str) -> HostResult<()>;
+    help_text(&mut self, text: &str, ms: i32) -> HostResult<()>;
+    subtitle(&mut self, text: &str, ms: i32) -> HostResult<()>;
+    set_blip(&mut self, id: Blip, info: &BlipInfo) -> HostResult<()>;
+    remove_blip(&mut self, id: Blip) -> ();
+    draw(&mut self, items: &[Draw]) -> ();
+    request_anim_dict(&mut self, dict: &str) -> HostResult<()>;
+    remove_anim_dict(&mut self, dict: &str) -> ();
+    play_anim(&mut self, ped: Entity, anim: &AnimPlay) -> HostResult<()>;
+    stop_anim(&mut self, ped: Entity, dict: &str, name: &str, blend_out: f32) -> HostResult<()>;
+    clear_tasks(&mut self, ped: Entity, how: u8) -> HostResult<()>;
+    start_scenario(&mut self, ped: Entity, s: &ScenarioPlay) -> HostResult<()>;
+    attach(&mut self, e: Entity, a: &AttachTo) -> HostResult<()>;
+    detach(&mut self, e: Entity, flags: u8) -> HostResult<()>;
+    create_object(&mut self, model: u64, pos: [f64; 3], heading: f64) -> HostResult<Entity>;
+    set_density(&mut self, d: Density) -> HostResult<()>;
+    clear_area(&mut self, c: ClearArea) -> HostResult<()>;
+    set_scenarios_off(&mut self, types: &BTreeSet<u32>) -> HostResult<()>;
+    set_scenario_group(&mut self, group: u32, enabled: bool) -> HostResult<()>;
+    remove_ambient(&mut self, kind: u8, key: u16) -> HostResult<()>;
+    control_vehicle(&mut self, veh: Entity, c: VehicleControl) -> HostResult<()>;
+    play_sound(&mut self, id: SoundHandle, sound: &SoundSpec) -> HostResult<()>;
+    stop_sound(&mut self, id: SoundHandle) -> ();
+    set_sound_variable(&mut self, id: SoundHandle, name: &str, value: f32) -> HostResult<()>;
+    set_ipl(&mut self, name: &str, active: bool) -> HostResult<()>;
+    set_entity_set(&mut self, interior: i64, name: &str, active: bool) -> HostResult<()>;
+    refresh_interior(&mut self, interior: i64) -> HostResult<()>;
+    add_door(&mut self, hash: u32, model: u32, pos: [f64; 3]) -> HostResult<()>;
+    remove_door(&mut self, hash: u32) -> HostResult<()>;
+    set_door_state(&mut self, hash: u32, state: u8) -> HostResult<()>;
+    set_door_ratio(&mut self, hash: u32, ratio: f32) -> HostResult<()>;
+    set_wanted_level(&mut self, level: u8) -> HostResult<()>;
+    set_wanted_limits(&mut self, max: u8, dispatch_off: u32) -> HostResult<()>;
+}

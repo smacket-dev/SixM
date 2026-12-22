@@ -1,0 +1,28 @@
+# Loopback only. Copy to your own private config before changing the bind address.
+bind = "127.0.0.1"
+port = 7777
+name = "SixM local session"
+password = ""
+max_players = 16
+ambient = false
+scoped_sync = false
+record = ""
+perf_every = 0
+# SixM v0.3: server directory (docs/sixm/directory.md). Off unless both are set:
+# lobby = "public"                    # "public" = listed, "private" = join code only, "local" = never registered
+# directory = "directory.example:7790"  # a sixm-directory you run or trust
+# SixM v0.6 (docs/sixm/monitoring.md): /health and /metrics on 127.0.0.1 only (0 = off),
+# daily restarts at local times with chat warnings. Run with --supervise to come back after them.
+health_port = 0
+# SixM v0.4 (docs/sixm/http.md): also serve resources' SetHttpHandler under /<resource>/ on that port.
+http_handlers = false
+restart_times = ""
+restart_warnings = "30, 15, 10, 5, 4, 3, 2, 1"
+# SixM v0.6 (docs/sixm/dashboard.md): the web admin dashboard on 127.0.0.1 only (0 = off).
+# The first start prints a one-time setup PIN to make the host account.
+dashboard_port = 0
+# SixM v0.3 (docs/sixm/joining.md): players who may wait for a slot when full (0 = refuse them),
+# ACE principals that go first, and how long scripts' playerConnecting deferrals may take.
+queue_size = 0
+queue_priority = ""
+deferral_timeout = 120

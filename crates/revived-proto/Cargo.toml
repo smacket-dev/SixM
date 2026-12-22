@@ -1,0 +1,11 @@
+[package]
+name = "revived-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Wire protocol v0: encode/decode, PlayerState, messages"
+
+[dependencies]
+sha2 = "0.10"
+ed25519-dalek = "2.2" # BSD-3-Clause: player identity signatures (SixM v0.3)

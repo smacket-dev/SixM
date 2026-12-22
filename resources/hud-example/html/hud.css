@@ -1,0 +1,36 @@
+/* SixM example HUD. The page is transparent: only what's drawn here covers the game. */
+/* SixM colours: docs/sixm/branding/BRANDING.md. Replace them with your server's own look. */
+:root { --ink: #ffffff; --muted: #b4bac6; --dim: rgba(21, 25, 39, 0.78); --line: rgba(255, 255, 255, 0.08); --hp: #ff5c6c; --ar: #6fe3c1; --accent: #ff763f; --fill: #bc401a; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; font: 15px/1.3 "Segoe UI", system-ui, sans-serif; color: var(--ink); user-select: none; }
+
+.hud { position: absolute; left: 28px; bottom: 30px; width: 260px; padding: 10px 12px 10px 14px; border-radius: 10px; background: var(--dim); border: 1px solid var(--line); border-left: 3px solid var(--accent); transition: opacity .2s; }
+.top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.mark { width: 18px; height: 18px; opacity: .9; }
+.hud.hidden { opacity: 0; }
+.clock { font-size: 22px; font-weight: 600; letter-spacing: .04em; color: var(--ink); font-variant-numeric: tabular-nums; }
+.bar { display: grid; grid-template-columns: 28px 1fr 38px; align-items: center; gap: 8px; margin: 4px 0; }
+.label { font-size: 11px; font-weight: 700; letter-spacing: .06em; color: var(--muted); }
+.value { font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+.track { height: 8px; border-radius: 4px; background: rgba(255, 255, 255, .12); overflow: hidden; }
+.fill { height: 100%; width: 0; border-radius: 5px; transition: width .25s ease-out; }
+.health .fill { background: var(--hp); }
+.armour .fill { background: var(--ar); }
+.hud.compact { width: 190px; padding: 6px 8px; }
+.hud.compact .clock { font-size: 16px; }
+.hud.compact .mark { width: 14px; height: 14px; }
+.hud.compact .track { height: 6px; }
+
+.panel { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 340px; padding: 20px 22px; border-radius: 12px; background: rgba(32, 37, 55, .96); border: 1px solid rgba(255, 255, 255, .08); border-top: 3px solid var(--accent); box-shadow: 0 12px 40px rgba(0, 0, 0, .45); }
+.panel .title { display: flex; align-items: center; gap: 10px; }
+.panel .title .mark { width: 22px; height: 22px; }
+.panel[hidden] { display: none; }
+.panel h1 { margin: 0 0 4px; font-size: 20px; }
+.panel .who { margin: 0 0 14px; color: var(--muted); min-height: 1em; }
+.panel label { display: flex; gap: 10px; align-items: center; padding: 8px 0; cursor: pointer; }
+.panel input { width: 18px; height: 18px; accent-color: var(--accent); }
+.buttons { margin-top: 14px; text-align: right; }
+button { font: inherit; padding: 8px 18px; border: 0; border-radius: 6px; background: var(--fill); color: #ffffff; font-weight: 600; cursor: pointer; }
+button:hover { background: #ca481c; }
+button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.hint { margin: 12px 0 0; font-size: 12px; color: var(--muted); opacity: .8; }

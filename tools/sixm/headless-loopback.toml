@@ -1,0 +1,19 @@
+# Private, standalone IPv4 loopback review only.
+bind = "127.0.0.1"
+port = 0
+name = "SixM headless staging"
+password = ""
+max_players = 16
+ambient = false
+scoped_sync = false
+record = ""
+perf_every = 0
+assets = false
+lobby = "local"
+directory = ""
+health_port = 0
+http_handlers = false
+dashboard_port = 0
+resources = ""
+required_resource = ""
+server_cfg = ""

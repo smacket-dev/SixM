@@ -1,0 +1,12 @@
+[package]
+name = "sixm-nui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "SixM browser UI for client scripts (FiveM NUI's model): pages, messages, callbacks, focus, isolation"
+
+[dependencies]
+sixm-assets = { path = "../sixm-assets" }
+sixm-resources = { path = "../sixm-resources" }
+serde_json = "1" # MIT OR Apache-2.0, already locked

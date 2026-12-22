@@ -1,0 +1,11 @@
+[package]
+name = "revived-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "UDP transport, reliable events, clock sync, interpolation"
+
+[dependencies]
+revived-proto = { path = "../revived-proto" }
+getrandom = "0.2"  # MIT OR Apache-2.0: player identity seeds, server nonces (SixM v0.3)

@@ -1,0 +1,54 @@
+name: SixM Windows headless tests
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full commit SHA to verify
+        required: true
+        type: string
+      suite:
+        description: Headless test selection
+        required: true
+        default: headless
+        type: choice
+        options:
+          - headless
+          - startup-cli
+permissions:
+  contents: read
+jobs:
+  headless:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Require the exact dispatched revision
+        id: revision
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          RUN_SHA: ${{ github.sha }}
+          TEST_SUITE: ${{ inputs.suite }}
+        run: |
+          if ($env:EXPECTED_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:EXPECTED_SHA -cne $env:RUN_SHA) {
+            throw 'Headless validation requires the exact dispatched commit SHA.'
+          }
+          if ($env:TEST_SUITE -cnotin @('headless', 'startup-cli')) {
+            throw 'Choose a supported headless test suite.'
+          }
+      - uses: actions/checkout@v4
+        id: checkout
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Test shared crates and headless bot
+        if: inputs.suite == 'headless'
+        shell: pwsh
+        run: cargo +stable test --locked --workspace --exclude revived --exclude revived-server -- --skip refuses_internal_targets_without_connecting
+      - name: Test server library and encoded sessions
+        if: ${{ !cancelled() && steps.revision.outcome == 'success' && steps.checkout.outcome == 'success' && inputs.suite == 'headless' }}
+        shell: pwsh
+        run: cargo +stable test --locked -p revived-server --lib --test session -- --skip serves_over_tcp_on_loopback_only
+      - name: Test offline configuration and startup readiness CLI
+        if: ${{ !cancelled() && steps.revision.outcome == 'success' && steps.checkout.outcome == 'success' && inputs.suite == 'startup-cli' }}
+        shell: pwsh
+        run: cargo +stable test --locked -p revived-server --test config_check --test startup_required_resource --test config_discovery

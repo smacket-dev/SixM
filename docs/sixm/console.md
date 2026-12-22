@@ -1,0 +1,155 @@
+# Console, convars and server.cfg
+
+SixM runs every console line through one dispatcher,
+[`server/src/console.rs`](../../server/src/console.rs). The same code reads lines typed into
+the server console (standard input), lines in `server.cfg` and the files it runs with `exec`,
+and players' chat commands. It is written only from FiveM's public
+[server commands](https://docs.fivem.net/docs/server-manual/server-commands/) and
+[convars](https://docs.fivem.net/docs/scripting-reference/convars/) pages. Convars live in
+[`server/src/convar.rs`](../../server/src/convar.rs).
+
+This is roadmap v0.4 item 4 (commands and convars). It changes no wire format.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `start`, `stop`, `restart`, `ensure <name or [category]>`, `refresh` | Resource commands. See [resources.md](resources.md#starting-and-stopping). |
+| `set <name> <value>` | Sets a server-only convar. |
+| `setr <name> <value>` | Sets a replicated convar, which clients may read. Only the server changes it. |
+| `sets <name> <value>` | Sets a server info convar, meant for the server's public details. |
+| `<name>` | Prints a convar's value and kind, such as `game_mode = "race" (replicated)`. |
+| `exec <file>` | Runs each line of a file as console commands. Paths start in the server's working folder (its data folder). |
+| `add_ace`, `remove_ace`, `add_principal`, `remove_principal`, `test_ace`, `list_aces`, `list_principals` | Access control. See [permissions.md](permissions.md). |
+| `status`, `clientkick`/`kick`, `ban`, `unban`, `banlist`, `allowlist` | Player management. See [admin.md](admin.md). |
+| `restart_server [<minutes> [reason] \| cancel]` | Plans or cancels a restart with in-game warnings. See [monitoring.md](monitoring.md#scheduled-restarts). |
+| `dashboard_revoke [operator]`, `dashboard_pin` | Ends dashboard sessions (all, or one operator's), or prints a new setup PIN. Server console only. See [dashboard.md](dashboard.md). |
+| `cmdlist` | Lists the commands. |
+| `cmdlist --resource <name>` | On server stdin only, lists the live commands registered by one running resource (exact, whitespace-free resource name), sorted with their registration restriction. This is not an ACE access check. |
+| `cmdlist --resource --measure <name>`, `cmdlist --resource --report <name>` | On server stdin only, start and finish one numeric runtime measurement for one exact running resource. See [Runtime measurement](#runtime-measurement). |
+| `cmdlist --resource --drift <name>` | On server stdin only, compare one exact running resource's deployed manifest with the latest discovery snapshot. Reports blocked, invalid or missing scanned candidates and bounded dependency and changed-field summaries without showing paths or metadata values; unresolved dependency strings are counted but not printed. It neither rescans nor reads scripts, prepares a restart or proves readiness, script-byte equality, freshness or rollback. |
+| `restart --check <name>` | On server stdin only, previews the stop order for one exact running resource, using the current discovery scan and normal target entry preparation. It reports Lua syntax checks separately from JavaScript read/staging checks and does not keep the prepared bytes. It does not refresh, stop, start or execute scripts. It does not check QuickJS syntax, validate dependent scripts, predict startup success, or cover later file edits. |
+| `stop --preserve-required <exact-resource>` | Host stdin only. Stops a running resource and its usual dependents only when the configured required set is nonempty, all are running, and none are in the live stop plan. No categories, manifest rescans or availability guarantees beyond this operation. Ordinary `stop` is unchanged. |
+| `drain-quit arm\|cancel` | Host stdin only. After manually pausing admissions, arm a normal clean quit once no live sessions or authenticated pending joins remain in any world. Resume or explicitly cancel to disarm. No kick, timeout change or restart; the command never pauses admissions itself. |
+| `departures` | Host stdin only. Reports process-lifetime counts of accepted clean Bye and inactivity removals across all routing buckets. Excludes kicks, session replacement, refused or pending joins and server shutdown. Counts only; no player details. |
+| `admissions pause\|resume\|status` | Host stdin only. Reversibly pause fresh authenticated joins for maintenance; see below. |
+| `chatmute <live-id> on\|off\|status` | Host stdin only. Mute ordinary text from the current live occupant of that server ID, or turn it off or check its status. |
+| `quit [reason]` | Stops the server, telling players the reason first. It works only when typed into the console. |
+
+During `admissions pause`, valid fresh joins receive a fixed maintenance refusal and
+can reconnect after `admissions resume`. Current players keep playing. Existing
+authenticated session refreshes still work on the same address and port with the
+same identity and matching name (or a normal unnamed refresh where allowed).
+A different port or name is a fresh attempt while paused and does not replace
+the live session. Attempts already in deferrals or in the queue can complete
+or time out normally, so pause is not an instant empty-server check. A client
+that only started the challenge has not yet joined those attempts. This applies
+across routing buckets. The pause itself does not kick or restart; normal
+authentication and access checks still apply. The setting is not stored in config
+or available through startup recipes, chat, scripts or dashboard commands.
+
+Use `chatmute` with the ID of a currently connected player; it selects the
+occupant when the command runs. It stops that player's ordinary chat relay and
+doesn't record the suppressed text in the chat log. This includes unknown slash
+lines that would otherwise be relayed, but not recognized commands or PvP
+controls. The player still receives ordinary and server messages, and gameplay
+and voice are unaffected. It follows the same live admission across bucket
+moves and authenticated connection refreshes. Leaving or timing out discards
+the mute; a fresh join starts unmuted even if the same ID, name or identity
+returns. It is not a persistent sanction or available through chat, scripts,
+startup recipes or the dashboard.
+
+Command words and convar names ignore case. Double quotes group words, as in
+`set sv_hostname "Drift night"`, and are removed. Lines starting with `#` or `//` are
+comments. An unknown word gets `Error: no such command`, and every error starts with
+`Error:`.
+
+## Runtime measurement
+
+Type `cmdlist --resource --measure <name>`, reproduce the local workload, then type
+`cmdlist --resource --report <name>`. Only one capture may be active. A report ends
+collection; stopping or restarting the measured resource discards it. Output stays on
+the host console's stdout, outside the dashboard, and contains counts and elapsed time
+only, not script output or error messages. Normal logging continues unchanged.
+
+Each outer Lua or JavaScript execution slice contributes to `slices`, `total_us`
+and `max_us`. Waiting between slices is excluded, so a Lua thread resumed after
+`Wait` contributes another slice. Same-resource nested calls are not counted
+again, but time spent in synchronous nested host work, other resources, JavaScript
+jobs drained in the call and OS scheduling can be included. These are inclusive
+wall times, not CPU time or exclusive attribution. `error_lines` counts the
+resource's emitted runtime-error log records, not unique failures. An exception that
+does not produce an error record is not counted.
+Collection does not change script deadlines or limits.
+
+## server.cfg
+
+`server_cfg = "server.cfg"` in `sixm-server.toml` runs that file at boot, before anyone can
+join, exactly as `exec server.cfg` would. It no longer needs `resources`, since it can hold
+convars and ACE lines too. Each printed line starts with `file:line:`. A failed line does not
+stop the lines after it.
+
+```cfg
+set sv_hostname "Drift night"
+set sv_maxClients 8
+setr game_mode race
+sets tags "drift, race"
+exec cfg/permissions.cfg
+ensure race
+```
+
+Two convars change the server:
+
+- `sv_hostname` is the name in the launcher's server list. It replaces `name` from
+  `sixm-server.toml` at boot and renames the server at once when set later.
+- `sv_maxClients` is the player limit. SixM accepts 1 to 16, its own limit. It can only be set
+  at startup: in `server.cfg` it replaces `max_players`, and later changes are refused.
+
+## SixM rules where the public pages are silent
+
+- **Quiet success.** A `set` that works prints nothing, so a secret in `server.cfg` never
+  reaches the log. Read a value back by typing its name.
+- **The last command decides the kind.** `setr` on a `set` convar makes it replicated, and
+  `set` makes it server-only again.
+- **A bare name only reads.** `sv_hostname "x"` is refused with a pointer to `set`.
+- **One value.** A value with spaces must be in quotes; `set a b c` is refused.
+- **Limits.** Names are 1 to 64 letters, digits and `_ - . :`. Values are at most 4096 bytes
+  with no control characters. There are at most 1024 convars.
+- **exec loops.** A file that is already running (`a.cfg` runs `b.cfg`, which runs `a.cfg`)
+  is skipped with the chain in the error, and so is nesting deeper than 16 files. The rest of
+  each file still runs.
+- **Not yet.** `exec @resource/file.cfg` is refused until resource files can be addressed.
+  `seta` and `+set` on the command line are not supported.
+
+Replicated and server info convars are recorded with their kind, but nothing sends them yet:
+clients read replicated convars once scripting and its protocol arrive, and `sets` values are
+not yet added to the status answer.
+
+## Player commands
+
+A player runs the same commands from chat with a `/`, such as `/ensure race`. The server
+takes a chat line as a command only when its first word is a built-in command, so other `/`
+lines, which clients use for their own commands, are relayed as before. Commands that running
+resources registered with `RegisterCommand` are taken too (see [scripting.md](scripting.md)).
+For the same reason a bare convar name in chat is relayed, not read.
+
+- The console is always allowed.
+- A player needs the ACE object `command.<name>`, such as `command.ensure`. A script command
+  needs it only when it was registered as restricted, as in FiveM. FiveM's
+  convention `add_ace group.admin command allow` covers every command. Deny wins, as everywhere.
+- ACE changes, `exec` and `quit` run only from the console, whatever a player holds. Player
+  management (`kick`, `ban` and the rest, see [admin.md](admin.md)) works from chat for players
+  holding its `command.<name>`. Grant it to `identifier.sixm:...` principals: a grant to
+  `name.<player>` is only as safe as the server password.
+- Answers go back to that player alone. The log records the command word and whether it
+  failed, never its arguments.
+
+No role holds `command` by default: the host role's `*` covers only SixM's own node roots.
+
+### Check a named export without calling it
+
+In the dedicated server's own stdin, use `exportcheck <exact-resource> <literal-export>`.
+The two case-sensitive names are single visible ASCII tokens, at most 64 bytes each.
+It reports only whether that exact Lua or JavaScript export is registered.
+Registration does not guarantee the call will succeed or that its schema is compatible.
+The command does not call the export and is not available via scripts, dashboard or chat.

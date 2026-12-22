@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>SixM dashboard</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1 class="brand" aria-label="SixM dashboard">
+    <!-- SixM mark and lettering: docs/sixm/branding/logo.svg and wordmark.svg (GPL-3.0-or-later) -->
+    <svg class="mark" viewBox="0 0 100 100" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M48 3H71L56 28L25 42ZM19 52L71 29L92 95H9L5 84ZM32 78H68L61 58L39 68Z"/></svg>
+    <svg class="wordmark" viewBox="0 0 190 76" aria-hidden="true"><g fill="currentColor"><path d="M49 24H41.5C40.6 16 35.5 12 26 12C17 12 12 16 12 22C12 28 16.5 30 28.5 33C44 36.6 51 40.6 51 51.5C51 64 41 71 26.5 71C11.5 71 2 63.5 1.5 49.5H9.5C10.2 59 16.5 64 27 64C37 64 43 59.7 43 52.5C43 46 38 43.5 25 40.5C11 37.2 4 33.5 4 23C4 12 13.3 5 26.5 5C40 5 48.3 12 49 24Z"/><path d="M60 8H67.5V17H60ZM60 23H67.5V70H60Z"/><path d="M74 23H83L95 40L107 23H115.5L99.3 45.5L117 70H108L95 51.5L82 70H73.5L90.8 45.8Z"/><path d="M124 70V6H134L155.5 60L177 6H187V70H180V16L159 70H152L131 16V70Z"/></g></svg>
+    <span>Dashboard</span>
+  </h1>
+  <div id="who" hidden><span id="who-name"></span> <span id="who-role" class="badge"></span> <button id="logout" class="link">Sign out</button></div>
+</header>
+
+<main>
+  <section id="signin" hidden>
+    <h2>Sign in</h2>
+    <form id="login-form" autocomplete="on">
+      <label>Name <input name="name" autocomplete="username" required maxlength="32"></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+      <button type="submit">Sign in</button>
+      <p class="error" id="login-error"></p>
+    </form>
+  </section>
+
+  <section id="setup" hidden>
+    <h2>Create the host account</h2>
+    <p>Type the setup PIN the server printed in its console (<code>dashboard: setup PIN ...</code>).
+       Type <code>dashboard_pin</code> in the server console for a new one.</p>
+    <form id="setup-form">
+      <label>Setup PIN <input name="pin" inputmode="numeric" autocomplete="one-time-code" required maxlength="8"></label>
+      <label>Your name <input name="name" autocomplete="username" required maxlength="32" pattern="[A-Za-z0-9_\-]{1,32}"></label>
+      <label>Password (10 characters or more) <input name="password" type="password" autocomplete="new-password" required minlength="10"></label>
+      <button type="submit">Create and sign in</button>
+      <p class="error" id="setup-error"></p>
+    </form>
+    <p class="muted">Already have an account? <button id="to-login" class="link">Sign in</button></p>
+  </section>
+
+  <section id="app" hidden>
+    <nav id="tabs">
+      <button data-tab="players">Players</button>
+      <button data-tab="console" data-host>Console</button>
+      <button data-tab="resources" data-host>Resources</button>
+      <button data-tab="perf">Performance</button>
+      <button data-tab="bans">Bans</button>
+      <button data-tab="cheats">Cheats</button>
+      <button data-tab="screenshots">Screenshots</button>
+      <button data-tab="crashes" data-host>Crash reports</button>
+      <button data-tab="audit" data-host>Audit log</button>
+      <button data-tab="operators" data-host>Operators</button>
+    </nav>
+    <p id="flash" role="status"></p>
+
+    <div class="tab" id="tab-players">
+      <table><thead><tr><th>ID</th><th>Name</th><th>Identifier</th><th></th></tr></thead><tbody id="players"></tbody></table>
+      <p class="muted" id="players-empty">Nobody is playing.</p>
+    </div>
+
+    <div class="tab" id="tab-console">
+      <pre id="console-out" aria-live="polite"></pre>
+      <form id="console-form" class="row">
+        <input name="line" placeholder="Console command, for example: status" autocomplete="off" maxlength="1000">
+        <button type="submit">Run</button>
+      </form>
+    </div>
+
+    <div class="tab" id="tab-resources">
+      <table><thead><tr><th>Resource</th><th>State</th><th>Runtime</th><th></th></tr></thead><tbody id="resources"></tbody></table>
+      <p class="muted">Runtime shows script VM memory, pending work and time-budget overruns for this start. See Console for script errors.</p>
+      <p class="muted" id="resources-empty">No resources found.</p>
+    </div>
+
+    <div class="tab" id="tab-perf">
+      <dl id="perf" class="grid"></dl>
+    </div>
+
+    <div class="tab" id="tab-bans">
+      <form id="ban-form" class="row">
+        <input name="target" placeholder="Server ID or sixm:/ip: identifier" required>
+        <input name="length" placeholder="perm, 30m, 12h, 7d" value="perm" required size="8">
+        <input name="reason" placeholder="Reason" maxlength="200">
+        <button type="submit" class="danger">Ban</button>
+      </form>
+      <table><thead><tr><th>Identifier</th><th>Term</th><th>By</th><th>Reason</th><th></th></tr></thead><tbody id="bans"></tbody></table>
+      <p class="muted" id="bans-empty">No bans.</p>
+    </div>
+
+    <div class="tab" id="tab-cheats">
+      <p class="muted" id="cheats-settings"></p>
+      <table><thead><tr><th>Time</th><th>Player</th><th>Check</th><th>Evidence</th><th>Strike</th><th>Action</th><th></th></tr></thead><tbody id="cheats"></tbody></table>
+      <p class="muted" id="cheats-empty">Nothing detected.</p>
+    </div>
+
+    <div class="tab" id="tab-screenshots">
+      <p class="muted">Screenshots moderators asked players' games for (Players &gt; Screenshot). The player sees a notice when one is taken.
+        Old ones are deleted by the server's retention limits (<code>screenshot_keep</code>, <code>screenshot_days</code>, <code>screenshot_total_mib</code>). Opening one is audited.</p>
+      <table><thead><tr><th>Time</th><th>Player</th><th>Asked by</th><th>Reason</th><th>Size</th><th></th></tr></thead><tbody id="screenshots"></tbody></table>
+      <p class="muted" id="screenshots-empty">No screenshots.</p>
+      <figure id="shot-view" hidden><figcaption id="shot-caption"></figcaption><img id="shot-img" alt="Screenshot"></figure>
+    </div>
+
+    <div class="tab" id="tab-crashes">
+      <p class="muted">Crash reports players chose to send (file paths, addresses and tokens are removed by their game and again here). Opening one is audited.</p>
+      <table><thead><tr><th>Report</th><th>Size</th><th></th></tr></thead><tbody id="crashes"></tbody></table>
+      <p class="muted" id="crashes-empty">No crash reports.</p>
+      <pre id="crash-view" hidden></pre>
+    </div>
+
+    <div class="tab" id="tab-audit">
+      <table><thead><tr><th>Time</th><th>Operator</th><th>Action</th><th>Result</th><th>Detail</th></tr></thead><tbody id="audit"></tbody></table>
+    </div>
+
+    <div class="tab" id="tab-operators">
+      <h3>Operators</h3>
+      <table><thead><tr><th>Name</th><th>Role</th><th></th></tr></thead><tbody id="operators"></tbody></table>
+      <form id="operator-form" class="row">
+        <input name="name" placeholder="Name" required maxlength="32">
+        <select name="role"><option value="moderator">moderator</option><option value="host">host</option></select>
+        <input name="password" type="password" placeholder="Password (10+ characters)" autocomplete="new-password" required minlength="10">
+        <button type="submit">Add or change</button>
+      </form>
+      <h3>Sessions</h3>
+      <table><thead><tr><th>Operator</th><th>Signed in</th><th>Last seen</th><th></th></tr></thead><tbody id="sessions"></tbody></table>
+    </div>
+  </section>
+</main>
+<footer class="muted">Local only: this page answers on this computer's loopback address.<br>Unofficial fan project &middot; GTA VI is a trademark of Take-Two Interactive.</footer>
+</body>
+</html>

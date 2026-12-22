@@ -1,0 +1,34 @@
+//! revived-proto: wire protocol v0 (docs/protocol.md).
+//!
+//! Hand-written little-endian encoding, no serde on the wire. Any wire change bumps [`PROTO`] in
+//! the same commit as docs/protocol.md.
+
+mod ambient;
+pub mod anim; // SixM v0.2: scripted animations and attachments (protocol 13)
+mod auth;
+mod codec;
+mod entity;
+pub mod map; // SixM v0.2: interiors and map state per routing bucket (protocol 12)
+pub mod netevent; // SixM v0.4: script network events (protocol 5)
+mod packet;
+pub mod resource; // SixM v0.4: client scripts sent to players (protocol 6)
+mod state;
+mod statebag; // SixM v0.2: state bags (protocol 2)
+pub mod voice; // SixM v0.3: proximity voice (protocol 9)
+mod vehicle; // SixM v0.2: boats, aircraft and trains (protocol 11)
+pub mod sound; // SixM v0.2: script sounds other players hear (protocol 15)
+
+pub mod info;
+pub use anim::EntityRef;
+pub use ambient::{ambient_flags, AmbientEntity, AmbientKind, AMBIENT_ENTITY_LEN, AMBIENT_POPULATION_OFF, AMBIENT_RADIUS_M, MAX_AMBIENT_PER_MSG};
+pub use auth::{
+    directory_public_key, hex32, parse_hex32, password_hash, scoped_public_key, sha256, sign_directory, sign_join, sixm_identifier, verify_directory,
+    verify_join, DIRECTORY_CONTEXT, IDENTIFIER_HEX, JOIN_PROOF_CONTEXT,
+};
+pub use codec::{Error, Reader, Result, Writer};
+pub use entity::{net_kind, net_refuse, EntityWrite, NetId, ENTITY_WRITE_LEN, MAX_NET_ENTITIES, MAX_WRITES_PER_MSG};
+pub use packet::*;
+pub use statebag::{state_refuse, valid_key, BagId, Value, MAX_STATE_KEY, MAX_STATE_VALUE};
+pub use sound::SoundAt;
+pub use state::{flags, MoveMode, PlayerState, VehicleState};
+pub use vehicle::{ext_bits, gear, veh_class, VehicleExt, MAX_TRAIN_CARRIAGES, MAX_TRAIN_SPEED, ROTOR_HEALTH_UNKNOWN, VEHICLE_EXT_LEN};

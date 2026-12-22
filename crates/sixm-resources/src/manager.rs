@@ -1,0 +1,800 @@
+//! Starting, stopping, restarting and refreshing resources.
+//!
+//! The commands follow FiveM's public
+//! [server commands](https://docs.fivem.net/docs/server-manual/server-commands/) page:
+//!
+//! - `start <name>` starts a resource if it is stopped.
+//! - `stop <name>` stops a resource if it is started.
+//! - `restart <name>` restarts a resource if it is started.
+//! - `ensure <name>` restarts a resource if it is started and starts it if not.
+//! - `refresh` rescans the resources folder so new and changed resources can be started.
+//!
+//! Each of the first four also accepts a category such as `[cars]`, meaning every resource
+//! in that category folder, at any depth.
+//!
+//! SixM rules on top of that page, which says nothing about dependencies:
+//!
+//! - Starting a resource starts its dependencies first, in the activation plan's order.
+//! - Stopping a resource first stops everything that depends on it, newest first.
+//!   Restarting a resource does the same, then starts those dependents again.
+//! - Starting uses the latest scan. A running resource keeps the copy it was started
+//!   with (its deployment) until it is started again, so `refresh` never changes or stops
+//!   anything that runs.
+//! - A start either fully succeeds or is rolled back: when a resource or one of the
+//!   dependencies started for it fails, every resource that command started is stopped
+//!   again, newest first.
+//! - A restart only stops anything once the new copy has passed its checks. If the new
+//!   copy fails while starting, the last good deployment is started again instead.
+//!
+//! [`Runtime`] is the hook a script runtime implements to load a resource and to release its
+//! timers, handlers, exports, entities and permissions on teardown. The server uses the Lua
+//! runtime in the `sixm-lua` crate. [`NoRuntime`] accepts every start and runs nothing.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use crate::discover::{discover, Discovery, Resource};
+
+/// Ordered direct server script entry bytes prepared for one specific resource restart.
+pub struct PreparedRestartSources {
+    name: String,
+    path: std::path::PathBuf,
+    sources: Vec<(String, Vec<u8>)>,
+}
+
+impl PreparedRestartSources {
+    pub fn new(resource: &Resource, sources: Vec<(String, Vec<u8>)>) -> Self {
+        Self { name: resource.name.clone(), path: resource.path.clone(), sources }
+    }
+
+    fn checks(&self) -> (bool, bool) {
+        let has = |extension: &str| self.sources.iter().any(|(file, _)| {
+            file.rsplit_once('.').is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case(extension))
+        });
+        (has("lua"), has("js"))
+    }
+
+    pub fn into_sources(self, resource: &Resource) -> Result<Vec<(String, Vec<u8>)>, String> {
+        if self.name != resource.name || self.path != resource.path {
+            return Err("prepared script source does not match restart target".into());
+        }
+        Ok(self.sources)
+    }
+}
+
+const MAX_RESTART_RESOURCES: usize = 32;
+const MAX_RESTART_ENTRIES: usize = 256;
+const MAX_RESTART_DEPENDENCY_EDGES: usize = 4096;
+const MAX_RESTART_SOURCE_BYTES: u64 = 32 * 1024 * 1024;
+
+/// One budget shared by a restart target and all dependencies staged with it.
+pub struct RestartSourceBudget {
+    entries_left: usize,
+    bytes_left: u64,
+}
+
+impl RestartSourceBudget {
+    /// Reserve one entry before reading it and return the remaining read budget.
+    pub fn next_entry(&mut self) -> Result<u64, &'static str> {
+        if self.entries_left == 0 {
+            return Err("restart source preparation exceeds 256 script entries");
+        }
+        self.entries_left -= 1;
+        Ok(self.bytes_left)
+    }
+
+    pub fn record_bytes(&mut self, size: u64) -> Result<(), &'static str> {
+        self.bytes_left = self.bytes_left.checked_sub(size).ok_or("restart source byte budget exhausted")?;
+        Ok(())
+    }
+}
+
+/// Host-stdin information only: no sources are retained by a preview.
+#[derive(Debug)]
+pub struct RestartPreview {
+    pub target_lua_checked: bool,
+    pub target_js_staged: bool,
+    pub dependencies_prepared: usize,
+    pub dependency_lua_checked: bool,
+    pub dependency_js_staged: bool,
+    pub stop_order: Vec<String>,
+}
+
+struct RestartActivation {
+    order: Vec<String>,
+    prepared: BTreeMap<String, PreparedRestartSources>,
+}
+
+/// What actually loads and unloads resources. The manager decides the order; a runtime
+/// does the work.
+pub trait Runtime {
+    /// Loads `resource`. Every dependency is already running. Returning an error means
+    /// nothing of the resource is left loaded: the manager does not call [`Runtime::stop`]
+    /// for it.
+    fn start(&mut self, resource: &Resource) -> Result<(), String>;
+    /// Teardown: unloads a running resource and releases everything it owns. Called
+    /// after every resource that depends on it has stopped. Cannot fail.
+    fn stop(&mut self, resource: &Resource);
+
+    /// Runtime-specific total source limit, further capped by the manager.
+    fn restart_source_limit(&self) -> u64 { MAX_RESTART_SOURCE_BYTES }
+
+    /// Optional read-only check before replacing a running target. No lifecycle calls have run.
+    fn preflight_restart(
+        &self, _resource: &Resource, _budget: &mut RestartSourceBudget,
+    ) -> Result<Option<PreparedRestartSources>, String> { Ok(None) }
+
+    fn start_prepared(&mut self, _resource: &Resource, _prepared: PreparedRestartSources) -> Result<(), String> {
+        Err("runtime cannot start prepared scripts".into())
+    }
+
+    /// A convar was set (`set`, `setr`, `sets`), so scripts read the new value with
+    /// `GetConvar`. Default: ignored.
+    fn convar(&mut self, _name: &str, _value: &str) {}
+
+    /// A command a script registered (`RegisterCommand`): `Some(restricted)`. A restricted
+    /// command needs the ACE `command.<name>`. Default: no script commands.
+    fn command(&self, _name: &str) -> Option<bool> {
+        None
+    }
+
+    /// Every script command, lowercase. Default: none.
+    fn commands(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Runs a script command. `source` is 0 for the server console, otherwise the player's
+    /// server ID. `raw` is the whole line. Errors mean the command could not run at all; a
+    /// script error inside it is the runtime's to report.
+    fn run_command(&mut self, _source: u32, name: &str, _args: &[String], _raw: &str) -> Result<(), String> {
+        Err(format!("no script command `{name}`"))
+    }
+}
+
+/// A runtime with nothing to load (for tools and tests that only check order).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoRuntime;
+
+impl Runtime for NoRuntime {
+    fn start(&mut self, _: &Resource) -> Result<(), String> {
+        Ok(())
+    }
+    fn stop(&mut self, _: &Resource) {}
+}
+
+/// A console or `server.cfg` command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Start(String),
+    Stop(String),
+    Restart(String),
+    Ensure(String),
+    Refresh,
+}
+
+/// Why a line is not a resource command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandError {
+    /// The first word is not a resource command. Holds that word.
+    Unknown(String),
+    /// A resource command with the wrong arguments. Holds the message.
+    Usage(String),
+}
+
+impl fmt::Display for CommandError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CommandError::Unknown(w) => write!(f, "unknown command `{w}`"),
+            CommandError::Usage(m) => f.write_str(m),
+        }
+    }
+}
+
+impl Command {
+    /// Parses one line. Returns `Ok(None)` for blank lines and comments (`#` or `//`).
+    /// The command word ignores ASCII case; a name may be in double quotes.
+    pub fn parse(line: &str) -> Result<Option<Command>, CommandError> {
+        let line = line.trim_start_matches('\u{feff}').trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
+            return Ok(None);
+        }
+        let mut words = line.split_whitespace();
+        let word = words.next().unwrap_or_default();
+        let args: Vec<&str> = words.collect();
+        let verb = word.to_ascii_lowercase();
+        let make: fn(String) -> Command = match verb.as_str() {
+            "start" => Command::Start,
+            "stop" => Command::Stop,
+            "restart" => Command::Restart,
+            "ensure" => Command::Ensure,
+            "refresh" => {
+                return if args.is_empty() {
+                    Ok(Some(Command::Refresh))
+                } else {
+                    Err(CommandError::Usage("usage: refresh (it takes no arguments)".into()))
+                };
+            }
+            _ => return Err(CommandError::Unknown(word.to_string())),
+        };
+        let usage = || CommandError::Usage(format!("usage: {verb} <resource or [category]>"));
+        if args.len() != 1 {
+            return Err(usage());
+        }
+        let name = args[0];
+        let name = name.strip_prefix('"').and_then(|n| n.strip_suffix('"')).unwrap_or(name);
+        if name.is_empty() {
+            return Err(usage());
+        }
+        Ok(Some(make(name.to_string())))
+    }
+}
+
+impl fmt::Display for Command {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Command::Start(n) => write!(f, "start {n}"),
+            Command::Stop(n) => write!(f, "stop {n}"),
+            Command::Restart(n) => write!(f, "restart {n}"),
+            Command::Ensure(n) => write!(f, "ensure {n}"),
+            Command::Refresh => f.write_str("refresh"),
+        }
+    }
+}
+
+/// Something a command did or could not do, in the order it happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    Started(String),
+    /// Stopped by the command itself.
+    Stopped(String),
+    /// Stopped because a resource it depends on (the second name) stopped or restarted.
+    StoppedDependent(String, String),
+    /// A resource that was started for a failed command and stopped again.
+    RolledBack(String),
+    /// The new copy failed, so the previous deployment was started again.
+    KeptPrevious { name: String, reason: String },
+    /// A restart that was refused before anything stopped; the running copy is untouched.
+    NotRestarted { name: String, reason: String },
+    /// A start that failed; the resource is not running.
+    Failed { name: String, reason: String },
+    AlreadyRunning(String),
+    NotRunning(String),
+    /// A name or category that matches nothing.
+    NotFound(String),
+    Refreshed { added: Vec<String>, removed: Vec<String>, changed: Vec<String>, errors: usize },
+}
+
+impl Event {
+    /// True if the command did not do what was asked.
+    pub fn is_failure(&self) -> bool {
+        matches!(self, Event::KeptPrevious { .. } | Event::NotRestarted { .. } | Event::Failed { .. } | Event::NotFound(_))
+    }
+}
+
+impl fmt::Display for Event {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Event::Started(n) => write!(f, "started {n}"),
+            Event::Stopped(n) => write!(f, "stopped {n}"),
+            Event::StoppedDependent(n, d) => write!(f, "stopped {n} (it depends on {d})"),
+            Event::RolledBack(n) => write!(f, "stopped {n} again (rolled back)"),
+            Event::KeptPrevious { name, reason } => {
+                write!(f, "couldn't start the new copy of {name}, so the previous one runs again: {reason}")
+            }
+            Event::NotRestarted { name, reason } => {
+                write!(f, "didn't restart {name}, the running copy is unchanged: {reason}")
+            }
+            Event::Failed { name, reason } => write!(f, "couldn't start {name}: {reason}"),
+            Event::AlreadyRunning(n) => write!(f, "{n} is already running"),
+            Event::NotRunning(n) if is_category(n) => write!(f, "nothing in category {n} is running"),
+            Event::NotRunning(n) => write!(f, "{n} is not running"),
+            Event::NotFound(n) if is_category(n) => {
+                write!(f, "no resources found in category {n} (run refresh after adding resources)")
+            }
+            Event::NotFound(n) => write!(f, "couldn't find resource {n} (run refresh after adding resources)"),
+            Event::Refreshed { added, removed, changed, errors } => {
+                write!(f, "refreshed: {} added, {} removed, {} changed", added.len(), removed.len(), changed.len())?;
+                for (label, list) in [("added", added), ("removed", removed), ("changed", changed)] {
+                    if !list.is_empty() {
+                        write!(f, "; {label} {}", list.join(", "))?;
+                    }
+                }
+                if *errors > 0 {
+                    write!(f, "; {errors} error(s) in the resources folder")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// What one command did.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Outcome {
+    pub events: Vec<Event>,
+}
+
+impl Outcome {
+    /// True if nothing failed.
+    pub fn ok(&self) -> bool {
+        !self.events.iter().any(Event::is_failure)
+    }
+}
+
+/// One `server.cfg` line that could not be run as a resource command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CfgProblem {
+    /// 1-based line number.
+    pub line: usize,
+    pub error: CommandError,
+}
+
+fn is_category(t: &str) -> bool {
+    t.len() > 2 && t.starts_with('[') && t.ends_with(']')
+}
+
+#[derive(Debug, Clone)]
+struct Deployment {
+    resource: Resource,
+    /// Start sequence number. A resource always has a higher number than every
+    /// running resource it depends on.
+    seq: u64,
+}
+
+/// Keeps track of which resources run and starts and stops them in dependency order.
+pub struct Manager<R: Runtime> {
+    root: PathBuf,
+    scan: Discovery,
+    running: BTreeMap<String, Deployment>,
+    next_seq: u64,
+    runtime: R,
+}
+
+impl<R: Runtime> Manager<R> {
+    /// Scans `root` once. Nothing is started.
+    pub fn new(root: &Path, runtime: R) -> Self {
+        Self { root: root.to_path_buf(), scan: discover(root), running: BTreeMap::new(), next_seq: 0, runtime }
+    }
+
+    /// The latest scan, including its diagnostics.
+    pub fn discovery(&self) -> &Discovery {
+        &self.scan
+    }
+
+    pub fn runtime(&self) -> &R {
+        &self.runtime
+    }
+
+    pub fn runtime_mut(&mut self) -> &mut R {
+        &mut self.runtime
+    }
+
+    pub fn is_running(&self, name: &str) -> bool {
+        self.running.contains_key(name)
+    }
+
+    /// The copy a running resource was started with.
+    pub fn deployed(&self, name: &str) -> Option<&Resource> {
+        self.running.get(name).map(|d| &d.resource)
+    }
+
+    /// When a running resource started, as a sequence number: higher started later, and a restart
+    /// gets a new number.
+    pub fn start_seq(&self, name: &str) -> Option<u64> {
+        self.running.get(name).map(|d| d.seq)
+    }
+
+    /// Running resources in the order they started.
+    pub fn running(&self) -> Vec<&str> {
+        let mut v: Vec<&Deployment> = self.running.values().collect();
+        v.sort_by_key(|d| d.seq);
+        v.into_iter().map(|d| d.resource.name.as_str()).collect()
+    }
+
+    /// Runs one command.
+    pub fn run(&mut self, cmd: &Command) -> Outcome {
+        let mut ev = Vec::new();
+        match cmd {
+            Command::Refresh => self.refresh_into(&mut ev),
+            Command::Start(t) | Command::Stop(t) | Command::Restart(t) | Command::Ensure(t) => {
+                let names = self.targets(cmd, t);
+                if names.is_empty() {
+                    let known_category = is_category(t)
+                        && self.scan.resources.iter().chain(self.running.values().map(|d| &d.resource)).any(|r| r.categories.contains(t));
+                    ev.push(if known_category { Event::NotRunning(t.clone()) } else { Event::NotFound(t.clone()) });
+                }
+                // Within one category command, a resource already restarted as a dependent
+                // is not restarted again.
+                let mut done = BTreeSet::new();
+                for n in names {
+                    if done.contains(&n) {
+                        continue;
+                    }
+                    let from = ev.len();
+                    match cmd {
+                        Command::Start(_) => self.start_into(&n, &mut ev),
+                        Command::Stop(_) => self.stop_into(&n, &mut ev),
+                        Command::Restart(_) => self.restart_into(&n, &mut ev),
+                        Command::Ensure(_) if self.is_running(&n) => self.restart_into(&n, &mut ev),
+                        Command::Ensure(_) => self.start_into(&n, &mut ev),
+                        Command::Refresh => unreachable!(),
+                    }
+                    for e in &ev[from..] {
+                        if let Event::Started(s) | Event::KeptPrevious { name: s, .. } = e {
+                            done.insert(s.clone());
+                        }
+                    }
+                }
+            }
+        }
+        Outcome { events: ev }
+    }
+
+    /// Parses and runs a line. See [`Command::parse`].
+    pub fn run_line(&mut self, line: &str) -> Result<Option<Outcome>, CommandError> {
+        Ok(Command::parse(line)?.map(|c| self.run(&c)))
+    }
+
+    /// Runs every resource command in `server.cfg`-style text, line by line. A failed
+    /// command does not stop the rest. Lines that are not resource commands are returned
+    /// as problems and skipped.
+    pub fn exec_cfg(&mut self, text: &str) -> (Vec<(usize, Command, Outcome)>, Vec<CfgProblem>) {
+        let mut done = Vec::new();
+        let mut problems = Vec::new();
+        for (i, line) in text.lines().enumerate() {
+            match Command::parse(line) {
+                Ok(Some(c)) => {
+                    let o = self.run(&c);
+                    done.push((i + 1, c, o));
+                }
+                Ok(None) => {}
+                Err(error) => problems.push(CfgProblem { line: i + 1, error }),
+            }
+        }
+        (done, problems)
+    }
+
+    /// Stops every running resource, newest first. For server shutdown.
+    pub fn stop_all(&mut self) -> Outcome {
+        let mut ev = Vec::new();
+        for n in self.running().into_iter().rev().map(str::to_string).collect::<Vec<_>>() {
+            self.teardown(&n);
+            ev.push(Event::Stopped(n));
+        }
+        Outcome { events: ev }
+    }
+
+    /// Resource names a command applies to: one name, or a category's members.
+    fn targets(&self, cmd: &Command, t: &str) -> Vec<String> {
+        if !is_category(t) {
+            let known = self.scan.get(t).is_some() || self.running.contains_key(t);
+            return if known { vec![t.to_string()] } else { Vec::new() };
+        }
+        let in_cat = |r: &Resource| r.categories.iter().any(|c| c == t);
+        match cmd {
+            // Stop and restart act on what runs now, newest first for stop.
+            Command::Stop(_) | Command::Restart(_) => {
+                let mut v: Vec<&Deployment> = self.running.values().filter(|d| in_cat(&d.resource)).collect();
+                v.sort_by_key(|d| d.seq);
+                if matches!(cmd, Command::Stop(_)) {
+                    v.reverse();
+                }
+                v.into_iter().map(|d| d.resource.name.clone()).collect()
+            }
+            // Start and ensure act on the scan: startable ones in plan order, then the
+            // blocked ones so their reasons are reported.
+            _ => {
+                let members: BTreeSet<&str> =
+                    self.scan.resources.iter().filter(|r| in_cat(r)).map(|r| r.name.as_str()).collect();
+                let plan = self.scan.activation_plan();
+                let mut v: Vec<String> =
+                    plan.order.iter().filter(|n| members.contains(n.as_str())).cloned().collect();
+                v.extend(plan.blocked.iter().filter(|b| members.contains(b.name.as_str())).map(|b| b.name.clone()));
+                v
+            }
+        }
+    }
+
+    fn refresh_into(&mut self, ev: &mut Vec<Event>) {
+        let new = discover(&self.root);
+        let old: BTreeMap<&str, &Resource> = self.scan.resources.iter().map(|r| (r.name.as_str(), r)).collect();
+        let now: BTreeMap<&str, &Resource> = new.resources.iter().map(|r| (r.name.as_str(), r)).collect();
+        let added = now.keys().filter(|n| !old.contains_key(*n)).map(|n| n.to_string()).collect();
+        let removed = old.keys().filter(|n| !now.contains_key(*n)).map(|n| n.to_string()).collect();
+        let changed = now
+            .iter()
+            .filter(|(n, r)| old.get(*n).is_some_and(|o| o != *r))
+            .map(|(n, _)| n.to_string())
+            .collect();
+        let errors = new.errors().count();
+        self.scan = new;
+        ev.push(Event::Refreshed { added, removed, changed, errors });
+    }
+
+    /// Why the latest scan of `name` cannot start, if it cannot.
+    fn blocked_reason(&self, name: &str) -> Option<String> {
+        if self.scan.get(name).is_none() {
+            return Some(format!("`{name}` is no longer in the resources folder"));
+        }
+        self.scan.activation_plan().blocked.iter().find(|b| b.name == name).map(|b| b.reason.clone())
+    }
+
+    fn start_into(&mut self, name: &str, ev: &mut Vec<Event>) {
+        if self.is_running(name) {
+            ev.push(Event::AlreadyRunning(name.to_string()));
+            return;
+        }
+        if let Err(reason) = self.start_tree(name, None, ev) {
+            ev.push(Event::Failed { name: name.to_string(), reason });
+        }
+    }
+
+    /// The latest scan's activation order restricted to what actually needs to start.
+    fn activation_order(
+        &self, name: &str, stopping: &BTreeSet<&str>, restart: bool,
+    ) -> Result<Vec<String>, String> {
+        if let Some(reason) = self.blocked_reason(name) {
+            return Err(reason);
+        }
+        let mut need = BTreeSet::new();
+        let mut stack = vec![name.to_string()];
+        let mut edges_left = MAX_RESTART_DEPENDENCY_EDGES;
+        while let Some(n) = stack.pop() {
+            if (self.is_running(&n) && !stopping.contains(n.as_str())) || !need.insert(n.clone()) {
+                continue;
+            }
+            if restart && need.len() > MAX_RESTART_RESOURCES {
+                return Err(format!("restart source preparation exceeds {MAX_RESTART_RESOURCES} resources"));
+            }
+            if let Some(m) = self.scan.get(&n).and_then(|r| r.manifest.as_ref()) {
+                if restart {
+                    edges_left = edges_left.checked_sub(m.dependencies.len()).ok_or_else(||
+                        format!("restart source preparation exceeds {MAX_RESTART_DEPENDENCY_EDGES} dependency edges")
+                    )?;
+                }
+                stack.extend(m.dependencies.iter().cloned());
+            }
+        }
+        let order: Vec<String> =
+            self.scan.activation_plan().order.iter().filter(|n| need.contains(n.as_str())).cloned().collect();
+        debug_assert_eq!(order.len(), need.len());
+        Ok(order)
+    }
+
+    /// Starts `name` from the latest scan, with every dependency that is not running.
+    /// All or nothing: on failure, what this call started is stopped again.
+    fn start_tree(
+        &mut self, name: &str, activation: Option<RestartActivation>, ev: &mut Vec<Event>,
+    ) -> Result<(), String> {
+        let RestartActivation { order, mut prepared } = match activation {
+            Some(activation) => activation,
+            None => RestartActivation {
+                order: self.activation_order(name, &BTreeSet::new(), false)?,
+                prepared: BTreeMap::new(),
+            },
+        };
+        let mut started: Vec<String> = Vec::new();
+        for n in order {
+            let res = self.scan.get(&n).expect("planned resources exist").clone();
+            let result = match prepared.remove(&n) {
+                Some(bytes) => self.runtime.start_prepared(&res, bytes),
+                None => self.runtime.start(&res),
+            };
+            match result {
+                Ok(()) => {
+                    self.deploy(res);
+                    ev.push(Event::Started(n.clone()));
+                    started.push(n);
+                }
+                Err(e) => {
+                    for s in started.into_iter().rev() {
+                        self.teardown(&s);
+                        ev.push(Event::RolledBack(s));
+                    }
+                    return Err(if n == name { e } else { format!("dependency `{n}` failed to start: {e}") });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn deploy(&mut self, resource: Resource) {
+        self.next_seq += 1;
+        self.running.insert(resource.name.clone(), Deployment { resource, seq: self.next_seq });
+    }
+
+    fn teardown(&mut self, name: &str) {
+        if let Some(d) = self.running.remove(name) {
+            self.runtime.stop(&d.resource);
+        }
+    }
+
+    /// Running resources that depend on `name`, directly or not, by their deployed
+    /// manifests, newest first.
+    fn running_dependents(&self, name: &str) -> Vec<String> {
+        let mut found: BTreeSet<&str> = BTreeSet::new();
+        let mut frontier = vec![name];
+        while let Some(n) = frontier.pop() {
+            for (m, d) in &self.running {
+                let needs = d.resource.manifest.as_ref().is_some_and(|mf| mf.dependencies.iter().any(|x| x == n));
+                if needs && m != name && found.insert(m) {
+                    frontier.push(m);
+                }
+            }
+        }
+        let mut v: Vec<&Deployment> = found.iter().map(|n| &self.running[*n]).collect();
+        v.sort_by_key(|d| std::cmp::Reverse(d.seq));
+        v.into_iter().map(|d| d.resource.name.clone()).collect()
+    }
+
+    /// Stops the dependents of `name`, newest first, and returns them with their
+    /// deployments, oldest first, so they can be started again.
+    fn stop_dependents(&mut self, name: &str, dependents: Vec<String>, ev: &mut Vec<Event>) -> Vec<Resource> {
+        let mut out = Vec::new();
+        for d in dependents {
+            let res = self.running[&d].resource.clone();
+            self.teardown(&d);
+            ev.push(Event::StoppedDependent(d, name.to_string()));
+            out.push(res);
+        }
+        out.reverse();
+        out
+    }
+
+    fn stop_into(&mut self, name: &str, ev: &mut Vec<Event>) {
+        if !self.is_running(name) {
+            ev.push(Event::NotRunning(name.to_string()));
+            return;
+        }
+        self.stop_planned(name, self.running_dependents(name), ev);
+    }
+
+    fn stop_planned(&mut self, name: &str, dependents: Vec<String>, ev: &mut Vec<Event>) {
+        self.stop_dependents(name, dependents, ev);
+        self.teardown(name);
+        ev.push(Event::Stopped(name.to_string()));
+    }
+
+    /// Stop only if the live teardown plan preserves all named required resources.
+    pub fn stop_preserving_required(&mut self, name: &str, required: &[&str]) -> Result<(), &'static str> {
+        if required.is_empty() {
+            return Err("required resources are unconfigured");
+        }
+        if required.iter().any(|r| !self.is_running(r)) {
+            return Err("a required resource is not running");
+        }
+        if is_category(name) || !self.is_running(name) {
+            return Err("the selected resource is not running");
+        }
+        let dependents = self.running_dependents(name);
+        if required.iter().any(|r| *r == name || dependents.iter().any(|d| d == *r)) {
+            return Err("the stop plan includes a required resource");
+        }
+        self.stop_planned(name, dependents, &mut Vec::new());
+        Ok(())
+    }
+
+    /// Shares the restart guard, but does not run scripts, stop resources, or retain entries.
+    pub fn preview_restart(&self, name: &str) -> Result<(bool, bool, Vec<String>), Event> {
+        let p = self.preview_restart_details(name)?;
+        Ok((p.target_lua_checked, p.target_js_staged, p.stop_order))
+    }
+
+    /// Detailed host preview includes the dependencies prepared for the target's activation.
+    pub fn preview_restart_details(&self, name: &str) -> Result<RestartPreview, Event> {
+        let (activation, mut stop_order) = self.prepare_restart(name)?;
+        stop_order.push(name.to_string());
+        let (target_lua_checked, target_js_staged) =
+            activation.prepared.get(name).map_or((false, false), PreparedRestartSources::checks);
+        let mut dependency_lua_checked = false;
+        let mut dependency_js_staged = false;
+        for (resource, sources) in &activation.prepared {
+            if resource != name {
+                let (lua, js) = sources.checks();
+                dependency_lua_checked |= lua;
+                dependency_js_staged |= js;
+            }
+        }
+        Ok(RestartPreview {
+            target_lua_checked, target_js_staged,
+            dependencies_prepared: activation.order.len().saturating_sub(1),
+            dependency_lua_checked, dependency_js_staged, stop_order,
+        })
+    }
+
+    fn prepare_restart(&self, name: &str) -> Result<(RestartActivation, Vec<String>), Event> {
+        if !self.is_running(name) {
+            return Err(Event::NotRunning(name.to_string()));
+        }
+        let rejected = |reason| Event::NotRestarted { name: name.to_string(), reason };
+        let dependents = self.running_dependents(name);
+        let stopping = dependents.iter().map(String::as_str).chain([name]).collect();
+        let order = self.activation_order(name, &stopping, true).map_err(rejected)?;
+        let mut budget = RestartSourceBudget {
+            entries_left: MAX_RESTART_ENTRIES,
+            bytes_left: self.runtime.restart_source_limit().min(MAX_RESTART_SOURCE_BYTES),
+        };
+        let mut prepared = BTreeMap::new();
+        for n in &order {
+            let resource = self.scan.get(n).expect("planned resources exist");
+            let sources = self.runtime.preflight_restart(resource, &mut budget).map_err(|reason| {
+                if n == name { rejected(reason) } else { rejected(format!("dependency {n:?}: {reason}")) }
+            })?;
+            if let Some(sources) = sources {
+                prepared.insert(n.clone(), sources);
+            }
+        }
+        // Validate the live stop cohort's directly declared entries before teardown.
+        // The target's own activation entries were checked above; everything else
+        // shares the same preparation limits but keeps its normal restart path.
+        let downstream: Vec<_> = dependents.iter().filter(|n| !order.contains(n))
+            .take(MAX_RESTART_RESOURCES + 1).collect();
+        if order.len() + downstream.len() > MAX_RESTART_RESOURCES {
+            return Err(rejected(format!("restart source preparation exceeds {MAX_RESTART_RESOURCES} resources")));
+        }
+        if !downstream.is_empty() {
+            let plan = self.scan.activation_plan();
+            let startable: BTreeSet<_> = plan.order.iter().map(String::as_str).collect();
+            for n in downstream {
+                // A blocked/removed latest declaration already takes the existing
+                // previous-manifest fallback; don't add a different fallback policy here.
+                if !startable.contains(n.as_str()) {
+                    continue;
+                }
+                let resource = self.scan.get(n).expect("startable resource exists");
+                self.runtime.preflight_restart(resource, &mut budget)
+                    .map_err(|reason| rejected(format!("dependent {n:?}: {reason}")))?;
+            }
+        }
+        Ok((RestartActivation { order, prepared }, dependents))
+    }
+
+    fn restart_into(&mut self, name: &str, ev: &mut Vec<Event>) {
+        let (prepared, dependents) = match self.prepare_restart(name) {
+            Ok(preparation) => preparation,
+            Err(event) => {
+                ev.push(event);
+                return;
+            }
+        };
+        let dependents = self.stop_dependents(name, dependents, ev);
+        let previous = self.running[name].resource.clone();
+        self.teardown(name);
+        ev.push(Event::Stopped(name.to_string()));
+        self.start_or_keep(previous, Some(prepared), ev);
+        for d in dependents {
+            if !self.is_running(&d.name) {
+                self.start_or_keep(d, None, ev);
+            }
+        }
+    }
+
+    /// Starts the latest copy of a resource that was running as `previous`. If that
+    /// fails, starts `previous` again.
+    fn start_or_keep(&mut self, previous: Resource, prepared: Option<RestartActivation>, ev: &mut Vec<Event>) {
+        let name = previous.name.clone();
+        let reason = match self.start_tree(&name, prepared, ev) {
+            Ok(()) => return,
+            Err(e) => e,
+        };
+        let deps = previous.manifest.as_ref().map(|m| m.dependencies.clone()).unwrap_or_default();
+        if let Some(d) = deps.iter().find(|d| !self.is_running(d)) {
+            ev.push(Event::Failed {
+                name,
+                reason: format!("{reason}; the previous copy can't start either, its dependency `{d}` is not running"),
+            });
+            return;
+        }
+        match self.runtime.start(&previous) {
+            Ok(()) => {
+                self.deploy(previous);
+                ev.push(Event::KeptPrevious { name, reason });
+            }
+            Err(e) => ev.push(Event::Failed {
+                name,
+                reason: format!("{reason}; the previous copy failed too: {e}"),
+            }),
+        }
+    }
+}

@@ -1,0 +1,1046 @@
+//! SixM v0.4: the game side of client scripts' game control natives (`crate::sixm::game_bridge`).
+//!
+//! Runs on the game thread, from the world tick, only while client scripts run (`bridge::ACTIVE`). Each tick it
+//! applies the ops scripts queued, steps what takes several frames (a weapon to draw, a car to get into once
+//! the world has finished it), and publishes a snapshot of what scripts may read.
+//!
+//! **Build checks.** [`validate`] runs once at install, beside the checks of every other game function SixM
+//! uses: each group of natives is on only if every game command it calls still has the bytes SixM was written
+//! against (build 1.0.2.1 as VODKA v0.7.0 maps it, see docs/sixm/vodka-facts.md). A group that fails is off
+//! with the command's name as the reason, and scripts that call it get one log line and nothing done (see
+//! `crates/sixm-lua-client/src/game.rs`). Armour uses two commands found by name hash in the running game
+//! (the SHVI list, as the F8 menu's armour row does): it is off when they aren't there.
+//!
+//! **Blips and subtitles** use the game's own map and subtitle line through viper-rt's `engine::gameui`, the
+//! routines the player blips (`blips.rs`) already check: script blips are off when those differ, area blips
+//! when the radius provider differs, and subtitles fall back to SixM's text box when the subtitle manager does.
+//! GPS routes to blips aren't mapped for this build: `SetBlipRoute` is off with that reason.
+use super::*;
+use crate::sixm::game_bridge::{self as bridge, ModelIndex, Op, Snapshot};
+use sixm_lua_client::{remote_player, AnimPlay, Blip, BlipAt, BlipInfo, Entity, EntityInfo, EntityKind, Feature, Weather, BONE_TAG, LOCAL_PED};
+use viper_rt::engine::gameui as ui;
+use std::sync::Arc;
+
+/// SHVI names (tools/shvi), as the F8 menu's armour row uses them: `(ped) -> i32`, `(ped, i32 slot, i32)`.
+const N_GET_PED_ARMOUR: u64 = 0x6FC6_758E_4241_EB7C;
+const N_SET_PED_ARMOUR_IN_SLOT: u64 = 0xC335_7AF4_A6E5_DEC9;
+/// SixM v0.2 (protocol 13): SHVI names (tools/shvi) for animations, scenarios and attachments, found in the
+/// running game by name hash like the armour pair and called with GTA V's argument layouts (entity handles as the
+/// game's 16-byte handles, strings as NUL-terminated pointers that outlive the call). NOT verified in game.
+const N_REQUEST_ANIM_DICT: u64 = 0xCDE0_6B4B_579D_5D52;
+const N_HAS_ANIM_DICT_LOADED: u64 = 0xFF64_BF35_D800_9017;
+const N_REMOVE_ANIM_DICT: u64 = 0xAC5C_C2B9_B89C_EBAF;
+const N_STOP_ANIM_TASK: u64 = 0x2BF1_5FF5_6800_C95E;
+const N_CLEAR_PED_TASKS: u64 = 0xE950_0D32_1E10_C3ED;
+const N_CLEAR_PED_TASKS_IMMEDIATELY: u64 = 0x8A09_47B3_918C_D635;
+const N_TASK_START_SCENARIO_IN_PLACE: u64 = 0xEDD6_EAB0_ADB4_ABC9;
+const N_ATTACH_ENTITY_TO_ENTITY: u64 = 0x54F8_6920_9464_42C7;
+const N_DETACH_ENTITY: u64 = 0x4071_352C_9B32_1629;
+const N_GET_PED_BONE_INDEX: u64 = 0x41A5_51CE_C0BD_72F7;
+/// The model type GTA V gives plain objects (props). Not among VIper's named archetype types: a guess for 1.0.2.1.
+const TYPE_OBJECT: u8 = 1;
+/// How long an animation waits for its dictionary before it is dropped.
+const DICT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// TASK_PLAY_ANIM's name hash in this game. The SHVI list for GTA VI doesn't name it (task A91), so SixM only
+/// plays animations once a tester sets `SIXM_NATIVE_TASK_PLAY_ANIM` to the hash (hex) they found.
+fn task_play_anim_hash() -> Option<u64> {
+    static HASH: OnceLock<Option<u64>> = OnceLock::new();
+    *HASH.get_or_init(|| {
+        let v = std::env::var("SIXM_NATIVE_TASK_PLAY_ANIM").ok()?;
+        u64::from_str_radix(v.trim().trim_start_matches("0x").trim_start_matches("0X"), 16).ok()
+    })
+}
+
+/// A NUL-terminated copy of a name for a game command (names are checked ASCII without NUL already).
+fn cstr(s: &str) -> std::ffi::CString {
+    std::ffi::CString::new(s.replace('\0', "")).unwrap_or_default()
+}
+
+/// joaat("WEAPON_UNARMED").
+const WEAPON_UNARMED: u32 = 0xA271_9263;
+/// How long a car may take before a ped gets in, and a weapon before it is drawn.
+const ENTER_TIMEOUT: Duration = Duration::from_secs(8);
+const ARM_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Groups turned off at install, with the reason.
+static OFF: OnceLock<BTreeMap<Feature, String>> = OnceLock::new();
+/// The game's subtitle line matched at install (else subtitles show in SixM's text box).
+static SUBTITLES_OK: AtomicBool = AtomicBool::new(false);
+
+/// Checks the game commands each group of natives calls (handler and command-table entry, as `install` does).
+pub(super) fn validate(base: usize) {
+    let groups: [(Feature, Vec<viper_rt::layout::Command>); 5] = [
+        (Feature::Health, vec![g::SET_ENTITY_HEALTH]),
+        (Feature::Weapons, vec![g::REMOVE_WEAPON_FROM_PED, g::SET_CURRENT_PED_WEAPON]),
+        (Feature::EnterVehicle, vec![g::TASK_ENTER_VEHICLE]),
+        (Feature::Clock, vec![g::GET_CLOCK_HOURS, g::GET_CLOCK_MINUTES, g::GET_CLOCK_SECONDS, g::SET_CLOCK_TIME]),
+        (Feature::Weather, vec![g::SET_WEATHER_TYPE, g::GET_CURR_WEATHER_STATE]),
+    ];
+    let mut off = BTreeMap::new();
+    for (feature, commands) in groups {
+        for site in commands.iter().flat_map(|c| [c.handler, c.id]) {
+            let mut bytes = vec![0; site.bytes.len()];
+            if !site.is_known() || !crate::game::mem::read_into(base + site.rva as usize, &mut bytes) || (bytes != site.bytes && !translated_lock(base, site)) {
+                off.insert(feature, format!("the game's {} differs from the 1.0.2.1 build SixM checks", site.name));
+                break;
+            }
+        }
+    }
+    let site_ok = |site: &viper_rt::layout::Site| {
+        let mut bytes = vec![0; site.bytes.len()];
+        site.is_known() && crate::game::mem::read_into(base + site.rva as usize, &mut bytes) && bytes == site.bytes
+    };
+    if !crate::game::blips::sites_ok() {
+        off.insert(Feature::Blips, "the game's blip routines differ from the 1.0.2.1 build SixM checks".into());
+    }
+    if !crate::game::blips::sites_ok() || !site_ok(&g::BLIP_RADIUS_PROVIDER) {
+        off.insert(Feature::RadiusBlips, "the game's area blip routine differs from the 1.0.2.1 build SixM checks".into());
+    }
+    off.insert(Feature::BlipRoutes, "GTA VI's GPS route to a blip isn't mapped for build 1.0.2.1 yet".into());
+    off.insert(Feature::Spectate, "GTA VI's spectator camera isn't mapped for build 1.0.2.1 yet".into());
+    // SixM v0.2 (protocol 12): see crate::core::session::MAP_NOT_APPLIED.
+    off.insert(Feature::Ipls, "GTA VI's IPL functions aren't mapped for build 1.0.2.1 yet".into());
+    off.insert(Feature::Interiors, "GTA VI's interior entity set functions aren't mapped for build 1.0.2.1 yet".into());
+    off.insert(Feature::Doors, "GTA VI's door system functions aren't mapped for build 1.0.2.1 yet".into());
+    SUBTITLES_OK.store([g::SUBTITLE_MGR_READ, g::SUBTITLE_REC_INIT, g::SUBTITLE_ADD, g::SUBTITLE_REMOVE].iter().all(site_ok), Relaxed);
+    for site in [g::WEATHER_INDEX, g::WEATHER_CLEAR_PERSIST] {
+        let mut bytes = vec![0; site.bytes.len()];
+        if !site.is_known() || !crate::game::mem::read_into(base + site.rva as usize, &mut bytes) || bytes != site.bytes {
+            off.insert(Feature::Weather, format!("the game's {} differs from the 1.0.2.1 build SixM checks", site.name));
+        }
+    }
+    let _ = OFF.set(off);
+}
+
+/// A script entity in this game.
+struct Ent {
+    ptr: usize,
+    slot: Option<u32>,
+    kind: EntityKind,
+}
+
+/// A script blip on the game's map.
+struct SBlip {
+    /// The game's blip id (0: not on the map now; made again on the next tick).
+    game: u32,
+    info: BlipInfo,
+    at: Vec3,
+    ty: u32,
+    styles: Vec<u32>,
+}
+
+#[derive(Default)]
+pub(super) struct ScriptGame {
+    blips: BTreeMap<Blip, SBlip>,
+    /// The blip types the game defines (read once).
+    blip_types: Option<BTreeSet<u32>>,
+    /// The game subtitle up now, to take down when another replaces it.
+    subtitle: Option<u32>,
+    ents: BTreeMap<Entity, Ent>,
+    /// Model requests scripts hold: full hash -> request word.
+    requests: BTreeMap<u64, u16>,
+    models: Option<Arc<ModelIndex>>,
+    weapon_types: Arc<BTreeSet<u32>>,
+    weather_types: Arc<BTreeSet<u32>>,
+    applied: u64,
+    /// Weapons to draw once they are in the inventory: (ped, weapon, since).
+    arming: Vec<(Entity, u32, Instant)>,
+    /// Peds to put in cars once the world has finished them: (ped, vehicle, seat, warp, since).
+    entering: Vec<(Entity, Entity, i32, bool, Instant)>,
+    active: bool,
+    /// Clock and weather read at most 4 times a second.
+    sky: Option<(Instant, Option<[u8; 3]>, Option<Weather>)>,
+    /// SixM v0.6: entities `FreezeEntityPosition` holds, and where.
+    frozen: BTreeMap<Entity, Vec3>,
+    /// SixM v0.2: animation dictionaries asked for and in memory; animations waiting for theirs; what each ped
+    /// plays (for `ClearPedSecondaryTask`, which SHVI doesn't name).
+    dicts_wanted: BTreeSet<String>,
+    dicts_loaded: BTreeSet<String>,
+    anims_waiting: Vec<(Entity, AnimPlay, Instant)>,
+    playing: BTreeMap<Entity, Vec<AnimPlay>>,
+    pub(super) log: Vec<String>,
+}
+
+impl ScriptGame {
+    /// SixM v0.2: the game pointers of scripts' entities (population control leaves them alone).
+    pub(super) fn ent_ptrs(&self) -> impl Iterator<Item = usize> + '_ {
+        self.ents.values().map(|e| e.ptr)
+    }
+}
+
+impl World {
+    /// The live game entity behind a script handle.
+    fn script_ent(&self, local: usize, e: Entity) -> Option<(usize, EntityKind)> {
+        if e == LOCAL_PED {
+            return (local != 0).then_some((local, EntityKind::Ped));
+        }
+        // SixM v0.2: another player's body.
+        if let Some(id) = remote_player(e) {
+            return self.actors.get(&id).filter(|a| a.live()).map(|a| (a.ptr, EntityKind::Ped));
+        }
+        let x = self.script.ents.get(&e)?;
+        let pool = match x.kind {
+            EntityKind::Ped => engine::Pool::Peds,
+            EntityKind::Vehicle => engine::Pool::Vehicles,
+            EntityKind::Object => engine::Pool::Objects,
+        };
+        (x.slot.is_some() && pool.slot_of(x.ptr) == x.slot).then_some((x.ptr, x.kind))
+    }
+
+    fn script_off(&mut self) -> BTreeMap<Feature, String> {
+        let mut off = self.script_off_checks();
+        // SixM v0.2 (population.rs): scenario types are read with two commands found by name hash.
+        if self.native(N_IS_PED_ACTIVE_IN_SCENARIO).is_none() || self.native(N_GET_SCENARIO_POINT_TYPE_PED_IS_USING).is_none() {
+            off.insert(Feature::Scenarios, "IS_PED_ACTIVE_IN_SCENARIO or GET_SCENARIO_POINT_TYPE_PED_IS_USING isn't in this game".into());
+        }
+        // SixM v0.2 (protocol 17): wanted levels are read and set with commands found by name hash.
+        // SET_POLICE_DISPATCH_DISABLED too: without it EnableDispatchService would report success and do nothing.
+        if [N_GET_PLAYER_WANTED_LEVEL, N_VI_RAISE_PLAYER_WANTED_LEVEL, N_CLEAR_PLAYER_WANTED_LEVEL, N_SET_MAX_WANTED_LEVEL, N_GET_MAX_WANTED_LEVEL, N_SET_POLICE_DISPATCH_DISABLED]
+            .iter()
+            .any(|h| self.native(*h).is_none())
+        {
+            off.insert(Feature::Wanted, "a wanted level native isn't in this game".into());
+        }
+        off
+    }
+
+    fn script_off_checks(&mut self) -> BTreeMap<Feature, String> {
+        let mut off = OFF.get().cloned().unwrap_or_else(|| Feature::ALL.iter().map(|f| (*f, "SixM's game checks didn't run".to_string())).collect());
+        if self.native(N_GET_PED_ARMOUR).is_none() || self.native(N_SET_PED_ARMOUR_IN_SLOT).is_none() {
+            off.insert(Feature::Armour, "GET_PED_ARMOUR or SET_PED_ARMOUR_IN_SLOT isn't in this game".into());
+        }
+        if self.script.models.as_ref().is_some_and(|m| m.kinds.is_empty()) {
+            off.insert(Feature::Models, "the game's model list read empty".into());
+            off.insert(Feature::Spawning, "the game's model list read empty".into());
+        }
+        // SixM v0.2 (protocol 13): each group needs its natives in this game.
+        let missing = |w: &mut World, list: &[(u64, &str)]| list.iter().find(|(h, _)| w.native(*h).is_none()).map(|(_, n)| format!("{n} isn't in this game"));
+        let anim = [(N_REQUEST_ANIM_DICT, "REQUEST_ANIM_DICT"), (N_HAS_ANIM_DICT_LOADED, "HAS_ANIM_DICT_LOADED"), (N_STOP_ANIM_TASK, "STOP_ANIM_TASK"), (N_CLEAR_PED_TASKS, "CLEAR_PED_TASKS"), (N_CLEAR_PED_TASKS_IMMEDIATELY, "CLEAR_PED_TASKS_IMMEDIATELY")];
+        match (missing(self, &anim), task_play_anim_hash()) {
+            (Some(why), _) => {
+                off.insert(Feature::Animations, why);
+            }
+            (None, None) => {
+                off.insert(Feature::Animations, "TASK_PLAY_ANIM isn't named for GTA VI yet (set SIXM_NATIVE_TASK_PLAY_ANIM to its hash)".into());
+            }
+            (None, Some(h)) if self.native(h).is_none() => {
+                off.insert(Feature::Animations, format!("SIXM_NATIVE_TASK_PLAY_ANIM {h:#018x} isn't in this game"));
+            }
+            _ => {}
+        }
+        if let Some(why) = missing(self, &[(N_TASK_START_SCENARIO_IN_PLACE, "TASK_START_SCENARIO_IN_PLACE")]) {
+            off.insert(Feature::ScenarioTasks, why);
+        }
+        if let Some(why) = missing(self, &[(N_ATTACH_ENTITY_TO_ENTITY, "ATTACH_ENTITY_TO_ENTITY"), (N_DETACH_ENTITY, "DETACH_ENTITY"), (N_GET_PED_BONE_INDEX, "GET_PED_BONE_INDEX")]) {
+            off.insert(Feature::Attachments, why);
+        }
+        if let Some(why) = off.get(&Feature::Spawning).cloned() {
+            off.insert(Feature::Objects, why);
+        }
+        // SixM v0.2 (protocol 11): boats, aircraft and trains need their natives in this game's table.
+        for (f, why) in self.class_off() {
+            if let Some(why) = why {
+                off.insert(f, why);
+            }
+        }
+        off
+    }
+
+    /// Once a world tick, with the local ped (0 if none).
+    pub(super) fn script_tick(&mut self, local: usize) {
+        if !bridge::ACTIVE.load(Relaxed) {
+            if self.script.active {
+                self.script_stop();
+            }
+            return;
+        }
+        if !self.script.active {
+            self.script.active = true;
+            self.script_read_lists();
+        }
+        let ops = bridge::OPS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        let off = self.script_off();
+        for (seq, op) in ops {
+            let group = op_group(&op);
+            if let Some(why) = group.and_then(|f| off.get(&f)) {
+                self.script.log.push(format!("scripts: {op:?} skipped: {why}"));
+            } else {
+                // SAFETY: the game thread, inside the tick hook; every entity is checked live before use.
+                if let Err(why) = unsafe { self.script_apply(local, op.clone()) } {
+                    self.script.log.push(format!("scripts: {why}"));
+                }
+            }
+            self.script.applied = seq;
+        }
+        // SAFETY: as above.
+        unsafe {
+            self.script_arm_step(local);
+            self.script_enter_step(local);
+            self.script_hold_step(local);
+            self.script_anim_step(local);
+        }
+        self.script_blips_step(local);
+        let snap = self.script_snapshot(local, off);
+        if let Ok(mut s) = bridge::SNAPSHOT.lock() {
+            *s = Some(Arc::new(snap));
+        }
+    }
+
+    /// Reads the model, weapon and weather lists once (a few ms, the first time scripts run).
+    fn script_read_lists(&mut self) {
+        if self.script.models.is_none() {
+            let mut index = ModelIndex::default();
+            for (hash, kind) in engine::all_models() {
+                match kind {
+                    g::archetype::TYPE_PED => index.insert(hash, EntityKind::Ped),
+                    g::archetype::TYPE_VEHICLE => index.insert(hash, EntityKind::Vehicle),
+                    TYPE_OBJECT => index.insert(hash, EntityKind::Object), // SixM v0.2: props (CreateObject)
+                    _ => {}
+                }
+            }
+            for m in engine::vehicle_models() {
+                let name = engine::text(m.name_label).unwrap_or_default();
+                let make = engine::text(m.make_label).unwrap_or_default();
+                if !name.is_empty() {
+                    index.names.entry(name.to_lowercase()).or_insert(m.hash);
+                    if !make.is_empty() {
+                        index.names.entry(format!("{make} {name}").to_lowercase()).or_insert(m.hash);
+                    }
+                }
+                index.insert(m.hash, EntityKind::Vehicle);
+            }
+            self.script.log.push(format!("scripts: game lists read: {} models, {} vehicle names", index.kinds.len(), index.names.len()));
+            self.script.models = Some(Arc::new(index));
+        }
+        if self.script.weapon_types.is_empty() {
+            self.script.weapon_types = Arc::new(engine::weapon_items().into_iter().map(|w| w.hash).collect());
+        }
+        if self.script.weather_types.is_empty() && OFF.get().is_some_and(|o| !o.contains_key(&Feature::Weather)) {
+            self.script.weather_types = Arc::new(engine::weather_types().into_iter().collect());
+        }
+    }
+
+    /// Scripts stopped (session over, or no resources): their entities go, model requests and holds are let go.
+    fn script_stop(&mut self) {
+        let ents: Vec<Entity> = self.script.ents.keys().copied().collect();
+        for e in ents {
+            // SAFETY: game thread; the delete checks the entity is live.
+            let _ = unsafe { self.script_delete(e) };
+        }
+        for (_, word) in std::mem::take(&mut self.script.requests) {
+            if word != 0 {
+                engine::release_model_request(word);
+            }
+        }
+        for (_, b) in std::mem::take(&mut self.script.blips) {
+            if b.game != 0 {
+                ui::remove_blip(b.game);
+            }
+        }
+        if let Some(id) = self.script.subtitle.take() {
+            ui::remove_subtitle(id);
+        }
+        if let Ok(mut d) = bridge::DRAWS.lock() {
+            d.clear();
+        }
+        bridge::CLOCK_HELD.store(false, Relaxed);
+        if bridge::WEATHER_HELD.swap(false, Relaxed) {
+            engine::clear_weather();
+        }
+        if let Ok(mut h) = bridge::HELP.lock() {
+            *h = None;
+        }
+        self.script.arming.clear();
+        self.script.entering.clear();
+        self.script.frozen.clear();
+        for d in std::mem::take(&mut self.script.dicts_wanted) {
+            if let Some(n) = self.native(N_REMOVE_ANIM_DICT) {
+                let c = cstr(&d);
+                // SAFETY: the game thread; the string outlives the call.
+                unsafe { cmd::invoke(n, Args::new().ptr(c.as_ptr()), 0) };
+            }
+        }
+        self.script.dicts_loaded.clear();
+        self.script.anims_waiting.clear();
+        self.script.playing.clear();
+        self.script.active = false;
+        if let Ok(mut s) = bridge::SNAPSHOT.lock() {
+            *s = None;
+        }
+    }
+
+    unsafe fn script_delete(&mut self, e: Entity) -> Result<(), String> {
+        let local = engine::local_ped();
+        let live = self.script_ent(local, e);
+        let Some(x) = self.script.ents.remove(&e) else { return Err(format!("delete {e}: not a script entity")) };
+        let Some((ptr, kind)) = live else { return Ok(()) };
+        self.script.playing.remove(&e);
+        self.class_forget(ptr);
+        match kind {
+            EntityKind::Ped => engine::delete_ped(ptr),
+            EntityKind::Object => engine::delete_object(ptr),
+            _ => {
+                if let Some(i) = self.test_cars.iter().position(|c| c.ptr == x.ptr) {
+                    self.test_cars.remove(i).remove();
+                } else {
+                    release_and_delete(ptr);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    unsafe fn script_apply(&mut self, local: usize, op: Op) -> Result<(), String> {
+        let ent = |w: &World, e: Entity| w.script_ent(local, e).ok_or_else(|| format!("{op:?}: no entity {e}"));
+        match &op {
+            Op::Vehicle(e, c) => {
+                let (ptr, kind) = ent(self, *e)?;
+                if kind != EntityKind::Vehicle {
+                    return Err(format!("{op:?}: {e} is not a vehicle"));
+                }
+                self.class_control(ptr, *c)?;
+            }
+            Op::Freeze(e, on) => {
+                let (ptr, _) = ent(self, *e)?;
+                if *on {
+                    let at = engine::position(ptr);
+                    self.script.frozen.insert(*e, at);
+                } else {
+                    self.script.frozen.remove(e);
+                }
+            }
+            Op::SetCoords(e, p) => {
+                let (ptr, kind) = ent(self, *e)?;
+                let at = Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32);
+                if let Some(held) = self.script.frozen.get_mut(e) {
+                    *held = at;
+                }
+                if kind == EntityKind::Ped {
+                    engine::set_ped_position(ptr, at, true);
+                } else {
+                    engine::set_entity_position(ptr, at, true);
+                }
+            }
+            Op::SetHeading(e, deg) => {
+                let (ptr, kind) = ent(self, *e)?;
+                let rad = (*deg as f32).to_radians();
+                if kind == EntityKind::Ped {
+                    engine::set_ped_heading(ptr, rad);
+                } else {
+                    engine::set_entity_heading(ptr, rad);
+                }
+            }
+            Op::SetHealth(e, h) => {
+                let (ptr, _) = ent(self, *e)?;
+                // (entity, health, source, flag, as_damage): written directly, no damage event.
+                cmd::call(&g::SET_ENTITY_HEALTH, Args::new().handle(Handle(engine::script_handle(ptr))).i32(*h).handle(Handle([0, 0])).bool(false).bool(false), 0);
+            }
+            Op::SetArmour(e, a) => {
+                let (ptr, _) = ent(self, *e)?;
+                let n = self.native(N_SET_PED_ARMOUR_IN_SLOT).ok_or("SET_PED_ARMOUR_IN_SLOT missing")?;
+                cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).i32(0).i32(*a), 0);
+            }
+            Op::GiveWeapon { ped, weapon, ammo, equip } => {
+                let (ptr, _) = ent(self, *ped)?;
+                let inv = engine::inventory(ptr);
+                if inv == 0 || !engine::weapon_exists(*weapon) {
+                    return Err(format!("give {weapon:08x}: no inventory or no such weapon"));
+                }
+                if engine::find_item(inv, *weapon) == 0 && !engine::add_weapon_item(inv, *weapon, (*ammo).max(0) as u32) {
+                    return Err(format!("give {weapon:08x}: the inventory refused it"));
+                }
+                if *equip {
+                    self.script.arming.retain(|(p, _, _)| p != ped);
+                    self.script.arming.push((*ped, *weapon, Instant::now()));
+                }
+            }
+            Op::RemoveWeapon(e, w) => {
+                let (ptr, _) = ent(self, *e)?;
+                cmd::call(&g::REMOVE_WEAPON_FROM_PED, Args::new().handle(Handle(engine::script_handle(ptr))).u32(*w), 0);
+            }
+            Op::RemoveAllWeapons(e) => {
+                let (ptr, _) = ent(self, *e)?;
+                let inv = engine::inventory(ptr);
+                if inv != 0 {
+                    for h in engine::item_hashes(inv).into_iter().filter(|h| self.script.weapon_types.contains(h)) {
+                        cmd::call(&g::REMOVE_WEAPON_FROM_PED, Args::new().handle(Handle(engine::script_handle(ptr))).u32(h), 0);
+                    }
+                }
+            }
+            Op::SelectWeapon(e, w) => {
+                let (ptr, _) = ent(self, *e)?;
+                let w = if *w == 0 { WEAPON_UNARMED } else { *w };
+                // (ped, weapon, flag, hand slot, instant, force, mode): a normal draw into the right hand.
+                cmd::call(&g::SET_CURRENT_PED_WEAPON, Args::new().handle(Handle(engine::script_handle(ptr))).u32(w).bool(false).i32(0).bool(false).bool(true).i32(0), 0);
+            }
+            Op::RequestModel(h) => {
+                let info = engine::lookup_model(*h).ok_or_else(|| format!("request {h:#x}: no such model"))?;
+                if !self.script.requests.contains_key(h) {
+                    self.script.requests.insert(*h, engine::request_model(info.id));
+                }
+            }
+            Op::ReleaseModel(h) => {
+                if let Some(word) = self.script.requests.remove(h).filter(|w| *w != 0) {
+                    engine::release_model_request(word);
+                }
+            }
+            Op::Create { handle, kind, model, pos, heading } => {
+                let info = engine::lookup_model(*model).ok_or_else(|| format!("create {model:#x}: no such model"))?;
+                if !engine::model_loaded(info.id) {
+                    return Err(format!("create {model:#x}: not loaded"));
+                }
+                let at = Vec3::new(pos[0] as f32, pos[1] as f32, pos[2] as f32);
+                let rad = (*heading as f32).to_radians();
+                match kind {
+                    EntityKind::Ped if info.kind == g::archetype::TYPE_PED => {
+                        let ptr = engine::create_ped(info.id, at, rad);
+                        let slot = engine::Pool::Peds.slot_of(ptr).filter(|_| ptr != 0 && ptr != local);
+                        if slot.is_none() {
+                            return Err(format!("create ped {model:#x}: the game refused it"));
+                        }
+                        self.script.ents.insert(*handle, Ent { ptr, slot, kind: EntityKind::Ped });
+                    }
+                    EntityKind::Vehicle if info.kind == g::archetype::TYPE_VEHICLE => {
+                        if !veh_room() {
+                            return Err(format!("create vehicle {model:#x}: the game is busy making vehicles"));
+                        }
+                        let (ptr, params) = engine::create_vehicle(info.id, at, rad).ok_or_else(|| format!("create vehicle {model:#x}: the game refused it"))?;
+                        let awake = engine::add_entity_to_world_and_wake(ptr);
+                        let slot = engine::Pool::Vehicles.slot_of(ptr);
+                        self.test_cars.push(Car { slot, settled: None, finished: false, ptr, model: *model as u32, params, born: Instant::now(), awake, seated: false, adopted: false, started: false, last_heading: None });
+                        self.script.ents.insert(*handle, Ent { ptr, slot, kind: EntityKind::Vehicle });
+                    }
+                    // SixM v0.2: a prop.
+                    EntityKind::Object if info.kind != g::archetype::TYPE_PED && info.kind != g::archetype::TYPE_VEHICLE => {
+                        let ptr = engine::create_object(*model, at, rad);
+                        let slot = engine::Pool::Objects.slot_of(ptr).filter(|_| ptr != 0);
+                        if slot.is_none() {
+                            return Err(format!("create object {model:#x}: the game refused it"));
+                        }
+                        self.script.ents.insert(*handle, Ent { ptr, slot, kind: EntityKind::Object });
+                    }
+                    _ => return Err(format!("create {model:#x}: not a {kind:?} model")),
+                }
+            }
+            Op::Delete(e) => self.script_delete(*e)?,
+            // SixM v0.2 (protocol 13): animations, scenarios and attachments.
+            Op::RequestAnimDict(d) => {
+                if self.script.dicts_wanted.insert(d.clone()) {
+                    let n = self.native(N_REQUEST_ANIM_DICT).ok_or("REQUEST_ANIM_DICT missing")?;
+                    let c = cstr(d);
+                    cmd::invoke(n, Args::new().ptr(c.as_ptr()), 0);
+                }
+            }
+            Op::RemoveAnimDict(d) => {
+                if self.script.dicts_wanted.remove(d) {
+                    self.script.dicts_loaded.remove(d);
+                    let n = self.native(N_REMOVE_ANIM_DICT).ok_or("REMOVE_ANIM_DICT missing")?;
+                    let c = cstr(d);
+                    cmd::invoke(n, Args::new().ptr(c.as_ptr()), 0);
+                }
+            }
+            Op::PlayAnim(e, a) => {
+                ent(self, *e)?;
+                // Played once its dictionary is in (other players' animations arrive unrequested).
+                if !self.script.dicts_wanted.contains(&a.dict) {
+                    self.script_apply(local, Op::RequestAnimDict(a.dict.clone()))?;
+                }
+                self.script.anims_waiting.retain(|(w, p, _)| !(w == e && p.dict == a.dict && p.name == a.name));
+                self.script.anims_waiting.push((*e, a.clone(), Instant::now()));
+            }
+            Op::StopAnim { ped, dict, name, blend_out } => {
+                self.script.anims_waiting.retain(|(w, p, _)| !(w == ped && &p.dict == dict && &p.name == name));
+                if let Some(l) = self.script.playing.get_mut(ped) {
+                    l.retain(|p| !(&p.dict == dict && &p.name == name));
+                }
+                let (ptr, _) = ent(self, *ped)?;
+                let n = self.native(N_STOP_ANIM_TASK).ok_or("STOP_ANIM_TASK missing")?;
+                let (d, c) = (cstr(dict), cstr(name));
+                cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).ptr(d.as_ptr()).ptr(c.as_ptr()).f32(*blend_out), 0);
+            }
+            Op::ClearTasks(e, how) => {
+                let (ptr, _) = ent(self, *e)?;
+                if *how == 2 {
+                    // ClearPedSecondaryTask: SHVI doesn't name it; stop the upper-body clips SixM played.
+                    let upper: Vec<AnimPlay> = self.script.playing.get(e).map(|l| l.iter().filter(|p| p.flags & 16 != 0).cloned().collect()).unwrap_or_default();
+                    for p in upper {
+                        self.script_apply(local, Op::StopAnim { ped: *e, dict: p.dict, name: p.name, blend_out: p.blend_out })?;
+                    }
+                } else {
+                    self.script.anims_waiting.retain(|(w, ..)| w != e);
+                    self.script.playing.remove(e);
+                    let n = self.native(if *how == 1 { N_CLEAR_PED_TASKS_IMMEDIATELY } else { N_CLEAR_PED_TASKS }).ok_or("CLEAR_PED_TASKS missing")?;
+                    cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))), 0);
+                }
+            }
+            Op::Scenario(e, sc) => {
+                let (ptr, _) = ent(self, *e)?;
+                if let Some((at, heading)) = sc.at {
+                    // TASK_START_SCENARIO_AT_POSITION isn't named for GTA VI: the ped is placed there first.
+                    engine::set_ped_position(ptr, Vec3::new(at[0], at[1], at[2]), true);
+                    engine::set_ped_heading(ptr, heading.to_radians());
+                }
+                self.script.playing.remove(e);
+                let n = self.native(N_TASK_START_SCENARIO_IN_PLACE).ok_or("TASK_START_SCENARIO_IN_PLACE missing")?;
+                let c = cstr(&sc.name);
+                cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).ptr(c.as_ptr()).i32(0).bool(sc.play_enter), 0);
+            }
+            Op::Attach(e, a) => {
+                let (ptr, _) = ent(self, *e)?;
+                let (to, to_kind) = ent(self, a.to)?;
+                let bone = if a.bone >= BONE_TAG {
+                    match to_kind {
+                        EntityKind::Ped => {
+                            let n = self.native(N_GET_PED_BONE_INDEX).ok_or("GET_PED_BONE_INDEX missing")?;
+                            cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(to))).i32(a.bone - BONE_TAG), 1).i32()
+                        }
+                        _ => 0,
+                    }
+                } else {
+                    a.bone.max(0)
+                };
+                let f = |bit: u8| a.flags & bit != 0;
+                let n = self.native(N_ATTACH_ENTITY_TO_ENTITY).ok_or("ATTACH_ENTITY_TO_ENTITY missing")?;
+                cmd::invoke(
+                    n,
+                    Args::new()
+                        .handle(Handle(engine::script_handle(ptr)))
+                        .handle(Handle(engine::script_handle(to)))
+                        .i32(bone)
+                        .f32(a.offset[0])
+                        .f32(a.offset[1])
+                        .f32(a.offset[2])
+                        .f32(a.rot[0])
+                        .f32(a.rot[1])
+                        .f32(a.rot[2])
+                        .bool(false)
+                        .bool(f(1))
+                        .bool(f(2))
+                        .bool(f(4))
+                        .i32(2)
+                        .bool(f(8))
+                        .i32(2),
+                    0,
+                );
+            }
+            Op::Detach(e, flags) => {
+                let (ptr, _) = ent(self, *e)?;
+                let n = self.native(N_DETACH_ENTITY).ok_or("DETACH_ENTITY missing")?;
+                cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).bool(flags & 1 != 0).bool(flags & 2 != 0), 0);
+            }
+            Op::EnterVehicle { ped, vehicle, seat, warp } => {
+                self.script.entering.retain(|(p, ..)| p != ped);
+                self.script.entering.push((*ped, *vehicle, *seat, *warp, Instant::now()));
+            }
+            Op::SetClock([h, m, s]) => {
+                bridge::CLOCK_HELD.store(true, Relaxed);
+                cmd::call(&g::SET_CLOCK_TIME, Args::new().i32(i32::from(*h)).i32(i32::from(*m)).i32(i32::from(*s)).bool(false), 0);
+                self.script.sky = None;
+            }
+            Op::ReleaseClock => bridge::CLOCK_HELD.store(false, Relaxed),
+            Op::SetWeather(w, secs) => {
+                if engine::weather_index(*w).is_none() {
+                    return Err(format!("weather {w:08x}: no such weather type"));
+                }
+                bridge::WEATHER_HELD.store(true, Relaxed);
+                let blend = *secs > 0.0;
+                // (weather, now, hold, blend, seconds, false, false)
+                cmd::call(&g::SET_WEATHER_TYPE, Args::new().u32(*w).bool(!blend).bool(true).bool(blend).f32(*secs).bool(false).bool(false), 0);
+                self.script.sky = None;
+            }
+            Op::ReleaseWeather => {
+                if bridge::WEATHER_HELD.swap(false, Relaxed) {
+                    engine::clear_weather();
+                }
+            }
+            Op::Notify(text) => announce(std::iter::once(text.replace('\n', " "))),
+            Op::Help(text, ms) => {
+                if let Ok(mut h) = bridge::HELP.lock() {
+                    *h = Some((text.clone(), Instant::now() + bridge::help_duration(*ms)));
+                }
+            }
+            Op::Subtitle(text, ms) => {
+                if SUBTITLES_OK.load(Relaxed) {
+                    if let Some(id) = self.script.subtitle.take() {
+                        ui::remove_subtitle(id);
+                    }
+                    if !text.is_empty() && *ms > 0 {
+                        self.script.subtitle = ui::show_subtitle(text, *ms as u32);
+                        if self.script.subtitle.is_none() {
+                            return Err("subtitle: the game's subtitle line isn't up".into());
+                        }
+                    }
+                } else if let Ok(mut h) = bridge::HELP.lock() {
+                    *h = (!text.is_empty()).then(|| (text.clone(), Instant::now() + bridge::help_duration((*ms).max(1))));
+                }
+            }
+            Op::SetBlip(id, info) => {
+                let at = self.blip_at(local, &info.at).ok_or_else(|| format!("blip {id}: its entity is gone"))?;
+                let old = self.script.blips.remove(id);
+                let b = self.blip_show(old, info.clone(), at).map_err(|why| format!("blip {id}: {why}"))?;
+                self.script.blips.insert(*id, b);
+            }
+            Op::RemoveBlip(id) => {
+                if let Some(b) = self.script.blips.remove(id) {
+                    if b.game != 0 {
+                        ui::remove_blip(b.game);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Where a script blip goes now.
+    fn blip_at(&mut self, local: usize, at: &BlipAt) -> Option<Vec3> {
+        match *at {
+            BlipAt::Coord(p) | BlipAt::Radius(p, _) => Some(Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32)),
+            BlipAt::Entity(e) => {
+                let (ptr, _) = self.script_ent(local, e)?;
+                // SAFETY: a live entity (checked by script_ent), on the game thread.
+                Some(unsafe { engine::position(ptr) })
+            }
+        }
+    }
+
+    /// Puts a script blip on the game's map as `info` asks, changing `old` in place where the game allows.
+    fn blip_show(&mut self, old: Option<SBlip>, info: BlipInfo, at: Vec3) -> Result<SBlip, String> {
+        if ui::blip_mgr() == 0 {
+            if let Some(o) = &old {
+                if o.game != 0 {
+                    ui::remove_blip(o.game);
+                }
+            }
+            // Loading: kept and put on the map once it's up.
+            return Ok(SBlip { game: 0, info, at, ty: 0, styles: Vec::new() });
+        }
+        let types = self.script.blip_types.get_or_insert_with(|| ui::blip_types().into_iter().collect());
+        let has = |name: &str| Some(viper_rt::hash::joaat(name)).filter(|h| types.contains(h));
+        let ty = Some(info.sprite as u32)
+            .filter(|h| types.contains(h))
+            .or_else(|| bridge::blip_types_for(info.sprite).iter().find_map(|n| has(n)))
+            .or_else(ui::waypoint_blip_type)
+            .ok_or("the game defines none of the blip types SixM knows")?;
+        let mut styles: Vec<u32> = bridge::blip_colour_style(info.colour).and_then(has).into_iter().collect();
+        if info.flashes {
+            styles.extend(has(bridge::BLIP_FLASH));
+        }
+        let live = old.as_ref().filter(|o| o.game != 0 && ui::blip_from_id(o.game) != 0);
+        let same_shape = live.is_some_and(|o| match (o.info.at, info.at) {
+            (BlipAt::Radius(a, r), BlipAt::Radius(b, s)) => a == b && r == s,
+            (BlipAt::Radius(..), _) | (_, BlipAt::Radius(..)) => false,
+            _ => true,
+        });
+        if let (true, Some(o)) = (same_shape, old.as_ref()) {
+            let game = o.game;
+            if o.at.distance(at) > 0.25 && !matches!(info.at, BlipAt::Radius(..)) {
+                ui::move_point_blip(game, at);
+            }
+            if o.ty != ty {
+                ui::set_blip_type(game, ty);
+                for s in &o.styles {
+                    ui::set_blip_style(game, *s, false);
+                }
+                for s in &styles {
+                    ui::set_blip_style(game, *s, true);
+                }
+            } else {
+                for s in o.styles.iter().filter(|s| !styles.contains(s)) {
+                    ui::set_blip_style(game, *s, false);
+                }
+                for s in styles.iter().filter(|s| !o.styles.contains(s)) {
+                    ui::set_blip_style(game, *s, true);
+                }
+            }
+            if o.info.name != info.name && !info.name.is_empty() {
+                ui::set_blip_name(game, &info.name);
+            }
+            return Ok(SBlip { game, info, at, ty, styles });
+        }
+        if let Some(o) = &old {
+            if o.game != 0 {
+                ui::remove_blip(o.game);
+            }
+        }
+        let game = match info.at {
+            BlipAt::Radius(_, r) => ui::create_radius_blip(ty, at, r),
+            _ => ui::create_point_blip(ty, at),
+        }
+        .ok_or("the game made no blip (pool full?)")?;
+        if !info.name.is_empty() {
+            ui::set_blip_name(game, &info.name);
+        }
+        for s in &styles {
+            ui::set_blip_style(game, *s, true);
+        }
+        Ok(SBlip { game, info, at, ty, styles })
+    }
+
+    /// Once a tick: entity blips follow their entity (and go with it); blips the game dropped (a map reset,
+    /// loading) are made again.
+    fn script_blips_step(&mut self, local: usize) {
+        if self.script.blips.is_empty() {
+            return;
+        }
+        let ids: Vec<Blip> = self.script.blips.keys().copied().collect();
+        for id in ids {
+            let Some(b) = self.script.blips.remove(&id) else { continue };
+            let Some(at) = self.blip_at(local, &b.info.at) else {
+                if b.game != 0 {
+                    ui::remove_blip(b.game);
+                }
+                continue;
+            };
+            let lost = b.game == 0 || ui::blip_from_id(b.game) == 0;
+            let moved = b.at.distance(at) > 0.25;
+            let b = if lost || moved {
+                let info = b.info.clone();
+                let old = if lost { None } else { Some(b) };
+                match self.blip_show(old, info.clone(), at) {
+                    Ok(b) => b,
+                    Err(_) => SBlip { game: 0, info, at, ty: 0, styles: Vec::new() },
+                }
+            } else {
+                b
+            };
+            self.script.blips.insert(id, b);
+        }
+    }
+
+    /// SixM v0.2: dictionaries the game has loaded since, and animations whose dictionary is in.
+    unsafe fn script_anim_step(&mut self, local: usize) {
+        if self.script.dicts_wanted.len() > self.script.dicts_loaded.len() {
+            if let Some(n) = self.native(N_HAS_ANIM_DICT_LOADED) {
+                let waiting: Vec<String> = self.script.dicts_wanted.difference(&self.script.dicts_loaded).take(8).cloned().collect();
+                for d in waiting {
+                    let c = cstr(&d);
+                    if cmd::invoke(n, Args::new().ptr(c.as_ptr()), 1).bool() {
+                        self.script.dicts_loaded.insert(d);
+                    }
+                }
+            }
+        }
+        if self.script.anims_waiting.is_empty() {
+            return;
+        }
+        let Some(play) = task_play_anim_hash().and_then(|h| self.native(h)) else {
+            self.script.anims_waiting.clear();
+            return;
+        };
+        let waiting = std::mem::take(&mut self.script.anims_waiting);
+        for (e, a, since) in waiting {
+            if !self.script.dicts_loaded.contains(&a.dict) {
+                if since.elapsed() < DICT_TIMEOUT {
+                    self.script.anims_waiting.push((e, a, since));
+                } else {
+                    self.script.log.push(format!("scripts: animation {}/{} dropped: its dictionary didn't load", a.dict, a.name));
+                }
+                continue;
+            }
+            let Some((ptr, _)) = self.script_ent(local, e) else { continue };
+            let (d, c) = (cstr(&a.dict), cstr(&a.name));
+            cmd::invoke(
+                play,
+                Args::new()
+                    .handle(Handle(engine::script_handle(ptr)))
+                    .ptr(d.as_ptr())
+                    .ptr(c.as_ptr())
+                    .f32(a.blend_in)
+                    .f32(a.blend_out)
+                    .i32(a.duration_ms)
+                    .i32(a.flags as i32)
+                    .f32(a.rate)
+                    .bool(false)
+                    .bool(false)
+                    .bool(false),
+                0,
+            );
+            let l = self.script.playing.entry(e).or_default();
+            if a.flags & 16 == 0 {
+                l.retain(|p| p.flags & 16 != 0);
+            }
+            l.retain(|p| !(p.dict == a.dict && p.name == a.name));
+            l.push(a);
+        }
+    }
+
+    /// Draws weapons given with "force in hand" once they are in the inventory (a queued request).
+    unsafe fn script_arm_step(&mut self, local: usize) {
+        for (e, w, since) in std::mem::take(&mut self.script.arming) {
+            let Some((ptr, _)) = self.script_ent(local, e) else { continue };
+            let inv = engine::inventory(ptr);
+            let item = if inv == 0 { 0 } else { engine::find_item(inv, w) };
+            if item != 0 {
+                if engine::weapons_enabled(ptr) == Some(false) {
+                    engine::enable_weapons(ptr);
+                }
+                cmd::call(&g::SET_CURRENT_PED_WEAPON, Args::new().handle(Handle(engine::script_handle(ptr))).u32(w).bool(false).i32(0).bool(false).bool(true).i32(0), 0);
+                engine::draw_item(ptr, item);
+            } else if since.elapsed() < ARM_TIMEOUT {
+                self.script.arming.push((e, w, since));
+            } else {
+                self.script.log.push(format!("scripts: weapon {w:08x} never reached the inventory"));
+            }
+        }
+    }
+
+    /// Puts peds into script cars once the world has finished the car (as the F8 spawner does), with the game's
+    /// enter-vehicle task; flag 16 warps them in.
+    /// SixM v0.6: puts every held entity back where `FreezeEntityPosition` holds it (once a frame). Entities that
+    /// are gone are let go.
+    ///
+    /// # Safety
+    /// The game thread, inside the tick hook (`script_ent` checks each entity is live).
+    unsafe fn script_hold_step(&mut self, local: usize) {
+        let held: Vec<(Entity, Vec3)> = self.script.frozen.iter().map(|(e, p)| (*e, *p)).collect();
+        for (e, at) in held {
+            match self.script_ent(local, e) {
+                Some((ptr, EntityKind::Ped)) => engine::set_ped_position(ptr, at, true),
+                Some((ptr, _)) => {
+                    engine::set_entity_position(ptr, at, true);
+                }
+                None => {
+                    self.script.frozen.remove(&e);
+                }
+            }
+        }
+    }
+
+    unsafe fn script_enter_step(&mut self, local: usize) {
+        for (p, v, seat, warp, since) in std::mem::take(&mut self.script.entering) {
+            let (Some((ped, _)), Some((veh, EntityKind::Vehicle))) = (self.script_ent(local, p), self.script_ent(local, v)) else { continue };
+            let ready = self.test_cars.iter_mut().find(|c| c.ptr == veh && c.live()).is_some_and(|c| c.settle() && c.born.elapsed() >= Duration::from_millis(600));
+            if ready {
+                // (ped, vehicle, timeout ms, seat, move blend ratio, flags)
+                cmd::call(&g::TASK_ENTER_VEHICLE, Args::new().handle(Handle(engine::script_handle(ped))).handle(Handle(engine::script_handle(veh))).i32(10_000).i32(seat).f32(2.0).u32(if warp { 16 } else { 0 }), 0);
+            } else if since.elapsed() < ENTER_TIMEOUT {
+                self.script.entering.push((p, v, seat, warp, since));
+            } else {
+                self.script.log.push(format!("scripts: vehicle {v} wasn't ready to enter in {} s", ENTER_TIMEOUT.as_secs()));
+            }
+        }
+    }
+
+    fn script_info(&mut self, local: usize, e: Entity, armour_on: bool) -> Option<EntityInfo> {
+        let (ptr, kind) = self.script_ent(local, e)?;
+        // SAFETY: a live entity of the kind recorded (checked by script_ent), on the game thread.
+        unsafe {
+            let p = engine::position(ptr);
+            let (h, max) = engine::health_and_max(ptr);
+            let mut info = EntityInfo {
+                kind,
+                model: engine::model_of(ptr),
+                pos: [f64::from(p.x), f64::from(p.y), f64::from(p.z)],
+                heading: f64::from(engine::heading(ptr).to_degrees()).rem_euclid(360.0),
+                health: h.round() as i32,
+                max_health: max.round() as i32,
+                armour: 0,
+                vehicle: 0,
+                weapon: 0,
+            };
+            if kind == EntityKind::Ped {
+                if let Some(car) = engine::ped_vehicle(ptr) {
+                    info.vehicle = self.script.ents.iter().find(|(_, x)| x.ptr == car && x.kind == EntityKind::Vehicle).map_or(0, |(h, _)| *h);
+                }
+                let held = engine::held_weapon(ptr);
+                info.weapon = if held == WEAPON_UNARMED { 0 } else { held };
+                if armour_on {
+                    if let Some(n) = self.native(N_GET_PED_ARMOUR) {
+                        info.armour = cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))), 1).i32();
+                    }
+                }
+            }
+            Some(info)
+        }
+    }
+
+    fn script_snapshot(&mut self, local: usize, off: BTreeMap<Feature, String>) -> Snapshot {
+        let armour_on = !off.contains_key(&Feature::Armour);
+        let handles: Vec<Entity> = std::iter::once(LOCAL_PED).chain(self.script.ents.keys().copied()).collect();
+        let mut entities = BTreeMap::new();
+        let mut weapons = BTreeMap::new();
+        let mut vehicles = BTreeMap::new();
+        for e in handles {
+            let Some(info) = self.script_info(local, e, armour_on) else {
+                if e != LOCAL_PED {
+                    self.script.ents.remove(&e); // gone (the game removed it)
+                }
+                continue;
+            };
+            if info.kind == EntityKind::Ped {
+                if let Some((ptr, _)) = self.script_ent(local, e) {
+                    // SAFETY: a live ped.
+                    let inv = unsafe { engine::inventory(ptr) };
+                    if inv != 0 {
+                        let types = &self.script.weapon_types;
+                        let owned = unsafe { engine::item_hashes(inv) }.into_iter().filter(|h| types.is_empty() || types.contains(h)).collect();
+                        weapons.insert(e, owned);
+                    }
+                }
+            }
+            if info.kind == EntityKind::Vehicle {
+                if let Some((ptr, _)) = self.script_ent(local, e) {
+                    // SAFETY: a live vehicle, on the game thread.
+                    vehicles.insert(e, unsafe { self.class_read(ptr) });
+                }
+            }
+            entities.insert(e, info);
+        }
+        let loaded = self.script.requests.keys().copied().filter(|h| engine::lookup_model(*h).is_some_and(|i| engine::model_loaded(i.id))).collect();
+        if self.script.sky.as_ref().is_none_or(|(t, ..)| t.elapsed() >= Duration::from_millis(250)) {
+            // SAFETY: game thread; commands validated in `validate` (skipped when their group is off).
+            let clock = (!off.contains_key(&Feature::Clock)).then(|| unsafe {
+                let part = |c: &viper_rt::layout::Command| cmd::call(c, &Args::new(), 1).i32().clamp(0, 59) as u8;
+                [part(&g::GET_CLOCK_HOURS).min(23), part(&g::GET_CLOCK_MINUTES), part(&g::GET_CLOCK_SECONDS)]
+            });
+            let weather = (!off.contains_key(&Feature::Weather)).then(|| unsafe {
+                let (mut from, mut to, mut blend) = (0u32, 0u32, 0f32);
+                // The command writes a u32, a u32 and an f32 through its three pointer arguments; ours live across it.
+                cmd::call(&g::GET_CURR_WEATHER_STATE, Args::new().u64(&mut from as *mut u32 as u64).u64(&mut to as *mut u32 as u64).u64(&mut blend as *mut f32 as u64), 0);
+                Weather { from, to, blend: if blend.is_finite() { blend.clamp(0.0, 1.0) } else { 0.0 } }
+            });
+            self.script.sky = Some((Instant::now(), clock, weather));
+        }
+        let (clock, weather) = self.script.sky.as_ref().map_or((None, None), |(_, c, w)| (*c, *w));
+        Snapshot {
+            anim_dicts: self.script.dicts_loaded.clone(),
+            off,
+            applied: self.script.applied,
+            entities,
+            weapons,
+            models: self.script.models.clone(),
+            loaded,
+            weapon_types: self.script.weapon_types.clone(),
+            weather_types: self.script.weather_types.clone(),
+            clock,
+            weather,
+            vehicles,
+        }
+    }
+}
+
+/// The group an op belongs to (`None`: always allowed, such as letting go of a hold).
+fn op_group(op: &Op) -> Option<Feature> {
+    Some(match op {
+        Op::SetCoords(..) | Op::SetHeading(..) => Feature::Entities,
+        Op::Freeze(..) => Feature::Freeze,
+        Op::SetHealth(..) => Feature::Health,
+        Op::SetArmour(..) => Feature::Armour,
+        Op::GiveWeapon { .. } | Op::RemoveWeapon(..) | Op::RemoveAllWeapons(..) | Op::SelectWeapon(..) => Feature::Weapons,
+        Op::RequestModel(..) => Feature::Models,
+        Op::Create { kind: EntityKind::Object, .. } => Feature::Objects,
+        Op::Create { .. } => Feature::Spawning,
+        Op::EnterVehicle { .. } => Feature::EnterVehicle,
+        Op::SetClock(..) => Feature::Clock,
+        Op::SetWeather(..) => Feature::Weather,
+        Op::Notify(..) | Op::Help(..) | Op::Subtitle(..) => Feature::Text,
+        Op::SetBlip(_, b) if matches!(b.at, BlipAt::Radius(..)) => Feature::RadiusBlips,
+        Op::SetBlip(..) => Feature::Blips,
+        Op::RequestAnimDict(..) | Op::PlayAnim(..) | Op::StopAnim { .. } | Op::ClearTasks(..) => Feature::Animations,
+        Op::Scenario(..) => Feature::ScenarioTasks,
+        Op::Attach(..) | Op::Detach(..) => Feature::Attachments,
+        Op::Vehicle(_, c) => c.feature(),
+        Op::ReleaseModel(..) | Op::Delete(..) | Op::ReleaseClock | Op::ReleaseWeather | Op::RemoveBlip(..) | Op::RemoveAnimDict(..) => return None,
+    })
+}

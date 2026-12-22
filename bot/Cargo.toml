@@ -1,0 +1,13 @@
+[package]
+name = "revived-bot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Fake player that replays a recorded path, for one-PC tests"
+
+[dependencies]
+revived-net = { path = "../crates/revived-net" }
+sixm-lua-client = { path = "../crates/sixm-lua-client" } # SixM v0.4: --client-scripts
+sixm-assets = { path = "../crates/sixm-assets" } # SixM v0.6: screenshot uploads
+sixm-voice = { path = "../crates/sixm-voice" } # SixM v0.3: --voice-tone and --voice-listen

@@ -1,0 +1,18 @@
+# SixM upgrade and recovery
+
+1. Close the game, VODKA and launcher. Stop the server with `quit`. Keep the old
+   installation, server configuration, saves and a copy of your launcher settings
+   from `%APPDATA%\SixM` in a private location.
+2. Compare `Get-FileHash .\<archive>.zip -Algorithm SHA256` with the digest on
+   the SixM release page. Extract to a new directory. Keep the old folder intact.
+3. Review the changelog and known issues. Compare your server configuration with
+   the example. Use the new server and launcher together on every participating PC.
+   Check that VODKA loads one SixM DLL. Test a local join and leave before inviting others.
+4. If the upgrade fails, close everything again. Run the saved launcher from the
+   previous folder and reselect VODKA so it deploys the matching DLL. Start the matching
+   old server with its saved configuration. Check the loaded version before playing.
+   Restore settings from the backup if needed. Keep saves separate from program files.
+
+Private release checks require GitHub CLI access and opting into private releases.
+Experimental builds also require prerelease selection. Automatic rollback between
+published builds is still awaiting validation.

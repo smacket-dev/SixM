@@ -1,0 +1,55 @@
+[package]
+name = "revived"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The SixM client mod (built as revived.dll, shipped as mods\\sixm-*.dll), loaded by VODKA or larp"  # SixM: name
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+revived-proto = { path = "../crates/revived-proto" }
+revived-net = { path = "../crates/revived-net" }
+sha2 = "0.10"
+sixm-lua-client = { path = "../crates/sixm-lua-client" } # SixM v0.4: client scripts
+sixm-assets = { path = "../crates/sixm-assets" } # SixM v0.4: resource files and streamed assets
+sixm-voice = { path = "../crates/sixm-voice" } # SixM v0.3: proximity voice
+sixm-nui = { path = "../crates/sixm-nui" } # SixM v0.5: browser UI state
+sixm-crash = { path = "../crates/sixm-crash" } # SixM v0.6: crash reports, redacted
+
+[target.'cfg(windows)'.dependencies]
+sixm-voice = { path = "../crates/sixm-voice", features = ["device"] } # SixM v0.3: microphone and speakers (WASAPI)
+viper-rt = { git = "https://github.com/viper-community/viper", rev = "e05638128b3624caecafd74a8b3d2145ba6bb59a" }
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+  "Win32_System_SystemInformation",
+  "Win32_System_LibraryLoader",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_Kernel", # SixM v0.6: EXCEPTION_POINTERS for crash reports
+  "Win32_System_Memory",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_Graphics_Gdi",
+] }
+# SixM v0.5: the browser UI (client/src/sixm/nui/win.rs). webview2-com is MIT; it links Microsoft's WebView2Loader
+# (BSD-3-Clause, statically on MSVC). The WebView2 runtime itself comes with Windows and isn't bundled. See LEGAL.md.
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_Com",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Threading",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+sixm-resources = { path = "../crates/sixm-resources" }
+revived-server = { path = "../server" }

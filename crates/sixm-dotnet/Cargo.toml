@@ -1,0 +1,15 @@
+[package]
+name = "sixm-dotnet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "SixM's C# (.NET) runtime for server resources: each resource's assemblies run in their own budgeted .NET process beside Lua and JavaScript"
+
+# No new crates: the host talks to its .NET processes over pipes with std only. The managed side
+# (dotnet/) uses only the .NET runtime's own libraries (MIT, https://github.com/dotnet/runtime).
+[dependencies]
+sixm-lua-core = { path = "../sixm-lua-core" }
+
+[dev-dependencies]
+sixm-resources = { path = "../sixm-resources" }

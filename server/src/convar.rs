@@ -1,0 +1,229 @@
+//! SixM v0.4: console variables (convars), written from FiveM's public
+//! [server commands](https://docs.fivem.net/docs/server-manual/server-commands/) and
+//! [convars](https://docs.fivem.net/docs/scripting-reference/convars/) pages only.
+//!
+//! `set` makes a server-only convar, `setr` one that clients may read (replicated), and `sets`
+//! one shown in the server's public details (server info). Where the public pages are silent,
+//! SixM chose the strict option: the last command to set a convar decides its kind, names ignore
+//! case, and startup-only convars refuse changes once `server.cfg` has run. See
+//! docs/sixm/console.md.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// At most this many convars.
+pub const MAX_CONVARS: usize = 1024;
+/// A name is 1 to this many bytes.
+pub const MAX_NAME: usize = 64;
+/// A value is at most this many bytes.
+pub const MAX_VALUE: usize = 4096;
+
+/// Who may read a convar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// `set`: the server only.
+    Server,
+    /// `setr`: replicated, so clients may read it. Only the server changes it.
+    Replicated,
+    /// `sets`: shown in the server's public details.
+    ServerInfo,
+}
+
+impl Kind {
+    /// The command that makes this kind.
+    pub fn command(self) -> &'static str {
+        match self {
+            Kind::Server => "set",
+            Kind::Replicated => "setr",
+            Kind::ServerInfo => "sets",
+        }
+    }
+
+    /// `set`, `setr` or `sets`, ignoring case.
+    pub fn from_command(word: &str) -> Option<Self> {
+        match word.to_ascii_lowercase().as_str() {
+            "set" => Some(Kind::Server),
+            "setr" => Some(Kind::Replicated),
+            "sets" => Some(Kind::ServerInfo),
+            _ => None,
+        }
+    }
+}
+
+/// One convar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Convar {
+    /// The name as first written (lookups ignore case).
+    pub name: String,
+    pub value: String,
+    pub kind: Kind,
+}
+
+impl fmt::Display for Convar {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = match self.kind {
+            Kind::Server => "",
+            Kind::Replicated => " (replicated)",
+            Kind::ServerInfo => " (server info)",
+        };
+        write!(f, "{} = \"{}\"{kind}", self.name, self.value)
+    }
+}
+
+/// Convars that only `server.cfg` (or a file it runs) may set, with the check for their value.
+/// SixM keeps `sv_maxClients` within its own player limit of 1 to 16.
+type Check = fn(&str) -> Result<(), String>;
+
+const STARTUP_ONLY: &[(&str, Check)] = &[("sv_maxclients", |v| match v.parse::<u8>() {
+    Ok(n) if (1..=16).contains(&n) => Ok(()),
+    _ => Err(format!("sv_maxClients must be a whole number from 1 to 16 (SixM's player limit), not {v:?}")),
+})];
+
+/// Every convar, by lower-case name.
+#[derive(Clone, Debug, Default)]
+pub struct Convars {
+    vars: BTreeMap<String, Convar>,
+    /// Startup is over: startup-only convars refuse changes.
+    sealed: bool,
+    /// Lower-case names changed since the last [`Convars::take_changed`], in order, once each.
+    changed: Vec<String>,
+}
+
+/// A name is letters, digits and `_ - . :`, at most [`MAX_NAME`] bytes.
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_NAME
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+}
+
+impl Convars {
+    /// Sets `name` to `value` with `kind`. `Ok(true)`: the value or kind changed.
+    pub fn set(&mut self, kind: Kind, name: &str, value: &str) -> Result<bool, String> {
+        if !valid_name(name) {
+            return Err(format!("{name:?} is not a convar name (letters, digits, _ - . : and at most {MAX_NAME} characters)"));
+        }
+        if value.len() > MAX_VALUE {
+            return Err(format!("the value of {name} is longer than {MAX_VALUE} bytes"));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(format!("the value of {name} has a control character"));
+        }
+        let key = name.to_ascii_lowercase();
+        if let Some((_, check)) = STARTUP_ONLY.iter().find(|(n, _)| *n == key) {
+            if self.sealed {
+                return Err(format!("{name} can only be set at startup, in server.cfg"));
+            }
+            check(value)?;
+        }
+        if !self.vars.contains_key(&key) && self.vars.len() >= MAX_CONVARS {
+            return Err(format!("there are already {MAX_CONVARS} convars"));
+        }
+        let new = Convar { name: name.to_string(), value: value.to_string(), kind };
+        let changed = match self.vars.get_mut(&key) {
+            Some(old) if old.value == new.value && old.kind == new.kind => false,
+            Some(old) => {
+                // Keep the first spelling so a log reads the same way throughout.
+                old.value = new.value;
+                old.kind = new.kind;
+                true
+            }
+            None => {
+                self.vars.insert(key.clone(), new);
+                true
+            }
+        };
+        if changed && !self.changed.contains(&key) {
+            self.changed.push(key);
+        }
+        Ok(changed)
+    }
+
+    /// The convar called `name`, ignoring case.
+    pub fn get(&self, name: &str) -> Option<&Convar> {
+        self.vars.get(&name.to_ascii_lowercase())
+    }
+
+    /// The value of `name`, ignoring case.
+    pub fn value(&self, name: &str) -> Option<&str> {
+        self.get(name).map(|c| c.value.as_str())
+    }
+
+    /// Every convar, by lower-case name.
+    pub fn iter(&self) -> impl Iterator<Item = &Convar> {
+        self.vars.values()
+    }
+
+    /// The convars clients may read: `setr`.
+    pub fn replicated(&self) -> impl Iterator<Item = &Convar> {
+        self.vars.values().filter(|c| c.kind == Kind::Replicated)
+    }
+
+    /// The convars for the server's public details: `sets`.
+    pub fn server_info(&self) -> impl Iterator<Item = &Convar> {
+        self.vars.values().filter(|c| c.kind == Kind::ServerInfo)
+    }
+
+    /// Startup is over: startup-only convars such as `sv_maxClients` refuse changes from now on.
+    pub fn seal(&mut self) {
+        self.sealed = true;
+    }
+
+    /// Lower-case names of the convars changed since the last call.
+    pub fn take_changed(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds_follow_the_last_command_and_names_ignore_case() {
+        let mut c = Convars::default();
+        assert!(c.set(Kind::Server, "sv_Secret", "a").unwrap());
+        assert!(c.set(Kind::Replicated, "game_mode", "race").unwrap());
+        assert!(c.set(Kind::ServerInfo, "tags", "drift, race").unwrap());
+        assert_eq!(c.replicated().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["game_mode"]);
+        assert_eq!(c.server_info().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["tags"]);
+        assert_eq!(c.value("SV_SECRET"), Some("a"));
+        // setr on a server convar makes it replicated; set makes it server-only again.
+        assert!(c.set(Kind::Replicated, "SV_SECRET", "a").unwrap());
+        assert_eq!(c.get("sv_secret").unwrap().kind, Kind::Replicated);
+        assert_eq!(c.get("sv_secret").unwrap().name, "sv_Secret");
+        assert!(c.set(Kind::Server, "sv_secret", "a").unwrap());
+        assert_eq!(c.replicated().count(), 1);
+        assert!(!c.set(Kind::Server, "sv_secret", "a").unwrap(), "same value and kind is no change");
+        assert_eq!(c.take_changed(), ["sv_secret", "game_mode", "tags"]);
+        assert!(c.take_changed().is_empty());
+    }
+
+    #[test]
+    fn bad_names_and_values_are_refused() {
+        let mut c = Convars::default();
+        for n in ["", "a b", "a\"b", "é", &"x".repeat(MAX_NAME + 1)] {
+            assert!(c.set(Kind::Server, n, "1").is_err(), "{n:?}");
+        }
+        assert!(c.set(Kind::Server, "ok", "line\nbreak").is_err());
+        assert!(c.set(Kind::Server, "ok", &"v".repeat(MAX_VALUE + 1)).is_err());
+        assert!(c.set(Kind::Server, "a.b-c:d_1", "").is_ok());
+        for i in c.iter().count()..MAX_CONVARS {
+            c.set(Kind::Server, &format!("v{i}"), "1").unwrap();
+        }
+        assert!(c.set(Kind::Server, "one_more", "1").unwrap_err().contains("already"));
+        assert!(c.set(Kind::Server, "v5", "2").unwrap(), "an existing convar can still change");
+    }
+
+    #[test]
+    fn startup_only_convars_are_checked_then_sealed() {
+        let mut c = Convars::default();
+        assert!(c.set(Kind::Server, "sv_maxClients", "0").is_err());
+        assert!(c.set(Kind::Server, "sv_maxClients", "17").is_err());
+        assert!(c.set(Kind::Server, "sv_maxClients", "eight").is_err());
+        c.set(Kind::Server, "sv_maxClients", "8").unwrap();
+        c.seal();
+        assert!(c.set(Kind::Server, "sv_maxclients", "4").unwrap_err().contains("startup"));
+        assert_eq!(c.value("sv_maxclients"), Some("8"));
+        c.set(Kind::Server, "sv_hostname", "later").unwrap();
+    }
+}

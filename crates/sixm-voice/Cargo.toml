@@ -1,0 +1,17 @@
+[package]
+name = "sixm-voice"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "SixM proximity voice: Opus codec, jitter buffers, the mixer with distance falloff, push-to-talk and audio devices"
+
+[features]
+# Audio devices through cpal (WASAPI on Windows). Off for the server and for tests in the cloud.
+device = ["dep:cpal"]
+
+[dependencies]
+# Pure-Rust Opus (a port of libopus 1.6, BSD-3-Clause, no C toolchain): its packets decode in libopus.
+opus-rs = "0.1.42"
+revived-net = { path = "../revived-net" }
+cpal = { version = "0.18", optional = true } # Apache-2.0

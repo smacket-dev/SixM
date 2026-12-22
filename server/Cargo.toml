@@ -1,0 +1,32 @@
+[package]
+name = "revived-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "SixM UDP relay and session owner (shipped as sixm-server.exe)"  # SixM: name
+
+[dependencies]
+revived-net = { path = "../crates/revived-net" }
+sixm-resources = { path = "../crates/sixm-resources" }
+sixm-lua = { path = "../crates/sixm-lua" }
+sixm-http = { path = "../crates/sixm-http" } # SixM v0.4: limits shared with the HTTP listener
+sixm-directory = { path = "../crates/sixm-directory" }
+sixm-assets = { path = "../crates/sixm-assets" } # SixM v0.4: resource files and streamed assets
+sixm-crash = { path = "../crates/sixm-crash" } # SixM v0.6: crash report redaction and capture event names (shared with the client)
+# SixM v0.6: the web admin dashboard (docs/sixm/dashboard.md).
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }  # MIT OR Apache-2.0: operator passwords
+getrandom = "0.2"  # MIT OR Apache-2.0: session tokens, CSRF tokens, setup PINs, password salts
+sha2 = "0.10"      # MIT OR Apache-2.0: session tokens are kept only as hashes
+
+# SixM v0.6: process memory and the local UTC offset for the health endpoint and restart schedule.
+[target.'cfg(windows)'.dependencies]
+# MIT OR Apache-2.0
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[target.'cfg(unix)'.dependencies]
+# MIT OR Apache-2.0
+libc = "0.2"
+
+[dev-dependencies]
+sixm-lua-client = { path = "../crates/sixm-lua-client" }

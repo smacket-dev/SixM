@@ -1,0 +1,18 @@
+name: Verify SixM progress
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify README and SVG against this commit
+        run: python3 tools/sixm/progress_score.py --ref HEAD --check

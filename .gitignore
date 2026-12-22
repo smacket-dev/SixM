@@ -1,0 +1,35 @@
+/target/
+*.zip
+# Never commit game files, extracted images, screenshots or raw logs (CLAUDE.md).
+*.log
+*.png
+*.jpg
+*.jpeg
+*.bmp
+*.dds
+*.xex
+*.exe
+*.dll
+*.pdb
+*.rpf
+*.ytd
+*.sav
+/dump/
+/captures/
+# Exception: an original icon pack ("ReVIved / Online play"), not game art.
+!client/src/overlay/nametags/icons/*.png
+# Exception: the launcher's own logos, not game art.
+!launcher/assets/*.png
+__pycache__/
+# Exception: SixM's banner, social preview and screenshots of its own launcher and dashboard.
+!docs/sixm/branding/*.png
+!docs/sixm/branding/screenshots/*.png
+# SixM: server runtime data (resource KVP stores).
+sixm-kvp/
+*.kvp
+
+# SixM v0.3: server and directory secrets and state (never commit)
+sixm-server.key
+sixm-server.identity
+sixm-directory.json
+sixm-identity.key

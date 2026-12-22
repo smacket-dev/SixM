@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>SixM admin menu</title>
+  <link rel="stylesheet" href="menu.css">
+</head>
+<body>
+  <main id="menu" hidden aria-label="Admin menu">
+    <header>
+      <h1><svg class="mark" viewBox="0 0 100 100" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M48 3H71L56 28L25 42ZM19 52L71 29L92 95H9L5 84ZM32 78H68L61 58L39 68Z"/></svg>Admin</h1>
+      <nav>
+        <button type="button" class="tab active" data-tab="players">Players</button>
+        <button type="button" class="tab" data-tab="server">Server</button>
+      </nav>
+      <button type="button" id="close" class="ghost" title="Close (Esc)">Close</button>
+    </header>
+
+    <section id="tab-players" class="tab-body">
+      <div class="list-pane">
+        <input id="search" type="search" placeholder="Search by name or ID" autocomplete="off">
+        <ul id="players" role="listbox" aria-label="Players"></ul>
+      </div>
+      <div class="detail-pane" id="detail">
+        <p class="empty">Pick a player.</p>
+      </div>
+    </section>
+
+    <section id="tab-server" class="tab-body" hidden>
+      <div class="card">
+        <h2>Me</h2>
+        <button type="button" data-self="noclip" id="noclip">Noclip</button>
+      </div>
+      <div class="card">
+        <h2>Announcement</h2>
+        <textarea id="announce-text" maxlength="200" rows="2" placeholder="Shown to every player"></textarea>
+        <button type="button" data-self="announce">Send to everyone</button>
+      </div>
+      <div class="card">
+        <h2>Weather</h2>
+        <div id="weathers" class="chips"></div>
+        <button type="button" class="ghost" data-weather="RESET">Back to normal</button>
+      </div>
+      <div class="card">
+        <h2>Time</h2>
+        <div class="row">
+          <input id="hour" type="number" min="0" max="23" value="12" aria-label="Hour">
+          <span>:</span>
+          <input id="minute" type="number" min="0" max="59" value="0" aria-label="Minute">
+          <button type="button" data-self="time">Set for everyone</button>
+          <button type="button" class="ghost" data-self="time-reset">Back to normal</button>
+        </div>
+      </div>
+    </section>
+
+    <footer id="status" role="status" aria-live="polite"></footer>
+  </main>
+
+  <div id="dialog" class="dialog" hidden role="dialog" aria-modal="true">
+    <form id="dialog-form">
+      <h2 id="dialog-title"></h2>
+      <label id="length-row">Length
+        <select id="dialog-length">
+          <option value="30m">30 minutes</option>
+          <option value="12h">12 hours</option>
+          <option value="1d" selected>1 day</option>
+          <option value="7d">7 days</option>
+          <option value="2w">2 weeks</option>
+          <option value="perm">Permanent</option>
+        </select>
+      </label>
+      <label>Reason <input id="dialog-reason" maxlength="200" autocomplete="off"></label>
+      <div class="row end">
+        <button type="button" class="ghost" id="dialog-cancel">Cancel</button>
+        <button type="submit" id="dialog-ok" class="danger">Confirm</button>
+      </div>
+    </form>
+  </div>
+
+  <div id="warning" class="dialog" hidden role="alertdialog" aria-modal="true">
+    <div class="warning-box">
+      <h2>You have been warned</h2>
+      <p id="warning-by"></p>
+      <blockquote id="warning-reason"></blockquote>
+      <button type="button" id="warning-ok">I understand</button>
+    </div>
+  </div>
+
+  <div id="announce" hidden role="status" aria-live="assertive">
+    <strong id="announce-by"></strong>
+    <span id="announce-body"></span>
+  </div>
+
+  <script src="menu.js"></script>
+</body>
+</html>

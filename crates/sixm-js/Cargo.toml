@@ -1,0 +1,16 @@
+[package]
+name = "sixm-js"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "SixM's JavaScript runtime for resources: server, client and shared scripts beside Lua, sandboxed and budgeted"
+
+[dependencies]
+sixm-lua-core = { path = "../sixm-lua-core" }
+# MIT. Bindings to QuickJS-ng (MIT), built from source by rquickjs-sys with its own cc build; ships
+# pregenerated bindings for x86_64-pc-windows-msvc and Linux, so no bindgen or system QuickJS is needed.
+rquickjs = { version = "0.15", default-features = false, features = ["std", "allocator"] }
+
+[dev-dependencies]
+sixm-resources = { path = "../sixm-resources" }

@@ -1,0 +1,109 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using CitizenFX.Core;
+using CitizenFX.Core.Native;
+
+namespace Fixture
+{
+    public class Server : BaseScript
+    {
+        private int _hits;
+        private int _ticks;
+
+        public Server()
+        {
+            Debug.WriteLine($"starting {API.GetCurrentResourceName()} {API.GetConvar("greeting", "hello")} {API.GetConvarInt("rounds", 1) + 1}");
+            EventHandlers["race:finish"] += new Action<string, double>((name, time) =>
+            {
+                _hits++;
+                Debug.WriteLine($"finish {name} {time}");
+            });
+            EventHandlers["race:join"] += new Action<Player, string>(([FromSource] player, car) => Debug.WriteLine($"join from {player.Handle} {car}"));
+            Exports.Add("add", new Func<int, int, object>((a, b) => new { sum = a + b, list = new[] { a, b }, nested = new Dictionary<string, object> { ["ok"] = true } }));
+            Exports.Add("hits", new Func<int>(() => _hits));
+            API.RegisterCommand("laps", new Action<int, List<object>, string>((src, args, raw) =>
+            {
+                Debug.WriteLine($"laps by {src} {args.Count} {args[0]} {raw}");
+                TriggerEvent("race:finish", "cmd", 1);
+            }), false);
+            GlobalState["mode"] = "race";
+            GlobalState.Set("secret", 42, false);
+            Debug.WriteLine($"mode {GlobalState["mode"]} {GlobalState["secret"]}");
+            _ = Later();
+        }
+
+        private async Task Later()
+        {
+            await Delay(100);
+            Debug.WriteLine($"after delay {API.GetGameTimer()}");
+        }
+
+        [Tick]
+        private Task OnTick()
+        {
+            _ticks++;
+            if (_ticks <= 2) Debug.WriteLine($"tick {_ticks} {API.GetGameTimer()}");
+            return Task.CompletedTask;
+        }
+
+        [EventHandler("onResourceStart")]
+        private void OnStart(string name)
+        {
+            if (name == API.GetCurrentResourceName()) Debug.WriteLine("started myself");
+        }
+
+        [EventHandler("cs:call_lua")]
+        private void CallLua()
+        {
+            dynamic r = Exports["user_lua"].lua_mul(6, 7);
+            Debug.WriteLine($"product {r}");
+            dynamic t = Exports["user_lua"]["lua_table"]();
+            Debug.WriteLine($"table {t.name} {t.list.Count} {t.list[2]}");
+        }
+
+        [EventHandler("cs:local", Net = false)]
+        private void LocalOnly([FromSource] string src) => Debug.WriteLine($"local only '{src}'");
+
+        [Export("echo")]
+        private object Echo(object v) => v;
+
+        [EventHandler("playerConnecting")]
+        private async void OnConnecting([FromSource] Player player, string name, dynamic setKickReason, dynamic deferrals)
+        {
+            Debug.WriteLine($"connecting {name} as {player.Handle}");
+            if (name == "Banned") { setKickReason("banned here"); API.CancelEvent(); return; }
+            deferrals.defer();
+            await Delay(50);
+            deferrals.update("checking " + name);
+            if (name == "Bad") { deferrals.done("not on the list"); return; }
+            deferrals.handover(new { rank = "gold" });
+            deferrals.done();
+        }
+
+        [Command("spin")]
+        private void Spin(int src, List<object> args, string raw) { while (true) { } }
+
+        private static readonly List<byte[]> Hoard = new();
+
+        [Command("hog")]
+        private void Hog() { while (true) Hoard.Add(new byte[1 << 20]); }
+
+        [Command("free")]
+        private void Free() { Hoard.Clear(); GC.Collect(); Debug.WriteLine("freed"); }
+
+        [Command("boom")]
+        private void Boom() => throw new InvalidOperationException("kaboom");
+
+        [Command("console")]
+        private void ConsoleOut() => Console.WriteLine("via console");
+
+        [Command("async")]
+        private async void AsyncCommand()
+        {
+            await Delay(10);
+            Debug.WriteLine("async done");
+            throw new Exception("late failure");
+        }
+    }
+}

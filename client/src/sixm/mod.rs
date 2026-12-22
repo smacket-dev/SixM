@@ -1,0 +1,19 @@
+//! SixM's additions to the client (VODKA support). Kept out of upstream's files so upstream syncs stay
+//! simple; upstream code calls in here only at lines marked `// SixM:`.
+
+#[cfg(windows)]
+pub mod exit;
+pub mod assets; // v0.4: resource files and streamed assets over HTTP
+pub mod pause;
+pub mod profile;
+pub mod game_bridge; // v0.4: client scripts <-> game thread
+pub mod scripts; // v0.4: the server's client scripts
+pub mod input; // v0.4: keys and pads for script key mappings
+pub mod names;
+pub mod nui; // v0.5: browser UI (WebView2)
+pub mod streaming;
+#[cfg(windows)]
+pub mod capture; // v0.6: screenshots a server operator asked for
+pub mod crash; // v0.6: local crash reports, sent only with consent
+pub mod uploads; // v0.6: screenshots and crash reports to the server's asset port
+pub mod voice; // v0.3: proximity voice (protocol 9)

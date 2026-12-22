@@ -1,0 +1,590 @@
+//! SixM v0.4 (protocol 5): script network events (docs/protocol.md "Network events").
+//!
+//! Behaviour follows FiveM's public documentation of network events (`TriggerClientEvent` to one player or
+//! `-1` for everyone, `TriggerServerEvent`, `RegisterNetEvent`, the `source` global), not its source.
+//!
+//! One script event is a name and a payload: its arguments packed as one MessagePack array ([`pack`],
+//! [`unpack`]; MessagePack is a public format, <https://msgpack.org>). A payload larger than one chunk is split
+//! into consecutive reliable events ([`split`]): the first chunk names the event and its total size, the rest
+//! carry only bytes. Reliable delivery is in order and script events never jump the queue, so the receiver
+//! ([`Reassembly`]) appends chunks until it holds `total` bytes.
+
+use crate::codec::{Error, Reader, Result, Writer};
+use crate::Event;
+
+/// Longest event name, in bytes. Names are non-empty UTF-8 without control characters.
+pub const MAX_EVENT_NAME: usize = 128;
+/// Largest payload of one event (its packed arguments). Bigger data needs latent events (not yet).
+pub const MAX_EVENT_PAYLOAD: usize = 16 * 1024;
+/// Most payload bytes one chunk carries. Small enough to ride beside a full snapshot batch.
+pub const EVENT_CHUNK: usize = 480;
+/// Deepest nesting of arrays and maps in a payload.
+pub const MAX_ARG_DEPTH: usize = 32;
+/// Most values one payload may hold (every array element, map key and map value counts).
+pub const MAX_ARG_VALUES: usize = 65_536;
+
+/// One chunk of a script event, as it travels in [`Event::ScriptEvent`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChunkHead {
+    /// The first chunk: the event's name and its whole payload size.
+    First { name: String, total: u32 },
+    /// A later chunk of the event whose first chunk came last.
+    More,
+}
+
+/// A name scripts may use for a network event.
+pub fn valid_event_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_EVENT_NAME && !name.chars().any(char::is_control)
+}
+
+pub(crate) fn encode_chunk(w: &mut Writer, head: &ChunkHead, data: &[u8]) {
+    match head {
+        ChunkHead::First { name, total } => {
+            w.u8(0);
+            w.str(name, MAX_EVENT_NAME);
+            w.u32(*total);
+        }
+        ChunkHead::More => w.u8(1),
+    }
+    let n = data.len().min(EVENT_CHUNK);
+    w.u16(n as u16);
+    w.bytes(&data[..n]);
+}
+
+pub(crate) fn decode_chunk(r: &mut Reader) -> Result<Event> {
+    let head = match r.u8()? {
+        0 => {
+            let name = r.str(MAX_EVENT_NAME)?;
+            if !valid_event_name(&name) {
+                return Err(Error::BadValue("event name"));
+            }
+            let total = r.u32()?;
+            if total as usize > MAX_EVENT_PAYLOAD {
+                return Err(Error::BadValue("event payload too large"));
+            }
+            ChunkHead::First { name, total }
+        }
+        1 => ChunkHead::More,
+        _ => return Err(Error::BadValue("event chunk kind")),
+    };
+    let n = r.u16()? as usize;
+    if n > EVENT_CHUNK {
+        return Err(Error::BadValue("event chunk too long"));
+    }
+    let data = r.take(n)?.to_vec();
+    if let ChunkHead::First { total, .. } = &head {
+        if n > *total as usize {
+            return Err(Error::BadValue("event chunk past its total"));
+        }
+    }
+    Ok(Event::ScriptEvent { head, data })
+}
+
+/// Why an event can't be sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendError {
+    /// Empty, longer than [`MAX_EVENT_NAME`] bytes or with control characters.
+    BadName,
+    /// The payload is larger than [`MAX_EVENT_PAYLOAD`] (holds its size).
+    TooLarge(usize),
+    /// Too much is already waiting to go to that peer; the event was not queued.
+    Backlog,
+    /// Nobody to send it to (not joined, or no such player).
+    NoTarget,
+}
+
+impl std::fmt::Display for SendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SendError::BadName => write!(f, "event names are 1 to {MAX_EVENT_NAME} bytes without control characters"),
+            SendError::TooLarge(n) => write!(f, "the arguments take {n} bytes; a network event carries at most {MAX_EVENT_PAYLOAD}"),
+            SendError::Backlog => f.write_str("too many events are still waiting to be delivered"),
+            SendError::NoTarget => f.write_str("no such player"),
+        }
+    }
+}
+
+/// The reliable events that carry `payload` as event `name`, in order. An empty payload is one chunk.
+pub fn split(name: &str, payload: &[u8]) -> std::result::Result<Vec<Event>, SendError> {
+    if !valid_event_name(name) {
+        return Err(SendError::BadName);
+    }
+    if payload.len() > MAX_EVENT_PAYLOAD {
+        return Err(SendError::TooLarge(payload.len()));
+    }
+    let mut out = Vec::with_capacity(payload.len() / EVENT_CHUNK + 1);
+    let mut chunks = payload.chunks(EVENT_CHUNK);
+    let first = chunks.next().unwrap_or(&[]);
+    out.push(Event::ScriptEvent { head: ChunkHead::First { name: name.to_string(), total: payload.len() as u32 }, data: first.to_vec() });
+    out.extend(chunks.map(|c| Event::ScriptEvent { head: ChunkHead::More, data: c.to_vec() }));
+    Ok(out)
+}
+
+/// Puts one sender's chunks back together. Feed it every [`Event::ScriptEvent`] from that sender, in the
+/// order the connection delivers them.
+#[derive(Debug, Default)]
+pub struct Reassembly {
+    partial: Option<(String, usize, Vec<u8>)>,
+    /// Chunks that made no sense (a `More` with no event open, a chunk past the total, a new event before
+    /// the last one ended). The event they belong to is dropped.
+    pub broken: u64,
+}
+
+impl Reassembly {
+    /// Takes in one chunk. Returns the whole event (name, payload) once its last chunk is in.
+    pub fn push(&mut self, head: ChunkHead, data: Vec<u8>) -> Option<(String, Vec<u8>)> {
+        match head {
+            ChunkHead::First { name, total } => {
+                if self.partial.take().is_some() {
+                    self.broken += 1;
+                }
+                let total = total as usize;
+                if data.len() > total || total > MAX_EVENT_PAYLOAD {
+                    self.broken += 1;
+                    return None;
+                }
+                let mut buf = Vec::with_capacity(total);
+                buf.extend_from_slice(&data);
+                self.partial = Some((name, total, buf));
+            }
+            ChunkHead::More => {
+                let Some((_, total, buf)) = &mut self.partial else {
+                    self.broken += 1;
+                    return None;
+                };
+                if buf.len() + data.len() > *total {
+                    self.partial = None;
+                    self.broken += 1;
+                    return None;
+                }
+                buf.extend_from_slice(&data);
+            }
+        }
+        match &self.partial {
+            Some((_, total, buf)) if buf.len() == *total => self.partial.take().map(|(n, _, b)| (n, b)),
+            _ => None,
+        }
+    }
+
+    /// Forgets a half-received event (the sender's session restarted).
+    pub fn reset(&mut self) {
+        self.partial = None;
+    }
+
+    /// Bytes held for an event still arriving.
+    pub fn pending(&self) -> usize {
+        self.partial.as_ref().map_or(0, |(_, _, b)| b.len())
+    }
+}
+
+/// One event argument. Script runtimes convert their own values to and from it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Arg {
+    Nil,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    /// Strings are bytes (Lua strings need not be UTF-8). MessagePack `bin` decodes to this too.
+    Str(Vec<u8>),
+    Array(Vec<Arg>),
+    Map(Vec<(Arg, Arg)>),
+}
+
+/// SixM v0.2: the event the server sends an ambient host when server scripts canceled one of its new NPCs or cars
+/// (`entityCreating`): arguments `(kind, key)` as the host reported the entity (kind 0 vehicle, 1 ped). Clients
+/// act on it before scripts see events (no resource may register a `__sixm_internal:` name) and delete their own
+/// entity under that key. An older client drops it as unregistered: the entity is still never relayed.
+pub const AMBIENT_REMOVE_EVENT: &str = "__sixm_internal:ambientRemove";
+
+/// Packs `args` as one MessagePack array.
+pub fn pack(args: &[Arg]) -> Vec<u8> {
+    let mut out = Vec::new();
+    pack_len(&mut out, args.len(), 0x90, 0xdc);
+    for a in args {
+        pack_one(&mut out, a);
+    }
+    out
+}
+
+fn pack_len(out: &mut Vec<u8>, n: usize, fix: u8, wide: u8) {
+    if n < 16 {
+        out.push(fix | n as u8);
+    } else if n <= 0xffff {
+        out.push(wide);
+        out.extend_from_slice(&(n as u16).to_be_bytes());
+    } else {
+        out.push(wide + 1);
+        out.extend_from_slice(&(n as u32).to_be_bytes());
+    }
+}
+
+fn pack_one(out: &mut Vec<u8>, a: &Arg) {
+    match a {
+        Arg::Nil => out.push(0xc0),
+        Arg::Bool(b) => out.push(if *b { 0xc3 } else { 0xc2 }),
+        Arg::Int(i) => {
+            let i = *i;
+            if (0..=0x7f).contains(&i) {
+                out.push(i as u8);
+            } else if (-32..0).contains(&i) {
+                out.push(i as i8 as u8);
+            } else if i >= 0 && i <= u32::MAX as i64 {
+                out.push(0xce);
+                out.extend_from_slice(&(i as u32).to_be_bytes());
+            } else if i >= i32::MIN as i64 && i < 0 {
+                out.push(0xd2);
+                out.extend_from_slice(&(i as i32).to_be_bytes());
+            } else {
+                out.push(0xd3);
+                out.extend_from_slice(&i.to_be_bytes());
+            }
+        }
+        Arg::Float(f) => {
+            out.push(0xcb);
+            out.extend_from_slice(&f.to_be_bytes());
+        }
+        Arg::Str(s) => {
+            let n = s.len();
+            if n < 32 {
+                out.push(0xa0 | n as u8);
+            } else if n <= 0xff {
+                out.push(0xd9);
+                out.push(n as u8);
+            } else if n <= 0xffff {
+                out.push(0xda);
+                out.extend_from_slice(&(n as u16).to_be_bytes());
+            } else {
+                out.push(0xdb);
+                out.extend_from_slice(&(n as u32).to_be_bytes());
+            }
+            out.extend_from_slice(s);
+        }
+        Arg::Array(v) => {
+            pack_len(out, v.len(), 0x90, 0xdc);
+            v.iter().for_each(|x| pack_one(out, x));
+        }
+        Arg::Map(v) => {
+            pack_len(out, v.len(), 0x80, 0xde);
+            for (k, x) in v {
+                pack_one(out, k);
+                pack_one(out, x);
+            }
+        }
+    }
+}
+
+/// Why a payload couldn't be unpacked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnpackError(pub &'static str);
+
+impl std::fmt::Display for UnpackError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+/// Unpacks a payload made by [`pack`] (or any MessagePack array of the types [`Arg`] holds). Refuses
+/// extension types, map keys that are nil or NaN, nesting past [`MAX_ARG_DEPTH`], more than
+/// [`MAX_ARG_VALUES`] values, and trailing bytes.
+pub fn unpack(buf: &[u8]) -> std::result::Result<Vec<Arg>, UnpackError> {
+    let mut u = Unpacker { buf, at: 0, budget: MAX_ARG_VALUES };
+    let Arg::Array(args) = u.one(0)? else { return Err(UnpackError("the payload is not an array")) };
+    if u.at != buf.len() {
+        return Err(UnpackError("bytes after the arguments"));
+    }
+    Ok(args)
+}
+
+struct Unpacker<'a> {
+    buf: &'a [u8],
+    at: usize,
+    budget: usize,
+}
+
+impl Unpacker<'_> {
+    fn take(&mut self, n: usize) -> std::result::Result<&[u8], UnpackError> {
+        let end = self.at.checked_add(n).filter(|&e| e <= self.buf.len()).ok_or(UnpackError("payload ends early"))?;
+        let s = &self.buf[self.at..end];
+        self.at = end;
+        Ok(s)
+    }
+
+    fn be(&mut self, n: usize) -> std::result::Result<u64, UnpackError> {
+        Ok(self.take(n)?.iter().fold(0u64, |acc, b| acc << 8 | u64::from(*b)))
+    }
+
+    fn count(&mut self, n: usize) -> std::result::Result<(), UnpackError> {
+        // Each value takes at least one byte, so a count past the bytes left is a lie.
+        if n > self.budget || n > self.buf.len() - self.at {
+            return Err(UnpackError("too many values"));
+        }
+        self.budget -= n;
+        Ok(())
+    }
+
+    fn one(&mut self, depth: usize) -> std::result::Result<Arg, UnpackError> {
+        let t = self.take(1)?[0];
+        Ok(match t {
+            0x00..=0x7f => Arg::Int(i64::from(t)),
+            0xe0..=0xff => Arg::Int(i64::from(t as i8)),
+            0xc0 => Arg::Nil,
+            0xc2 => Arg::Bool(false),
+            0xc3 => Arg::Bool(true),
+            0xcc => Arg::Int(self.be(1)? as i64),
+            0xcd => Arg::Int(self.be(2)? as i64),
+            0xce => Arg::Int(self.be(4)? as i64),
+            0xcf => {
+                let v = self.be(8)?;
+                // Lua integers are signed 64-bit; a larger unsigned becomes a float, as Lua's own would.
+                if v > i64::MAX as u64 { Arg::Float(v as f64) } else { Arg::Int(v as i64) }
+            }
+            0xd0 => Arg::Int(i64::from(self.be(1)? as u8 as i8)),
+            0xd1 => Arg::Int(i64::from(self.be(2)? as u16 as i16)),
+            0xd2 => Arg::Int(i64::from(self.be(4)? as u32 as i32)),
+            0xd3 => Arg::Int(self.be(8)? as i64),
+            0xca => Arg::Float(f64::from(f32::from_bits(self.be(4)? as u32))),
+            0xcb => Arg::Float(f64::from_bits(self.be(8)?)),
+            0xa0..=0xbf => self.bytes((t & 0x1f) as usize)?,
+            0xd9 | 0xc4 => {
+                let n = self.be(1)? as usize;
+                self.bytes(n)?
+            }
+            0xda | 0xc5 => {
+                let n = self.be(2)? as usize;
+                self.bytes(n)?
+            }
+            0xdb | 0xc6 => {
+                let n = self.be(4)? as usize;
+                self.bytes(n)?
+            }
+            0x90..=0x9f => self.array((t & 0x0f) as usize, depth)?,
+            0xdc => {
+                let n = self.be(2)? as usize;
+                self.array(n, depth)?
+            }
+            0xdd => {
+                let n = self.be(4)? as usize;
+                self.array(n, depth)?
+            }
+            0x80..=0x8f => self.map((t & 0x0f) as usize, depth)?,
+            0xde => {
+                let n = self.be(2)? as usize;
+                self.map(n, depth)?
+            }
+            0xdf => {
+                let n = self.be(4)? as usize;
+                self.map(n, depth)?
+            }
+            _ => return Err(UnpackError("unsupported MessagePack type")),
+        })
+    }
+
+    fn bytes(&mut self, n: usize) -> std::result::Result<Arg, UnpackError> {
+        Ok(Arg::Str(self.take(n)?.to_vec()))
+    }
+
+    fn array(&mut self, n: usize, depth: usize) -> std::result::Result<Arg, UnpackError> {
+        if depth >= MAX_ARG_DEPTH {
+            return Err(UnpackError("arguments nest too deep"));
+        }
+        self.count(n)?;
+        let mut v = Vec::with_capacity(n);
+        for _ in 0..n {
+            v.push(self.one(depth + 1)?);
+        }
+        Ok(Arg::Array(v))
+    }
+
+    fn map(&mut self, n: usize, depth: usize) -> std::result::Result<Arg, UnpackError> {
+        if depth >= MAX_ARG_DEPTH {
+            return Err(UnpackError("arguments nest too deep"));
+        }
+        self.count(n.saturating_mul(2))?;
+        let mut v = Vec::with_capacity(n);
+        for _ in 0..n {
+            let k = self.one(depth + 1)?;
+            if matches!(k, Arg::Nil) || matches!(k, Arg::Float(f) if f.is_nan()) {
+                return Err(UnpackError("a map key is nil or NaN"));
+            }
+            v.push((k, self.one(depth + 1)?));
+        }
+        Ok(Arg::Map(v))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Vec<Arg> {
+        vec![
+            Arg::Nil,
+            Arg::Bool(true),
+            Arg::Int(0),
+            Arg::Int(127),
+            Arg::Int(128),
+            Arg::Int(-1),
+            Arg::Int(-33),
+            Arg::Int(i64::MIN),
+            Arg::Int(i64::MAX),
+            Arg::Int(u32::MAX as i64 + 1),
+            Arg::Float(2.5),
+            Arg::Str(b"hello".to_vec()),
+            Arg::Str(vec![b'x'; 300]),
+            Arg::Str(vec![0xff, 0xfe]),
+            Arg::Array((0..20).map(Arg::Int).collect()),
+            Arg::Map(vec![(Arg::Str(b"cash".to_vec()), Arg::Int(500)), (Arg::Int(1), Arg::Map(Vec::new()))]),
+        ]
+    }
+
+    #[test]
+    fn args_round_trip() {
+        let a = sample();
+        assert_eq!(unpack(&pack(&a)).unwrap(), a);
+        assert_eq!(unpack(&pack(&[])).unwrap(), Vec::<Arg>::new());
+    }
+
+    #[test]
+    fn other_msgpack_encodings_decode() {
+        // u8 200, i8 -100, f32 1.5, str8 "ab", bin8 [1], fixmap {1: true}
+        let buf = [0x96, 0xcc, 200, 0xd0, 0x9c, 0xca, 0x3f, 0xc0, 0, 0, 0xd9, 2, b'a', b'b', 0xc4, 1, 1, 0x81, 1, 0xc3];
+        assert_eq!(
+            unpack(&buf).unwrap(),
+            vec![
+                Arg::Int(200),
+                Arg::Int(-100),
+                Arg::Float(1.5),
+                Arg::Str(b"ab".to_vec()),
+                Arg::Str(vec![1]),
+                Arg::Map(vec![(Arg::Int(1), Arg::Bool(true))])
+            ]
+        );
+    }
+
+    #[test]
+    fn hostile_payloads_are_refused() {
+        // Not an array, trailing bytes, ext type, nil key, NaN key, truncated, lying counts.
+        let nan = f64::NAN.to_bits().to_be_bytes();
+        let mut nan_key = vec![0x91, 0x81, 0xcb];
+        nan_key.extend_from_slice(&nan);
+        nan_key.push(1);
+        for bad in [
+            vec![0x01],
+            vec![0x90, 0x00],
+            vec![0x91, 0xd4, 0, 0],
+            vec![0x91, 0x81, 0xc0, 1],
+            nan_key,
+            vec![0x91, 0xda, 0, 10, b'a'],
+            vec![0xdd, 0xff, 0xff, 0xff, 0xff],
+            vec![0xdf, 0x7f, 0xff, 0xff, 0xff],
+        ] {
+            assert!(unpack(&bad).is_err(), "{bad:?}");
+        }
+        // Deep nesting stops at the limit without recursing further.
+        let mut deep = vec![0x91; MAX_ARG_DEPTH + 1];
+        deep.push(0xc0);
+        assert!(unpack(&deep).is_err());
+        let mut ok = vec![0x91; MAX_ARG_DEPTH];
+        ok.push(0xc0);
+        assert!(unpack(&ok).is_ok());
+        // A million-deep payload fails fast too.
+        assert!(unpack(&vec![0x91; 1_000_000]).is_err());
+    }
+
+    #[test]
+    fn unpack_never_panics_on_truncations_flips_and_noise() {
+        let good = pack(&sample());
+        for cut in 0..good.len() {
+            let _ = unpack(&good[..cut]);
+        }
+        let mut rng = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        for _ in 0..20_000 {
+            let mut b = good.clone();
+            for _ in 0..1 + next() % 4 {
+                let i = (next() % b.len() as u64) as usize;
+                b[i] = next() as u8;
+            }
+            let _ = unpack(&b);
+            let noise: Vec<u8> = (0..next() % 64).map(|_| next() as u8).collect();
+            let _ = unpack(&noise);
+        }
+    }
+
+    #[test]
+    fn split_and_reassemble() {
+        let payload: Vec<u8> = (0..(EVENT_CHUNK * 3 + 7)).map(|i| i as u8).collect();
+        let chunks = split("bank:deposit", &payload).unwrap();
+        assert_eq!(chunks.len(), 4);
+        let mut r = Reassembly::default();
+        let mut done = None;
+        for (i, c) in chunks.into_iter().enumerate() {
+            let Event::ScriptEvent { head, data } = c else { unreachable!() };
+            let got = r.push(head, data);
+            if i < 3 {
+                assert!(got.is_none());
+            } else {
+                done = got;
+            }
+        }
+        assert_eq!(done, Some(("bank:deposit".to_string(), payload)));
+        // Empty payloads are one chunk.
+        let one = split("ping", &[]).unwrap();
+        let Event::ScriptEvent { head, data } = one[0].clone() else { unreachable!() };
+        assert_eq!(r.push(head, data), Some(("ping".into(), Vec::new())));
+        assert_eq!(r.broken, 0);
+    }
+
+    #[test]
+    fn split_refuses_and_reassembly_survives_nonsense() {
+        assert_eq!(split("", b""), Err(SendError::BadName));
+        assert_eq!(split("a\nb", b""), Err(SendError::BadName));
+        assert_eq!(split(&"n".repeat(MAX_EVENT_NAME + 1), b""), Err(SendError::BadName));
+        assert_eq!(split("big", &vec![0; MAX_EVENT_PAYLOAD + 1]), Err(SendError::TooLarge(MAX_EVENT_PAYLOAD + 1)));
+        assert!(split("max", &vec![0; MAX_EVENT_PAYLOAD]).is_ok());
+
+        let mut r = Reassembly::default();
+        assert!(r.push(ChunkHead::More, vec![1]).is_none(), "nothing open");
+        assert!(r.push(ChunkHead::First { name: "a".into(), total: 4 }, vec![1, 2]).is_none());
+        assert!(r.push(ChunkHead::More, vec![3, 4, 5]).is_none(), "past the total");
+        assert_eq!(r.pending(), 0);
+        assert!(r.push(ChunkHead::First { name: "b".into(), total: 4 }, vec![1, 2]).is_none());
+        assert_eq!(r.push(ChunkHead::First { name: "c".into(), total: 1 }, vec![9]), Some(("c".into(), vec![9])), "the open one is dropped");
+        assert_eq!(r.broken, 3);
+    }
+
+    #[test]
+    fn chunks_round_trip_on_the_wire_and_bad_ones_are_refused() {
+        for ev in split("x", &[7; EVENT_CHUNK + 1]).unwrap() {
+            let mut w = Writer::default();
+            ev.encode(&mut w);
+            assert_eq!(Event::decode(&mut Reader::new(&w.buf)).unwrap(), ev);
+            assert!(ev.wire_len() < 700);
+        }
+        let first = |name: &[u8], total: u32, data: &[u8]| {
+            let mut w = Writer::default();
+            w.u8(33);
+            w.u8(0);
+            w.u8(name.len() as u8);
+            w.bytes(name);
+            w.u32(total);
+            w.u16(data.len() as u16);
+            w.bytes(data);
+            w.buf
+        };
+        assert!(Event::decode(&mut Reader::new(&first(b"ok", 1, &[1]))).is_ok());
+        for bad in [first(b"", 0, &[]), first(b"a\0", 0, &[]), first(b"a", MAX_EVENT_PAYLOAD as u32 + 1, &[]), first(b"a", 1, &[1, 2])] {
+            assert!(Event::decode(&mut Reader::new(&bad)).is_err(), "{bad:?}");
+        }
+        let mut long = vec![33, 1];
+        long.extend_from_slice(&(EVENT_CHUNK as u16 + 1).to_le_bytes());
+        long.extend(vec![0; EVENT_CHUNK + 1]);
+        assert!(Event::decode(&mut Reader::new(&long)).is_err());
+        assert!(Event::decode(&mut Reader::new(&[33, 2, 0, 0])).is_err());
+    }
+}

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="512" height="512">
+  <title>SixM</title>
+  <!-- Original SixM artwork, GPL-3.0-or-later -->
+  <path fill="white" fill-rule="evenodd" d="
+    M48 3 H71 L56 28 L25 42 Z
+    M19 52 L71 29 L92 95 H9 L5 84 Z
+    M32 78 H68 L61 58 L39 68 Z"/>
+</svg>

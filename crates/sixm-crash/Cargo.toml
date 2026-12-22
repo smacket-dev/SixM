@@ -1,0 +1,9 @@
+[package]
+name = "sixm-crash"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "SixM crash report redaction and the screenshot and crash report event names, shared by the server and the game client"
+
+[dependencies]

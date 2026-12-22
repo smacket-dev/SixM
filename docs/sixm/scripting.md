@@ -1,0 +1,894 @@
+# Lua scripting
+
+SixM runs a resource's `shared_scripts` and `server_scripts` on the server, and its `shared_scripts`
+and `client_scripts` in every player's game, in Lua 5.4, the way FiveM's public
+[scripting manual](https://docs.fivem.net/docs/scripting-manual/) and Lua function lists describe
+them. It was written from those public pages only. It uses [mlua](https://github.com/mlua-rs/mlua)
+(MIT), which builds Lua 5.4 (MIT) from source, so no system Lua is needed.
+
+The engine (sandbox, budgets, threads, events, exports, state bags, vectors) is one crate,
+[`sixm-lua-core`](../../crates/sixm-lua-core), so both sides behave the same.
+[`sixm-lua`](../../crates/sixm-lua) adds the server's players and `TriggerClientEvent`;
+[`sixm-lua-client`](../../crates/sixm-lua-client) adds downloads from the server,
+`TriggerServerEvent`, `LocalPlayer.state` and game functions through a `GameHost` trait that the
+game client implements (and a mock implements in tests). See [Client scripts](#client-scripts).
+
+This is roadmap v0.4 item 3. Network events between the sides work since protocol 5, client
+scripts since protocol 6. [JavaScript](#javascript) runs beside Lua, on both sides, in the same
+registry.
+
+## A first resource
+
+`resources/hello/fxmanifest.lua` (a server script only; see [Client scripts](#client-scripts) for
+one with a client side):
+
+```lua
+fx_version 'cerulean'
+game 'gta6'
+server_script 'server.lua'
+```
+
+`resources/hello/server.lua`:
+
+```lua
+print('hello from', GetCurrentResourceName(), GetConvar('sv_hostname', 'SixM'))
+
+AddEventHandler('playerJoining', function()
+    local src = source -- copy it: `source` is reset after a Wait
+    print(GetPlayerName(src) .. ' joined')
+    Player(src).state.score = 0
+end)
+
+RegisterCommand('score', function(src, args)
+    if src == 0 then return print('players only') end
+    Player(src).state.score = tonumber(args[1]) or 0
+end, false)
+
+CreateThread(function()
+    while true do
+        GlobalState.uptime = GetGameTimer() // 1000
+        Wait(5000)
+    end
+end)
+```
+
+Add `ensure hello` to `server.cfg`, or type it in the server console. Output and errors go to
+the server log as `[hello] ...`.
+
+## What runs, and in what order
+
+- `shared_scripts` run first, then `server_scripts`, each in manifest order. All of a
+  resource's scripts share one set of globals. Other resources can't see them.
+- Every script file, event handler, command handler, timeout and state bag handler runs as
+  a thread, so `Wait` works in all of them. Threads resume once per server tick.
+- When a script fails while loading, the error is logged and the rest still load. The
+  resource stays started, as in FiveM. A JavaScript server script makes the start fail with
+  a clear reason, since that runtime does not exist yet.
+- After loading, `onResourceStart` and `onServerResourceStart` run for every resource with the
+  resource's name. Before a resource stops, `onResourceStop` and `onServerResourceStop` run.
+- Stopping drops the resource's Lua state, with everything it registered: event handlers,
+  threads and timeouts, exports, commands and state bag handlers. A restart starts from a
+  fresh state.
+
+## Functions
+
+| Area | Functions |
+| --- | --- |
+| Vectors | `vector2`, `vector3`, `vector4` (`vec2`..`vec4`): `.x .y .z .w`, `+ - * /` with vectors or numbers, unary `-`, `==`, `tostring`, `table.unpack(v)`, `vector_length(v)` |
+| Threads | `Citizen.CreateThread`/`CreateThread`, `Citizen.Wait`/`Wait`, `Citizen.SetTimeout`/`SetTimeout`, `Citizen.Trace`, `GetGameTimer` |
+| Events | `AddEventHandler` (returns a handle), `RemoveEventHandler`, `RegisterNetEvent`/`RegisterServerEvent`, `TriggerEvent`, `TriggerClientEvent(name, playerId or -1, ...)`, `CancelEvent`, `WasEventCanceled`, the `source` global |
+| Exports | `exports('name', fn)` to offer one, `exports.resource:name(...)` or `exports['resource'].name(...)` to call one |
+| Commands | `RegisterCommand(name, fn(source, args, rawCommand), restricted)`, `ExecuteCommand(line)` |
+| Convars | `GetConvar(name, default)`, `GetConvarInt(name, default)` |
+| State bags | `GlobalState.key`, `GlobalState:set(key, value, replicated)`, `Player(id).state` and server Lua `Entity(handle).state` (same), server JavaScript `Entity(handle).state` (reads only), `AddStateBagChangeHandler(key, bagName, fn(bagName, key, value, reserved, replicated))`, `RemoveStateBagChangeHandler` |
+| Players and resources | `GetPlayers` (IDs as strings), `GetPlayerName`, `GetPlayerIdentifiers`, `GetNumPlayerIdentifiers`, `GetPlayerIdentifier`, `GetPlayerIdentifierByType`, `DropPlayer(source, reason)` ([admin.md](admin.md)), `IsPlayerAceAllowed(source, object)` ([admin-menu.md](admin-menu.md#new-script-functions)), `SixM.AuditLog`, `GetCurrentResourceName`, `GetInvokingResource`, `GetResourceState` |
+| Entities | `CreateVehicle`, `CreateVehicleServerSetter`, `CreatePed`, `CreateObject`/`CreateObjectNoOffset`, `DeleteEntity`, `DoesEntityExist`, `GetEntityCoords`, `SetEntityCoords`, `GetEntityHeading`, `SetEntityHeading`, `GetEntityModel`, `GetEntityType`, `GetPlayerPed`, `NetworkGetNetworkIdFromEntity`, `NetworkGetEntityFromNetworkId`, `NetworkGetEntityOwner`, `GetHashKey`, `vector3` |
+| Boats, aircraft and trains ([vehicles.md](vehicles.md)) | `CreateVehicleServerSetter`'s type, `GetVehicleType`, `GetLandingGearState`, `GetIsVehicleEngineRunning`, `GetHeliMainRotorHealth`, `GetHeliTailRotorHealth`, `GetHeliRearRotorHealth`, `IsHeliTailBoomBroken`, `GetTrainCarriageEngine`, `GetTrainCarriageIndex`, `GetTrainTrackIndex`, `GetTrainDirection`, `GetTrainCruiseSpeed`, `DoesTrainStopAtStations`, `GetTrainForwardCarriage`, `GetTrainBackwardCarriage`, `IsTrainCaboose`; SixM's `GetHeliBladesSpeed`, `GetVehicleFlightNozzlePosition`, `IsBoatAnchored` |
+| Wanted levels and police ([wanted.md](wanted.md)) | `SetPlayerWantedLevel`, `ClearPlayerWantedLevel`, `GetPlayerWantedLevel`, `IsPlayerWantedLevelGreater`, `SetMaxWantedLevel`, `GetMaxWantedLevel`, `EnableDispatchService` (alias `SetDispatchServiceActive`), `IsDispatchServiceActive` (the last four per routing bucket: an optional last argument, default 0; server-side forms are SixM extras) |
+| Animations and attachments ([animations.md](animations.md)) | `TaskPlayAnim`, `StopAnimTask`, `ClearPedTasks`, `ClearPedTasksImmediately`, `ClearPedSecondaryTask`, `TaskStartScenarioInPlace`, `TaskStartScenarioAtPosition`, `AttachEntityToEntity`, `DetachEntity` |
+| Weapons and health | `GiveWeaponToPed`, `RemoveWeaponFromPed`, `RemoveAllPedWeapons`, `SetPedAmmo`, `SetPedArmour`, `GetSelectedPedWeapon`, `GetEntityHealth`, `GetEntityMaxHealth`, `GetPedArmour`, `GetPedCauseOfDeath`, `GetPedSourceOfDeath`, `SetEntityHealth`, `SixM.RevivePlayer`, `SixM.ExemptPlayerMovement` (players' peds; see [weapons.md](weapons.md) and [admin-menu.md](admin-menu.md#new-script-functions)) |
+| Routing buckets | `GetPlayerRoutingBucket`, `SetPlayerRoutingBucket`, `GetEntityRoutingBucket`, `SetEntityRoutingBucket`, `SetRoutingBucketEntityLockdownMode`, `SetRoutingBucketPopulationEnabled` ([population.md](population.md)) |
+| Resource KVP | `SetResourceKvp`, `SetResourceKvpInt`, `SetResourceKvpFloat`, their `NoSync` forms, `GetResourceKvpString`/`Int`/`Float`, `DeleteResourceKvp`, `DeleteResourceKvpNoSync`, `FlushResourceKvp`, `StartFindKvp`, `FindKvp`, `EndFindKvp` (see [below](#resource-kvp)) |
+| Resource files | `LoadResourceFile` (server and client), `SaveResourceFile` (server, own resource only); see [assets.md](assets.md#resource-files-from-scripts) |
+| Joining | `playerConnecting(name, setKickReason, deferrals)` with `deferrals.defer`, `update`, `presentCard` (as text), `done([reason])`, `handover`; `GetPlayerHandoverData` (SixM's own); see [joining.md](joining.md) |
+| Built-in events | `playerConnecting`, `playerJoining(oldId)` and `playerDropped(reason)` with `source` set, `onResourceStart`, `onServerResourceStart`, `onResourceStop`, `onServerResourceStop`; `weaponDamageEvent`, `explosionEvent` and `startProjectileEvent` `(sender, data)`, cancelable; SixM's `sixm:playerDied(killer, weapon)` with `source` the dead player ([weapons.md](weapons.md)); `entityCreating(handle)` for hosts' ambient NPCs and cars, cancelable, with `GetEntityPopulationType` ([population.md](population.md)) |
+
+How SixM applies them:
+
+- **`source`.** A player's ID in handlers for their events (`playerJoining`, `playerDropped`,
+  net events), an empty string for events the server triggers. After a `Wait` it is back to
+  nil, as FiveM's docs warn: copy it into a local first.
+- **`TriggerEvent`** runs every handler at once, in registration order. A failing handler is
+  logged and the others still run.
+- **Net events.** Only handlers of resources that called `RegisterNetEvent` for that name
+  run for an event from a player (`TriggerServerEvent` on the client), with `source` set to
+  that player. An event no resource registered is dropped, and the server log says so.
+  Players are held to 20 events and 8 KiB a second (bursts of 50 and 32 KiB); see
+  [the protocol](../protocol.md#network-events-sixm-v04-protocol-5-revived_protonetevent-revived_netnetevent-serversrcneteventrs).
+- **`SixM.TriggerBucketClientEvent(bucket, name, ...)`** is available to server Lua and
+  JavaScript. It uses the same event and payload limits as `TriggerClientEvent` and sends only
+  to players connected to that bucket (0–255) at host dispatch time. An empty bucket is a no-op.
+  A move before dispatch changes who receives the event; a move after dispatch does not cancel
+  already-queued delivery. This helper adds no client trigger rights.
+- **`TriggerClientEvent`** sends to one player's server ID, or to every connected player with
+  `-1`, in every routing bucket. Arguments are copied like event arguments between resources
+  (nil, booleans, numbers, strings, tables; a table keyed 1..n travels as an array) and may
+  take 16 KiB packed. A bad target, name or argument, or more than 16 KiB, is an error in the
+  calling script. The game client doesn't run scripts yet, so players' games ignore these
+  events; bots log them (`revived-bot --listen NAME`) and send them (`--net-event NAME=TEXT`).
+- **Commands.** The console runs them as source 0, players from chat as `/name` with their
+  ID. A command is open to everyone unless it was registered as restricted; then it needs
+  the ACE `command.<name>`. Built-in console commands can't be replaced, and a name another
+  resource registered is refused. `cmdlist` lists script commands too.
+- **`ExecuteCommand`** runs the line as the server console, right after the script yields.
+- **`DropPlayer`** removes the player after the script yields; the player sees the reason, and
+  `playerDropped` gets `dropped by a script: <reason>`. An unknown ID does nothing.
+  `GetPlayerIdentifiers` returns `sixm:<hex>` then `ip:<address>`.
+- **Convars.** Scripts read every convar set by `set`, `setr` or `sets`.
+- **State bags.** Reads see the server's value. Writes replicate unless
+  `:set(key, value, false)` says otherwise. Values are nil (removes the key), booleans,
+  numbers and strings: the protocol has no tables yet, so a table is an error. A write the
+  server refuses (a full bag, a bad key) is logged and scripts read the server's value again.
+  In server Lua, use `Entity(handle).state` with the script handle returned by a server creation
+  native such as `CreateVehicle`. The number is interpreted only as a script handle, never as a
+  wire network ID, even if the numbers happen to coincide. Player peds, non-script entities and
+  unknown or retired handles are not supported. A bag follows the script handle across successful routing
+  bucket moves; a failed move leaves it in its original bucket. A change already accepted before
+  a move can still be delivered; changes queued for a removed entity are dropped. A retained proxy
+  reads nil and refuses writes after retirement is observed by the runtime. After a host-side
+  removal, callbacks outside the pump can still see the cached mirror until the next pump starts;
+  queued writes and accepted changes are checked against the live server binding before applying
+  or dispatching. Filter Lua change
+  handlers with `"entity:" .. tostring(handle)`. The existing network owner and strict-mode
+  checks are unchanged.
+
+  Server JavaScript supports a read-only subset: `Entity(handle).state.fuel` reads the same
+  script-side value for a server-created entity once its creation has been accepted. A missing key
+  or pending, unknown or retired handle reads as `undefined`. Property assignments and `.set()`
+  throw. The read proxy adds no client API, ID conversion or resource-level ownership restriction.
+  The same host-removal observation timing applies.
+
+  As a separate SixM extension, server JavaScript can call
+  `SixMQueueOwnedEntityStateScalar(handle, key, value, replicated = true)` for an
+  accepted, still-live server script entity created by the same running resource.
+  Use a boolean, finite number or string, or `null` to remove the key. The usual
+  key/value and store limits still apply. The function returns `true` only
+  when the request entered the existing write queue (at most 16 pending per
+  resource and 128 total for this API); it does not predict server acceptance.
+  `false` means no request was queued. There is no speculative JavaScript
+  readback: later reads reflect the server's state. The server rechecks the
+  resource and entity after world operations, so retirement discards a pending
+  request. Existing Lua rules and callbacks, the read-only JS proxy and the
+  absence of JS entity change callbacks are unchanged.
+- **Exports** run in the exporting resource and return their results to the caller.
+  An unknown export is the error `No such export <name> in resource <resource>`. An export
+  must return without `Wait`.
+
+## Active resource metadata
+
+Server Lua and JavaScript can read the already-validated manifest of a started server resource:
+`GetNumResourceMetadata(resource, key)` counts matching values, and
+`GetResourceMetadata(resource, key, index)` returns the zero-based value in declaration order.
+Duplicates and generated `_extra` JSON strings are preserved. Unknown resources, absent keys and
+invalid indices give zero for counts and Lua `nil` or JavaScript `null` for lookups. The catalog does not read from disk or start
+resources. It is absent during top-level startup and stopping, and visible from
+`onResourceStart` once the script runtime is started. A scan-only refresh does not publish a
+new snapshot. A start observed within a dependency transaction may still be rolled back; the
+snapshot is absent again after teardown. These APIs do not exist on the client.
+
+## Client scripts
+
+A resource's `shared_scripts` and `client_scripts` run in every player's game. The server sends them
+(protocol 6, [Client resources](../protocol.md#client-resources-sixm-v04-protocol-6-revived_protoresource-revived_netresources-serversrcdeliveryrs)):
+players download what they don't already have, by SHA-256, and keep it in `sixm-cache/resources/`
+next to the client DLL. Server scripts never leave the server.
+
+`resources/hello/fxmanifest.lua`:
+
+```lua
+fx_version 'cerulean'
+game 'gta6'
+shared_script 'shared.lua'
+client_script 'client.lua'
+server_script 'server.lua'
+```
+
+`client.lua`:
+
+```lua
+RegisterNetEvent('hello:welcome', function(text)
+    print('server says', text, 'source', source) -- source is 65535 for the server, as in FiveM
+    SixM.ChatLine(text)
+    LocalPlayer.state:set('ready', true, true)
+end)
+
+RegisterCommand('where', function()
+    local p = GetEntityCoords(PlayerPedId())
+    print(('at %.1f %.1f %.1f'):format(p.x, p.y, p.z))
+end, false)
+
+CreateThread(function()
+    while PlayerPedId() == 0 do Wait(500) end -- 0 until the player is in the world
+    TriggerServerEvent('hello:ready', GetEntityCoords(PlayerPedId()))
+end)
+```
+
+What runs where, and how:
+
+- **Same engine.** Client scripts get the same sandbox, libraries, budgets (64 MiB, 250 ms per call,
+  2 s per file at start), thread rules, events, exports, commands and cleanup as server scripts.
+  `onClientResourceStart` and `onClientResourceStop` replace the server's names.
+- **Starting and stopping.** A client starts resources in the order the server started them, once
+  every file has arrived and matched its digest; one still downloading holds back those after it.
+  A stop or restart on the server stops or restarts it in every game, and a new session (a
+  reconnect) starts everything afresh.
+- **Events.** `TriggerServerEvent(name, ...)` reaches server handlers registered with
+  `RegisterNetEvent`, with `source` set to the player. Server events reach client handlers of
+  resources that called `RegisterNetEvent`, with `source` 65535 ([FiveM's server-security page](https://docs.fivem.net/docs/developers/server-security/)).
+  Others are dropped and counted. `TriggerLatentServerEvent` is an error for now.
+- **State bags.** `LocalPlayer.state` reads and writes this player's bag; replicated writes go to
+  the server, which may refuse them. `Player(serverId).state` and `GlobalState` are read-only here.
+- **Players.** SixM names players by their server ID on the client too: `PlayerId()` and
+  `GetPlayerServerId(PlayerId())` are the same number, and `GetActivePlayers()` lists server IDs.
+  `GetPlayerName`, `GetPlayerFromServerId` and `NetworkIsPlayerActive` take them.
+- **Game functions.** See [Game control on the client](#game-control-on-the-client).
+  `SixM.ChatLine(text)` shows a line in this player's chat list.
+- **Commands.** `RegisterCommand` in a client script makes a `/command` this player can type; it
+  runs in the game and doesn't reach the server.
+- **Output.** `print` and script errors go to the client log as `scripts: [resource] ...`.
+  `SIXM_SCRIPTS=0` turns client scripts off in a game.
+- **The bot.** `revived-bot --client-scripts on` (or a cache folder instead of `on`) downloads and
+  runs a server's client scripts against a stand-in game whose player is the bot, and logs their
+  output as `script: ...`: one PC can check a resource's client side without a second game.
+
+## Game control on the client
+
+Client scripts drive the game with FiveM's names and GTA VI's meanings. The natives live in
+[`sixm-lua-client`](../../crates/sixm-lua-client/src/game.rs) on top of a
+[`GameHost`](../../crates/sixm-lua-client/src/host.rs) trait; the game client implements it
+([`scripts.rs`](../../client/src/sixm/scripts.rs) on the script thread,
+[`script_game.rs`](../../client/src/game/script_game.rs) on the game thread), the bot and the tests use
+`MockHost`, and other runtimes (JavaScript) bind the same trait.
+
+```lua
+CreateThread(function()
+    local ped = PlayerPedId()
+    local car = 0x1234567890ABCDEF -- a GTA VI model hash (64-bit), or a vehicle's shown name
+    RequestModel(car)
+    while not HasModelLoaded(car) do Wait(0) end
+    local p = GetEntityCoords(ped)
+    local veh = CreateVehicle(car, p.x + 4.0, p.y, p.z, GetEntityHeading(ped), true, false)
+    SetModelAsNoLongerNeeded(car)
+    while not DoesEntityExist(veh) do Wait(0) end
+    TaskEnterVehicle(ped, veh, 5000, -1, 2.0, 16, 0) -- flag 16: warp in
+    GiveWeaponToPed(ped, GetHashKey('WEAPON_PISTOL'), 60, false, true)
+    SetWeatherTypeNowPersist('RAIN')
+    BeginTextCommandThefeedPost('STRING')
+    AddTextComponentSubstringPlayerName('Your car is here')
+    EndTextCommandThefeedPostTicker(false, true)
+end)
+```
+
+| Group | Natives |
+|---|---|
+| Entities | `PlayerPedId`, `GetPlayerPed(-1)`, `DoesEntityExist`, `GetEntityCoords`, `SetEntityCoords`, `SetEntityCoordsNoOffset`, `FreezeEntityPosition`, `IsEntityPositionFrozen`, `SixM.SpectatePlayer` ([admin-menu.md](admin-menu.md#new-script-functions)), `Get`/`SetEntityHeading`, `GetEntityModel`, `GetEntityType`, `IsEntityAPed`/`AVehicle`/`AnObject`, `IsEntityDead`, `IsPedDeadOrDying`, `IsPedInAnyVehicle`, `IsPedInVehicle`, `GetVehiclePedIsIn`; `SetEntityAsMissionEntity` and `SetEntityAsNoLongerNeeded` do nothing |
+| Health and armour | `Get`/`SetEntityHealth`, `GetEntityMaxHealth`, `Get`/`SetPedArmour`, `AddArmourToPed` |
+| Weapons | `GiveWeaponToPed`, `RemoveWeaponFromPed`, `RemoveAllPedWeapons`, `HasPedGotWeapon`, `GetSelectedPedWeapon`, `GetCurrentPedWeapon`, `SetCurrentPedWeapon` |
+| Models | `RequestModel`, `HasModelLoaded`, `IsModelValid`, `IsModelInCdimage`, `IsModelAVehicle`, `IsModelAPed`, `SetModelAsNoLongerNeeded`, `GetHashKey` (also `joaat`) |
+| Spawning | `CreateVehicle`, `CreatePed`, `DeleteEntity`, `DeleteVehicle`, `DeletePed` |
+| Vehicles | `SetPedIntoVehicle`, `TaskWarpPedIntoVehicle`, `TaskEnterVehicle` (flag 16 warps) |
+| Clock | `GetClockHours`/`Minutes`/`Seconds`, `SetClockTime`, `NetworkOverrideClockTime`, `NetworkClearClockTimeOverride` |
+| Weather | `SetWeatherTypeNow`, `SetWeatherTypeNowPersist`, `SetWeatherTypePersist`, `SetOverrideWeather`, `SetWeatherTypeOverTime`, `ClearOverrideWeather`, `ClearWeatherTypePersist`, `GetPrevWeatherTypeHashName`, `GetNextWeatherTypeHashName`, `GetWeatherTypeTransition` |
+| Population | Density multipliers (one frame), `SetScenarioTypeEnabled`, `IsScenarioTypeEnabled`, `ResetScenarioTypesEnabled`, `ClearArea`, `ClearAreaOfEverything`, `ClearAreaOfPeds`, `ClearAreaOfVehicles`; see [population.md](population.md) for how SixM applies them |
+| Text | `BeginTextCommandThefeedPost` + `AddTextComponent*` + `EndTextCommandThefeedPostTicker` (and the older `SetNotificationTextEntry`/`DrawNotification`), `BeginTextCommandDisplayHelp` + `EndTextCommandDisplayHelp`, `DisplayHelpTextThisFrame`, `DisplayHelpTextFromStringLabel`, `AddTextEntry`, `GetLabelText` |
+
+What differs from FiveM, and why:
+
+- **GTA VI values.** Models are 64-bit hashes. A number that fits in 32 bits is matched to the
+  model whose hash ends in it (what `GetEntityModel` of a player on the wire gives), and a string is
+  matched to the name the game shows for a vehicle; GTA VI has no public 64-bit name hash, so
+  `GetHashKey('adder')` finds nothing. Weapons and weather types are 32-bit name hashes, so
+  `GetHashKey('WEAPON_PISTOL')` and weather names such as `RAIN`, `CLOUDS`, `THUNDER` work. GTA V
+  names the game doesn't have (`EXTRASUNNY`) do nothing and log why. Health and armour are the game's
+  own units.
+- **Handles.** `PlayerPedId()` is 1 while the player is in the world and 0 otherwise. Entities a
+  script makes get handles from 256 up, never reused while the game runs; other players' peds and the
+  game's own entities have none yet. `DeleteEntity` only deletes what a script made. A client may have
+  256 script entities at once.
+- **A frame late.** The game thread carries out what scripts ask on its next frame. A script reads back
+  what it wrote at once, but `DoesEntityExist` on a new entity turns true a frame or two after
+  `CreateVehicle` returns its handle, so wait for it before using the entity. Getting into a new car
+  waits until the world has finished it (up to 8 s), as the F8 spawner does.
+- **The player's ped moves by long teleport.** `SetEntityCoords(PlayerPedId(), ...)` waits for the
+  destination's collision and lands on the ground within 6 m of the height asked for.
+- **Clock and weather holds.** Setting the clock or weather holds it against the server's clock and
+  weather sync on this client until `NetworkClearClockTimeOverride` or `ClearOverrideWeather` /
+  `ClearWeatherTypePersist`. A server that scripts the weather should set it on every client.
+- **Text.** Notifications show in SixM's notice chip under the top bar, and help text in the top-left
+  text box, both plain text: colour codes are dropped, `~n~` breaks the line and `~INPUT_...~` shows the
+  key (`[E]` for `INPUT_CONTEXT`). `AddTextEntry` labels belong to the resource that made them.
+- **Cleanup.** When a resource stops, the entities it made are deleted and its model requests let go.
+  When client scripts stop altogether (leaving the server), every script entity, request and hold goes.
+- **Build checks.** Each group is on only when every game command it calls has the bytes SixM was
+  written against (build 1.0.2.1 under VODKA v0.7.0, see [VODKA facts](vodka-facts.md)). A group that
+  fails is off: each of its natives logs `... is turned off in this game (reason); calls do nothing`
+  once per resource and returns FiveM's empty value (0, `false`, a zero vector). A call the game can't do
+  now (no such entity, a model not loaded) does the same with its reason. Armour uses two commands
+  looked up by name in the running game; their argument layout is GTA V's and not yet checked in game.
+- **Sounds** (protocol 15). `GetSoundId`, `ReleaseSoundId`, `PlaySound`, `PlaySoundFrontend`,
+  `PlaySoundFromCoord`, `PlaySoundFromEntity`, `StopSound`, `HasSoundFinished` and `SetVariableOnSound`.
+  Coordinate and entity sounds with `isNetwork` set are heard by players of the same routing bucket within
+  range. See [Synced sounds](sounds.md); this game build doesn't play them itself yet.
+
+## Map and screen helpers
+
+Client scripts put blips on GTA VI's own map, draw markers and text over the game, and show
+subtitles, with FiveM's names ([`game/screen.rs`](../../crates/sixm-lua-client/src/game/screen.rs),
+through the same [`GameHost`](../../crates/sixm-lua-client/src/host.rs) as the game natives).
+
+```lua
+local shop = vector3(-12.0, 45.0, 30.0)
+local blip = AddBlipForCoord(shop)
+SetBlipSprite(blip, 52); SetBlipColour(blip, 2); SetBlipAsShortRange(blip, true)
+BeginTextCommandSetBlipName('STRING'); AddTextComponentSubstringPlayerName('Shop'); EndTextCommandSetBlipName(blip)
+
+CreateThread(function()
+    while true do
+        DrawMarker(1, shop.x, shop.y, shop.z - 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.5, 1.5, 0.6,
+            255, 200, 0, 160, false, false, 2, false, nil, nil, false)
+        SetDrawOrigin(shop.x, shop.y, shop.z + 1.0, 0)
+        SetTextScale(0.0, 0.35); SetTextCentre(true); SetTextOutline()
+        BeginTextCommandDisplayText('STRING'); AddTextComponentSubstringPlayerName('Shop'); EndTextCommandDisplayText(0.0, 0.0)
+        ClearDrawOrigin()
+        Wait(0)
+    end
+end)
+
+BeginTextCommandPrint('STRING'); AddTextComponentSubstringPlayerName('Go to the shop'); EndTextCommandPrint(4000, true)
+```
+
+| Group | Natives |
+|---|---|
+| Blips | `AddBlipForCoord`, `AddBlipForEntity`, `AddBlipForRadius`, `RemoveBlip`, `DoesBlipExist`, `GetBlipFromEntity`, `Set`/`GetBlipSprite`, `Set`/`GetBlipColour`, `SetBlipScale`, `Set`/`GetBlipAlpha`, `SetBlipAsShortRange`, `IsBlipShortRange`, `SetBlipRoute`, `SetBlipRouteColour`, `DoesBlipHaveGpsRoute`, `SetBlipFlashes`, `IsBlipFlashing`, `SetBlipDisplay`, `Set`/`GetBlipCoords`, `GetBlipInfoIdCoord`, `BeginTextCommandSetBlipName` + `EndTextCommandSetBlipName`; `SetBlipHighDetail`, `SetBlipCategory` and `SetBlipPriority` do nothing |
+| Drawing (one frame) | `DrawMarker`, `DrawRect`, `BeginTextCommandDisplayText`/`SetTextEntry` + `EndTextCommandDisplayText`/`DrawText`, `SetTextFont`, `SetTextScale`, `SetTextColour`, `SetTextCentre`, `SetTextRightJustify`, `SetTextJustification`, `SetTextWrap`, `SetTextOutline`, `SetTextDropShadow`, `SetTextDropshadow`, `SetTextEdge`, `SetDrawOrigin`, `ClearDrawOrigin`, `GetScreenCoordFromWorldCoord`, `World3dToScreen2d` |
+| Subtitles | `BeginTextCommandPrint` + `EndTextCommandPrint`, `SetTextEntry_2` + `DrawSubtitleTimed`, `ClearPrints` |
+
+What differs from FiveM, and why:
+
+- **Blips are GTA VI's.** GTA VI has its own blip types and colour styles, not GTA V's numbered sprites
+  and colours. Vehicle sprites (225, 326, 56 and the like) show as GTA VI's car blip and every other
+  sprite as its location pin; green, blue, yellow and pink colours show in the game's colour style
+  nearest them, others in the type's own colour. A sprite that is the name hash of a GTA VI blip type
+  (`SetBlipSprite(blip, GetHashKey('BLIP_STYLE_CAR'))`) is used as it is. Scale, alpha, short range,
+  display and route colour are kept and read back but don't change the game's blip yet. A blip on an
+  entity follows it and goes when the entity does. A client has at most 1,024 script blips.
+- **No GPS routes yet.** The game's route to a blip isn't mapped for build 1.0.2.1, so `SetBlipRoute`
+  logs that once and leaves the route off.
+- **Drawing is SixM's overlay.** Markers, text and rectangles last one frame, as in FiveM, and are drawn
+  by SixM's overlay window over the game, not by the game: markers are outlines (cylinders, rings, and a
+  pin for the other types), text is Segoe UI, `SetTextScale`'s size 1.0 is about 6.5% of the picture's
+  height, and colours show solid from alpha 40 up (below it, not at all). With the overlay off
+  (`overlay = false`) these natives log that once and do nothing, and `GetScreenCoordFromWorldCoord`
+  answers `false`. At most 2,048 draws a frame.
+- **Subtitles** use the game's own subtitle line; a new one replaces the last. If the game's subtitle
+  routines differ from the build SixM checks, subtitles show in SixM's text box instead.
+- **Build checks and cleanup** work as for the game natives: blips are off when the game's blip
+  routines differ (area blips also need the area blip routine), each refused native logs once, and a
+  stopped resource's blips are taken off the map.
+
+## Key mappings
+
+`RegisterKeyMapping(command, description, mapper, key)` binds a client command to a key the player can
+change ([`keys.rs`](../../crates/sixm-lua-client/src/keys.rs)). As in FiveM, a command that starts with
+`+` runs its `-` twin when the key is let go:
+
+```lua
+RegisterCommand('+handsup', function() handsUp = true end, false)
+RegisterCommand('-handsup', function() handsUp = false end, false)
+RegisterKeyMapping('+handsup', 'Hands up', 'keyboard', 'i')
+RegisterKeyMapping('+handsup', 'Hands up', 'pad_digitalbuttonany', 'RUP_INDEX')
+```
+
+- **Mappers and keys** are FiveM's: `keyboard` (`E`, `F5`, `LSHIFT`, `NUMPAD4`...), `mouse_button`
+  (`MOUSE_LEFT`, `MOUSE_EXTRABTN1`...), `mouse_wheel` and `pad_digitalbutton(any)` (`RDOWN_INDEX` is A,
+  `L1_INDEX` is LB...), in any case. A command has one keyboard-and-mouse binding and one controller
+  binding. An unknown mapper or key name logs why and maps nothing.
+- **Players rebind** in F8 › Settings › Server key bindings: Enter, then the new key or button;
+  Backspace leaves it unbound, Delete puts the server's default back, Esc cancels. Two commands on one
+  key both run, and the list says so. Choices are saved in `%APPDATA%\SixM\key-bindings.tsv` by
+  resource and command, so they come back when the resource restarts, also if its default changed.
+- **When keys count.** Only while the game is in front and the F8 menu is closed; controllers through
+  XInput. The mouse wheel, mouse buttons 6-8 and keys Windows can't tell apart (`NUMPADENTER`,
+  `NUMPADEQUALS`) can't be read: a mapping on one logs that once.
+- **Text** shows a mapped command's key with FiveM's code: `~INPUT_` followed by the hex of
+  `GetHashKey(command) | 0x80000000` and `~`. For `+handsup` that is `~INPUT_F53DC64D~`; a sign-extended
+  16-digit hex from Lua's `%X` works too.
+- A stopped resource's mappings go; a mapped command that no client script registered logs once.
+
+## Entities, players and routing buckets
+
+These follow FiveM's server native reference (docs.fivem.net/natives, server/CFX). The code is
+[world.rs](../../crates/sixm-lua/src/world.rs) and [natives.lua](../../crates/sixm-lua/src/natives.lua)
+in the runtime and [script_world.rs](../../server/src/script_world.rs) in the server.
+
+```lua
+RegisterCommand('car', function(src, args)
+    local ped = GetPlayerPed(src)
+    local pos = GetEntityCoords(ped)
+    local car = CreateVehicle(GetHashKey(args[1]), pos.x + 3.0, pos.y, pos.z, GetEntityHeading(ped), true, false)
+    while not DoesEntityExist(car) do Wait(0) end
+    SetEntityRoutingBucket(car, GetPlayerRoutingBucket(src))
+    TriggerClientEvent('garage:spawned', src, NetworkGetNetworkIdFromEntity(car))
+end, false)
+```
+
+- **Handles.** `Create*` returns an entity handle at once. The server makes the entity right
+  after the script yields, so, as in FiveM, wait for `DoesEntityExist` before you need its network
+  ID. Until then `NetworkGetNetworkIdFromEntity` is 0. A refused create (the bucket is full) is
+  logged and the handle never exists. Handles are never reused.
+- **Models** are GTA VI hashes, passed through: SixM has no model list. A model may be a hash,
+  signed or not, or a name, which is hashed like `GetHashKey` (Jenkins one-at-a-time over the
+  lowercased name, as a signed 32-bit number). `GetEntityModel` returns the signed form.
+- **Where entities go.** New entities are made in bucket 0, owned by the nearest player with a
+  known place (else held by the server until someone joins), and stay when their owner leaves.
+  The `isNetwork` and mission flags are accepted and ignored: every server entity is networked.
+- **Reads** (`GetEntityCoords`, `GetEntityHeading` in degrees 0 to 360, `GetEntityModel`,
+  `GetEntityType`, `GetEntityRoutingBucket`, `NetworkGetEntityOwner`) see the server's newest
+  values, refreshed every server pass, or the script's own newer change. An unknown handle reads
+  as zeros (`NetworkGetEntityOwner` -1). `NetworkGetEntityOwner` is -1 while the server holds it.
+- **Moves.** `SetEntityCoords` and `SetEntityHeading` update the server's entity and send the
+  new place to every player in its bucket, its owner included. The alive, dead, ragdoll and
+  clear-area flags do nothing yet.
+- **Network IDs** are `generation × 65536 + slot`, so an ID kept after its entity was deleted
+  never names the slot's next entity.
+- **Players' peds.** `GetPlayerPed(id)` gives a handle for the player while connected. Its
+  coordinates and heading are where the player's game last said it was, its owner is the player
+  and its bucket the player's. It has no network ID (0). Moving or deleting it from the server
+  needs the game client's entity sync, so `SetEntityCoords`, `SetEntityHeading` and `DeleteEntity`
+  on a ped log an error and change nothing.
+- **Routing buckets** are 0 to 255 (FiveM allows any integer; another number is an error). A
+  bucket no configuration names is made the first time a script uses it.
+  `SetPlayerRoutingBucket` moves the player on its connection: the players it leaves see it leave,
+  it sees them leave and that world's entities deleted, then it joins the new bucket's players,
+  entities and state bags. Its player state bag goes with it; its own entities stay behind. If its
+  game restarts it comes back to the same bucket. `SetEntityRoutingBucket` on a ped moves its
+  player. An entity keeps its handle, state bag, place and heading in the new bucket, but gets a
+  new network ID there (every bucket numbers its own; FiveM keeps the ID). Old-world objects the
+  player saw broken stay broken until the game restarts.
+- **Lockdown.** `SetRoutingBucketEntityLockdownMode(bucket, mode)`: `inactive` (the default)
+  lets players' games create network entities; `relaxed` refuses them; `strict` refuses them
+  and stops syncing that bucket's ambient population from players. Scripts may still create
+  entities in a locked bucket. Refused players hear reason 4.
+- **Map state** (protocol 12). `SetRoutingBucketIpl`, `SetRoutingBucketInteriorEntitySet`,
+  `AddRoutingBucketDoor`, `SetRoutingBucketDoorState` and their readers set a bucket's IPLs, interior entity
+  sets and doors for every player of it, late joiners and players moving in included. See
+  [map-state.md](map-state.md).
+- **Cleanup.** When a resource stops, every entity it created is deleted, for the server and
+  every player.
+- **Vectors.** `GetEntityCoords` returns the shared Lua `vector3` (see the table above): `#v` is
+  its number of components, `vector_length(v)` its length.
+
+## JSON in server Lua
+
+Each server Lua resource has its own `json` table. Use `pcall` for untrusted input.
+Both functions raise Lua errors on invalid data or exceeded limits.
+
+```lua
+local ok, data = pcall(json.decode, '{"slots":[1,null,3]}')
+if ok and data.slots[2] == json.null then
+    data.slots[2] = 2
+    print(json.encode(data)) -- {"slots":[1,2,3]}
+end
+```
+
+- `json.decode(text)` reads one UTF-8 JSON value. Duplicate object names keep the last
+  value. Integer literals must fit signed 64 bits. Decimal and exponent forms use Lua
+  floating point. Use strings for exact decimal amounts or larger identifiers.
+- `json.encode(value)` accepts booleans, finite numbers, UTF-8 strings and tables.
+  Both `nil` and `json.null` encode as null. Use `json.null` inside a table because
+  assigning `nil` removes a key. Decoding null always returns `json.null`.
+- Dense integer keys from 1 through the table size form arrays. String keys form
+  objects. Empty tables encode as objects unless originally decoded as arrays.
+  Use `json.decode('[]')` to create an empty array. Encoding uses raw entries and
+  rejects cycles, sparse arrays, mixed keys, functions and other unsupported values.
+- Each call allows at most 65,536 bytes of JSON text (including escapes), 32 levels
+  of containers and 4,096 entries in total across nested arrays and objects.
+  Repeated references count each time. Pass encoded text between resources to retain
+  nulls and empty array shape. Client Lua and optional formatting flags are outside
+  this API.
+
+## HTTP
+
+Server scripts call web services with `PerformHttpRequest` (and SixM's `PerformHttpRequestAwait`)
+and serve requests with `SetHttpHandler`, in Lua and JavaScript. Requests go through an operator
+allowlist (`sixm_httpAllowedHosts`) and refuse private and loopback addresses unless
+`sixm_httpAllowPrivate` is set; handlers are served on the local-only health port when
+`http_handlers = true`. See [HTTP for server scripts](http.md).
+
+## Resource KVP
+
+Each resource has its own key-value store on disk, kept across resource restarts and server
+restarts, as FiveM's resource KVP natives describe. The server keeps it in `sixm-kvp/` in its
+working folder, one file per resource. Back that folder up with the server's data.
+
+```lua
+local visits = GetResourceKvpInt('visits') + 1   -- 0 when the key is missing
+SetResourceKvpInt('visits', visits)
+SetResourceKvp('motd', 'Welcome back')
+print(GetResourceKvpString('motd'), GetResourceKvpFloat('ratio')) -- 'Welcome back', 0.0
+
+local h = StartFindKvp('player:')
+repeat
+    local key = FindKvp(h)
+    if key then print(key, GetResourceKvpString(key)) end
+until not key
+EndFindKvp(h)
+```
+
+- **Isolation.** A resource only sees its own keys. A find handle from another resource
+  finds nothing.
+- **Types.** Strings, 32-bit ints and 32-bit floats, as the natives take them. An int past
+  32 bits wraps, and a float is stored at float precision. A missing key, or a key holding
+  another type, reads as `nil`, `0` or `0.0`. `SetResourceKvp` also takes a number, stored as
+  its text.
+- **Writes.** `SetResourceKvp*` and `DeleteResourceKvp` return once the change is on disk.
+  The `NoSync` forms change the value at once and write it with the next flush:
+  `FlushResourceKvp`, the next plain write, about once a second, the resource stopping, or
+  the server shutting down. If the server process dies before then, those changes are lost,
+  as FiveM's docs warn.
+- **Crash safety.** A write is one checksummed record appended to the resource's file. If the
+  server dies mid-write, the next start drops the unfinished record, logs it, and keeps every
+  value before it. The file is compacted by writing a new copy and renaming it over the old
+  one, so a crash leaves either the old or the new file.
+- **Finds.** `StartFindKvp(prefix)` returns a handle, or -1 when the resource already has 64
+  open. `FindKvp` returns keys with that prefix in byte order, then `nil`. Keys deleted during
+  the walk are skipped. Close handles with `EndFindKvp`; stopping the resource closes them all.
+- **Limits per resource.** Keys up to 1 KiB, values up to 1 MiB, 16 MiB of keys and values
+  in all, and 100,000 keys. A write past a limit, or one the disk refuses, is a Lua error that
+  `pcall` can catch, and it changes nothing.
+- **Not yet.** FiveM's client-side KVP (the engine has it, the game client doesn't give it a
+  folder yet, so client scripts get an error) and `GetExternalKvp*`. Two server processes must
+  not share one `sixm-kvp` folder.
+
+## Values between resources
+
+Every resource has its own Lua state, so event arguments, export arguments and export
+results passed to another resource are copied: nil, booleans, numbers, strings and tables of
+those, up to 32 levels deep and 65,536 entries. A change to a copy does not change the
+original. Handlers in the same resource get the original values, functions included.
+
+**Function references.** A Lua function passed to a Lua export, or returned from one, crosses as a
+reference (FiveM's function references): the other resource gets a function that runs the original in
+the resource that passed it, with copied arguments and results (functions in them cross the same way).
+That is how `exports.spawnmanager:spawnPlayer(idx, cb)` and `exports.chat:registerMessageHook(fn)` work
+([stock-resources.md](stock-resources.md)). A reference stops working when its resource stops or
+restarts, and calling it then is an error that names the resource. The same function passed twice is
+one reference; a resource keeps its newest 1,024 and lets the oldest go. A call runs like an export: it
+must return without `Wait`. Functions can't go to JavaScript exports or in event arguments yet, and
+coroutines and userdata can't cross at all; passing one is an error and no handler runs.
+
+**`TriggerEvent`** returns `true` if a handler called `CancelEvent` (a SixM addition; FiveM's returns
+nothing). `WasEventCanceled()` still reports the event that is running.
+
+## Sandbox and budgets
+
+- **Libraries.** `coroutine`, `table`, `string`, `utf8`, `math` and part of `os` (`time`,
+  `clock`, `date`, `difftime`). There is no `io`, `debug`, `package`/`require`, `dofile`,
+  `loadfile`, `collectgarbage`, `string.dump`, `os.execute`, `os.getenv` or file functions.
+  `load` only takes text, never precompiled bytecode.
+- **Memory.** Each resource may hold 64 MiB. Past that, allocation fails with a Lua memory
+  error in that resource only (it can catch it with `pcall`).
+- **Time.** A thread may run 250 ms before it must `Wait`; a handler, command or export call
+  the same. A script file may run 2 s while the resource starts. Past the budget the code is
+  stopped: first with an error it can see, then, if it keeps going (for example by catching
+  the error with `pcall` in a loop), the thread is suspended and ended. The log says
+  `script ran past its time budget`. The resource keeps running.
+  The budget is checked between Lua instructions and, because Lua's own pattern matching runs
+  in C where that check can't reach, `string.find`, `string.match`, `string.gmatch` and
+  `string.gsub` are SixM's own implementation of Lua 5.4 patterns that checks it too. A
+  pattern with many repeats, such as `string.find(string.rep('a', 3000), string.rep('a*', 6) .. 'b')`,
+  ends with the budget error instead of blocking the server. They behave like Lua's,
+  error messages included (a test compares them on 30,000 random cases). Other library calls
+  are linear or bounded by the memory limit; sorting a very large table without a comparator
+  is the slowest left. Still, don't use player text as a pattern: pass `true` as `find`'s
+  plain argument.
+- **Threads.** A resource may have 10,000 threads and timeouts waiting.
+- **Nesting.** Calls between resources (events and exports) may nest 32 deep.
+
+The limits are `sixm_lua::Limits`; the server uses the defaults above.
+
+### Atomic own-resource batches (SixM extension)
+
+Server Lua and JavaScript on Unix can commit up to 16 distinct string sets or
+deletes together, for example when a resource writes points and a receipt.
+`SixMCommitResourceKvpBatch({ {'points', '40'}, {'receipt:1', 'applied'}, {'draft', false} })`
+in Lua (use arrays in JavaScript) returns `true` after the replacement or
+throws an error. `false` deletes; this is not a FiveM native and does not
+accept numeric keys or values. JavaScript arrays must have their own dense
+numbered slots at both levels; non-index metadata, including symbols, is not
+part of the batch. Other resources cannot access the batch or its keys.
+
+First open your resource's store through a normal KVP call (a read is enough);
+there must not be buffered `NoSync` changes. Flush such changes using the
+ordinary API first. A batch takes up to 16 KiB of keys and values, and requires
+both the open store and replacement image to be at most 256 KiB. Ordinary
+per-key, per-value and store limits still apply. Use ordinary KVP for stores
+outside these bounds.
+
+Use one server per operator-controlled KVP folder. Do not edit or rename active
+KVP files or the directory from another process; metadata checks are not locks.
+An existing file must already
+be an owner-private, single-link regular file with Unix mode `0600`; files
+created using a shared default umask (often `0644`) are refused and left alone.
+An empty opened store can start with a batch, which creates a private file.
+Existing storage is not migrated or repermissioned. The unchanged V1 format is
+readable by existing SixM builds and the cold backup checker. A pre-existing
+`*.kvp.batch` sidecar is never deleted or overwritten; if an interruption left
+one behind, inspect it on a stopped host before clearing it. Do not use the
+sidecar as the authoritative store.
+
+The batch syncs a separate image then renames it into place on the same
+filesystem; normal errors before replacement leave the original keys intact.
+This is not a guarantee for power loss or for filesystems that do not provide
+atomic rename. The operation is synchronous, so avoid the gameplay hot path.
+Windows and other non-Unix platforms refuse this API; ordinary KVP is unchanged.
+
+## JavaScript
+
+`.js` files in `server_scripts`, `client_scripts` and `shared_scripts` run in JavaScript, the way
+FiveM's public [JavaScript manual](https://docs.fivem.net/docs/scripting-manual/runtimes/javascript/)
+and its server and client function lists describe it (written from those pages only). The engine is
+[QuickJS-ng](https://github.com/quickjs-ng/quickjs) through [rquickjs](https://github.com/DelSkayn/rquickjs),
+both MIT, built from source by Cargo, in the crate [`sixm-js`](../../crates/sixm-js). Both the server
+and the game client run it; the server sends `.js` client files like Lua ones.
+
+JavaScript and Lua share one registry, so they work together like FiveM's runtimes:
+
+- An event triggered in either language reaches handlers in both. Net events, `source`,
+  `CancelEvent` and the start and stop events behave as in Lua.
+- Exports call across languages: `exports.race.add(2, 3)` in JavaScript reaches a Lua export, and
+  `exports.race:add(2, 3)` in Lua reaches a JavaScript one. A Lua export with several results returns
+  an array to JavaScript.
+- One resource may mix `.lua` and `.js` files; they run in manifest order, each language in its own
+  context, sharing the resource's exports and handlers (not globals).
+- Natives are the resource's own Lua-side natives, forwarded: `GetPlayerName`, `TriggerClientEvent`,
+  `SetResourceKvp`, `CreateVehicle`, `PlayerPedId` and every other function listed on this page
+  behave the same from JavaScript. Vectors come back as arrays (`[x, y, z]`), as in FiveM.
+
+```js
+// resources/race/server.js
+let laps = 0;
+onNet('race:lap', (time) => {
+    laps++;
+    console.log(`lap by ${GetPlayerName(source)} in ${time}`);
+    emitNet('race:laps', -1, laps);
+});
+exports('laps', () => laps);
+RegisterCommand('resetlaps', () => { laps = 0; }, true);
+setTick(async () => {
+    GlobalState.laps = laps;
+    await Wait(1000);
+});
+```
+
+The JavaScript API: `on`/`addEventListener`/`AddEventHandler`, `removeEventListener`, `onNet`/
+`addNetEventListener`, `RegisterNetEvent`/`RegisterServerEvent`, `emit`/`TriggerEvent`, `emitNet`
+(server: `emitNet(name, target, ...args)` with `-1` for everyone; client: `emitNet(name, ...args)`),
+`exports`, `setTick`/`clearTick`, `setTimeout`, `setInterval`, `setImmediate` and their `clear*`,
+`RegisterCommand`, `GlobalState`, `Player(id).state`, `LocalPlayer.state` (client),
+`AddStateBagChangeHandler`, `getPlayers()` (server), `console.*`, `source` and `global`. SixM adds
+`Wait(ms)`/`Delay(ms)`, a promise for `await`. A `setTick` that returns a promise isn't run again
+until the promise settles.
+
+**TypeScript.** [`crates/sixm-js/types`](../../crates/sixm-js/types) has `server.d.ts` and
+`client.d.ts` (each pulls in `shared.d.ts`). Compile with `tsc` to a `.js` file and list that in the
+manifest. Extend the `CitizenExports` interface to type other resources' exports. A test fails when
+a native reaches JavaScript without a declaration.
+
+**Values.** Everything that crosses a resource, a language, a native or the network is copied:
+`null`/`undefined` (nil), booleans, numbers (whole numbers below 2^53 become integers), strings,
+arrays (Lua tables keyed 1..n, and empty tables, come back as arrays) and plain objects (string
+keys), 32 levels and 65,536 entries at most. Functions, promises, symbols and BigInts can't cross.
+An export or handler called from another resource must return a value, not a promise.
+
+**Sandbox and budgets.** Each resource gets its own QuickJS runtime: no `require`, `import`,
+`process`, files, network or timers outside the API. Its JavaScript heap may hold 64 MiB (counted
+apart from its Lua side); past that the running code fails with `out of memory` in the log. Each
+entry (a file, a timer, a tick, a handler, an export call, and the promise reactions it queues) may
+run 250 ms (a file 2 s). Past that QuickJS stops the code with an error `try`/`catch` can't catch,
+the log says `script ran past its time budget`, and the resource keeps running. 10,000 timers at
+most, 512 KiB of stack, calls between resources 32 deep. Stopping the resource frees its runtime and
+everything in it.
+
+**Not yet.** Node's built-ins, `require` and `node_modules` (FiveM's server Node and `yarn`
+resource), raw event listeners (`addRawEventListener` throws), latent events, function references
+from JavaScript, NUI, `Citizen.invokeNative` and natives that only exist in FiveM's JavaScript
+runtime. Not verified in game yet.
+
+## C#
+
+`.net.dll` files in `server_scripts` run in C# (.NET 10), the way FiveM's public
+[C# manual](https://docs.fivem.net/docs/scripting-manual/runtimes/csharp/) and its
+[event pages](https://docs.fivem.net/docs/scripting-manual/working-with-events/listening-for-events/)
+describe it (written from those pages only). A resource references `SixM.Core.dll`, whose namespaces
+are FiveM's: `CitizenFX.Core` (`BaseScript`, `Player`, `Debug`, `Vector3`, the attributes) and
+`CitizenFX.Core.Native` (`API`). The server side lives in [`sixm-dotnet`](../../crates/sixm-dotnet),
+the managed side in [`dotnet/`](../../dotnet). Only the .NET runtime's own libraries are used (MIT).
+
+C# runs on the **server only**. A `client_scripts` or `shared_scripts` `.net.dll` is a manifest
+error: a server could send players any .NET code, and SixM has no client-side sandbox for it yet.
+
+```csharp
+// resources/race/src/Server.cs, built into resources/race/Race.net.dll
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using CitizenFX.Core;
+using CitizenFX.Core.Native;
+
+public class Race : BaseScript
+{
+    private int _laps;
+
+    public Race()
+    {
+        EventHandlers["race:lap"] += new Action<Player, double>(([FromSource] player, time) =>
+        {
+            _laps++;
+            Debug.WriteLine($"lap by {player.Name} in {time}");
+            TriggerClientEvent("race:laps", _laps);
+        });
+        Exports.Add("laps", new Func<int>(() => _laps));
+        API.RegisterCommand("resetlaps", new Action<int, List<object>, string>((src, args, raw) => _laps = 0), true);
+    }
+
+    [Tick]
+    private async Task Publish()
+    {
+        GlobalState["laps"] = _laps;
+        await Delay(1000);
+    }
+}
+```
+
+```lua
+-- resources/race/fxmanifest.lua
+fx_version 'cerulean'
+game 'gta6'
+server_script 'Race.net.dll'
+```
+
+Build with the .NET 10 SDK: a class library targeting `net10.0` with a reference to `SixM.Core.dll`
+(from the server's `dotnet/` folder) and `<AssemblyName>Race.net</AssemblyName>`. Other assemblies it
+uses go beside it in the resource; SixM loads `Name.dll` from the folder of the `.net.dll` that needs
+it. [`tests/dotnet/Fixture`](../../crates/sixm-lua/tests/dotnet/Fixture) is a working project.
+
+**The API.** `BaseScript` subclasses are made when the assembly loads. They have `EventHandlers`
+(`EventHandlers["name"] += new Action<...>(...)`, `-=` to remove), `Exports` (`Exports.Add(name, fn)`;
+`Exports["other"].name(args)` calls any resource's export, Lua, JavaScript or C#), `Players`, the
+`Tick` event, `Delay(ms)`, `TriggerEvent`, `TriggerClientEvent(name, args)` (everyone) and
+`TriggerClientEvent(player, name, args)`, `GlobalState`, `RegisterScript` and `UnregisterScript`.
+Attributes: `[EventHandler("name")]`, `[Tick]`, `[Command("name", Restricted = true)]`,
+`[FromSource]` on a parameter (a `Player`, or the server ID as `int` or `string`), and SixM's
+`[Export("name")]`. `Player` has `Handle`, `Name`, `Identifiers` (`player.Identifiers["license"]`),
+`State`, `Character`, `Drop(reason)` and `TriggerEvent(name, args)`. `Debug.WriteLine` and
+`Console.WriteLine` go to the server log. `playerConnecting` handlers get `(string name, dynamic
+setKickReason, dynamic deferrals)` with `defer`, `update`, `done` and `handover`, as in Lua.
+
+As on FiveM, C# event handlers also accept the event from players' clients without
+`RegisterNetEvent`, so check what clients send. `[EventHandler("name", Net = false)]` keeps an event
+local to the server.
+
+**Natives.** `CitizenFX.Core.Native.API` has a typed method for every server native on this page,
+generated from the [JavaScript typings](#javascript) (a test fails when it falls behind), so all three
+languages offer the same natives. `Native.Call("Name", args)` reaches any native by name. Numbers go
+in as given (`int` stays a whole number); results are typed from the typings (whole numbers `int`,
+headings `float`, vectors `Vector3`).
+
+**Values.** As for JavaScript: null, booleans, numbers, strings (`byte[]` for bytes), lists and
+arrays, dictionaries, `Vector3` (a table with `x`, `y`, `z`), `Player` (its server ID) and plain or
+anonymous objects (their public properties) cross; 32 levels and 65,536 entries at most. Tables come
+back as `List<object>` when keyed 1..n (and when empty) and otherwise as `ExpandoObject`, so `dynamic`
+reads their fields. Handler arguments convert to the parameter types. Delegates and unfinished `Task`s
+can't cross: an export must return a value (a finished `Task<T>` gives its result).
+
+**Isolation and budgets.** .NET can't stop a runaway thread inside a process, so each C# resource
+runs in its own .NET process (`dotnet SixM.DotNetHost.dll`) that talks to the server over pipes. Code
+runs only while the server waits for it, on the process's one script thread: awaits continue there,
+and SixM APIs used from other threads throw. Each entry (loading the assembly, a handler, an export,
+a tick and the continuations it queues) may run 250 ms (loading 2 s). Past that the server ends the
+process: the log says `C# ran past its time budget`, the resource stays started (its Lua and JavaScript
+keep running), and its C# returns on restart. The process's managed heap is capped at the resource
+memory limit (64 MiB); past that the code gets `out of memory` in the log. Stopping the resource ends
+the process. Server C# is trusted code, as on FiveM: it may use the whole .NET library.
+
+**Running it.** The server needs the [.NET 10 runtime](https://dotnet.microsoft.com/download) and
+the `dotnet/` folder of a release beside the server executable. `SIXM_DOTNET` overrides the `dotnet`
+executable and `SIXM_DOTNET_HOST` the path to `SixM.DotNetHost.dll`. Without them, a C# resource fails
+to start with a message saying what is missing; nothing else changes.
+
+**Not yet.** Client and shared C#, function references, latent events, `PerformHttpRequest` and
+`SetHttpHandler` from C# (use them from Lua or JavaScript), entity state writes, `Function.Call`,
+FiveM's client entity classes (`Ped`, `Vehicle`, `World`). Assemblies built against FiveM's own
+`CitizenFX.Core` are pointed at SixM.Core, which works only where the members they use match:
+rebuild against SixM.Core. Not verified in game yet.
+
+## Not supported yet
+
+- Latent events (`TriggerLatentClientEvent`, `TriggerLatentServerEvent`; an error says so).
+- JavaScript's and C#'s own gaps are listed in [their](#javascript) [sections](#c).
+- `#v` on a vector is its number of components (so `table.unpack` works), not its length as in
+  FiveM: use `vector_length(v)`. No `quat`; vectors travel between resources and over the network
+  as plain tables.
+- Client natives beyond the [game control groups](#game-control-on-the-client), handles for other
+  players' peds and the game's own entities, client `Entity(...).state`, client KVP. Browser UI (`ui_page`, `SendNUIMessage`, NUI callbacks and focus) is in [nui.md](nui.md).
+  GPS routes to blips and large message screens.
+- `Citizen.Await`, `ClearTimeout`, `SetConvar`, and server game
+  natives beyond the entity, player and routing functions above (health, weapons, vehicles, time,
+  weather). Script entities exist on the server and in its network IDs, but the game client doesn't
+  spawn network entities yet.
+- `GetResourceState` reports `starting`, `started`, `stopping` or `stopped`; it can't tell a
+  stopped resource from a missing one.
+- Functions in event arguments and between JavaScript and Lua (Lua exports take them; see
+  [Values between resources](#values-between-resources)).
+- `server_export(s)` and `export(s)` manifest directives: register exports from code.
+- Per-resource CPU and memory reports in the console, and a profiler.
+
+## Testing
+
+`cargo test -p sixm-lua-core` checks the Lua pattern matcher against Lua's own.
+`cargo test -p sixm-lua` starts resources through the real resource manager: the example
+resource (threads, timeouts, events, exports, commands, convars, state bags), error
+isolation, restart cleanup, runaway loops (also inside `pcall` and coroutines), the memory
+limit, the sandbox, copied values and nesting. Its `kvp` tests cover resource KVP: types and
+defaults, isolation between resources, values kept across resource and server restarts,
+`NoSync` flushing, finds, limits, and a torn write; the store's unit tests cut a log at every
+byte to check that no whole record is lost. `cargo test -p revived-server --test session scripting`
+links a resource to a server with a connected client: state bag writes, change handlers,
+joins and chat commands with ACE checks. `cargo test -p revived-server --test session script_world`
+covers entity lifetimes, moves seen by players, bucket moves of players and entities, lockdown
+and cleanup when a resource stops. `cargo test -p sixm-lua-client` runs client scripts
+against the mock game: game functions, vectors, players, commands, both directions of network
+events, state bag rules, the sandbox and budgets, stops and new sessions.
+`cargo test -p revived-server --test session client_scripts` sends a resource from a server's
+folder to a client over the encoded wire with 20% loss and reordering, runs its client side against
+the mock game and checks it talks to its server side; restarts, stops, rejoins with the cache
+folder, a 300 KiB file and refused wants too. `cargo test -p revived --lib` checks the game client's
+link to the runtime. `cargo test -p sixm-lua --test js` runs JavaScript resources beside Lua ones:
+Lua-to-JavaScript and back exports and events, mixed resources, error isolation, runaway code (also
+inside `try`/`catch` and regular expressions), memory, restarts, the sandbox, natives and the
+typings; `cargo test -p sixm-lua-client` and the session test
+`javascript_client_and_server_scripts_talk_over_the_wire` do the same for client scripts. These are
+bot-free unit and session tests on one machine, not verified play.
+
+### Server-received position observations
+
+`GetPlayerPositionObservation(id)` is a server-script snapshot in Lua and JavaScript. It returns
+nil/no object when there is no host observation for that player. Otherwise `bucket` and an opaque
+string `epoch` identify the current observation interval. `position` is a three-element XYZ
+sequence and `ageUs` is microseconds since the server received it, as of the latest script-pump
+tick. Both sample fields are absent before a position is accepted in that interval. A real sample
+at the origin is not missing. The snapshot does not replace `GetEntityCoords`.
+
+A new connection, a transport restart, or each actual routing-bucket transition starts a new
+interval, including moving away and back between polls. A position received before the transition is not
+carried into the new interval. An in-flight or later client report accepted after the transition
+can become its first sample; epochs do not track when the sender measured the position.
+Consumers should use a bounded maximum age, discard crossing
+history on a gap or epoch change, and never use these values to claim a verified physical position.
+The timestamp is the server's receipt time for a client-reported state, not the sender's
+measurement time. Host callbacks outside the script pump can observe the previous tick's snapshot.
+
+Accepted position observations also include `receiptSeq`, an ordinal within the epoch, and
+`receivedAtUs`, the monotonic server receipt timestamp. An ordinal identifies a report even if
+two accepted reports share a receipt timestamp. The sample metadata is absent without a sample.
+
+The optional server-side race helper `startObservedBucketRound(route, capacity, bucket)` captures
+a starting grid from the current snapshot. An operator resource must call `tick()` explicitly;
+nothing runs, sends messages, or registers a network event by default. The helper caps routes at
+128 checkpoints and rejects receipt ages or gaps over 250 ms. It consumes each report once and
+requires consecutive receipts for an outside-to-inside observation. A skipped receipt resets
+crossing history, so slow polling can miss a crossing. `standings()` reflects the last poll;
+`reset()` retires the grid, and a new call starts another round. A changed epoch or bucket
+retires its admission. This scores server-received positions in the fixture, not cheat-proof
+physical crossings or native gameplay.

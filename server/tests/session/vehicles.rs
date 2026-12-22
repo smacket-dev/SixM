@@ -1,0 +1,188 @@
+//! SixM v0.2 (protocol 11): boats, aircraft and trains over the encoded wire, under loss and reordering: a
+//! player's fast plane with its landing gear and rotors, network helicopters handed to a new owner, a train's
+//! engine and carriages for a late joiner, and refused stale or foreign reports.
+
+use super::*;
+use revived_net::netview::NetView;
+use revived_net::proto::{ext_bits, gear, net_kind, veh_class, Event, NetId, VehicleExt, VehicleState};
+
+fn view(c: &Client) -> NetView {
+    let mut v = NetView::default();
+    for e in &c.events {
+        match e {
+            LinkEvent::Joined { .. } => v.clear(),
+            LinkEvent::Event(ev) => {
+                v.apply_event(ev);
+            }
+            _ => {}
+        }
+    }
+    v
+}
+
+fn created(w: &World, ci: usize, req: u16) -> NetId {
+    *view(&w.clients[ci]).created.get(&req).expect("the server answered the create")
+}
+
+fn steps(w: &mut World, n: usize, state: impl Fn(usize, u64) -> Option<PlayerState> + Copy) {
+    for _ in 0..n {
+        w.step(state);
+    }
+}
+
+/// A jet flying east at 220 m/s from x = -20000; its gear comes up 2 s in, its engine always runs.
+fn pilot(t: u64) -> PlayerState {
+    let secs = t as f64 / 1e6;
+    let mut ext = VehicleExt { gear: if secs < 3.0 { gear::DEPLOYED } else { gear::RETRACTED }, ..Default::default() };
+    ext.set_rotor_speed(1.0);
+    ext.set(ext_bits::ENGINE_ON, true);
+    let x = -20_000.0 + secs * 220.0;
+    let mut s = PlayerState { pos: [x, 0.0, 400.0], ..Default::default() };
+    s.set_vehicle(Some(VehicleState { model: 0x1A7E, veh_type: veh_class::PLANE, pos: [x, 0.0, 400.0], vel: [220.0, 0.0, 0.0], rot: [0.0, 0.0, 0.0, 1.0], ext: Some(ext), ..Default::default() }));
+    s
+}
+
+#[test]
+fn a_fast_plane_reaches_others_with_its_gear_and_trips_no_speed_check() {
+    let mut w = World::new(Config::default());
+    w.loss = 0.15;
+    w.reorder = true;
+    let (a, b) = (w.add(cfg("pilot", "")), w.add(cfg("watcher", "")));
+    // Both near the plane's path (the default sync radius is world-wide; scoped sync is off).
+    steps(&mut w, 200, |ci, t| Some(if ci == 0 { pilot(t) } else { PlayerState { pos: [0.0, 50.0, 10.0], ..Default::default() } }));
+    let id_a = w.clients[a].link.player_id().unwrap();
+    let seen: Vec<(u64, VehicleExt)> = w.clients[b]
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            LinkEvent::Snapshot { server_time_us, players } => players.iter().find(|p| p.id == id_a).and_then(|p| p.state.vehicle).and_then(|v| v.ext).map(|x| (*server_time_us, x)),
+            _ => None,
+        })
+        .collect();
+    assert!(seen.len() > 100, "the watcher saw the plane in {} snapshots", seen.len());
+    assert!(seen.iter().any(|(_, x)| x.gear == gear::DEPLOYED) && seen.last().unwrap().1.gear == gear::RETRACTED);
+    assert!(seen.iter().all(|(_, x)| x.rotor == 255 && x.has(ext_bits::ENGINE_ON)));
+    // No finding against the pilot at 220 m/s: aircraft have their own limit.
+    let cheats = w.server.take_cheats();
+    assert!(cheats.is_empty(), "{cheats:?}");
+}
+
+fn heli(rotor: f32, g: u8) -> VehicleExt {
+    let mut ext = VehicleExt { gear: g, main_rotor: 250, tail_rotor: 250, ..Default::default() };
+    ext.set_rotor_speed(rotor);
+    ext.set(ext_bits::ENGINE_ON, rotor > 0.0);
+    ext
+}
+
+fn vehicle_seen(w: &World, ci: usize, net: NetId) -> Option<(u8, VehicleExt, NetId)> {
+    view(&w.clients[ci]).get(net).and_then(|e| e.vehicle)
+}
+
+#[test]
+fn a_helicopter_keeps_its_state_through_a_handoff_and_reaches_a_late_joiner() {
+    let mut w = World::new(Config::default());
+    w.loss = 0.15;
+    w.reorder = true;
+    let (a, b) = (w.add(cfg("alice", "")), w.add(cfg("bob", "")));
+    w.run(20);
+    w.clients[a].link.send_event(Event::NetCreate { req: 1, kind: net_kind::VEHICLE, model: 0x4E11, pos: [5.0, 0.0, 10.0] });
+    w.run(20);
+    let net = created(&w, a, 1);
+    let spun = heli(1.0, gear::NONE);
+    w.clients[a].link.send_event(Event::NetVehicle { net, epoch: 1, class: veh_class::HELI, ext: spun, engine: NetId::NONE });
+    w.run(20);
+    assert_eq!(vehicle_seen(&w, b, net), Some((veh_class::HELI, spun, NetId::NONE)));
+    assert!(vehicle_seen(&w, a, net).is_none(), "the owner isn't told its own report");
+    // Bob doesn't own it: his report is refused.
+    let before = w.server.net.stats.vehicle_refused;
+    w.clients[b].link.send_event(Event::NetVehicle { net, epoch: 1, class: veh_class::HELI, ext: heli(0.0, gear::NONE), engine: NetId::NONE });
+    w.run(20);
+    assert_eq!(w.server.net.stats.vehicle_refused, before + 1);
+    // Alice leaves mid-air: the helicopter goes to bob with its rotors still turning.
+    let bye = w.clients[a].link.bye();
+    let addr_a = w.clients[a].addr;
+    w.put(None, addr_a, bye);
+    w.run(20);
+    let e = w.server.net.get(net).unwrap();
+    assert_eq!((e.owner, e.epoch), (2, 2));
+    assert_eq!(e.vehicle.unwrap().ext, spun);
+    // Bob, the new owner, lands it and stops the rotors under the new epoch.
+    let landed = heli(0.0, gear::NONE);
+    w.clients[b].link.send_event(Event::NetVehicle { net, epoch: 2, class: veh_class::HELI, ext: landed, engine: NetId::NONE });
+    w.run(20);
+    assert_eq!(w.server.net.get(net).unwrap().vehicle.unwrap().ext, landed);
+    // A late joiner learns the landed helicopter.
+    let c = w.add(cfg("carol", ""));
+    w.run(40);
+    assert_eq!(vehicle_seen(&w, c, net), Some((veh_class::HELI, landed, NetId::NONE)));
+}
+
+#[test]
+fn a_late_joiner_gets_a_whole_train_in_order_and_an_engine_delete_breaks_it_up() {
+    let mut w = World::new(Config::default());
+    w.loss = 0.10;
+    w.reorder = true;
+    let a = w.add(cfg("driver", ""));
+    w.run(60);
+    assert!(w.clients[a].link.player_id().is_some());
+    for req in 1..=4u16 {
+        w.clients[a].link.send_event(Event::NetCreate { req, kind: net_kind::VEHICLE, model: 0x7A11, pos: [req as f32 * 20.0, 0.0, 10.0] });
+    }
+    w.run(40);
+    let ids: Vec<NetId> = (1..=4).map(|r| created(&w, a, r)).collect();
+    let engine = ids[0];
+    for (i, net) in ids.iter().enumerate() {
+        let mut ext = VehicleExt { track: 3, carriage: i as u8, cruise: 15.0, ..Default::default() };
+        ext.set(ext_bits::TRAIN_FORWARD | ext_bits::TRAIN_STOPS, true);
+        let link = if i == 0 { NetId::NONE } else { engine };
+        w.clients[a].link.send_event(Event::NetVehicle { net: *net, epoch: 1, class: veh_class::TRAIN, ext, engine: link });
+        // Reliable events in flight are capped; let them go a few at a time.
+        w.run(4);
+    }
+    w.run(30);
+    let b = w.add(cfg("rider", ""));
+    w.run(60);
+    let v = view(&w.clients[b]);
+    assert_eq!(v.train(engine), ids[1..].to_vec(), "carriages front to back");
+    assert!(v.get(ids[2]).unwrap().vehicle.unwrap().1.has(ext_bits::TRAIN_STOPS));
+    // The engine is deleted: carriages stand alone on the server and for everyone.
+    w.clients[a].link.send_event(Event::NetDelete { net: engine });
+    w.run(30);
+    assert!(w.server.net.entities().all(|e| e.vehicle.is_none_or(|v| v.engine.is_none())));
+    assert!(view(&w.clients[b]).train(engine).is_empty());
+}
+
+/// Sixteen pilots with landing gear, colours and aim: the bigger vehicle part still packs into datagrams under the
+/// limit (the encoded World checks every packet) and everyone sees everyone.
+#[test]
+fn sixteen_aircraft_with_every_part_still_pack_and_reach_everyone() {
+    let mut w = World::new(Config::default());
+    for i in 0..16 {
+        w.add(cfg(&format!("pilot{i}"), ""));
+    }
+    for _ in 0..60 {
+        w.step(|i, t| {
+            let mut s = pilot(t);
+            s.pos[1] = i as f64 * 30.0;
+            s.aim = Some([0.5, 0.1]);
+            if let Some(v) = s.vehicle.as_mut() {
+                v.colours = Some([1, 2, 3, 4]);
+            }
+            Some(s)
+        });
+    }
+    for c in &w.clients {
+        let ids: std::collections::BTreeSet<u8> = c
+            .events
+            .iter()
+            .rev()
+            .take(40)
+            .filter_map(|e| match e {
+                LinkEvent::Snapshot { players, .. } => Some(players.iter().filter(|p| p.state.vehicle.is_some_and(|v| v.ext.is_some())).map(|p| p.id).collect::<Vec<_>>()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(ids.len(), 15);
+    }
+}

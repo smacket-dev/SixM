@@ -1,0 +1,162 @@
+# Build a SixM release archive and draft release notes.
+#   SixM-<workspace version>-sixm.<n>.zip
+#     SixM-<...>/SixM-Launcher.exe      the launcher (its updater swaps in any top-level .exe, so the name is free)
+#     SixM-<...>/mods/sixm-<v>-sixm.<n>-lan.dll  built as revived.dll; the launcher finds it by its sixm- prefix and reads -sixm.<n> (launcher/src/sixm_version.rs)
+#     SixM-<...>/server/sixm-server.exe (built as revived-server.exe), sixm-directory.exe, presets/, SHA256SUMS.txt
+#     SixM-<...>/server/dotnet/SixM.DotNetHost.dll and SixM.Core.dll: C# resources (needs the .NET 10 SDK to build;
+#       without it the archive has no C# support and C# resources say so when they start)
+#     SixM-<...>/the kit scripts: tools/sixm/kit ones, with SixM's names put in as they're copied
+#       (Convert-KitText below), preserving the original script inputs
+# plus SixM-<...>-release-notes.md, a start for the GitHub release notes.
+#
+# Build first (from the repo root):
+#   cargo build --release -p revived -p revived-server -p sixm-directory
+#   cargo build --release --manifest-path launcher/Cargo.toml
+# Then: powershell -File tools/sixm/Build-Release.ps1 -Sixm 1 [-Out target\sixm-release]
+param(
+    [Parameter(Mandatory)][ValidateRange(1,65535)][int]$Sixm,
+    [string]$TestResults,
+    [switch]$Native,
+    [string]$Out = 'target\sixm-release'
+)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
+Set-Location $root
+if (-not [IO.Path]::IsPathRooted($Out)) { $Out = Join-Path $root $Out }
+New-Item -ItemType Directory -Force $Out | Out-Null
+
+function Get-CargoVersion($toml) {
+    $line = Get-Content $toml | Where-Object { $_ -match '^version\s*=' } | Select-Object -First 1
+    if ($line -notmatch '"([^"]+)"') { throw "No version in $toml" }
+    $Matches[1]
+}
+function Find-Built($name, [string[]]$dirs) {
+    $hit = $dirs | ForEach-Object { Join-Path $_ $name } | Where-Object { Test-Path $_ } |
+        Sort-Object { (Get-Item $_).LastWriteTime } -Descending | Select-Object -First 1
+    if (-not $hit) { throw "$name not built (looked in $($dirs -join ', '))" }
+    $hit
+}
+
+# Kit scripts with SixM's names: the files they look for (sixm-*.dll, sixm-server.exe, sixm-server.toml),
+# what they write (sixm-lan-client.log, sixm-logs, %APPDATA%\SixM), SIXM_* settings (the DLL copies them onto
+# REVIVED_*) and the text players read. Older revived-* DLLs are still moved to mods-off; the probe keeps its name.
+function Convert-KitText([string]$t) {
+    $t = $t.Replace("'^revived(?:\.|-)'", "'^(?:revived|sixm)(?:\.|-)'")
+    $t = $t.Replace('revived-probe-', '@@PROBE@@')
+    foreach ($pair in @(
+            @('ReVIvedMP', 'SixM'), @('ReVIved', 'SixM'), @('REVIVED_', 'SIXM_'),
+            @('revived-server', 'sixm-server'), @('revived-lan-', 'sixm-lan-'), @('revived-logs', 'sixm-logs'),
+            @('revived-save-', 'sixm-save-'), @("'revived-*.dll'", "'sixm-*.dll'"), @('revived-*.dll', 'sixm-*.dll'),
+            @('Downloads\revived\', 'Downloads\sixm\'), @('revived.log', 'sixm.log'), @('revived-0.', 'sixm-0.'))) {
+        $t = $t.Replace($pair[0], $pair[1])
+    }
+    $t.Replace('@@PROBE@@', 'revived-probe-')
+}
+
+$ver = Get-CargoVersion 'Cargo.toml'
+$lver = Get-CargoVersion 'launcher\Cargo.toml'
+$name = "SixM-$ver-sixm.$Sixm"
+$rel = 'target\release', 'target\x86_64-pc-windows-msvc\release', 'target\x86_64-pc-windows-gnu\release'
+$lrel = 'launcher\target\release', 'launcher\target\x86_64-pc-windows-msvc\release', 'launcher\target\x86_64-pc-windows-gnu\release'
+
+# The release notes are built from these files, so refuse stale entries before packaging.
+function Get-FirstSection([string]$Path) {
+    $line = Get-Content -LiteralPath $Path | Where-Object { $_ -like '## *' } | Select-Object -First 1
+    if (-not $line) { throw "No section heading in $Path" }
+    $line
+}
+if ((Get-FirstSection 'CHANGELOG.md') -cnotlike "## $ver-sixm.$Sixm (*) * Launcher $lver") {
+    throw "Add a CHANGELOG.md entry headed like '## $ver-sixm.$Sixm (experimental) - Launcher $lver' first."
+}
+if ((Get-FirstSection 'docs\sixm\KNOWN-ISSUES.md') -cnotlike "## * $ver-sixm.$Sixm") {
+    throw "Update the first KNOWN-ISSUES.md heading to name $ver-sixm.$Sixm first."
+}
+
+$dir = Join-Path $Out $name
+if ($Native) { $rel = @($rel[0]); $lrel = @($lrel[0]) }
+if ((Test-Path -LiteralPath $dir) -or (Test-Path -LiteralPath "$dir.zip") -or
+    (Test-Path -LiteralPath "$dir-release-notes.md")) { throw 'Build already exists. Choose a new output folder.' }
+New-Item -ItemType Directory -Force "$dir\mods", "$dir\server", "$dir\presets" | Out-Null
+Copy-Item (Find-Built 'revived.dll' $rel) "$dir\mods\sixm-$ver-sixm.$Sixm-lan.dll"  # SixM: -sixm.<n> in the name, so the updater knows the installed build
+Copy-Item (Find-Built 'revived-server.exe' $rel) "$dir\server\sixm-server.exe"
+Copy-Item (Find-Built 'sixm-directory.exe' $rel) "$dir\server\sixm-directory.exe"  # SixM v0.3: self-hosted directory
+Copy-Item (Find-Built 'revived-launcher.exe' $lrel) "$dir\SixM-Launcher.exe"
+Copy-Item 'tools\sixm\kit\locations.tsv' "$dir\presets\"
+Copy-Item -LiteralPath 'LICENSE', 'LEGAL.md', 'launcher\NOTICE.md' -Destination $dir
+Copy-Item -LiteralPath 'CHANGELOG.md','docs\sixm\KNOWN-ISSUES.md','tools\sixm\UPGRADE.md' -Destination $dir
+Copy-Item -LiteralPath 'tools\sixm\sixm-server.example.toml' -Destination "$dir\server"
+# SixM v0.4: the C# runtime's managed host, beside the server (crates/sixm-dotnet finds it in server\dotnet).
+if (Get-Command dotnet -ErrorAction SilentlyContinue) {
+    dotnet publish 'dotnet\SixM.DotNetHost' -c Release --nologo -o "$dir\server\dotnet"
+    if ($LASTEXITCODE) { throw 'dotnet publish of SixM.DotNetHost failed' }
+    Remove-Item -Path "$dir\server\dotnet\*.pdb" -ErrorAction SilentlyContinue
+} else {
+    Write-Warning 'No .NET SDK: this archive has no C# runtime (server\dotnet is missing).'
+}
+[IO.File]::AppendAllText("$dir\NOTICE.md", "`n`n" + [IO.File]::ReadAllText("$root\client\src\overlay\nametags\DejaVu-LICENSE"))
+# SixM v0.5: the browser UI links Microsoft's WebView2 loader (BSD-3-Clause), whose notice binaries must carry.
+[IO.File]::AppendAllText("$dir\NOTICE.md", "`n`n" + [IO.File]::ReadAllText("$root\client\src\sixm\nui\WebView2-LICENSE.txt"))
+$commit = git rev-parse --verify HEAD
+if ($LASTEXITCODE) { throw 'Cannot determine source revision' }
+@"
+# SixM $ver-sixm.$Sixm source
+
+Corresponding source, license notices and locked dependency revisions are available
+to release recipients at https://github.com/smacket-dev/SixM/tree/$commit .
+Download https://github.com/smacket-dev/SixM/archive/$commit.zip for a copy without Git.
+See client/Cargo.toml for VIper and both Cargo.lock files for exact dependencies.
+On Windows x64 with Rust MSVC and Visual Studio C++ tools, run
+tools/sixm/Build-Candidate.ps1 -Sixm $Sixm from a clean checkout.
+"@ | Set-Content -Encoding utf8 "$dir\SOURCE.md"
+if ($TestResults) {
+    Copy-Item -LiteralPath $TestResults -Destination "$dir\TEST-RESULTS.md"
+} else {
+    'Local build only. No test evidence supplied.' | Set-Content "$dir\TEST-RESULTS.md"
+}
+# Host script and test list (renamed as packed); VODKA's join, send-logs and start-here from tools\sixm
+# (Join-Larp and Send-Logs expect larp's folder layout).
+foreach ($f in 'sixm\kit\Host-Server.cmd', 'sixm\kit\Host-Server.ps1', 'sixm\kit\TESTS.md',
+               'sixm\Join-Vodka.cmd', 'sixm\Join-Vodka.ps1', 'sixm\Send-Logs-Vodka.cmd', 'sixm\Send-Logs-Vodka.ps1', 'sixm\START-HERE.md') {
+    $text = [IO.File]::ReadAllText("$root\tools\$f") -replace '0\.0\.55', $ver
+    # SixM: kit gets SixM's names as it is packed; the other tools\sixm scripts already have them.
+    if ($f -like 'sixm\kit\*') { $text = Convert-KitText $text }
+    [IO.File]::WriteAllText("$dir\$(Split-Path -Leaf $f)", $text)
+}
+
+# SHA256SUMS.txt, in the same form as sha256sum (the launcher's updater checks every file against it).
+$files = Get-ChildItem -Recurse -File $dir | ForEach-Object { $_.FullName.Substring($dir.Length + 1) } | Sort-Object
+$sums = foreach ($f in $files) { '{0}  {1}' -f (Get-FileHash "$dir\$f" -Algorithm SHA256).Hash.ToLower(), ($f -replace '\\', '/') }
+[IO.File]::WriteAllText("$dir\SHA256SUMS.txt", ($sums -join "`n") + "`n")
+
+# The zip, with forward slashes in entry names (Compress-Archive on Windows PowerShell 5.1 writes backslashes).
+$zip = Join-Path $Out "$name.zip"
+$archive = [IO.Compression.ZipFile]::Open($zip, 'Create')
+try {
+    foreach ($f in $files + 'SHA256SUMS.txt') {
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, "$dir\$f", "$name/$($f -replace '\\', '/')", 'Optimal')
+    }
+} finally { $archive.Dispose() }
+$zsum = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+
+# The release notes. The updater reads "Launcher x.y.z" from them, so keep that line.
+@"
+SixM $ver-sixm.$Sixm - Launcher $lver
+
+Extract **$name.zip** into a new folder and start **SixM-Launcher.exe**. See START-HERE.md for VODKA setup.
+
+Experimental build. Two-PC VODKA play, clean installation and automatic rollback are unverified.
+Read UPGRADE.md before replacing a build. See LEGAL.md, NOTICE.md and LICENSE for credits.
+[Corresponding source](https://github.com/smacket-dev/SixM/tree/$commit)
+
+$([IO.File]::ReadAllText("$dir\CHANGELOG.md"))
+
+$([IO.File]::ReadAllText("$dir\TEST-RESULTS.md"))
+
+$([IO.File]::ReadAllText("$dir\KNOWN-ISSUES.md"))
+
+SHA-256 of the zip: ``$zsum``
+"@ | Set-Content -Encoding utf8 "$Out\$name-release-notes.md"
+"$zip"
+"SHA-256 $zsum"
+"Release notes draft: $Out\$name-release-notes.md"

@@ -1,0 +1,31 @@
+//! revived-net: acks and reliable events, clock sync, interpolation, and a small UDP wrapper.
+//! See docs/protocol.md.
+//!
+//! `Connection`, `ClockSync` and `InterpBuffer` do no I/O and read no clock: callers pass times in
+//! µs. That keeps them testable (see the loss/reorder simulation in tests/) and usable from the
+//! client's net thread, the server and the bot alike.
+
+mod client;
+mod clock;
+mod conn;
+pub mod identity; // SixM v0.3: the player's persistent key
+mod interp;
+pub mod netevent; // SixM v0.4: script network events (protocol 5)
+pub mod netview; // SixM v0.2: network entities as a receiver sees them
+pub mod focus; // SixM: shared distance policy for snapshot rate and body lifetime
+pub mod stream; // SixM v0.2: explicit stream-in and stream-out (protocol 4)
+pub mod path;
+pub mod resources; // SixM v0.4: client scripts from the server (protocol 6)
+pub mod statebag; // SixM v0.2: state bags as a client holds them (protocol 2)
+mod seq;
+mod udp;
+
+pub use client::{raw, ClientConfig, ClientLink, CloseReason, LinkEvent, LinkState, HELLO_RESEND_US, PARTING_AHEAD, PING_EVERY_US, SERVER_TIMEOUT_US};
+pub use clock::{ClockSync, Sample};
+pub use conn::{Connection, Received, Stats};
+pub use identity::{Identity, IDENTITY_FILE};
+pub use interp::{InterpBuffer, SampleKind, DEFAULT_DELAY_US, DEFAULT_MAX_EXTRAPOLATION_US};
+pub use seq::{seq_diff, seq_newer};
+pub use udp::{MismatchedHello, Socket, Traffic};
+
+pub use revived_proto as proto;

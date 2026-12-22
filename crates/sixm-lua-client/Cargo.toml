@@ -1,0 +1,22 @@
+[package]
+name = "sixm-lua-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "SixM client-side Lua runtime: runs resources' client scripts the server sends, against a game host"
+
+[dependencies]
+sixm-lua-core = { path = "../sixm-lua-core" }
+sixm-js = { path = "../sixm-js" } # SixM v0.4: JavaScript scripts
+revived-net = { path = "../revived-net" }
+sixm-resources = { path = "../sixm-resources" }
+sixm-voice = { path = "../sixm-voice" } # SixM v0.3: voice controls
+sixm-nui = { path = "../sixm-nui" } # SixM v0.5: browser UI
+serde_json = "1" # MIT OR Apache-2.0, already locked: checks JSON text scripts pass to pages
+sixm-crash = { path = "../sixm-crash" } # SixM v0.6: client crash reports
+# SixM v0.6: screenshots as JPEG. (MIT OR Apache-2.0) AND IJG: based in part on the work of the Independent JPEG Group (LEGAL.md).
+jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+sixm-assets = { path = "../sixm-assets" }

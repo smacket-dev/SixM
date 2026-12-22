@@ -1,0 +1,237 @@
+use super::*;
+use sixm_assets::{PageSource, UiEntry};
+
+fn entry(resource: &str, path: &str, loadscreen: bool, manual: bool) -> UiEntry {
+    UiEntry { resource: resource.into(), source: PageSource::File(path.into()), loadscreen, manual_shutdown: manual }
+}
+
+fn snap(entries: Vec<UiEntry>) -> Snapshot {
+    let mut s = Snapshot::default();
+    for e in &entries {
+        if let PageSource::File(p) = &e.source {
+            s.files.entry(e.resource.clone()).or_default().insert(p.clone(), format!("/cache/{}", e.resource).into());
+        }
+    }
+    s.ui.entries = entries;
+    s
+}
+
+/// The commands, without snapshots (which every test gets first).
+fn cmds(n: &mut Nui) -> Vec<Command> {
+    n.take_commands().into_iter().filter(|c| !matches!(c, Command::Snapshot(_))).collect()
+}
+
+fn opened(c: &[Command]) -> Vec<String> {
+    c.iter().filter_map(|c| if let Command::Open { view, .. } = c { Some(view.to_string()) } else { None }).collect()
+}
+
+fn hud() -> Nui {
+    let mut n = Nui::new();
+    n.set_loading(false);
+    n.set_snapshot(snap(vec![entry("hud", "html/index.html", false, false), entry("bank", "ui.html", false, false)]));
+    n
+}
+
+#[test]
+fn page_opens_with_its_resource_and_messages_wait_for_it() {
+    let mut n = hud();
+    assert!(cmds(&mut n).is_empty(), "nothing opens before its resource runs");
+    n.resource_started("hud");
+    let c = cmds(&mut n);
+    match &c[..] {
+        [Command::Open { view, url, init_script }] => {
+            assert_eq!(view, &ViewId::page("hud"));
+            assert_eq!(url, "https://sixm-nui-hud/html/index.html");
+            assert!(init_script.contains("GetParentResourceName"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(n.post("hud", "{\"a\":1}".into()));
+    assert!(n.post("hud", "{\"a\":2}".into()));
+    assert!(cmds(&mut n).is_empty(), "messages wait for the page to load");
+    n.on_event(Event::Loaded(ViewId::page("hud")));
+    let posts: Vec<_> = cmds(&mut n).into_iter().map(|c| match c { Command::Post { json, .. } => json, o => panic!("{o:?}") }).collect();
+    assert_eq!(posts, vec!["{\"a\":1}", "{\"a\":2}"], "in order");
+    assert!(n.post("hud", "{\"a\":3}".into()));
+    assert_eq!(cmds(&mut n).len(), 1);
+
+    assert!(!n.post("nopage", "{}".into()), "a resource with no page drops messages");
+    assert_eq!(n.take_log().len(), 1);
+    assert!(!n.post("nopage", "{}".into()));
+    assert!(n.take_log().is_empty(), "said once");
+}
+
+#[test]
+fn queue_and_message_limits() {
+    let mut n = hud();
+    n.resource_started("hud");
+    cmds(&mut n);
+    for _ in 0..MAX_QUEUED {
+        assert!(n.post("hud", "1".into()));
+    }
+    assert!(!n.post("hud", "1".into()), "queue full");
+    n.on_event(Event::Loaded(ViewId::page("hud")));
+    assert_eq!(cmds(&mut n).len(), MAX_QUEUED);
+    assert!(!n.post("hud", "x".repeat(MAX_MESSAGE + 1)));
+    assert_eq!(n.stats.dropped, 2);
+}
+
+#[test]
+fn focus_follows_the_newest_page_and_comes_back_on_stop() {
+    let mut n = hud();
+    n.resource_started("hud");
+    n.resource_started("bank");
+    cmds(&mut n);
+    n.set_focus("hud", true, true);
+    assert!(cmds(&mut n).is_empty(), "no focus before the page is ready");
+    assert!(!n.is_focused());
+    n.on_event(Event::Loaded(ViewId::page("hud")));
+    n.on_event(Event::Loaded(ViewId::page("bank")));
+    let c = cmds(&mut n);
+    assert_eq!(c, vec![Command::Focus(FocusState { view: Some(ViewId::page("hud")), keyboard: true, cursor: true, keep_input: false })]);
+    assert!(n.focus().blocks_game_input());
+
+    n.set_focus("bank", true, false);
+    assert_eq!(n.focus().view, Some(ViewId::page("bank")));
+    assert!(!n.focus().cursor);
+    n.set_keep_input("bank", true);
+    assert!(!n.focus().blocks_game_input());
+
+    n.resource_stopped("bank");
+    let c = cmds(&mut n);
+    assert!(c.contains(&Command::Close { view: ViewId::page("bank") }));
+    assert_eq!(n.focus().view, Some(ViewId::page("hud")), "the page below gets focus back");
+    n.set_focus("hud", false, false);
+    assert_eq!(n.focus(), &FocusState::default());
+    assert!(!n.focus().blocks_game_input());
+}
+
+#[test]
+fn a_failed_page_gives_focus_back_and_stays_closed_until_restart() {
+    let mut n = hud();
+    n.resource_started("hud");
+    n.on_event(Event::Loaded(ViewId::page("hud")));
+    n.set_focus("hud", true, true);
+    cmds(&mut n);
+    n.on_event(Event::Failed { view: ViewId::page("hud"), why: "renderer crashed".into() });
+    assert_eq!(cmds(&mut n), vec![Command::Focus(FocusState::default())]);
+    assert!(n.take_log()[0].contains("renderer crashed"));
+    n.set_snapshot(n.snap.as_ref().clone());
+    assert!(opened(&cmds(&mut n)).is_empty(), "not reopened at the same URL");
+    n.resource_stopped("hud");
+    n.resource_started("hud");
+    assert_eq!(opened(&cmds(&mut n)), vec!["hud"], "a restart tries again");
+    n.on_event(Event::Loaded(ViewId::page("hud")));
+    assert!(!n.is_focused(), "focus isn't taken again without SetNuiFocus");
+}
+
+#[test]
+fn browser_gone_restores_everything() {
+    let mut n = hud();
+    n.resource_started("hud");
+    n.register_callback("hud", "close");
+    n.on_event(Event::Loaded(ViewId::page("hud")));
+    n.set_focus("hud", true, true);
+    n.on_event(Event::Callback { request: 7, view: ViewId::page("hud"), name: "close".into(), body: b"{}".to_vec() });
+    cmds(&mut n);
+    n.on_event(Event::Gone("the WebView2 runtime isn't installed".into()));
+    let c = cmds(&mut n);
+    assert!(c.contains(&Command::Focus(FocusState::default())));
+    assert!(c.iter().any(|c| matches!(c, Command::Respond { request: 7, response } if response.status == 503)));
+    assert!(n.views().is_empty());
+    assert!(!n.post("hud", "{}".into()));
+    assert!(n.take_log().iter().any(|l| l.contains("browser UI is off")));
+    n.resource_started("bank");
+    assert!(opened(&cmds(&mut n)).is_empty(), "nothing opens without a browser");
+}
+
+#[test]
+fn callbacks_reach_their_resource_and_are_answered_once() {
+    let mut n = hud();
+    n.resource_started("hud");
+    n.on_event(Event::Loaded(ViewId::page("hud")));
+    cmds(&mut n);
+    n.on_event(Event::Callback { request: 1, view: ViewId::page("hud"), name: "close".into(), body: b"{}".to_vec() });
+    assert!(matches!(&cmds(&mut n)[..], [Command::Respond { request: 1, response }] if response.status == 404), "unregistered");
+    n.register_callback("hud", "close");
+    n.on_event(Event::Callback { request: 2, view: ViewId::page("hud"), name: "close".into(), body: b"{\"x\":1}".to_vec() });
+    let calls = n.take_calls();
+    assert_eq!(calls, vec![Call { request: 2, resource: "hud".into(), name: "close".into(), body: b"{\"x\":1}".to_vec() }]);
+    assert!(!n.reply("bank", 2, b"\"no\"".to_vec()), "only the resource called may answer");
+    assert!(n.reply("hud", 2, b"\"ok\"".to_vec()));
+    assert!(!n.reply("hud", 2, b"\"twice\"".to_vec()), "once");
+    assert_eq!(cmds(&mut n), vec![Command::Respond { request: 2, response: Response::json(b"\"ok\"".to_vec()) }]);
+
+    n.tick(1_000);
+    n.on_event(Event::Callback { request: 3, view: ViewId::page("hud"), name: "close".into(), body: vec![] });
+    n.tick(1_000 + CALLBACK_TIMEOUT_MS - 1);
+    assert!(cmds(&mut n).is_empty());
+    n.tick(1_000 + CALLBACK_TIMEOUT_MS);
+    assert!(matches!(&cmds(&mut n)[..], [Command::Respond { request: 3, response }] if response.status == 504));
+    assert!(!n.reply("hud", 3, b"1".to_vec()), "too late");
+    assert_eq!(n.stats.timeouts, 1);
+
+    for i in 0..MAX_PENDING as u64 {
+        n.on_event(Event::Callback { request: 100 + i, view: ViewId::page("hud"), name: "close".into(), body: vec![] });
+    }
+    n.on_event(Event::Callback { request: 999, view: ViewId::page("hud"), name: "close".into(), body: vec![] });
+    assert!(matches!(cmds(&mut n).last(), Some(Command::Respond { request: 999, response }) if response.status == 429));
+    n.resource_stopped("hud");
+    let c = cmds(&mut n);
+    assert_eq!(c.iter().filter(|c| matches!(c, Command::Respond { response, .. } if response.status == 503)).count(), MAX_PENDING);
+    assert!(n.take_calls().is_empty(), "calls of a stopped resource are dropped");
+}
+
+#[test]
+fn loading_screen_closes_when_joined_or_when_told() {
+    let mut n = Nui::new();
+    n.set_snapshot(snap(vec![entry("welcome", "index.html", true, false)]));
+    assert_eq!(opened(&cmds(&mut n)), vec!["welcome (loading screen)"], "shows while joining, without the resource running");
+    n.loading_progress(0.5);
+    n.on_event(Event::Loaded(ViewId::loadscreen("welcome")));
+    assert!(matches!(&cmds(&mut n)[..], [Command::Post { json, .. }] if json.contains("\"loadFraction\":0.5")));
+    assert!(n.post_loadscreen("any", "{\"step\":1}".into()));
+    cmds(&mut n);
+    n.set_loading(false);
+    assert_eq!(cmds(&mut n), vec![Command::Close { view: ViewId::loadscreen("welcome") }]);
+
+    let mut n = Nui::new();
+    n.set_snapshot(snap(vec![entry("welcome", "index.html", true, true)]));
+    cmds(&mut n);
+    n.set_loading(false);
+    assert!(cmds(&mut n).is_empty(), "manual shutdown keeps it");
+    n.shutdown_loadscreen();
+    assert_eq!(cmds(&mut n), vec![Command::Close { view: ViewId::loadscreen("welcome") }]);
+
+    let mut n = Nui::new();
+    n.set_snapshot(snap(vec![entry("welcome", "index.html", true, true)]));
+    cmds(&mut n);
+    n.set_loading(false);
+    n.tick(LOADSCREEN_CAP_MS);
+    assert_eq!(cmds(&mut n), vec![Command::Close { view: ViewId::loadscreen("welcome") }], "never stuck on it");
+}
+
+#[test]
+fn shutdown_closes_all_and_gives_input_back() {
+    let mut n = hud();
+    n.resource_started("hud");
+    n.on_event(Event::Loaded(ViewId::page("hud")));
+    n.set_focus("hud", true, true);
+    cmds(&mut n);
+    n.shutdown();
+    let c = cmds(&mut n);
+    assert_eq!(c, vec![Command::Focus(FocusState::default()), Command::Shutdown]);
+}
+
+#[test]
+fn pages_follow_new_snapshots() {
+    let mut n = hud();
+    n.resource_started("hud");
+    cmds(&mut n);
+    n.set_snapshot(snap(vec![entry("hud", "html/v2.html", false, false)]));
+    let c = cmds(&mut n);
+    assert_eq!(c[0], Command::Close { view: ViewId::page("hud") });
+    assert!(matches!(&c[1], Command::Open { url, .. } if url.ends_with("/html/v2.html")));
+    n.set_snapshot(snap(vec![]));
+    assert_eq!(cmds(&mut n), vec![Command::Close { view: ViewId::page("hud") }]);
+}

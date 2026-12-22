@@ -1,0 +1,224 @@
+//! SixM v0.4: what client scripts ask of the game, between the thread that runs them (the session's tick) and
+//! the game thread (`game::dedicated`, which alone may call the game).
+//!
+//! The script side pushes [`Op`]s into [`OPS`], each with a sequence number. The game side applies them on its
+//! next frame and publishes a [`Snapshot`] in [`SNAPSHOT`]: the entities scripts know, weapons, loaded models,
+//! clock, weather, which native groups work on this game, and the last op it applied. Until a snapshot shows an
+//! op applied, the script side keeps showing its expected effect (see `scripts.rs`), so a script reads back
+//! what it just wrote.
+//!
+//! Plain data and statics only: no game calls here, so it builds and is tested on every platform.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+
+use sixm_lua_client::{AnimPlay, AttachTo, ScenarioPlay, Blip, BlipInfo, ClearArea, Density, Device, Draw, Entity, EntityInfo, EntityKind, Feature, KeyMapping, Rebind, VehicleControl, Weather};
+
+/// One thing a script asked the game to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Op {
+    /// The local ped goes through `SCRIPT_TELEPORT` (a long teleport that waits for the ground).
+    SetCoords(Entity, [f64; 3]),
+    SetHeading(Entity, f64),
+    /// SixM v0.6: `FreezeEntityPosition`: hold the entity where it is every frame, or let it go. A `SetCoords`
+    /// on a held entity moves the hold (directly, no long teleport for the local ped).
+    Freeze(Entity, bool),
+    SetHealth(Entity, i32),
+    SetArmour(Entity, i32),
+    GiveWeapon { ped: Entity, weapon: u32, ammo: i32, equip: bool },
+    RemoveWeapon(Entity, u32),
+    RemoveAllWeapons(Entity),
+    SelectWeapon(Entity, u32),
+    RequestModel(u64),
+    ReleaseModel(u64),
+    /// Makes `kind` of `model` under the handle the script side chose.
+    Create { handle: Entity, kind: EntityKind, model: u64, pos: [f64; 3], heading: f64 },
+    Delete(Entity),
+    EnterVehicle { ped: Entity, vehicle: Entity, seat: i32, warp: bool },
+    SetClock([u8; 3]),
+    ReleaseClock,
+    SetWeather(u32, f32),
+    ReleaseWeather,
+    Notify(String),
+    Help(String, i32),
+    /// A subtitle through the game's own subtitle line, for `ms`.
+    Subtitle(String, i32),
+    /// Creates blip `id` or brings it in line.
+    SetBlip(Blip, BlipInfo),
+    RemoveBlip(Blip),
+    /// SixM v0.2 (protocol 13): animation dictionaries, animations, scenarios and attachments. A ped may be the
+    /// local ped, a script ped, or another player's body (`sixm_lua_client::remote_ped`).
+    RequestAnimDict(String),
+    RemoveAnimDict(String),
+    PlayAnim(Entity, AnimPlay),
+    StopAnim { ped: Entity, dict: String, name: String, blend_out: f32 },
+    ClearTasks(Entity, u8),
+    Scenario(Entity, ScenarioPlay),
+    Attach(Entity, AttachTo),
+    Detach(Entity, u8),
+    /// SixM v0.2 (protocol 11): landing gear, rotors, anchor, engine or train speed of a vehicle a script made.
+    Vehicle(Entity, VehicleControl),
+}
+
+/// Every model the game defines, read once by the game side.
+#[derive(Debug, Default)]
+pub struct ModelIndex {
+    /// Full 64-bit hash -> kind (peds, vehicles and objects only).
+    pub kinds: HashMap<u64, EntityKind>,
+    /// Low 32 bits -> full hash (the wire's and `GetHashKey`-sized values). First one wins on a clash.
+    pub low: HashMap<u32, u64>,
+    /// Vehicles by the name the game shows for them, lowercase (and "make name").
+    pub names: HashMap<String, u64>,
+}
+
+impl ModelIndex {
+    pub fn insert(&mut self, hash: u64, kind: EntityKind) {
+        self.kinds.insert(hash, kind);
+        self.low.entry(hash as u32).or_insert(hash);
+    }
+
+    /// The full hash for a 64-bit hash or the low 32 bits of one.
+    pub fn full(&self, hash: u64) -> Option<u64> {
+        if self.kinds.contains_key(&hash) {
+            return Some(hash);
+        }
+        u32::try_from(hash).ok().and_then(|low| self.low.get(&low).copied())
+    }
+}
+
+/// The game as the game side last saw it, for scripts.
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    /// Groups turned off on this game, with the reason (a build check failed, a command isn't there).
+    pub off: BTreeMap<Feature, String>,
+    /// The last op applied (ops are numbered from 1).
+    pub applied: u64,
+    /// The local ped (`LOCAL_PED`, while in the world) and every live entity scripts made.
+    pub entities: BTreeMap<Entity, EntityInfo>,
+    /// Weapon items each of those peds has.
+    pub weapons: BTreeMap<Entity, BTreeSet<u32>>,
+    /// Filled once the game side has read the model list.
+    pub models: Option<Arc<ModelIndex>>,
+    /// Models scripts asked for that are in memory.
+    pub loaded: BTreeSet<u64>,
+    /// Weapon item hashes the game defines (empty = not read: then any hash may be tried).
+    pub weapon_types: Arc<BTreeSet<u32>>,
+    /// Weather type hashes the game defines (empty = not read).
+    pub weather_types: Arc<BTreeSet<u32>>,
+    pub clock: Option<[u8; 3]>,
+    pub weather: Option<Weather>,
+    /// SixM v0.2: animation dictionaries scripts asked for that are in memory.
+    pub anim_dicts: BTreeSet<String>,
+    /// SixM v0.2 (protocol 11): the class and boat, aircraft or train state of every vehicle scripts made.
+    pub vehicles: BTreeMap<Entity, (u8, revived_proto::VehicleExt)>,
+}
+
+/// Script ops for the game side: (sequence number, op).
+pub static OPS: Mutex<Vec<(u64, Op)>> = Mutex::new(Vec::new());
+/// The game side's latest snapshot.
+pub static SNAPSHOT: Mutex<Option<Arc<Snapshot>>> = Mutex::new(None);
+/// Set by the session while client scripts run: only then does the game side read and publish anything.
+pub static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// A script holds the clock (`SetClockTime`): the server's clock sync leaves it alone until released.
+pub static CLOCK_HELD: AtomicBool = AtomicBool::new(false);
+/// A script holds the weather: the weather authority's weather isn't applied until released.
+pub static WEATHER_HELD: AtomicBool = AtomicBool::new(false);
+/// Help text to show (text, until), set by the game side from `Op::Help`, drawn by the overlay.
+pub static HELP: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
+
+/// SixM v0.2: population control asked of the game side (`crate::game::population`). Unlike [`OPS`] it is read on
+/// every world tick, with or without client scripts: the server's removals come from server scripts.
+#[derive(Debug, Default)]
+pub struct PopulationIn {
+    /// Scripts' density multipliers now (1.0 = the game's own).
+    pub density: Density,
+    /// Scenario types (name hashes) scripts turned off.
+    pub scenarios_off: BTreeSet<u32>,
+    /// `ClearArea` calls not applied yet.
+    pub clears: Vec<ClearArea>,
+    /// The server's removals of canceled ambient spawns: (kind 0 vehicle / 1 ped, key).
+    pub removals: Vec<(u8, u16)>,
+}
+
+/// Most clears and removals waiting for the game side (a stalled game thread drops the rest).
+pub const MAX_POPULATION_QUEUE: usize = 256;
+
+pub static POPULATION: Mutex<Option<PopulationIn>> = Mutex::new(None);
+
+/// Changes [`POPULATION`].
+pub fn population(f: impl FnOnce(&mut PopulationIn)) {
+    if let Ok(mut p) = POPULATION.lock() {
+        f(p.get_or_insert_with(PopulationIn::default));
+    }
+}
+
+/// What client scripts drew in their last tick, for the overlay (FiveM's per-frame draws).
+pub static DRAWS: Mutex<Vec<Draw>> = Mutex::new(Vec::new());
+/// Key mappings of running resources, published by the session for the F8 menu's "Server key bindings".
+pub static KEY_MAPPINGS: Mutex<Vec<KeyMapping>> = Mutex::new(Vec::new());
+/// The player's changes from that list, taken by the session on its next tick.
+pub static REBINDS: Mutex<Vec<(String, String, Device, Rebind)>> = Mutex::new(Vec::new());
+
+/// How long help text with FiveM's duration -1 (or 0, "this frame", which a script repeats every frame) stays.
+pub fn help_duration(ms: i32) -> std::time::Duration {
+    match ms {
+        ..=-1 => std::time::Duration::from_secs(5),
+        0 => std::time::Duration::from_millis(250),
+        ms => std::time::Duration::from_millis(ms as u64),
+    }
+}
+
+/// GTA VI blip type names for FiveM sprites (GTA V's blip ids), tried in order: the first the game defines is
+/// used. Only types seen working in game are named (docs/sixm/vodka-facts.md, A85); every other sprite is the
+/// location pin. A sprite that is itself the 32-bit hash of a type the game defines (SixM:
+/// `SetBlipSprite(blip, GetHashKey('BLIP_STYLE_CAR'))`) is used as it is.
+pub fn blip_types_for(sprite: i32) -> &'static [&'static str] {
+    match sprite {
+        // FiveM's vehicle sprites: car, garage, personal vehicle, sports car, gang car, getaway car.
+        56 | 225 | 227 | 326 | 357 | 523 | 524 | 595 | 641 => &["BLIP_STYLE_CAR", "BLIP_STYLE_LOCATION"],
+        _ => &["BLIP_STYLE_LOCATION"],
+    }
+}
+
+/// The game's colour style for a FiveM blip colour, where GTA VI has a near one (it defines four the client
+/// can name). `None`: the blip type's own colour.
+pub fn blip_colour_style(colour: i32) -> Option<&'static str> {
+    Some(match colour {
+        2 | 11 | 24 | 25 | 43 | 52 | 69 => "BLIP_STYLE_DEBUG_GREEN",
+        3 | 18 | 26 | 29 | 38 | 42 | 54 | 57 | 63 | 67 | 74 | 77 | 84 => "BLIP_STYLE_DEBUG_BLUE",
+        5 | 33 | 36 | 46 | 60 | 66 | 70 | 71 | 73 => "BLIP_STYLE_DEBUG_YELLOW",
+        1 | 6 | 8 | 23 | 27 | 34 | 35 | 48 | 49 | 50 | 59 | 61 | 75 | 76 | 83 => "BLIP_STYLE_DEBUG_PINK",
+        _ => return None,
+    })
+}
+
+/// The style a flashing blip gets (`SetBlipFlashes`).
+pub const BLIP_FLASH: &str = "BLIP_STYLE_WARNING_FLASH";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blip_sprites_and_colours_map_to_named_game_styles() {
+        assert_eq!(blip_types_for(225)[0], "BLIP_STYLE_CAR");
+        assert_eq!(blip_types_for(1), ["BLIP_STYLE_LOCATION"]);
+        assert_eq!(blip_colour_style(2), Some("BLIP_STYLE_DEBUG_GREEN"));
+        assert_eq!(blip_colour_style(0), None);
+        assert_eq!(blip_colour_style(4), None);
+    }
+
+    #[test]
+    fn models_by_full_hash_or_low_half() {
+        let mut m = ModelIndex::default();
+        m.insert(0xAAAA_BBBB_0000_0001, EntityKind::Vehicle);
+        m.insert(0xCCCC_DDDD_0000_0001, EntityKind::Ped);
+        assert_eq!(m.full(0xAAAA_BBBB_0000_0001), Some(0xAAAA_BBBB_0000_0001));
+        assert_eq!(m.full(1), Some(0xAAAA_BBBB_0000_0001));
+        assert_eq!(m.full(2), None);
+        assert_eq!(help_duration(-1).as_secs(), 5);
+        assert_eq!(help_duration(0).as_millis(), 250);
+        assert_eq!(help_duration(1500).as_millis(), 1500);
+    }
+}

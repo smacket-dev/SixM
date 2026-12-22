@@ -1,0 +1,8 @@
+# revived-bot path file: t x y z heading move [veh_model veh_type seat qx qy qz qw]
+# t seconds (increasing), x y z world metres, heading radians, move 0 idle 1 walk 2 run 3 sprint
+# 4 swim 5 climb 6 fall. Made-up coordinates; replace with a recording near the house-save spawn.
+0.0   0.0   0.0  0.0   0.00  1
+4.0   6.0   0.0  0.0   0.00  1
+6.0   6.0   6.0  0.0   1.57  2
+10.0  0.0   6.0  0.0   3.14  1
+12.0  0.0   0.0  0.0  -1.57  0

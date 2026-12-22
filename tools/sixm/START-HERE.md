@@ -1,0 +1,50 @@
+# SixM on VODKA: start here
+
+SixM is multiplayer for GTA VI on **VODKA** (v0.7.0). Everyone needs the same SixM build:
+client and server from this ZIP.
+
+## Easiest: the launcher
+1. Set up the game in VODKA, keep its default mods folder, then close the game and VODKA launcher.
+2. Extract the full ZIP and start **`SixM-Launcher.exe`**. Under **Settings > Game (VODKA)**, select the
+   folder containing both `vodka.exe` and `vodka-launcher.exe`.
+3. Host a server or join one with your player name and the host's address. SixM moves conflicting
+   multiplayer mods into `mods-off` and installs its DLL. Press **Play** when VODKA opens.
+4. After a test, use **Settings > Game (VODKA) > Create log ZIP on Desktop**. Review the ZIP before
+   sharing it. The launcher does not upload it.
+
+For another session close VODKA first. Each player needs a separate PC. Set graphics and console
+options in VODKA. To update, click **Check now** under **Settings > Updates**, or extract the next ZIP into a new folder.
+
+## Or the scripts
+**Joining (every player):**
+1. Close VODKA's launcher and the game.
+2. Double-click **`Join-Vodka.cmd`**. It asks for your VODKA folder (the one with `vodka.exe`), an optional
+   free-roam save, the host's address, your name and the password. Press Enter to reuse last time's answers.
+3. VODKA's launcher opens: press **Play**. VODKA's Console page should say `Mod sixm-... loaded`.
+
+What Join-Vodka changes in your VODKA folder:
+- It copies SixM's DLL into `mods\`.
+- It moves other multiplayer mods (`larp_online.dll`/`.ini`, older SixM or ReVIvedMP DLLs) to `mods-off\`. Nothing is
+  deleted; move them back to play without SixM.
+- If you choose a save, your current one is copied to `save-backups\<time>` first.
+
+**Hosting (one player):** double-click **`Host-Server.cmd`** and leave its window open. Give the others your
+Radmin VPN or Hamachi address. On the same PC, use the same address the server bound to.
+The host script writes the session password into the local server configuration. Keep it private.
+
+For a manual local server run `server\sixm-server.exe --config server\sixm-server.example.toml`
+from the extracted folder. The example accepts local clients on `127.0.0.1:7777`.
+For a private network copy the example to a separate configuration, set the bind
+address and password and pass that file with `--config`. Type `quit` to stop.
+
+**After a crash or a test:** double-click **`Send-Logs-Vodka.cmd`**. It puts your logs into one ZIP on your
+Desktop. Review the contents and remove local paths, names, addresses and any sensitive data before sharing.
+
+## Good to know
+- **Frame rate:** one local test found no measurable difference. Results can vary with workload and hardware.
+- **Quitting:** close the game normally. A lost departure packet may leave a player visible until timeout.
+- **Standing still is fine:** the game's idle camera no longer makes you vanish for the others (fixed in SixM).
+- **F8 menu keys:** if you use the MFG-Unlocker add-on, Backspace also opens its overlay. Use **F7** to go
+  back in the SixM menu instead (or change MFG-Unlocker's key). In a car, F8 also switches VODKA's camera
+  auto-centre mode.
+- Test checklist for a session: `TESTS.md`.

@@ -1,0 +1,12 @@
+[package]
+name = "sixm-assets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "SixM resource file and streamed asset delivery: digest-pinned manifests, a bounded HTTP server beside the game port, and the client's resumable cache"
+
+[dependencies]
+sixm-resources = { path = "../sixm-resources" }
+sha2 = "0.10" # MIT OR Apache-2.0: SHA-256 digests (already used by revived-proto and the client)
+getrandom = "0.2" # MIT OR Apache-2.0, already locked: one-time upload tokens (SixM v0.6)

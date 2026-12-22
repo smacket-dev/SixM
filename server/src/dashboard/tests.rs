@@ -1,0 +1,587 @@
+//! The dashboard's rules: roles, ACE, sessions, CSRF, locality and the audit log.
+
+use super::*;
+use crate::config::perms::{Perms, RolesConfig};
+use sixm_resources::{Manager, NoRuntime};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const HOST_PW: &str = "host password 123";
+const MOD_PW: &str = "moderator password 9";
+
+fn dir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("sixm-dash-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// An ACL with the dashboard defaults and then `extra` lines (as server.cfg would add).
+fn acl(extra: &[&str]) -> Acl {
+    let mut a = Acl::default();
+    for l in DEFAULT_ACES.iter().chain(extra) {
+        a.command(l).unwrap();
+    }
+    a
+}
+
+struct Rig {
+    d: Dashboard,
+    dir: PathBuf,
+    view: SharedView,
+    controls: Controls,
+    jobs: Arc<Mutex<Vec<Job>>>,
+    clock: Arc<AtomicU64>,
+}
+
+/// A dashboard with a host `alex` and a moderator `kim`, whose main loop records jobs and answers "Done.".
+fn rig(tag: &str, extra_aces: &[&str]) -> Rig {
+    rig_in(dir(tag), extra_aces)
+}
+
+fn rig_in(dir: PathBuf, extra_aces: &[&str]) -> Rig {
+    let mut ops = Operators::load(dir.join(auth::OPERATORS_FILE)).unwrap();
+    ops.put("alex", Role::Host, HOST_PW).unwrap();
+    ops.put("kim", Role::Moderator, MOD_PW).unwrap();
+    let view: SharedView = Arc::default();
+    view.lock().unwrap().acl = acl(extra_aces);
+    let controls: Controls = Arc::default();
+    let jobs: Arc<Mutex<Vec<Job>>> = Arc::default();
+    let j = jobs.clone();
+    let exec: Exec = Box::new(move |job| {
+        j.lock().unwrap().push(job);
+        Ok(vec!["Done.".into()])
+    });
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let c = clock.clone();
+    let (d, pin) = Dashboard::new(&dir, view.clone(), controls.clone(), exec, Box::new(|_| {})).unwrap();
+    assert_eq!(pin, None, "a host exists, so no setup PIN");
+    let d = d.with_clock(move || c.load(Ordering::Relaxed));
+    Rig { d, dir, view, controls, jobs, clock }
+}
+
+fn local() -> SocketAddr {
+    "127.0.0.1:50000".parse().unwrap()
+}
+
+fn get(path: &str, cookie: Option<&str>) -> Request {
+    let mut headers = vec![("host".to_string(), "127.0.0.1:40120".to_string())];
+    if let Some(c) = cookie {
+        headers.push(("cookie".into(), format!("{COOKIE}={c}")));
+    }
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    Request { method: "GET".into(), path: path.into(), query: query.into(), headers, body: String::new() }
+}
+
+/// A same-origin POST as the page sends it.
+fn post(path: &str, cookie: Option<&str>, csrf: Option<&str>, body: &str) -> Request {
+    let mut r = get(path, cookie);
+    r.method = "POST".into();
+    r.body = body.into();
+    r.headers.push(("content-type".into(), "application/x-www-form-urlencoded".into()));
+    r.headers.push(("x-sixm-dashboard".into(), "1".into()));
+    r.headers.push(("origin".into(), "http://127.0.0.1:40120".into()));
+    r.headers.push(("sec-fetch-site".into(), "same-origin".into()));
+    if let Some(t) = csrf {
+        r.headers.push(("x-csrf-token".into(), t.into()));
+    }
+    r
+}
+
+/// Signs in and returns (cookie token, CSRF token).
+fn login(d: &mut Dashboard, name: &str, pw: &str) -> (String, String) {
+    let a = d.handle(local(), &post("/api/login", None, None, &format!("name={name}&password={}", pw.replace(' ', "+")))).unwrap();
+    assert_eq!(a.status, 200, "{}", a.text());
+    let cookie = a.set_cookie.unwrap();
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"), "{cookie}");
+    let token = cookie.split(';').next().unwrap().strip_prefix(&format!("{COOKIE}=")).unwrap().to_string();
+    let text = a.body.clone();
+    let text = String::from_utf8(text).unwrap();
+    let csrf = text.split("\"csrf\":\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    (token, csrf)
+}
+
+fn audit_lines(d: &Dashboard) -> Vec<String> {
+    d.audit().recent().map(|r| r.line()).collect()
+}
+
+#[test]
+fn moderator_actions_outside_the_role_are_denied_and_audited() {
+    let mut r = rig("ceiling", &[]);
+    let (t, c) = login(&mut r.d, "kim", MOD_PW);
+    // Moderator work goes through.
+    let a = r.d.handle(local(), &post("/api/kick", Some(&t), Some(&c), "id=3&reason=spawn+killing")).unwrap();
+    assert_eq!(a.status, 200, "{}", a.text());
+    assert_eq!(r.jobs.lock().unwrap()[0], Job { operator: "kim".into(), role: Role::Moderator, object: "command.clientkick".into(), line: "clientkick 3 spawn killing".into() });
+    assert_eq!(r.d.handle(local(), &get("/api/players", Some(&t))).unwrap().status, 200);
+    // Host work is refused, even though a server.cfg could try to grant it.
+    for (path, body) in [("/api/resource", "action=stop&name=chat"), ("/api/console", "line=quit"), ("/api/operators/put", "name=x&role=host&password=0123456789ab")] {
+        let a = r.d.handle(local(), &post(path, Some(&t), Some(&c), body)).unwrap();
+        assert_eq!(a.status, 403, "{path}: {}", a.text());
+        assert!(a.text().contains("a moderator can't do this"), "{}", a.text());
+    }
+    for path in ["/api/console", "/api/audit", "/api/operators", "/api/resources"] {
+        assert_eq!(r.d.handle(local(), &get(path, Some(&t))).unwrap().status, 403, "{path}");
+    }
+    assert_eq!(r.jobs.lock().unwrap().len(), 1, "nothing refused reached the main loop");
+    assert!(r.d.audit().recent().any(|x| x.operator == "kim" && x.action == "resource" && x.outcome == Outcome::Denied));
+    // A granted-everything ACL still can't lift the ceiling.
+    let wide = acl(&["add_ace group.dashboard_moderator command allow", "add_ace group.dashboard_moderator dashboard allow"]);
+    assert!(authorize(&wide, "kim", Role::Moderator, "command.stop").is_err());
+    assert!(authorize(&wide, "kim", Role::Moderator, "dashboard.console").is_err());
+    assert!(authorize(&wide, "alex", Role::Host, "command.stop").is_ok());
+}
+
+#[test]
+fn ace_deny_refuses_a_moderator_ban() {
+    let mut r = rig("acedeny", &["add_ace operator.kim command.ban deny"]);
+    let (t, c) = login(&mut r.d, "kim", MOD_PW);
+    let a = r.d.handle(local(), &post("/api/ban", Some(&t), Some(&c), "target=3&length=7d&reason=x")).unwrap();
+    assert_eq!(a.status, 403, "{}", a.text());
+    assert!(a.text().contains("needs command.ban"), "{}", a.text());
+    assert!(r.jobs.lock().unwrap().is_empty());
+    // Other moderators keep it; the host keeps everything.
+    assert!(authorize(&acl(&["add_ace operator.kim command.ban deny"]), "sam", Role::Moderator, "command.ban").is_ok());
+    let (ht, hc) = login(&mut r.d, "alex", HOST_PW);
+    let a = r.d.handle(local(), &post("/api/ban", Some(&ht), Some(&hc), "target=ip%3A25.1.2.3&length=perm&reason=cheating")).unwrap();
+    assert_eq!(a.status, 200, "{}", a.text());
+    assert_eq!(r.jobs.lock().unwrap()[0].line, "ban ip:25.1.2.3 perm cheating");
+    // Without the defaults nobody is allowed anything.
+    assert!(authorize(&Acl::default(), "alex", Role::Host, "command.ban").is_err());
+}
+
+#[test]
+fn the_main_loop_checks_again_with_the_live_acl() {
+    let base = dir("runjob");
+    let roles = RolesConfig { aces: DEFAULT_ACES.iter().map(|s| s.to_string()).collect(), ..RolesConfig::default() };
+    let mut console: Console<NoRuntime> = Console::new(Perms::new(roles), None::<Manager<NoRuntime>>, &base);
+    let job = |op: &str, role, object: &str, line: &str| Job { operator: op.into(), role, object: object.into(), line: line.into() };
+    // A moderator's ban runs, named after the operator.
+    let out = run_job(&mut console, &job("kim", Role::Moderator, "command.ban", "ban ip:25.1.2.3 1d griefing")).unwrap();
+    assert!(out[0].starts_with("Banned ip:25.1.2.3"), "{out:?}");
+    assert!(console.access.lock().unwrap().bans().any(|b| b.by == "kim (dashboard)"));
+    // The ACL changed after the dashboard last saw it: the main loop refuses.
+    console.run(Source::Console, "add_ace operator.kim command.unban deny");
+    assert!(run_job(&mut console, &job("kim", Role::Moderator, "command.unban", "unban ip:25.1.2.3")).unwrap_err().contains("needs command.unban"));
+    // And a forged moderator job for a host object never runs.
+    assert!(run_job(&mut console, &job("kim", Role::Moderator, "command.add_ace", "add_ace operator.kim command allow")).is_err());
+    assert!(!console.perms.acl().allowed(&["operator.kim"], "command.stop"));
+    // The host's console line runs with the console's reach.
+    assert_eq!(run_job(&mut console, &job("alex", Role::Host, "command.test_ace", "test_ace group.dashboard_host command.stop")).unwrap(), ["group.dashboard_host is allowed command.stop."]);
+}
+
+#[test]
+fn revoked_sessions_stop_working() {
+    let mut r = rig("revoke", &[]);
+    let (kt, kc) = login(&mut r.d, "kim", MOD_PW);
+    let (kt2, _) = login(&mut r.d, "kim", MOD_PW);
+    let (ht, hc) = login(&mut r.d, "alex", HOST_PW);
+    assert_eq!(r.d.handle(local(), &get("/api/players", Some(&kt))).unwrap().status, 200);
+    // The host ends every session of kim.
+    let a = r.d.handle(local(), &post("/api/sessions/revoke", Some(&ht), Some(&hc), "operator=kim")).unwrap();
+    assert_eq!(a.status, 200, "{}", a.text());
+    for t in [&kt, &kt2] {
+        assert_eq!(r.d.handle(local(), &get("/api/players", Some(t))).unwrap().status, 401);
+    }
+    assert_eq!(r.d.handle(local(), &post("/api/kick", Some(&kt), Some(&kc), "id=1")).unwrap().status, 401);
+    // One session by its id.
+    let (kt3, _) = login(&mut r.d, "kim", MOD_PW);
+    let list = r.d.handle(local(), &get("/api/operators", Some(&ht))).unwrap().text();
+    let id = list.split("\"operator\":\"kim\"").next().unwrap().rsplit("\"id\":\"").next().unwrap().split('"').next().unwrap().to_string();
+    assert_eq!(r.d.handle(local(), &post("/api/sessions/revoke", Some(&ht), Some(&hc), &format!("id={id}"))).unwrap().status, 200);
+    assert_eq!(r.d.handle(local(), &get("/api/players", Some(&kt3))).unwrap().status, 401);
+    // The server console's dashboard_revoke, applied before the next request.
+    let (kt4, _) = login(&mut r.d, "kim", MOD_PW);
+    r.controls.lock().unwrap().push(Control::Revoke(None));
+    assert_eq!(r.d.handle(local(), &get("/api/players", Some(&kt4))).unwrap().status, 401);
+    assert_eq!(r.d.handle(local(), &get("/api/players", Some(&ht))).unwrap().status, 401, "everyone's");
+    // Logging out ends that session only, and the cookie is cleared.
+    let (a1, c1) = login(&mut r.d, "alex", HOST_PW);
+    let (a2, _) = login(&mut r.d, "alex", HOST_PW);
+    let out = r.d.handle(local(), &post("/api/logout", Some(&a1), Some(&c1), "")).unwrap();
+    assert!(out.set_cookie.unwrap().contains("Max-Age=0"));
+    assert_eq!(r.d.handle(local(), &get("/api/players", Some(&a1))).unwrap().status, 401);
+    assert_eq!(r.d.handle(local(), &get("/api/players", Some(&a2))).unwrap().status, 200);
+    // Removing an operator, or editing its line in the file, ends its sessions.
+    let (kt5, _) = login(&mut r.d, "kim", MOD_PW);
+    let ht2 = a2;
+    let text = std::fs::read_to_string(r.dir.join(auth::OPERATORS_FILE)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(r.dir.join(auth::OPERATORS_FILE), text.lines().filter(|l| !l.starts_with("kim\t")).collect::<Vec<_>>().join("\n") + "\n# edited by hand\n").unwrap();
+    assert_eq!(r.d.handle(local(), &get("/api/players", Some(&kt5))).unwrap().status, 401);
+    assert_eq!(r.d.handle(local(), &get("/api/players", Some(&ht2))).unwrap().status, 200);
+    // Idle sessions end.
+    r.clock.fetch_add(auth::IDLE_SECS, Ordering::Relaxed);
+    assert_eq!(r.d.handle(local(), &get("/api/players", Some(&ht2))).unwrap().status, 401);
+    assert!(audit_lines(&r.d).iter().any(|l| l.contains("\tsessions.revoke\tok\tkim (2 ended)")), "{:#?}", audit_lines(&r.d));
+}
+
+#[test]
+fn csrf_and_cross_site_requests_are_refused() {
+    let mut r = rig("csrf", &[]);
+    let (t, c) = login(&mut r.d, "alex", HOST_PW);
+    let body = "action=stop&name=chat";
+    // No token, a wrong token, another session's token.
+    let (_, other) = login(&mut r.d, "kim", MOD_PW);
+    for csrf in [None, Some("0".repeat(64)), Some(other)] {
+        let a = r.d.handle(local(), &post("/api/resource", Some(&t), csrf.as_deref(), body)).unwrap();
+        assert_eq!(a.status, 403, "{csrf:?}: {}", a.text());
+        assert!(a.text().contains("CSRF"), "{}", a.text());
+    }
+    // A cross-site page: a foreign Origin, cross-site fetch metadata, or a plain form without the header.
+    let mut evil = post("/api/resource", Some(&t), Some(&c), body);
+    evil.headers.retain(|(k, _)| k != "origin");
+    evil.headers.push(("origin".into(), "http://evil.example".into()));
+    assert_eq!(r.d.handle(local(), &evil).unwrap().status, 403);
+    let mut cross = post("/api/resource", Some(&t), Some(&c), body);
+    cross.headers.retain(|(k, _)| k != "sec-fetch-site");
+    cross.headers.push(("sec-fetch-site".into(), "cross-site".into()));
+    assert_eq!(r.d.handle(local(), &cross).unwrap().status, 403);
+    let mut form = post("/api/resource", Some(&t), Some(&c), body);
+    form.headers.retain(|(k, _)| k != "x-sixm-dashboard");
+    assert_eq!(r.d.handle(local(), &form).unwrap().status, 403);
+    // Login needs the header too (no login CSRF).
+    let mut login_form = post("/api/login", None, None, &format!("name=alex&password={}", HOST_PW.replace(' ', "+")));
+    login_form.headers.retain(|(k, _)| k != "x-sixm-dashboard");
+    assert_eq!(r.d.handle(local(), &login_form).unwrap().status, 403);
+    assert!(r.jobs.lock().unwrap().is_empty());
+    // A GET never changes anything.
+    assert_eq!(r.d.handle(local(), &get("/api/resource?action=stop&name=chat", Some(&t))).unwrap().status, 404);
+    // The right token works.
+    assert_eq!(r.d.handle(local(), &post("/api/resource", Some(&t), Some(&c), body)).unwrap().status, 200);
+    assert_eq!(r.jobs.lock().unwrap().len(), 1);
+    assert!(audit_lines(&r.d).iter().filter(|l| l.contains("\tdenied\t")).count() >= 6);
+}
+
+#[test]
+fn non_local_requests_are_refused() {
+    let mut r = rig("local", &[]);
+    let (t, _) = login(&mut r.d, "alex", HOST_PW);
+    for peer in ["25.1.2.3:4000", "192.168.1.20:4000", "[2001:db8::1]:4000"] {
+        assert_eq!(r.d.handle(peer.parse().unwrap(), &get("/api/players", Some(&t))), None, "{peer}");
+        assert_eq!(r.d.handle(peer.parse().unwrap(), &get("/", None)), None, "{peer}");
+    }
+    for host in ["evil.example", "evil.example:40120", "127.0.0.1.evil.example", "25.1.2.3"] {
+        let mut req = get("/api/players", Some(&t));
+        req.headers[0].1 = host.into();
+        assert_eq!(r.d.handle(local(), &req).unwrap().status, 403, "{host}");
+    }
+    let mut no_host = get("/", None);
+    no_host.headers.clear();
+    assert_eq!(r.d.handle(local(), &no_host).unwrap().status, 403);
+    let v6: SocketAddr = "[::1]:5".parse().unwrap();
+    assert_eq!(r.d.handle(v6, &get("/", None)).unwrap().status, 200);
+}
+
+#[test]
+fn audit_records_are_redacted_and_complete() {
+    let mut r = rig("audit", &[]);
+    // A wrong password, then a right one.
+    let bad = r.d.handle(local(), &post("/api/login", None, None, "name=kim&password=not+the+password")).unwrap();
+    assert_eq!(bad.status, 401);
+    let (t, c) = login(&mut r.d, "alex", HOST_PW);
+    r.d.handle(local(), &post("/api/ban", Some(&t), Some(&c), "target=ip%3A25.1.2.3&length=7d&reason=from+25.1.2.4")).unwrap();
+    r.d.handle(local(), &post("/api/console", Some(&t), Some(&c), "line=sets+sv_licenseKey+hunter2secret")).unwrap();
+    r.d.handle(local(), &post("/api/operators/put", Some(&t), Some(&c), "name=sam&role=moderator&password=sams+password+1")).unwrap();
+    let lines = audit_lines(&r.d);
+    let all = lines.join("\n");
+    assert!(lines[0].ends_with("\tkim\tlogin\tdenied\twrong name or password"), "{all}");
+    assert!(lines[1].ends_with("\talex\tlogin\tok\thost"), "{all}");
+    assert!(lines[2].ends_with("\talex\tban\tok\tban ip:<ip> 7d from <ip>"), "{all}");
+    assert!(lines[3].ends_with("\talex\tconsole\tok\tsets sv_licenseKey <value hidden>"), "{all}");
+    assert!(lines[4].ends_with("\talex\toperator.put\tok\tsam as moderator"), "{all}");
+    for secret in ["25.1.2.3", "25.1.2.4", "hunter2", "not the password", "sams password", HOST_PW, &c, &t] {
+        assert!(!all.contains(secret), "{secret} leaked: {all}");
+    }
+    // The same lines are in the file, and the audit page shows them newest first to the host only.
+    let file = std::fs::read_to_string(r.dir.join(audit::AUDIT_FILE)).unwrap();
+    assert_eq!(file.lines().collect::<Vec<_>>(), lines);
+    let page = r.d.handle(local(), &get("/api/audit", Some(&t))).unwrap().text();
+    assert!(page.find("operator.put").unwrap() < page.find("\"login\"").unwrap(), "{page}");
+    // A locked name is refused and audited without trying the password.
+    for _ in 0..auth::MAX_FAILURES {
+        r.d.handle(local(), &post("/api/login", None, None, "name=sam&password=wrong+wrong+wrong"));
+    }
+    let locked = r.d.handle(local(), &post("/api/login", None, None, "name=sam&password=sams+password+1")).unwrap();
+    assert_eq!(locked.status, 429, "{}", locked.text());
+    r.clock.fetch_add(auth::LOCK_SECS, Ordering::Relaxed);
+    login(&mut r.d, "sam", "sams password 1");
+}
+
+#[test]
+fn first_host_is_made_with_the_setup_pin() {
+    let dir = dir("setup");
+    let view: SharedView = Arc::default();
+    view.lock().unwrap().acl = acl(&[]);
+    let (mut d, pin) = Dashboard::new(&dir, view, Arc::default(), Box::new(|_| Ok(vec![])), Box::new(|_| {})).unwrap();
+    let pin = pin.expect("no host yet: a PIN");
+    assert!(d.handle(local(), &get("/api/state", None)).unwrap().text().contains("\"setup\":true"));
+    let wrong = d.handle(local(), &post("/api/setup", None, None, "pin=00000000&name=alex&password=0123456789")).unwrap();
+    // (One in 10^8 the random PIN is all zeros.)
+    if pin.code != "00000000" {
+        assert_eq!(wrong.status, 403);
+    }
+    let ok = d.handle(local(), &post("/api/setup", None, None, &format!("pin={}&name=Alex&password=0123456789", pin.code))).unwrap();
+    assert_eq!(ok.status, 200, "{}", ok.text());
+    assert!(ok.text().contains("\"role\":\"host\""));
+    assert!(d.handle(local(), &get("/api/state", None)).unwrap().text().contains("\"setup\":false"));
+    // The PIN is single use.
+    let again = d.handle(local(), &post("/api/setup", None, None, &format!("pin={}&name=mallory&password=0123456789", pin.code))).unwrap();
+    assert_eq!(again.status, 403);
+    let file = std::fs::read_to_string(dir.join(auth::OPERATORS_FILE)).unwrap();
+    assert!(file.contains("alex\thost\t$argon2id$") && !file.contains("0123456789\n") && !file.contains("mallory"), "{file}");
+}
+
+#[test]
+fn pages_and_live_console_are_served() {
+    let mut r = rig("pages", &[]);
+    let index = r.d.handle(local(), &get("/", None)).unwrap();
+    assert_eq!(index.status, 200);
+    assert!(index.text().contains("<script src=\"/app.js\""));
+    assert!(!index.text().contains("http://") && !index.text().contains("https://"), "no CDN or other origin");
+    assert!(!APP_JS.contains("innerHTML") && !APP_JS.contains("eval("), "server text is never parsed as HTML or code");
+    let (t, c) = login(&mut r.d, "alex", HOST_PW);
+    {
+        let mut v = r.view.lock().unwrap();
+        v.push_console("[    1.000] hello \"world\"".into());
+        v.push_console("[    2.000] second".into());
+        v.players.push(PlayerRow { id: 1, name: "Ann <b>".into(), sixm: "sixm:ab".into() });
+    }
+    let all = r.d.handle(local(), &get("/api/console", Some(&t))).unwrap().text();
+    assert_eq!(all, "{\"seq\":2,\"lines\":[[1,\"[    1.000] hello \\\"world\\\"\"],[2,\"[    2.000] second\"]]}");
+    let after = r.d.handle(local(), &get("/api/console?after=1", Some(&t))).unwrap().text();
+    assert_eq!(after, "{\"seq\":2,\"lines\":[[2,\"[    2.000] second\"]]}");
+    assert_eq!(r.d.handle(local(), &get("/api/players", Some(&t))).unwrap().text(), "{\"players\":[{\"id\":1,\"name\":\"Ann <b>\",\"sixm\":\"sixm:ab\"}]}");
+    for _ in 0..CONSOLE_KEEP + 5 {
+        r.view.lock().unwrap().push_console("x".into());
+    }
+    assert_eq!(r.view.lock().unwrap().console.len(), CONSOLE_KEEP);
+    // A console line runs as the host; a multi-line one is refused.
+    let a = r.d.handle(local(), &post("/api/console", Some(&t), Some(&c), "line=ensure+chat")).unwrap();
+    assert_eq!(a.text(), "{\"ok\":true,\"output\":[\"Done.\"]}");
+    assert_eq!(r.jobs.lock().unwrap()[0].object, "command.ensure");
+    assert_eq!(r.d.handle(local(), &post("/api/console", Some(&t), Some(&c), "line=status%0Aquit")).unwrap().status, 400);
+    assert_eq!(r.d.handle(local(), &post("/api/resource", Some(&t), Some(&c), "action=stop&name=chat%3Bquit")).unwrap().status, 400);
+    assert_eq!(r.d.handle(local(), &post("/api/kick", Some(&t), Some(&c), "id=1+quit")).unwrap().status, 400);
+    let a = r.d.handle(local(), &post("/api/kick", Some(&t), Some(&c), "id=1&reason=a+%22quoted%22+reason")).unwrap();
+    assert_eq!(a.status, 200);
+    assert_eq!(r.jobs.lock().unwrap()[1].line, "clientkick 1 a 'quoted' reason");
+
+    let preview = "line=sixm_translation_preview+es+help";
+    let object = "command.sixm_translation_preview";
+    r.view.lock().unwrap().acl.command("add_ace operator.kim command.sixm_translation_preview allow").unwrap();
+    let (mt, mc) = login(&mut r.d, "kim", MOD_PW);
+    assert_eq!(r.d.handle(local(), &post("/api/console", Some(&mt), Some(&mc), preview)).unwrap().status, 403);
+    assert_eq!(r.jobs.lock().unwrap().len(), 2);
+    assert_eq!(r.d.handle(local(), &post("/api/console", Some(&t), Some(&c), preview)).unwrap().status, 200);
+    assert_eq!(r.jobs.lock().unwrap()[2].object, object);
+    assert_eq!(r.jobs.lock().unwrap()[2].line, "sixm_translation_preview es help");
+    r.view.lock().unwrap().acl.command("add_ace operator.alex command.sixm_translation_preview deny").unwrap();
+    assert_eq!(r.d.handle(local(), &post("/api/console", Some(&t), Some(&c), preview)).unwrap().status, 403);
+    assert_eq!(r.jobs.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn serves_over_tcp_on_loopback_only() {
+    use std::io::{Read, Write};
+    let r = rig("tcp", &[]);
+    let addr = serve(0, r.d).unwrap();
+    assert!(addr.ip().is_loopback());
+    let fetch = |req: String| {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        s.write_all(req.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    };
+    let host = format!("Host: 127.0.0.1:{}", addr.port());
+    let page = fetch(format!("GET / HTTP/1.1\r\n{host}\r\n\r\n"));
+    assert!(page.starts_with("HTTP/1.1 200 OK\r\n") && page.contains("Content-Security-Policy:"), "{page}");
+    let body = format!("name=alex&password={}", HOST_PW.replace(' ', "+"));
+    let login = fetch(format!(
+        "POST /api/login HTTP/1.1\r\n{host}\r\nX-SixM-Dashboard: 1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    ));
+    assert!(login.starts_with("HTTP/1.1 200 OK\r\n") && login.contains(&format!("Set-Cookie: {COOKIE}=")), "{login}");
+    let big = fetch(format!("POST /api/login HTTP/1.1\r\n{host}\r\nContent-Length: {}\r\n\r\n", http::MAX_BODY + 1));
+    assert!(big.starts_with("HTTP/1.1 413"), "{big}");
+    // Not reachable on this machine's other addresses.
+    if let Ok(ip) = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect("25.1.2.3:9").and(s.local_addr())) {
+        if !ip.ip().is_unspecified() && !ip.ip().is_loopback() {
+            assert!(std::net::TcpStream::connect_timeout(&SocketAddr::new(ip.ip(), addr.port()), std::time::Duration::from_secs(1)).is_err());
+        }
+    }
+}
+
+#[test]
+fn dashboard_resource_runtime_tracks_real_work_and_restart() {
+    use sixm_lua::{Limits, LuaRuntime};
+    use std::time::Duration;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("sixm-dashboard-runtime-{}-{id}", std::process::id()));
+        match std::fs::create_dir(&p) {
+            Ok(()) => break p,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("create dashboard runtime fixture: {e}"),
+        }
+    };
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let scripts = root.join("resources");
+    let write = |name: &str, file: &str, contents: &str| {
+        let dir = scripts.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(file), contents).unwrap();
+    };
+    write("mixed", "fxmanifest.lua", "fx_version 'cerulean'\ngame 'gta6'\nserver_scripts {'run.lua','run.js'}");
+    write("mixed", "run.lua", r#"
+        RegisterCommand('runtime_lua_work', function() SetTimeout(60000, function() end) end, true)
+        RegisterCommand('runtime_lua_budget', function() while true do end end, true)
+        RegisterCommand('runtime_lua_error', function() error('fixture ordinary error') end, true)
+    "#);
+    write("mixed", "run.js", r#"
+        RegisterCommand('runtime_js_work', () => setTimeout(() => {}, 60000), true);
+        RegisterCommand('runtime_js_budget', () => { while (true) {} }, true);
+    "#);
+    write("control", "fxmanifest.lua", "fx_version 'cerulean'\ngame 'gta6'\nserver_script 'run.lua'");
+    write("control", "run.lua", "local value = 'control'");
+    let mut r = rig_in(root.clone(), &["add_ace operator.kim dashboard.resources allow"]);
+    let (host, csrf) = login(&mut r.d, "alex", HOST_PW);
+    let (moderator, _) = login(&mut r.d, "kim", MOD_PW);
+    let roles = RolesConfig { aces: DEFAULT_ACES.iter().map(|s| s.to_string()).collect(), ..RolesConfig::default() };
+    let limits = Limits { call: Duration::from_millis(25), start: Duration::from_millis(100), ..Limits::default() };
+    let manager = Manager::new(&scripts, LuaRuntime::new(&scripts, limits));
+    assert!(manager.discovery().errors().next().is_none());
+    let mut console = Console::new(Perms::new(roles), Some(manager), &root);
+    let snapshot = |r: &mut Rig, console: &Console<LuaRuntime>| {
+        r.view.lock().unwrap().resources = resource_rows(console.resources.as_ref().unwrap());
+        let result = r.d.handle(local(), &get("/api/resources", Some(&host))).unwrap();
+        assert_eq!(result.status, 200);
+        result.text()
+    };
+    let route = |r: &mut Rig, console: &mut Console<LuaRuntime>, path: &str, form: &str| {
+        assert_eq!(r.d.handle(local(), &post(path, Some(&host), Some(&csrf), form)).unwrap().status, 200);
+        let job = r.jobs.lock().unwrap().pop().unwrap();
+        let result = run_job(console, &job).unwrap();
+        assert!(!result.iter().any(|s| s.starts_with("Error:")), "{result:?}");
+    };
+    let stopped = "\"name\":\"mixed\",\"running\":false,\"blocked\":null,\"runtime\":null";
+    assert!(snapshot(&mut r, &console).contains(stopped));
+    assert_eq!(r.d.handle(local(), &get("/api/resources", Some(&moderator))).unwrap().status, 403);
+    route(&mut r, &mut console, "/api/resource", "action=start&name=control");
+    route(&mut r, &mut console, "/api/resource", "action=start&name=mixed");
+    for command in ["runtime_lua_work", "runtime_js_work", "runtime_lua_error", "runtime_lua_budget", "runtime_js_budget"] {
+        route(&mut r, &mut console, "/api/console", &format!("line={command}"));
+    }
+    let visible = snapshot(&mut r, &console);
+    let counter = {
+        let view = r.view.lock().unwrap();
+        let mixed = view.resources.iter().find(|row| row.name == "mixed").unwrap().runtime.unwrap();
+        let control = view.resources.iter().find(|row| row.name == "control").unwrap().runtime.unwrap();
+        assert_eq!(mixed.pending, 2);
+        assert_eq!(mixed.budget_overruns, 2);
+        assert!(mixed.memory_bytes > 0);
+        assert_eq!(control.pending, 0);
+        assert_eq!(control.budget_overruns, 0);
+        mixed
+    };
+    assert!(visible.contains(&format!("\"runtime\":{{\"memory_bytes\":{},\"pending\":2,\"budget_overruns\":2}}", counter.memory_bytes)));
+    let logs = console.resources.as_mut().unwrap().runtime_mut().take_log();
+    assert!(logs.iter().any(|r| r.resource == "mixed" && r.error && r.text.contains("fixture ordinary error")));
+    assert!(!visible.contains("fixture ordinary error"));
+    route(&mut r, &mut console, "/api/resource", "action=restart&name=mixed");
+    assert!(snapshot(&mut r, &console).contains("\"pending\":0,\"budget_overruns\":0"));
+    {
+        let view = r.view.lock().unwrap();
+        let restarted = view.resources.iter().find(|row| row.name == "mixed").unwrap().runtime.unwrap();
+        assert_eq!((restarted.pending, restarted.budget_overruns), (0, 0));
+    }
+    route(&mut r, &mut console, "/api/resource", "action=stop&name=mixed");
+    assert!(snapshot(&mut r, &console).contains(stopped));
+    r.view.lock().unwrap().acl.command("add_ace operator.alex dashboard.resources deny").unwrap();
+    assert_eq!(r.d.handle(local(), &get("/api/resources", Some(&host))).unwrap().status, 403);
+}
+
+/// SixM v0.8: moderators see the anticheat's evidence (newest first, `ip:` identifiers hidden, addresses
+/// redacted), and judgements the main loop writes share the audit log.
+#[test]
+fn moderators_see_cheat_evidence_and_the_audit_is_shared() {
+    use crate::anticheat::{Action, Check, Detection};
+    let mut r = rig("cheats", &[]);
+    let shared: audit::SharedAudit = Arc::new(Mutex::new(Audit::new(None)));
+    r.d = r.d.with_shared_audit(shared.clone());
+    let (t, _) = login(&mut r.d, "kim", MOD_PW);
+    {
+        let mut v = r.view.lock().unwrap();
+        v.anticheat = "speed=log teleport=kick".into();
+        let d = |id: u8, identifier: &str, check, detail: &str, action| Detection {
+            at: 10, id, name: format!("p{id}"), identifier: identifier.into(), check, detail: detail.into(), strikes: 1, action, exempt: false,
+        };
+        v.detections.push(d(1, "sixm:ab", Check::Speed, "70 m/s on foot", Action::Log));
+        v.detections.push(d(2, "ip:25.1.2.3", Check::Teleport, "from 25.1.2.3:4000 moved 2000 m", Action::Kick));
+    }
+    let a = r.d.handle(local(), &get("/api/anticheat", Some(&t))).unwrap();
+    assert_eq!(a.status, 200, "{}", a.text());
+    let text = a.text();
+    assert!(text.starts_with("{\"settings\":\"speed=log teleport=kick\",\"detections\":[{\"at\":10,\"id\":2,"), "{text}");
+    assert!(text.contains("\"identifier\":\"ip:<hidden>\"") && !text.contains("25.1.2.3"), "{text}");
+    assert!(text.contains("\"check\":\"speed\"") && text.contains("\"action\":\"kick\""), "{text}");
+    // The main loop's line and the dashboard's own land in the same log.
+    shared.lock().unwrap().record(11, "anticheat", "anticheat kick", Outcome::Ok, "teleport #2");
+    let _ = r.d.handle(local(), &get("/api/audit", Some(&t)));
+    let lines = audit_lines(&r.d);
+    assert!(lines.iter().any(|l| l.contains("anticheat\tanticheat kick")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("kim")), "{lines:?}");
+}
+
+/// SixM v0.6: moderators ask for screenshots and look at them; players' crash reports are for hosts. Opening a
+/// picture or report is audited; names outside the folders are refused.
+#[test]
+fn screenshots_for_moderators_crash_reports_for_hosts() {
+    let mut r = rig("captures", &[]);
+    let shots = r.dir.join(crate::captures::SCREENSHOT_DIR);
+    let crashes = r.dir.join(crate::captures::CLIENT_CRASH_DIR);
+    std::fs::create_dir_all(&shots).unwrap();
+    std::fs::create_dir_all(&crashes).unwrap();
+    std::fs::write(shots.join("1700000000-3.jpg"), [0xFF, 0xD8, 0xFF, 0xD9]).unwrap();
+    std::fs::write(shots.join("1700000000-3.txt"), "player: Ann\nid: 3\nidentifier: sixm:abc\nby: kim (dashboard)\nreason: wallhack\nat: 1700000000\n").unwrap();
+    std::fs::write(crashes.join("1700000001-3.txt"), "SixM client crash report").unwrap();
+    std::fs::write(r.dir.join("secret.jpg"), "no").unwrap();
+
+    let (kim, csrf) = login(&mut r.d, "kim", MOD_PW);
+    let a = r.d.handle(local(), &post("/api/screenshot", Some(&kim), Some(&csrf), "id=3&reason=wall+hack")).unwrap();
+    assert_eq!(a.status, 200, "{}", a.text());
+    assert_eq!(r.jobs.lock().unwrap().last().unwrap().line, "screenshot 3 wall hack");
+    assert_eq!(r.d.handle(local(), &post("/api/screenshot", Some(&kim), Some(&csrf), "id=x")).unwrap().status, 400);
+
+    let list = r.d.handle(local(), &get("/api/screenshots", Some(&kim))).unwrap();
+    assert_eq!(list.status, 200);
+    let text = list.text();
+    assert!(text.contains("\"file\":\"1700000000-3.jpg\"") && text.contains("\"reason\":\"wallhack\"") && text.contains("\"player\":\"Ann\""), "{text}");
+    let pic = r.d.handle(local(), &get("/api/screenshot?file=1700000000-3.jpg", Some(&kim))).unwrap();
+    assert_eq!((pic.status, pic.content_type, pic.body.len()), (200, "image/jpeg", 4));
+    for bad in ["../secret.jpg", "secret.jpg", "1700000000-3.txt", "%2e%2e%2fsecret.jpg"] {
+        assert_eq!(r.d.handle(local(), &get(&format!("/api/screenshot?file={bad}"), Some(&kim))).unwrap().status, 404, "{bad}");
+    }
+    assert!(audit_lines(&r.d).iter().any(|l| l.contains("\tkim\tview screenshot\tok\t1700000000-3.jpg")), "{:?}", audit_lines(&r.d));
+
+    // A moderator can't read crash reports, a host can.
+    assert_eq!(r.d.handle(local(), &get("/api/crashes", Some(&kim))).unwrap().status, 403);
+    assert_eq!(r.d.handle(local(), &get("/api/crash?file=1700000001-3.txt", Some(&kim))).unwrap().status, 403);
+    let (host, _) = login(&mut r.d, "alex", HOST_PW);
+    assert!(r.d.handle(local(), &get("/api/crashes", Some(&host))).unwrap().text().contains("1700000001-3.txt"));
+    let rep = r.d.handle(local(), &get("/api/crash?file=1700000001-3.txt", Some(&host))).unwrap();
+    assert_eq!((rep.status, rep.text().as_str()), (200, "SixM client crash report"));
+
+    // server.cfg can still take screenshots away from moderators.
+    let mut r = rig("captures-deny", &["add_ace group.dashboard_moderator command.screenshot deny"]);
+    let (kim, csrf) = login(&mut r.d, "kim", MOD_PW);
+    assert_eq!(r.d.handle(local(), &post("/api/screenshot", Some(&kim), Some(&csrf), "id=3")).unwrap().status, 403);
+    assert!(r.jobs.lock().unwrap().is_empty());
+}

@@ -1,0 +1,17 @@
+[package]
+name = "sixm-directory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "SixM server directory: opt-in listing, join codes and invitations (self-hosted, no third-party service)"
+
+[[bin]]
+name = "sixm-directory"
+path = "src/main.rs"
+
+[dependencies]
+revived-proto = { path = "../revived-proto" }
+getrandom = "0.2"   # MIT OR Apache-2.0: invitation codes
+serde = { version = "1", features = ["derive"] }   # MIT OR Apache-2.0
+serde_json = "1"    # MIT OR Apache-2.0: the directory API's JSON bodies

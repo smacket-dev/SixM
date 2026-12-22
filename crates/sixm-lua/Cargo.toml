@@ -1,0 +1,15 @@
+[package]
+name = "sixm-lua"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "SixM server-side Lua 5.4 runtime for resources (sandboxed, budgeted)"
+
+[dependencies]
+sixm-lua-core = { path = "../sixm-lua-core" }
+sixm-js = { path = "../sixm-js" } # SixM v0.4: JavaScript scripts
+sixm-dotnet = { path = "../sixm-dotnet" } # SixM v0.4: C# scripts
+sixm-resources = { path = "../sixm-resources" }
+revived-proto = { path = "../revived-proto" }
+sixm-http = { path = "../sixm-http" } # SixM v0.4: PerformHttpRequest, SetHttpHandler

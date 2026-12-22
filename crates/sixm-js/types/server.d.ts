@@ -1,0 +1,242 @@
+// SixM JavaScript and TypeScript typings for server scripts (and shared scripts on the server).
+/// <reference path="./shared.d.ts" />
+
+/** Sends `eventName` to player `target` (a server ID), or to everyone with -1. */
+declare function emitNet(eventName: string, target: number | string, ...args: SixMValue[]): void;
+declare function TriggerClientEvent(eventName: string, target: number | string, ...args: SixMValue[]): void;
+/** Not in SixM yet: throws. */
+declare function TriggerLatentClientEvent(eventName: string, target: number | string, bps: number, ...args: SixMValue[]): void;
+declare function RegisterServerEvent(eventName: string, callback?: (...args: any[]) => void): void;
+
+/** Server-only connection check; a returned Promise is not awaited. */
+interface SixMConnectingDeferrals {
+    defer(): void;
+    update(text: string): void;
+    done(reason?: string): void;
+    handover(data: Record<string, SixMValue> | SixMValue[]): void;
+}
+type SixMConnectingHandler = (name: string, setKickReason: (reason: string) => void, deferrals: SixMConnectingDeferrals) => void;
+declare function on(eventName: 'playerConnecting', callback: SixMConnectingHandler): SixMConnectingHandler;
+declare function addEventListener(eventName: 'playerConnecting', callback: SixMConnectingHandler): SixMConnectingHandler;
+declare function AddEventHandler(eventName: 'playerConnecting', callback: SixMConnectingHandler): SixMConnectingHandler;
+
+// Players.
+/** Connected players' server IDs, as strings. */
+declare function getPlayers(): string[];
+declare function GetPlayers(): string[];
+declare function GetPlayerIdentifiers(player: number | string): string[];
+declare function GetNumPlayerIdentifiers(player: number | string): number;
+declare function GetPlayerIdentifier(player: number | string, index: number): string | null;
+declare function GetPlayerIdentifierByType(player: number | string, identifierType: string): string | null;
+declare function DropPlayer(player: number | string, reason?: string): void;
+/** SixM v0.3: data scripts gave `deferrals.handover` while the player connected (docs/sixm/joining.md). */
+declare function GetPlayerHandoverData(player: number | string): Record<string, unknown>;
+
+/** SixM extension: commit 1–16 own-resource string sets or false deletes. Unix/private stores only; throws on refusal. */
+declare function SixMCommitResourceKvpBatch(changes: readonly (readonly [key: string, value: string | false])[]): true;
+
+// Entities, routing buckets.
+declare function GetHashKey(name: string): number;
+declare function CreateVehicle(model: number | string, x: number, y: number, z: number, heading: number, isNetwork: boolean, netMissionEntity: boolean): number;
+declare function CreateVehicleServerSetter(model: number | string, type: string, x: number, y: number, z: number, heading: number): number;
+declare function CreatePed(pedType: number, model: number | string, x: number, y: number, z: number, heading: number, isNetwork: boolean, bScriptHostPed: boolean): number;
+declare function CreateObject(model: number | string, x: number, y: number, z: number, isNetwork: boolean, netMissionEntity: boolean, doorFlag: boolean): number;
+declare function CreateObjectNoOffset(model: number | string, x: number, y: number, z: number, isNetwork: boolean, netMissionEntity: boolean, doorFlag: boolean): number;
+declare function DeleteEntity(entity: number): void;
+/** Read-only SixM subset. Use a server creation handle, not a network ID or player ped. */
+declare function Entity(handle: number): { readonly state: Readonly<Record<string, boolean | number | string | undefined>> };
+/** SixM extension. True means queued, not accepted; null deletes an own live server-script entity key. */
+declare function SixMQueueOwnedEntityStateScalar(handle: number, key: string, value: boolean | number | string | null, replicated?: boolean): boolean;
+declare function GetEntityType(entity: number): number;
+declare function SetEntityHeading(entity: number, heading: number): void;
+declare function NetworkGetEntityOwner(entity: number): number;
+declare function NetworkGetNetworkIdFromEntity(entity: number): number;
+declare function NetworkGetEntityFromNetworkId(netId: number): number;
+declare function GetEntityHealth(entity: number): number;
+declare function GetEntityMaxHealth(entity: number): number;
+declare function GetPedArmour(ped: number): number;
+declare function SetPedArmour(ped: number, amount: number): void;
+/** SixM v0.6: a living player's health, 1..200 (the server holds health). */
+declare function SetEntityHealth(ped: number, health: number): void;
+/** SixM v0.6: whether the player holds the ACE object (roles, groups, identifiers; deny wins). */
+declare function IsPlayerAceAllowed(player: number | string, object: string): boolean;
+declare function GetSelectedPedWeapon(ped: number): number;
+declare function GiveWeaponToPed(ped: number, weapon: number | string, ammo: number, isHidden: boolean, equipNow: boolean): void;
+declare function RemoveWeaponFromPed(ped: number, weapon: number | string): void;
+declare function RemoveAllPedWeapons(ped: number, p1?: boolean): void;
+declare function SetPedAmmo(ped: number, weapon: number | string, ammo: number): void;
+declare function GetPedSourceOfDeath(ped: number): number;
+declare function GetPedCauseOfDeath(ped: number): number;
+declare function GetEntityRoutingBucket(entity: number): number;
+declare function SetEntityRoutingBucket(entity: number, bucket: number): void;
+declare function GetPlayerRoutingBucket(player: number | string): number;
+declare function SetPlayerRoutingBucket(player: number | string, bucket: number): void;
+declare function SetRoutingBucketEntityLockdownMode(bucket: number, mode: 'strict' | 'relaxed' | 'inactive'): void;
+// SixM v0.2 (protocol 12): interiors and map state per routing bucket, given to every player of the bucket.
+// Setters return false when the bucket holds as many as it may, or (doors) when there is no such door.
+declare function SetRoutingBucketIpl(bucket: number, iplName: string, active: boolean): boolean;
+declare function ClearRoutingBucketIpl(bucket: number, iplName: string): boolean;
+declare function IsRoutingBucketIplActive(bucket: number, iplName: string): boolean;
+declare function GetRoutingBucketIpls(bucket: number): Record<string, boolean>;
+declare function SetRoutingBucketInteriorEntitySet(bucket: number, x: number, y: number, z: number, entitySetName: string, active: boolean): boolean;
+declare function ClearRoutingBucketInteriorEntitySet(bucket: number, x: number, y: number, z: number, entitySetName: string): boolean;
+declare function IsRoutingBucketInteriorEntitySetActive(bucket: number, x: number, y: number, z: number, entitySetName: string): boolean;
+/** `doorHash`: the script's own number for the door, or a name hashed like GetHashKey. */
+declare function AddRoutingBucketDoor(bucket: number, doorHash: number | string, modelHash: number | string, x: number, y: number, z: number): boolean;
+declare function RemoveRoutingBucketDoor(bucket: number, doorHash: number | string): boolean;
+/** DoorSystemSetDoorState's states: 0 unlocked, 1 locked, 2 locked until out of area, 3-6 forced this frame. */
+declare function SetRoutingBucketDoorState(bucket: number, doorHash: number | string, state: 0 | 1 | 2 | 3 | 4 | 5 | 6): boolean;
+declare function SetRoutingBucketDoorOpenRatio(bucket: number, doorHash: number | string, ratio: number | null): boolean;
+declare function IsRoutingBucketDoorRegistered(bucket: number, doorHash: number | string): boolean;
+/** -1 if the bucket has no such door. */
+declare function GetRoutingBucketDoorState(bucket: number, doorHash: number | string): number;
+declare function GetRoutingBucketDoorOpenRatio(bucket: number, doorHash: number | string): number;
+/** SixM v0.2: off stops every player's game in the bucket from making NPCs and traffic. */
+declare function SetRoutingBucketPopulationEnabled(bucket: number, mode: boolean): void;
+/** FiveM's ePopulationType: 2 parked, 4 scenario, 5 ambient (in entityCreating), 7 script entities, else 0. */
+declare function GetEntityPopulationType(entity: number): number;
+
+// SixM v0.4: HTTP (docs/sixm/http.md).
+/** Response headers, names in lowercase. */
+type SixMHttpHeaders = { [name: string]: string };
+interface SixMHttpOptions {
+    /** Follow redirects (default true). */
+    followLocation?: boolean;
+    /** SixM: the time limit in milliseconds (default 15000, at most 30000). */
+    timeout?: number;
+}
+/**
+ * Sends a request in the background; `callback` runs on a later server tick. `status` is 0 when no
+ * answer came (refused by the allowlist or the private-address guard, timed out, unreachable), with the
+ * reason in `errorData`. A 4xx or 5xx answer has no `body`; its body is `errorData`. Returns the request's id.
+ */
+declare function PerformHttpRequest(
+    url: string,
+    callback: ((status: number, body: string | null, headers: SixMHttpHeaders, errorData: string | null) => void) | null,
+    method?: string,
+    data?: string | object,
+    headers?: { [name: string]: string | number },
+    options?: SixMHttpOptions,
+): number;
+/** SixM: PerformHttpRequest as a promise of `[status, body, headers, errorData]`. */
+declare function PerformHttpRequestAwait(url: string, method?: string, data?: string | object, headers?: { [name: string]: string | number }, options?: SixMHttpOptions): Promise<[number, string | null, SixMHttpHeaders, string | null]>;
+interface SixMHttpRequest {
+    method: string;
+    /** The path after /<resource>, with the query string. */
+    path: string;
+    headers: { [name: string]: string };
+    address: string;
+    body: string;
+    setDataHandler(cb: (data: string) => void): void;
+}
+interface SixMHttpResponse {
+    writeHead(status: number, headers?: { [name: string]: string | number }): void;
+    setHeader(name: string, value: string | number): void;
+    setStatus(status: number): void;
+    write(data: string): void;
+    send(data?: string | object): void;
+    end(data?: string | object): void;
+}
+/** Serves http://127.0.0.1:<health_port>/<resource>/... when the server's http_handlers setting is on. Pass null to stop. */
+declare function SetHttpHandler(handler: ((req: SixMHttpRequest, res: SixMHttpResponse) => void) | null): void;
+declare namespace SixM {
+    /** Sends to the connected members of bucket (0–255) at server dispatch time. */
+    function TriggerBucketClientEvent(bucket: number, eventName: string, ...args: SixMValue[]): void;
+    /** Used by PerformHttpRequest; call that instead. */
+    function HttpRequest(request: { url: string; method?: string; data?: string | null; headers?: object | null; followLocation?: boolean; timeout?: number | null }): number;
+    /** Used by SetHttpHandler; call that instead. */
+    function HttpHandler(on: boolean): void;
+    /** Used by SetHttpHandler; call that instead. */
+    function HttpRespond(id: number, status: number, headers: object | null, body: string): boolean;
+    /** SixM v0.6: one record in the server's audit log under this resource's name. False when too many are pending. */
+    function AuditLog(player: number | string, action: string, outcome?: 'ok' | 'denied' | 'failed', detail?: string): boolean;
+    /** SixM v0.6: brings a dead player back where they are, at full health. */
+    function RevivePlayer(player: number | string): void;
+    /** SixM v0.6: the cheat checks ignore the player's speed and teleports for up to 60 s (0 ends it). */
+    function ExemptPlayerMovement(player: number | string, seconds: number): boolean;
+}
+
+/** Server receipt snapshot for the latest script-pump tick; not verified physical position. */
+declare function GetPlayerPositionObservation(player: number | string): {
+    bucket: number;
+    epoch: string;
+    position?: [number, number, number];
+    ageUs?: number;
+    receiptSeq?: number;
+    receivedAtUs?: number;
+} | null;
+
+/** Number of matching manifest values of an active server resource; zero if unavailable. */
+declare function GetNumResourceMetadata(resourceName: string, key: string): number;
+/** Zero-based active manifest value, or null if unavailable. */
+declare function GetResourceMetadata(resourceName: string, key: string, index: number): string | null;
+
+// SixM v0.3 (protocol 9): voice (docs/sixm/voice.md). The server owns channels: a non-spatial channel's
+// members hear each other anywhere in their routing bucket, a spatial one's within maxDistance.
+/** Mode 0 non-spatial, 1 spatial, 2 custom (treated as non-spatial), 3 temporary spatial. Returns the channel id, or 65535. */
+declare function CreateVoiceChannel(mode: 0 | 1 | 2 | 3, maxDistance: number): number;
+declare function DeleteVoiceChannel(channel: number): boolean;
+/** Adding a member again resets its muted and deaf state. Players leave every channel when they disconnect. */
+declare function AddPlayerToVoiceChannel(channel: number, player: number | string): boolean;
+declare function RemovePlayerFromVoiceChannel(channel: number, player: number | string): boolean;
+/** A muted member can hear but not speak in this channel. */
+declare function SetPlayerMutedInVoiceChannel(channel: number, player: number | string, muted: boolean): boolean;
+/** A deaf member can speak but not hear in this channel. */
+declare function SetPlayerDeafInVoiceChannel(channel: number, player: number | string, deaf: boolean): boolean;
+/** Mutes a player's voice for everyone on the server. */
+declare function MumbleSetPlayerMuted(player: number | string, toggle: boolean): void;
+declare function MumbleIsPlayerMuted(player: number | string): boolean;
+/** Legacy; SixM's client channels need no creation. */
+declare function MumbleCreateChannel(id: number): void;
+
+// SixM v0.2 (protocol 13): animations, scenarios and attachments on a player's ped or a server entity. Everyone in
+// the routing bucket sees them, players who arrive later too.
+declare function TaskPlayAnim(ped: number, dict: string, name: string, blendIn: number, blendOut: number, duration: number, flag: number, playbackRate: number, lockX: boolean, lockY: boolean, lockZ: boolean): void;
+declare function StopAnimTask(ped: number, dict: string, name: string, blendOut: number): void;
+declare function ClearPedTasks(ped: number): void;
+declare function ClearPedTasksImmediately(ped: number): void;
+declare function ClearPedSecondaryTask(ped: number): void;
+declare function TaskStartScenarioInPlace(ped: number, name: string, timeToLeave: number, playEnterAnim: boolean): void;
+declare function TaskStartScenarioAtPosition(ped: number, name: string, x: number, y: number, z: number, heading: number, duration: number, sittingScenario: boolean, teleport: boolean): void;
+declare function AttachEntityToEntity(entity1: number, entity2: number, boneIndex: number, xPos: number, yPos: number, zPos: number, xRot: number, yRot: number, zRot: number, p9: boolean, useSoftPinning: boolean, collision: boolean, isPed: boolean, vertexIndex: number, fixedRot: boolean): void;
+declare function DetachEntity(entity: number, dynamic: boolean, collision: boolean): void;
+// SixM v0.2 (protocol 17): wanted levels and police. The server holds every player's level, capped at its routing
+// bucket's maximum. The bucket argument is SixM's (default 0): the rules apply to every player in that bucket.
+declare function SetPlayerWantedLevel(player: number | string, wantedLevel: number, delayedResponse: boolean): void;
+declare function ClearPlayerWantedLevel(player: number | string): void;
+declare function GetPlayerWantedLevel(player: number | string): number;
+declare function IsPlayerWantedLevelGreater(player: number | string, wantedLevel: number): boolean;
+/** 0..6, for every player in `bucket` (default 0). */
+declare function SetMaxWantedLevel(maxWantedLevel: number, bucket?: number): void;
+declare function GetMaxWantedLevel(bucket?: number): number;
+/** FiveM's dispatch service numbers 1..15; GTA VI's police come or not on service 1 (police automobile). */
+/** SixM extra: FiveM's client `EnableDispatchService`, for a routing bucket (default 0). */
+declare function EnableDispatchService(dispatchService: number, toggle: boolean, bucket?: number): void;
+/** Alias of `EnableDispatchService`. */
+declare function SetDispatchServiceActive(dispatchService: number, toggle: boolean, bucket?: number): void;
+/** SixM extra. */
+declare function IsDispatchServiceActive(dispatchService: number, bucket?: number): boolean;
+// SixM v0.2 (protocol 11): boats, aircraft and trains, as the vehicle's owner (or CreateVehicleServerSetter) reported them.
+declare function CreateVehicleServerSetter(model: number | string, type: 'automobile' | 'bike' | 'boat' | 'heli' | 'plane' | 'submarine' | 'trailer' | 'train', x: number, y: number, z: number, heading: number): number;
+declare function GetVehicleType(vehicle: number): string | undefined;
+/** 0 deployed, 1 closing, 2 opening, 3 retracted, 4 broken. */
+declare function GetLandingGearState(vehicle: number): number;
+declare function GetIsVehicleEngineRunning(vehicle: number): boolean;
+declare function GetHeliMainRotorHealth(vehicle: number): number;
+declare function GetHeliTailRotorHealth(vehicle: number): number;
+declare function GetHeliRearRotorHealth(vehicle: number): number;
+declare function IsHeliTailBoomBroken(vehicle: number): boolean;
+/** SixM: rotor or propeller speed, 0..1. */
+declare function GetHeliBladesSpeed(vehicle: number): number;
+declare function GetVehicleFlightNozzlePosition(vehicle: number): number;
+/** SixM: whether a boat is anchored. */
+declare function IsBoatAnchored(vehicle: number): boolean;
+declare function GetTrainCarriageEngine(train: number): number;
+declare function GetTrainCarriageIndex(train: number): number;
+declare function GetTrainTrackIndex(train: number): number;
+declare function GetTrainDirection(train: number): boolean;
+declare function GetTrainCruiseSpeed(train: number): number;
+declare function DoesTrainStopAtStations(train: number): boolean;
+declare function GetTrainForwardCarriage(train: number): number;
+declare function GetTrainBackwardCarriage(train: number): number;
+declare function IsTrainCaboose(train: number): boolean;

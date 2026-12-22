@@ -1,0 +1,18 @@
+<Project>
+  <!-- SixM's managed side: the C# runtime's host and API. Only the .NET runtime's own libraries
+       (MIT, https://github.com/dotnet/runtime) are used: no NuGet packages. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <Version>0.4.0</Version>
+    <Authors>SixM</Authors>
+    <Copyright>SixM contributors. GPL-3.0-or-later.</Copyright>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+</Project>

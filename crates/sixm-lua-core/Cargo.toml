@@ -1,0 +1,17 @@
+[package]
+name = "sixm-lua-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "SixM's Lua 5.4 script engine shared by the server and the client (sandboxed, budgeted)"
+
+[dependencies]
+sixm-resources = { path = "../sixm-resources" }
+revived-proto = { path = "../revived-proto" } # SixM v0.4: network event payloads
+# MIT. Builds Lua 5.4 (MIT) from source, so no system Lua is needed.
+mlua = { version = "0.12", default-features = false, features = ["lua54", "vendored"] }
+# Unlicense OR MIT. Substring search for plain string.find (already used by mlua).
+memchr = "2"
+# MIT OR Apache-2.0, already locked: the `json` global, moved here from sixm-lua in v0.5.
+serde_json = { version = "1", features = ["float_roundtrip"] }

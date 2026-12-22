@@ -1,0 +1,311 @@
+//! Ghost overlay: name tags with distance over other players, arrows at the screen
+//! edge for players off screen or behind the camera, and a one-line HUD.
+//!
+//! **v0 draws in its own window** (`win`, Windows only): click-through and see-through, owned by
+//! larp's window so it stays just above it (and stays out of `Process.MainWindowHandle`, which the
+//! runner uses). larp only runs windowed or borderless (its "fullscreen" is borderless,
+//! `larp-gpu` host.rs), so such a window always shows over the game, and the runner's screenshots,
+//! copied from the screen while larp is in front, include it. A Present hook can replace
+//! the window later; this layout stays.
+//!
+//! This file is the layout: plain math on [`Frame`], tested on any OS.
+
+#[cfg(windows)]
+pub mod win;
+
+use crate::core::session::GhostView;
+
+/// What the tick hands the overlay each frame.
+#[derive(Clone, Debug, Default)]
+pub struct Frame {
+    /// False outside the world (loading, menus, cutscenes): draw nothing but the HUD.
+    pub in_world: bool,
+    pub hud: String,
+    pub ghosts: Vec<GhostView>,
+    /// SixM v0.4: the game camera, for client scripts' 3D text and markers.
+    pub camera: Option<crate::game::Camera>,
+}
+
+/// A rectangle in window client pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// The title draws 16:9 and larp letterboxes any other window shape: the picture's rectangle in a
+/// client area of `w` × `h`.
+pub fn picture(w: f32, h: f32) -> Rect {
+    const ASPECT: f32 = 16.0 / 9.0;
+    if w <= 0.0 || h <= 0.0 {
+        return Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+    }
+    if w / h > ASPECT {
+        let pw = h * ASPECT;
+        Rect { x: (w - pw) / 2.0, y: 0.0, w: pw, h }
+    } else {
+        let ph = w / ASPECT;
+        Rect { x: 0.0, y: (h - ph) / 2.0, w, h: ph }
+    }
+}
+
+/// Which edge an off-screen marker sits on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Left,
+    Right,
+    Top,
+    /// Behind the camera.
+    Bottom,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
+    /// A name tag centred on (x, y) in client pixels: `name` over `dist`.
+    Tag { x: f32, y: f32, name: String, dist: String, faded: bool },
+    /// A marker at the picture's edge for someone off screen.
+    Arrow { x: f32, y: f32, edge: Edge, label: String },
+}
+
+/// Tags further than this are hidden (too small to matter); arrows still show.
+pub const MAX_TAG_DIST: f64 = 500.0;
+/// Margin between edge markers and the picture's border, pixels.
+pub const EDGE_MARGIN: f32 = 28.0;
+
+fn dist_text(d: f64) -> String {
+    if !d.is_finite() {
+        String::new()
+    } else if d < 1000.0 {
+        format!("{d:.0} m")
+    } else {
+        format!("{:.1} km", d / 1000.0)
+    }
+}
+
+/// The items to draw for `frame` in a client area of `w` × `h`.
+pub fn layout(frame: &Frame, w: f32, h: f32) -> Vec<Item> {
+    let mut items = Vec::new();
+    if !frame.in_world {
+        return items;
+    }
+    let pic = picture(w, h);
+    if pic.w < 50.0 {
+        return items;
+    }
+    let to_px = |p: [f32; 2]| (pic.x + p[0] * pic.w, pic.y + p[1] * pic.h);
+    let clamp_x = |x: f32| x.clamp(pic.x + EDGE_MARGIN, pic.x + pic.w - EDGE_MARGIN);
+    let clamp_y = |y: f32| y.clamp(pic.y + EDGE_MARGIN, pic.y + pic.h - EDGE_MARGIN);
+    for g in &frame.ghosts {
+        let dist = dist_text(g.dist);
+        let label = format!("{} {dist}", g.name).trim().to_string();
+        let faded = !matches!(g.kind, revived_net::SampleKind::Interpolated | revived_net::SampleKind::Extrapolated);
+        match g.tag.or(g.screen) {
+            Some(p) if (0.0..=1.0).contains(&p[0]) && (0.0..=1.0).contains(&p[1]) => {
+                if g.dist <= MAX_TAG_DIST || !g.dist.is_finite() {
+                    let (x, y) = to_px(p);
+                    items.push(Item::Tag { x, y, name: g.name.clone(), dist, faded });
+                }
+            }
+            Some(p) => {
+                // In front but off the picture: on the nearest edge, along the line from the centre.
+                let (cx, cy) = (p[0] - 0.5, p[1] - 0.5);
+                let edge = if cx.abs() * pic.w >= cy.abs() * pic.h {
+                    if cx < 0.0 { Edge::Left } else { Edge::Right }
+                } else if cy < 0.0 {
+                    Edge::Top
+                } else {
+                    Edge::Bottom
+                };
+                let s = 0.5 / cx.abs().max(cy.abs()).max(1e-6);
+                let (x, y) = to_px([0.5 + cx * s, 0.5 + cy * s]);
+                items.push(Item::Arrow { x: clamp_x(x), y: clamp_y(y), edge, label });
+            }
+            None => {
+                // Behind the camera: along the bottom, on the side they're on.
+                let x = pic.x + g.side * pic.w;
+                items.push(Item::Arrow { x: clamp_x(x), y: pic.y + pic.h - EDGE_MARGIN, edge: Edge::Bottom, label });
+            }
+        }
+    }
+    items
+}
+
+/// SixM v0.4: what client scripts draw this frame (FiveM's `DrawMarker`, `EndTextCommandDisplayText`, `DrawRect`),
+/// in client pixels. Markers are outlines (rings, a cylinder's two rings and sides, a pin), not the game's 3D
+/// models. GDI can't blend: a colour shows solid at alpha 40 and up and not at all below it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScriptItem {
+    Text { x: f32, y: f32, text: String, px: f32, rgb: [u8; 3], align: sixm_lua_client::Align, wrap: [f32; 2], outline: bool },
+    Rect { x: f32, y: f32, w: f32, h: f32, rgb: [u8; 3] },
+    Lines { pts: Vec<(f32, f32)>, rgb: [u8; 3], closed: bool },
+}
+
+/// Alpha below this isn't drawn (GDI has no blending here).
+pub const MIN_ALPHA: u8 = 40;
+
+/// Lays out scripts' draws for a client area of `w` × `h`. `t` (seconds) bobs markers that ask for it.
+pub fn script_items(draws: &[sixm_lua_client::Draw], camera: Option<&crate::game::Camera>, w: f32, h: f32, t: f32) -> Vec<ScriptItem> {
+    use sixm_lua_client::{Anchor, Draw};
+    let pic = picture(w, h);
+    let mut out = Vec::new();
+    if pic.w < 50.0 {
+        return out;
+    }
+    let px = |p: [f32; 2]| (pic.x + p[0] * pic.w, pic.y + p[1] * pic.h);
+    let project = |world: [f64; 3]| camera.and_then(|c| c.project(world)).filter(|p| p.iter().all(|v| (-0.5..=1.5).contains(v)));
+    let place = |a: &Anchor| match a {
+        Anchor::Screen(p) => Some(*p),
+        Anchor::World(o, off) => project(*o).map(|p| [p[0] + off[0], p[1] + off[1]]),
+    };
+    for d in draws {
+        match d {
+            Draw::Text { text, at, style } if style.rgba[3] >= MIN_ALPHA && !text.is_empty() => {
+                let Some(p) = place(at) else { continue };
+                let (x, y) = px(p);
+                let wrap = [pic.x + style.wrap[0] * pic.w, pic.x + style.wrap[1] * pic.w];
+                out.push(ScriptItem::Text {
+                    x,
+                    y,
+                    text: text.clone(),
+                    px: (style.scale * pic.h * 0.065).clamp(6.0, 200.0),
+                    rgb: [style.rgba[0], style.rgba[1], style.rgba[2]],
+                    align: style.align,
+                    wrap,
+                    outline: style.outline || style.shadow,
+                });
+            }
+            Draw::Rect { at, size, rgba } if rgba[3] >= MIN_ALPHA => {
+                let Some(p) = place(at) else { continue };
+                let (cx, cy) = px(p);
+                let (rw, rh) = (size[0] * pic.w, size[1] * pic.h);
+                out.push(ScriptItem::Rect { x: cx - rw / 2.0, y: cy - rh / 2.0, w: rw, h: rh, rgb: [rgba[0], rgba[1], rgba[2]] });
+            }
+            Draw::Marker(m) if m.rgba[3] >= MIN_ALPHA => {
+                let rgb = [m.rgba[0], m.rgba[1], m.rgba[2]];
+                let bob = if m.bob { (t * 2.0).sin() as f64 * 0.15 } else { 0.0 };
+                let base = [m.pos[0], m.pos[1], m.pos[2] + bob];
+                let (rx, ry, hz) = (f64::from(m.scale[0]) / 2.0, f64::from(m.scale[1]) / 2.0, f64::from(m.scale[2]));
+                let ring = |z: f64| -> Option<Vec<(f32, f32)>> {
+                    (0..20)
+                        .map(|i| {
+                            let a = i as f64 / 20.0 * std::f64::consts::TAU;
+                            project([base[0] + rx * a.cos(), base[1] + ry * a.sin(), z]).map(px)
+                        })
+                        .collect()
+                };
+                match m.kind {
+                    // Cylinders: both rings and four sides.
+                    1 | 23 | 24 => {
+                        if let (Some(lo), Some(hi)) = (ring(base[2]), ring(base[2] + hz)) {
+                            for i in [0, 5, 10, 15] {
+                                out.push(ScriptItem::Lines { pts: vec![lo[i], hi[i]], rgb, closed: false });
+                            }
+                            out.push(ScriptItem::Lines { pts: lo, rgb, closed: true });
+                            out.push(ScriptItem::Lines { pts: hi, rgb, closed: true });
+                        }
+                    }
+                    // Flat rings and circles.
+                    6 | 25..=27 => {
+                        if let Some(r) = ring(base[2]) {
+                            out.push(ScriptItem::Lines { pts: r, rgb, closed: true });
+                        }
+                    }
+                    // Everything else (cones, chevrons, arrows, numbers...): a pin, point down at the position.
+                    _ => {
+                        let top = [base[0], base[1], base[2] + hz.max(0.5)];
+                        if let (Some(a), Some(b)) = (project(base).map(px), project(top).map(px)) {
+                            let half = ((b.1 - a.1).abs() * 0.35).clamp(3.0, 60.0);
+                            out.push(ScriptItem::Lines { pts: vec![a, (b.0 - half, b.1), (b.0 + half, b.1)], rgb, closed: true });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use revived_net::proto::PlayerState;
+    use revived_net::SampleKind;
+
+    fn ghost(name: &str, tag: Option<[f32; 2]>, side: f32, dist: f64) -> GhostView {
+        GhostView {
+            id: 1,
+            name: name.into(),
+            state: PlayerState::default(),
+            kind: SampleKind::Interpolated,
+            dist,
+            screen: tag,
+            tag,
+            side,
+        }
+    }
+
+    #[test]
+    fn letterbox() {
+        assert_eq!(picture(1920.0, 1080.0), Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 });
+        let wide = picture(2560.0, 1080.0);
+        assert_eq!((wide.x, wide.w), (320.0, 1920.0));
+        let tall = picture(1920.0, 1200.0);
+        assert_eq!((tall.y, tall.h), (60.0, 1080.0));
+    }
+
+    #[test]
+    fn tags_arrows_and_behind() {
+        let frame = Frame {
+            in_world: true,
+            hud: String::new(),
+            camera: None,
+            ghosts: vec![
+                ghost("on", Some([0.8, 0.54]), 0.8, 9.3),
+                ghost("left", Some([-0.5, 0.5]), 0.0, 17.0),
+                ghost("behind", None, 0.9, 4.0),
+                ghost("far", Some([0.5, 0.5]), 0.5, 2500.0),
+            ],
+        };
+        let items = layout(&frame, 1920.0, 1080.0);
+        assert_eq!(items.len(), 3, "{items:?}");
+        assert!(matches!(&items[0], Item::Tag { x, y, name, dist, .. } if (*x - 1536.0).abs() < 0.5 && (*y - 583.2).abs() < 0.5 && name == "on" && dist == "9 m"));
+        assert!(matches!(&items[1], Item::Arrow { x, edge: Edge::Left, label, .. } if *x == EDGE_MARGIN && label == "left 17 m"));
+        assert!(matches!(&items[2], Item::Arrow { x, y, edge: Edge::Bottom, .. } if (*x - 1728.0).abs() < 0.5 && *y == 1080.0 - EDGE_MARGIN));
+    }
+
+    #[test]
+    fn script_text_rects_and_markers_land_in_pixels() {
+        use sixm_lua_client::{Align, Anchor, Draw, Marker, TextStyle};
+        // A camera at the origin looking along +y: x right, z up, 90 degree wide.
+        let cam = crate::game::Camera {
+            pos: [0.0, 0.0, 0.0],
+            view_proj: [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]],
+        };
+        let style = TextStyle { align: Align::Centre, scale: 0.5, ..Default::default() };
+        let draws = vec![
+            Draw::Text { text: "hi".into(), at: Anchor::Screen([0.5, 0.9]), style },
+            Draw::Text { text: "3d".into(), at: Anchor::World([0.0, 10.0, 0.0], [0.0, -0.1]), style },
+            Draw::Text { text: "behind".into(), at: Anchor::World([0.0, -10.0, 0.0], [0.0, 0.0]), style },
+            Draw::Rect { at: Anchor::Screen([0.5, 0.5]), size: [0.1, 0.1], rgba: [0, 0, 0, 200] },
+            Draw::Rect { at: Anchor::Screen([0.5, 0.5]), size: [0.1, 0.1], rgba: [0, 0, 0, 10] },
+            Draw::Marker(Marker { kind: 1, pos: [0.0, 10.0, -1.0], dir: [0.0; 3], rot: [0.0; 3], scale: [2.0, 2.0, 1.0], rgba: [255, 0, 0, 100], bob: false, face_camera: false, rotate: false }),
+        ];
+        let items = script_items(&draws, Some(&cam), 1920.0, 1080.0, 0.0);
+        assert!(matches!(&items[0], ScriptItem::Text { x, y, px, .. } if *x == 960.0 && (*y - 972.0).abs() < 0.5 && (*px - 35.1).abs() < 0.1));
+        assert!(matches!(&items[1], ScriptItem::Text { x, y, text, .. } if text == "3d" && *x == 960.0 && (*y - 432.0).abs() < 0.5));
+        assert!(matches!(&items[2], ScriptItem::Rect { x, w, .. } if *x == 864.0 && *w == 192.0));
+        // A cylinder: four sides and two rings.
+        assert_eq!(items.len(), 3 + 6, "{items:?}");
+        assert!(script_items(&draws, None, 1920.0, 1080.0, 0.0).len() == 2, "no camera: only screen items");
+    }
+
+    #[test]
+    fn nothing_outside_the_world() {
+        let frame = Frame { in_world: false, hud: "x".into(), ghosts: vec![ghost("a", Some([0.5, 0.5]), 0.5, 1.0)], camera: None };
+        assert!(layout(&frame, 1920.0, 1080.0).is_empty());
+        assert_eq!(dist_text(1234.0), "1.2 km");
+    }
+}

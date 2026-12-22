@@ -1,0 +1,209 @@
+-- SixM server-side Lua prelude: what only server scripts have. Runs after the shared prelude
+-- (crates/sixm-lua-core/src/prelude.lua). Written from FiveM's public documentation only.
+local N, H = ...
+local tostring, tonumber = tostring, tonumber
+
+RegisterServerEvent = RegisterNetEvent
+
+-- Network events to players: one player's server ID, or -1 for everyone (protocol 5).
+function TriggerClientEvent(name, target, ...)
+    N.trigger_client(tostring(name), target, ...)
+end
+
+function TriggerLatentClientEvent()
+    error('TriggerLatentClientEvent: latent events are not in SixM yet; TriggerClientEvent carries up to 16 KiB', 2)
+end
+
+-- Players.
+GetPlayers = N.players
+GetPlayerName = N.player_name
+-- SixM v0.5: identifiers (sixm:<hex>, then ip:<address>) and removing a player.
+GetPlayerIdentifiers = N.player_identifiers
+function GetNumPlayerIdentifiers(src) return #N.player_identifiers(src) end
+function GetPlayerIdentifier(src, i)
+    return N.player_identifiers(src)[(tonumber(i) or -1) + 1]
+end
+function GetPlayerIdentifierByType(src, kind)
+    local prefix = tostring(kind) .. ':'
+    local ids = N.player_identifiers(src)
+    for i = 1, #ids do
+        if ids[i]:sub(1, #prefix) == prefix then return ids[i] end
+    end
+    return nil
+end
+function DropPlayer(src, reason)
+    N.drop(src, reason ~= nil and tostring(reason) or nil)
+end
+
+-- SixM v0.6: the server's access list (docs/sixm/permissions.md), as FiveM's IsPlayerAceAllowed.
+function IsPlayerAceAllowed(src, object)
+    return N.ace_allowed(src, object)
+end
+
+-- Player(id).state: the server's copy of a connected player's state bag.
+function Player(id)
+    return { state = H.bag('player:' .. tostring(id)) }
+end
+
+-- Entity(handle).state uses a server script handle, not a wire network ID.
+function Entity(handle)
+    return { state = H.bag('entity:' .. tostring(N.entity_bag_handle(handle))) }
+end
+
+-- SixM v0.4: HTTP (crates/sixm-lua/src/http.rs, docs/sixm/http.md). The natives sit in table SixM so
+-- JavaScript scripts share them; results arrive as the runtime's own events, for this resource only.
+SixM = SixM or {}
+SixM.TriggerBucketClientEvent = N.trigger_bucket_client
+-- SixM v0.6: SixM.AuditLog(player, action, outcome ('ok', 'denied' or 'failed'), detail): one record in the
+-- server's audit log (sixm-audit.log, the dashboard's Audit page), under this resource's name.
+SixM.AuditLog = N.audit
+SixM.HttpRequest = N.http_request
+SixM.HttpHandler = N.http_handler
+SixM.HttpRespond = N.http_respond
+
+local httpCallbacks, httpListening = {}, false
+
+-- PerformHttpRequest(url, cb(status, body, headers, errorData), method, data, headers, options).
+-- Runs in the background; cb runs on a later server tick. Status 0 means no answer (refused, timed
+-- out, unreachable), with the reason in errorData. options: followLocation (default true) and, in
+-- SixM, timeout in milliseconds (default 15000, at most 30000).
+function PerformHttpRequest(url, cb, method, data, headers, options)
+    if cb ~= nil and type(cb) ~= 'function' and not (type(cb) == 'table' and getmetatable(cb) and getmetatable(cb).__call) then
+        error('PerformHttpRequest: the callback must be a function', 2)
+    end
+    if type(headers) ~= 'table' then headers = nil end
+    if type(options) ~= 'table' then options = {} end
+    if not httpListening then
+        httpListening = true
+        N.add_handler('__sixm_internal:httpResponse', function(id, status, body, rheaders, err)
+            local f = httpCallbacks[id]
+            httpCallbacks[id] = nil
+            if f then f(status, body, rheaders, err) end
+        end)
+    end
+    local follow = options.followLocation
+    if follow == nil then follow = true end
+    local id = N.http_request({
+        url = tostring(url),
+        method = method ~= nil and tostring(method) or 'GET',
+        data = data ~= nil and tostring(data) or nil,
+        headers = headers,
+        followLocation = follow and true or false,
+        timeout = tonumber(options.timeout),
+    })
+    httpCallbacks[id] = cb or false
+    return id
+end
+
+-- PerformHttpRequestAwait(url, method, data, headers, options) -> status, body, headers, errorData.
+-- Waits inside the calling thread.
+function PerformHttpRequestAwait(url, method, data, headers, options)
+    local out
+    PerformHttpRequest(url, function(...) out = table.pack(...) end, method, data, headers, options)
+    while not out do Wait(0) end
+    return table.unpack(out, 1, 4)
+end
+
+-- SetHttpHandler(function(req, res)): requests to http://127.0.0.1:<health_port>/<resource>/...
+-- when the server's http_handlers setting is on. req: method, path, headers, address, body and
+-- setDataHandler(cb); res: writeHead(status, headers), write(data), send(data). Answer within 30 s.
+local httpHandler
+local httpHandlerBound = false
+function SetHttpHandler(fn)
+    if fn ~= nil and type(fn) ~= 'function' then error('SetHttpHandler needs a function', 2) end
+    -- Unregistering the route leaves this resource's internal bridge installed.
+    if not httpHandlerBound and fn ~= nil then
+        N.add_handler('__sixm_internal:httpRequest', function(id, method, path, rheaders, body, address)
+            local handler = httpHandler
+            if not handler then N.http_respond(id, 404, nil, 'no handler\n') return end
+            local status, outHeaders, parts, sent = 200, {}, {}, false
+            local req = { method = method, path = path, headers = rheaders, address = address, body = body }
+            function req.setDataHandler(cb)
+                if type(cb) ~= 'function' then error('setDataHandler needs a function', 2) end
+                Citizen.CreateThread(function() cb(body) end)
+            end
+            local res = {}
+            function res.writeHead(code, h)
+                status = tonumber(code) or 200
+                if type(h) == 'table' then for k, v in pairs(h) do outHeaders[k] = v end end
+            end
+            function res.setHeader(k, v) outHeaders[tostring(k)] = v end
+            function res.setStatus(code) status = tonumber(code) or status end
+            function res.write(d) if d ~= nil then parts[#parts + 1] = tostring(d) end end
+            function res.send(d)
+                if sent then return end
+                sent = true
+                if d ~= nil then parts[#parts + 1] = tostring(d) end
+                N.http_respond(id, status, outHeaders, table.concat(parts))
+            end
+            res['end'] = res.send
+            handler(req, res)
+        end)
+        httpHandlerBound = true
+    end
+    httpHandler = fn
+    N.http_handler(fn ~= nil)
+end
+
+-- SixM v0.3 (protocol 8): playerConnecting with deferrals (docs.fivem.net "playerConnecting"). The host dispatches
+-- registered callbacks for each join; each resource's playerConnecting handler gets its own
+-- setKickReason and deferrals, bound to the join's temporary id. CancelEvent() refuses the join with the kick
+-- reason; deferrals.defer() makes the join wait for this resource's deferrals.done([reason]).
+-- presentCard shows a card's text for now: every "text" (and "title") of an Adaptive Card, as a table or JSON.
+local function cardText(card)
+    local parts = {}
+    local function walk(t, depth)
+        if depth > 8 or #parts >= 20 then return end
+        for k, v in pairs(t) do
+            if (k == 'text' or k == 'title') and type(v) == 'string' then
+                parts[#parts + 1] = v
+            elseif type(v) == 'table' then
+                walk(v, depth + 1)
+            end
+        end
+    end
+    if type(card) == 'table' then
+        walk(card, 1)
+    elseif type(card) == 'string' then
+        for key, s in card:gmatch('"(%a+)"%s*:%s*"([^"]*)"') do
+            if #parts >= 20 then break end
+            if key == 'text' or key == 'title' then parts[#parts + 1] = s end
+        end
+        if #parts == 0 then parts[1] = card end
+    end
+    return table.concat(parts, ' | ')
+end
+
+local addHandler = AddEventHandler
+function AddEventHandler(name, fn)
+    if name ~= 'playerConnecting' then
+        return addHandler(name, fn)
+    end
+    if type(fn) ~= 'function' then error('AddEventHandler needs a function', 2) end
+    local key = N.add_connecting_handler(function(playerName)
+        local temp = source
+        if type(temp) ~= 'number' then return end
+        local function setKickReason(reason)
+            N.connect_kick_reason(temp, tostring(reason))
+        end
+        local deferrals = {
+            defer = function() N.connect_defer(temp) end,
+            update = function(message) N.connect_update(temp, tostring(message)) end,
+            presentCard = function(card, cb) N.connect_update(temp, cardText(card)) end,
+            done = function(reason) N.connect_done(temp, reason ~= nil and tostring(reason) or nil) end,
+            handover = function(data)
+                if type(data) ~= 'table' then error('deferrals.handover needs a table', 2) end
+                N.connect_handover(temp, data)
+            end,
+        }
+        local ok, err = pcall(fn, playerName, setKickReason, deferrals)
+        if not ok then
+            N.connect_error(temp)
+            error(err, 0)
+        end
+    end)
+    return { key = key, name = name }
+end
+-- SixM's own: the data scripts handed over with deferrals.handover while player `src` connected (FiveM gives it
+-- to the loading screen, which SixM does not have yet).
+GetPlayerHandoverData = N.player_handover

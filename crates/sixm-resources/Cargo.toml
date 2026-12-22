@@ -1,0 +1,10 @@
+[package]
+name = "sixm-resources"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "SixM resource discovery and declarative fxmanifest.lua parsing (no Lua runtime)"
+
+# No third-party dependencies: only the Rust standard library.
+[dependencies]

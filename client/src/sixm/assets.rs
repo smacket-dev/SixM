@@ -1,0 +1,164 @@
+//! SixM v0.4: downloads the server's resource files and streamed assets (`crates/sixm-assets`,
+//! docs/sixm/assets.md) into a cache next to the DLL, on a thread of its own so the game never waits.
+//!
+//! The thread syncs at once and then every [`POLL`], so a resource restarted on the server is fetched again.
+//! Each successful sync is published in [`ACTIVE`]; the script runtime picks it up on its next tick and lets
+//! client scripts' `LoadResourceFile` read the files. Streamed game assets are downloaded, checked and kept,
+//! but not loaded into the game: VODKA has no way to load added game assets yet (docs/sixm/assets-policy.md).
+//!
+//! `SIXM_ASSETS=0` turns this off. `SIXM_ASSET_CACHE_MIB` sets the cache's size (default 2048).
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use sixm_assets::{ActiveSet, Cache, HttpFetch, SyncError, SyncOptions, UiIndex};
+
+/// How often the manifest is checked again.
+pub const POLL: Duration = Duration::from_secs(20);
+/// Default cache size.
+pub const DEFAULT_CACHE_MIB: u64 = 2048;
+
+/// The newest activated set and a number that changes with each new one.
+pub static ACTIVE: Mutex<Option<(u64, Arc<ActiveSet>)>> = Mutex::new(None);
+/// SixM v0.5: the server's pages (`ui_page`, `loadscreen`) and a number that changes with each new index.
+pub static UI: Mutex<Option<(u64, Arc<UiIndex>)>> = Mutex::new(None);
+/// SixM v0.5: the first sync finished, or the server has no assets: loading screens may close.
+pub static READY: AtomicBool = AtomicBool::new(false);
+/// SixM v0.5: download progress of the running sync, 0..1, for the loading screen.
+pub static PROGRESS: Mutex<Option<f64>> = Mutex::new(None);
+
+fn publish_ui(fetch: &HttpFetch, log: &impl Fn(String)) {
+    let idx = match fetch.ui() {
+        Ok(Some(i)) => i,
+        Ok(None) => UiIndex::default(),
+        Err(e) => {
+            log(format!("assets: couldn't read the server's UI pages: {e}"));
+            return;
+        }
+    };
+    if let Ok(mut u) = UI.lock() {
+        if u.as_ref().is_some_and(|(_, old)| **old == idx) {
+            return;
+        }
+        let pages = idx.entries.len();
+        if pages > 0 {
+            log(format!("assets: the server has {pages} UI pages"));
+        }
+        let next = u.as_ref().map_or(1, |(n, _)| n + 1);
+        *u = Some((next, Arc::new(idx)));
+    }
+}
+
+/// Cache size from `SIXM_ASSET_CACHE_MIB`, or the default.
+pub fn cache_limit() -> u64 {
+    std::env::var("SIXM_ASSET_CACHE_MIB").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|&m| m > 0).unwrap_or(DEFAULT_CACHE_MIB) << 20
+}
+
+fn publish(set: ActiveSet) {
+    if let Ok(mut a) = ACTIVE.lock() {
+        let next = a.as_ref().map_or(1, |(n, _)| n + 1);
+        *a = Some((next, Arc::new(set)));
+    }
+}
+
+/// Starts the download thread for `server`. Logs with `log`; stops when `stop` is set.
+pub fn start(server: SocketAddr, dir: PathBuf, stop: Arc<AtomicBool>, log: impl Fn(String) + Send + 'static) {
+    // A new session: the last server's pages and readiness don't carry over.
+    READY.store(false, Ordering::Relaxed);
+    if let Ok(mut u) = UI.lock() {
+        *u = None;
+    }
+    if let Ok(mut p) = PROGRESS.lock() {
+        *p = None;
+    }
+    let spawned = std::thread::Builder::new().name("sixm-assets".into()).spawn(move || {
+        let cache = match Cache::open(&dir, cache_limit()) {
+            Ok(c) => c,
+            Err(e) => {
+                log(format!("assets: off: can't use {}: {e}", dir.display()));
+                return;
+            }
+        };
+        let key = sixm_assets::cache::server_key(&server);
+        // A set kept from an earlier session is usable before the first sync finishes.
+        if let Some(set) = cache.active(&key) {
+            log(format!("assets: {} kept files from the last session (manifest {})", set.manifest.files.len(), &sixm_assets::hex(&set.id)[..12]));
+            publish(set);
+        }
+        let fetch = HttpFetch::new(server);
+        publish_ui(&fetch, &log);
+        let mut quiet_until_change = false;
+        while !stop.load(Ordering::Relaxed) {
+            let mut last_note = Instant::now();
+            let mut progress = |p: &sixm_assets::Progress| {
+                if p.total_bytes > 0 {
+                    if let Ok(mut g) = PROGRESS.lock() {
+                        *g = Some(p.done_bytes as f64 / p.total_bytes as f64);
+                    }
+                }
+                if last_note.elapsed() >= Duration::from_secs(1) {
+                    last_note = Instant::now();
+                    log(format!(
+                        "assets: {} of {} files, {:.1} of {:.1} MiB ({})",
+                        p.files_done,
+                        p.files_total,
+                        p.done_bytes as f64 / 1048576.0,
+                        p.total_bytes as f64 / 1048576.0,
+                        p.current
+                    ));
+                }
+            };
+            match cache.sync(&fetch, &key, &SyncOptions::default(), &mut progress) {
+                Ok(r) if r.activated => {
+                    quiet_until_change = false;
+                    publish_ui(&fetch, &log);
+                    log(format!(
+                        "assets: ready: {} files, {} from the cache, {:.1} MiB downloaded ({:.1} MiB resumed), {} repaired, manifest {}",
+                        r.files,
+                        r.hits,
+                        r.downloaded_bytes as f64 / 1048576.0,
+                        r.resumed_bytes as f64 / 1048576.0,
+                        r.repaired,
+                        &sixm_assets::hex(&r.id)[..12]
+                    ));
+                    if r.evicted.removed > 0 {
+                        log(format!("assets: cache trimmed: {} old files ({:.1} MiB) removed", r.evicted.removed, r.evicted.freed as f64 / 1048576.0));
+                    }
+                    if let Some(set) = cache.active(&key) {
+                        let streamed = set.streamed().len();
+                        if streamed > 0 {
+                            log(format!("assets: {streamed} streamed files kept but not loaded: the game host can't load added game assets yet"));
+                        }
+                        publish(set);
+                    }
+                    READY.store(true, Ordering::Relaxed);
+                }
+                Ok(_) => {
+                    publish_ui(&fetch, &log);
+                    READY.store(true, Ordering::Relaxed);
+                }
+                Err(SyncError::NoAssets) | Err(SyncError::Network(_)) if !quiet_until_change => {
+                    READY.store(true, Ordering::Relaxed);
+                    quiet_until_change = true;
+                    log(format!("assets: none from {server} (an older server or assets off); trying again every {} s", POLL.as_secs()));
+                }
+                Err(SyncError::NoAssets) | Err(SyncError::Network(_)) => {}
+                Err(e) => {
+                    quiet_until_change = false;
+                    READY.store(true, Ordering::Relaxed);
+                    log(format!("assets: sync failed, the files from before stay in use: {e}"));
+                }
+            }
+            let until = Instant::now() + POLL;
+            while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        eprintln!("sixm assets: can't start the download thread: {e}");
+    }
+}

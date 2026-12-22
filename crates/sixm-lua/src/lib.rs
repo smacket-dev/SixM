@@ -1,0 +1,904 @@
+//! SixM's server-side Lua 5.4 runtime for resources.
+//!
+//! [`LuaRuntime`] implements [`sixm_resources::Runtime`]: the resource manager decides the order,
+//! this runtime loads a resource's `shared_scripts` and then its `server_scripts`, and releases
+//! everything the resource made when it stops. The script engine (sandbox, budgets, threads, events,
+//! exports, state bags) is [`sixm_lua_core`], shared with the client; this crate adds what only the
+//! server has: players, `TriggerClientEvent`, `playerJoining` and `playerDropped`. The script API
+//! follows FiveM's public [scripting manual](https://docs.fivem.net/docs/scripting-manual/) and
+//! [Lua server function list](https://docs.fivem.net/docs/scripting-reference/runtimes/lua/server-functions/);
+//! it was written from those pages only. See `docs/sixm/scripting.md` for what is supported.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::rc::Rc;
+
+use sixm_lua_core::mlua::{self, Lua, MultiValue, Table, Value};
+use sixm_lua_core::{script_error as lua_err, ConnectingAction, ConnectingEffect, Engine, Extension, ResHandle, Side};
+use sixm_resources::{PreparedRestartSources, Resource, RestartSourceBudget, Runtime, ScriptKind};
+
+pub use sixm_lua_core::{kvp, Bag, INTERNAL_EVENT_PREFIX, KvpLimits, KvpValue, Limits, LogLine, ResourceStats, RuntimeMeasurement, RuntimeUsage, ScriptValue, StateWrite, KVP_FLUSH_MS, MAX_DEPTH, MAX_ENTRIES, MAX_NESTING};
+
+mod http;
+mod voice; // SixM v0.3: voice channels and mute (protocol 9)
+mod world;
+
+pub use voice::VoiceHost;
+
+pub use http::{describe as describe_http_policy, CONVAR_ALLOWED as HTTP_CONVAR_ALLOWED, CONVAR_PRIVATE as HTTP_CONVAR_PRIVATE};
+pub use sixm_http::{Incoming as HttpIncoming, Policy as HttpPolicy, Reply as HttpReply};
+
+pub use world::{hash_key, AnimTarget, CombatInfo, EntityInfo, Lockdown, MapChange, PlayerInfo, VehicleView, WantedRules, WeaponOp, WorldOp, MAX_EXEMPT_MS};
+
+/// The server's Lua: what only server scripts have, then the entity, player and bucket natives (world.rs).
+const SERVER_PRELUDE: &str = concat!(include_str!("server.lua"), "\n", include_str!("natives.lua"));
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientEventTarget {
+    All,
+    Player(u8),
+    Bucket(u8),
+}
+
+/// A server script event for the host to send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientEvent {
+    pub resource: String,
+    pub target: ClientEventTarget,
+    pub name: String,
+    /// The arguments, packed (`revived_proto::netevent::pack`); never over `MAX_EVENT_PAYLOAD`.
+    pub payload: Vec<u8>,
+}
+
+/// SixM v0.3 (protocol 8): what scripts decided about a connecting player, for the host to apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectOutcome {
+    /// `deferrals.update` (or `presentCard`, as text): progress the player sees.
+    Update { temp: u32, text: String },
+    /// Every resource that deferred called `done()` (or none deferred and nobody canceled): `Ok`; a `done(reason)`,
+    /// `CancelEvent`, a script error or a stopped resource: `Err(reason)`.
+    Done { temp: u32, verdict: Result<(), String> },
+}
+
+/// A join scripts are checking.
+#[derive(Default)]
+struct Connect {
+    /// The actual pending connection's identity, independent of its numeric temporary ID.
+    lifetime: Rc<()>,
+    name: String,
+    identifiers: Vec<String>,
+    /// Resources that called `deferrals.defer()` and not yet `done()`.
+    deferring: std::collections::BTreeSet<String>,
+    /// The `playerConnecting` handlers have all returned (or yielded).
+    dispatched: bool,
+    decided: bool,
+    kick_reason: Option<String>,
+    handover: Vec<(ScriptValue, ScriptValue)>,
+}
+
+/// Most bytes of handover data one join may carry (copied values, roughly).
+pub const MAX_HANDOVER: usize = 16 * 1024;
+
+/// What only the server's scripts reach.
+#[derive(Default)]
+struct ServerSide {
+    /// SixM v0.3: joins scripts are checking, by temporary id, and what they decided.
+    connecting: RefCell<BTreeMap<u32, Connect>>,
+    connect_out: RefCell<Vec<ConnectOutcome>>,
+    /// SixM v0.3: `deferrals.handover` data of joined players.
+    handovers: RefCell<BTreeMap<u8, Vec<(ScriptValue, ScriptValue)>>>,
+    players: RefCell<BTreeMap<u8, String>>,
+    client_events: RefCell<Vec<ClientEvent>>,
+    /// SixM v0.5: players' identifiers (`GetPlayerIdentifiers`).
+    identifiers: RefCell<BTreeMap<u8, Vec<String>>>,
+    /// SixM v0.5: `DropPlayer` calls since the last `take_drops`: (player, reason).
+    drops_out: RefCell<Vec<(u8, String)>>,
+    /// SixM v0.4: entity handles, players' places and queued world changes (world.rs).
+    world: RefCell<world::World>,
+    /// SixM v0.4: PerformHttpRequest and SetHttpHandler (http.rs).
+    http: RefCell<http::Http>,
+    /// SixM v0.3: the server's voice channels (voice.rs).
+    voice: RefCell<Option<Rc<dyn VoiceHost>>>,
+    /// SixM v0.6: `IsPlayerAceAllowed(player, object)`, answered by the host's access list. `None`: always no.
+    ace: RefCell<Option<AceCheck>>,
+    /// SixM v0.6: `SixM.AuditLog` records since the last `take_audits`.
+    audits: RefCell<Vec<ScriptAudit>>,
+}
+
+/// SixM v0.6: the host's answer to `IsPlayerAceAllowed(player, object)`.
+pub type AceCheck = Rc<dyn Fn(u8, &str) -> bool>;
+
+/// Most `SixM.AuditLog` records kept between two `take_audits` calls; later ones are dropped and counted.
+pub const MAX_PENDING_AUDITS: usize = 256;
+
+/// SixM v0.6: an audit record a server script asked for (`SixM.AuditLog`), for the host's audit log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptAudit {
+    /// The resource that wrote it (the host shows it, so one resource can't pose as another).
+    pub resource: String,
+    /// The player who acted, if any (0 = the server or console).
+    pub player: u8,
+    pub action: String,
+    /// `ok`, `denied` or `failed`.
+    pub outcome: AuditOutcome,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditOutcome {
+    Ok,
+    Denied,
+    Failed,
+}
+
+impl AuditOutcome {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "ok" => Some(AuditOutcome::Ok),
+            "denied" => Some(AuditOutcome::Denied),
+            "failed" => Some(AuditOutcome::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// A player argument: an integer, a float with no fraction, or a numeric string.
+fn player_id(id: &Value) -> Option<u8> {
+    match id {
+        Value::Integer(i) => u8::try_from(*i).ok(),
+        Value::Number(n) => (n.fract() == 0.0 && (0.0..=255.0).contains(n)).then_some(*n as u8),
+        Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse().ok()),
+        _ => None,
+    }
+}
+
+/// A player or connecting player argument: a player id, or a temporary id ([`FIRST_TEMP_ID`] and up).
+fn any_id(id: &Value) -> Option<u32> {
+    match id {
+        Value::Integer(i) => u32::try_from(*i).ok(),
+        Value::Number(n) => (n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n)).then_some(*n as u32),
+        Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse().ok()),
+        _ => None,
+    }
+}
+
+/// FiveM's temporary ids for connecting players start here (the server's `connecting::FIRST_TEMP_ID`).
+pub const FIRST_TEMP_ID: u32 = 65_536;
+
+fn size_of(v: &ScriptValue) -> usize {
+    match v {
+        ScriptValue::Str(b) => b.len() + 8,
+        ScriptValue::Table(t) => t.iter().map(|(k, v)| size_of(k) + size_of(v)).sum::<usize>() + 8,
+        _ => 8,
+    }
+}
+
+impl ServerSide {
+    /// Decides join `temp` once: the outcome goes to the host.
+    fn decide(&self, temp: u32, verdict: Result<(), String>) {
+        if let Some(c) = self.connecting.borrow_mut().get_mut(&temp) {
+            if c.decided {
+                return;
+            }
+            c.decided = true;
+            self.connect_out.borrow_mut().push(ConnectOutcome::Done { temp, verdict });
+        }
+    }
+
+    /// Admits join `temp` if its handlers have run and nobody is still deferring.
+    fn settle(&self, temp: u32) {
+        let ready = self.connecting.borrow().get(&temp).is_some_and(|c| c.dispatched && c.deferring.is_empty() && !c.decided);
+        if ready {
+            self.decide(temp, Ok(()));
+        }
+    }
+
+    fn defer_connect(&self, temp: u32, owner: &str) {
+        if let Some(conn) = self.connecting.borrow_mut().get_mut(&temp).filter(|c| !c.decided) {
+            conn.deferring.insert(owner.to_string());
+        }
+    }
+
+    fn update_connect(&self, temp: u32, text: String) {
+        if self.connecting.borrow().get(&temp).is_some_and(|c| !c.decided) {
+            self.connect_out.borrow_mut().push(ConnectOutcome::Update { temp, text });
+        }
+    }
+
+    fn done_connect(&self, temp: u32, owner: &str, reason: Option<String>) {
+        {
+            let mut map = self.connecting.borrow_mut();
+            let Some(conn) = map.get_mut(&temp) else { return };
+            conn.deferring.remove(owner);
+        }
+        match reason {
+            Some(reason) => self.decide(temp, Err(reason)),
+            None => self.settle(temp),
+        }
+    }
+
+    fn set_connect_kick_reason(&self, temp: u32, text: String) {
+        if let Some(conn) = self.connecting.borrow_mut().get_mut(&temp) {
+            conn.kick_reason = Some(text);
+        }
+    }
+
+    fn handover_connect(&self, temp: u32, pairs: Vec<(ScriptValue, ScriptValue)>) -> Result<(), String> {
+        let mut map = self.connecting.borrow_mut();
+        let Some(conn) = map.get_mut(&temp) else { return Ok(()) };
+        for (k, v) in pairs {
+            conn.handover.retain(|(old, _)| *old != k);
+            conn.handover.push((k, v));
+        }
+        let size: usize = conn.handover.iter().map(|(k, v)| size_of(k) + size_of(v)).sum();
+        if size > MAX_HANDOVER {
+            conn.handover.clear();
+            return Err(format!("deferrals.handover: more than {MAX_HANDOVER} bytes of data; all of it was dropped"));
+        }
+        Ok(())
+    }
+
+    /// Only a resource that deferred and did not yet finish can refuse by failing its callback.
+    fn connect_callback_failed(&self, temp: u32, owner: &str) {
+        let deferred = self.connecting.borrow().get(&temp).is_some_and(|c| c.deferring.contains(owner));
+        if deferred {
+            self.decide(temp, Err(format!("a server script ({owner}) failed while checking your connection")));
+        }
+    }
+
+    fn check_state_write(&self, bag: Bag) -> Result<(), String> {
+        if let Bag::Player(id) = bag {
+            if !self.players.borrow().contains_key(&id) {
+                return Err(format!("no player {id} is connected"));
+            }
+        }
+        if let Bag::Entity(handle) = bag {
+            if !self.world.borrow().has_script_entity(handle) {
+                return Err(format!("no server script entity {handle}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The extension the engine holds: the server's state, reached weakly by natives.
+struct ServerExt(Rc<ServerSide>);
+
+impl Extension for ServerExt {
+    fn natives(&self, res: &ResHandle, lua: &Lua, n: &Table) -> mlua::Result<()> {
+        server_natives(&self.0, res, lua, n)
+    }
+    fn prelude(&self) -> &'static str {
+        SERVER_PRELUDE
+    }
+    fn check_state_write(&self, bag: Bag) -> Result<(), String> {
+        self.0.check_state_write(bag)
+    }
+    fn can_read_entity_state(&self, handle: u32) -> bool {
+        self.0.world.borrow().has_live_script_entity(handle)
+    }
+    fn can_write_owned_entity_state(&self, author: &str, handle: u32) -> bool {
+        self.0.world.borrow().has_live_entity_created_by(handle, author)
+    }
+    fn bind_connecting(&self, temp: u32, owner: &str) -> Option<ConnectingEffect> {
+        let token = Rc::downgrade(&self.0.connecting.borrow().get(&temp)?.lifetime);
+        let side = Rc::downgrade(&self.0);
+        let owner = owner.to_string();
+        Some(Rc::new(move |action| {
+            let (Some(side), Some(token)) = (side.upgrade(), token.upgrade()) else { return Ok(()) };
+            let live = side.connecting.borrow().get(&temp)
+                .is_some_and(|join| !join.decided && Rc::ptr_eq(&join.lifetime, &token));
+            if !live { return Ok(()); }
+            match action {
+                ConnectingAction::Defer => side.defer_connect(temp, &owner),
+                ConnectingAction::Update(text) => side.update_connect(temp, text),
+                ConnectingAction::Done(reason) => side.done_connect(temp, &owner, reason),
+                ConnectingAction::KickReason(reason) => side.set_connect_kick_reason(temp, reason),
+                ConnectingAction::Handover(pairs) => return side.handover_connect(temp, pairs),
+                ConnectingAction::CallbackFailed => side.connect_callback_failed(temp, &owner),
+            }
+            Ok(())
+        }))
+    }
+}
+
+fn server_natives(side: &Rc<ServerSide>, res: &ResHandle, lua: &Lua, n: &Table) -> mlua::Result<()> {
+    sixm_lua_core::json::install(lua)?;
+    world::install(n, lua, Rc::downgrade(side), res)?; // SixM v0.4: entities, players, buckets
+    http::install(n, lua, Rc::downgrade(side), res)?; // SixM v0.4: PerformHttpRequest, SetHttpHandler
+    voice::install(n, lua, Rc::downgrade(side), res)?; // SixM v0.3: voice channels and mute
+    let w = Rc::downgrade(side);
+    let ctx = {
+        let res = res.clone();
+        move || -> mlua::Result<(Rc<ServerSide>, ResHandle)> {
+            res.check()?;
+            let side = w.upgrade().ok_or_else(|| lua_err("the script runtime has shut down"))?;
+            Ok((side, res.clone()))
+        }
+    };
+
+    // SixM v0.4: TriggerClientEvent(name, target, ...). The arguments are copied and packed now, so a value
+    // that can't cross or a payload that is too large is an error in the calling script.
+    let c = ctx.clone();
+    n.set("trigger_client", lua.create_function(move |_, (event, target, args): (String, Value, MultiValue)| {
+        let (side, res) = c()?;
+        let what = |e: String| lua_err(format!("TriggerClientEvent {event}: {e}"));
+        let target = match &target {
+            Value::Integer(i) => Some(*i),
+            Value::Number(n) if n.fract() == 0.0 => Some(*n as i64),
+            Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<i64>().ok()),
+            _ => None,
+        };
+        let target = match target {
+            Some(-1) => ClientEventTarget::All,
+            Some(id @ 1..=255) => ClientEventTarget::Player(id as u8),
+            _ => return Err(what("the target must be a player's server ID or -1 for everyone".into())),
+        };
+        let payload = sixm_lua_core::pack_event(&event, &args).map_err(what)?;
+        side.client_events.borrow_mut().push(ClientEvent { resource: res.name().to_string(), target, name: event, payload });
+        Ok(())
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("trigger_bucket_client", lua.create_function(move |_, (bucket, event, args): (Value, String, MultiValue)| {
+        let (side, res) = c()?;
+        let what = |e: String| lua_err(format!("SixM.TriggerBucketClientEvent {event}: {e}"));
+        let bucket = match bucket {
+            Value::Integer(i @ 0..=255) => i as u8,
+            Value::Number(n) if n.fract() == 0.0 && (0.0..=255.0).contains(&n) => n as u8,
+            _ => return Err(what("the bucket must be an integer from 0 to 255".into())),
+        };
+        let payload = sixm_lua_core::pack_event(&event, &args).map_err(what)?;
+        side.client_events.borrow_mut().push(ClientEvent {
+            resource: res.name().to_string(), target: ClientEventTarget::Bucket(bucket), name: event, payload,
+        });
+        Ok(())
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("players", lua.create_function(move |lua, ()| {
+        let (side, _) = c()?;
+        let ids: Vec<String> = side.players.borrow().keys().map(u8::to_string).collect();
+        lua.create_sequence_from(ids)
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("player_name", lua.create_function(move |_, id: Value| {
+        let (side, _) = c()?;
+        if let Some(t) = any_id(&id).filter(|t| *t >= FIRST_TEMP_ID) {
+            return Ok(side.connecting.borrow().get(&t).map(|c| c.name.clone())); // SixM v0.3: a connecting player
+        }
+        Ok(player_id(&id).and_then(|id| side.players.borrow().get(&id).cloned()))
+    })?)?;
+
+    // SixM v0.5: GetPlayerIdentifiers and DropPlayer.
+    let c = ctx.clone();
+    n.set("player_identifiers", lua.create_function(move |lua, id: Value| {
+        let (side, _) = c()?;
+        let ids = match any_id(&id).filter(|t| *t >= FIRST_TEMP_ID) {
+            Some(t) => side.connecting.borrow().get(&t).map(|c| c.identifiers.clone()), // SixM v0.3: while connecting
+            None => player_id(&id).and_then(|id| side.identifiers.borrow().get(&id).cloned()),
+        }
+        .unwrap_or_default();
+        lua.create_sequence_from(ids)
+    })?)?;
+
+    // SixM v0.3 (protocol 8): deferrals of a connecting player (temporary id). Calls for a join that was already
+    // decided, ended or never existed do nothing, as a deferral outliving its player does in FiveM.
+    let c = ctx.clone();
+    n.set("connect_defer", lua.create_function(move |_, temp: Value| {
+        let (side, res) = c()?;
+        if let Some(t) = any_id(&temp) { side.defer_connect(t, res.name()); }
+        Ok(())
+    })?)?;
+    let c = ctx.clone();
+    n.set("connect_update", lua.create_function(move |_, (temp, text): (Value, String)| {
+        let (side, _) = c()?;
+        if let Some(t) = any_id(&temp) { side.update_connect(t, text); }
+        Ok(())
+    })?)?;
+    let c = ctx.clone();
+    n.set("connect_done", lua.create_function(move |_, (temp, reason): (Value, Option<String>)| {
+        let (side, res) = c()?;
+        if let Some(t) = any_id(&temp) { side.done_connect(t, res.name(), reason); }
+        Ok(())
+    })?)?;
+    let c = ctx.clone();
+    n.set("connect_kick_reason", lua.create_function(move |_, (temp, text): (Value, String)| {
+        let (side, _) = c()?;
+        if let Some(t) = any_id(&temp) { side.set_connect_kick_reason(t, text); }
+        Ok(())
+    })?)?;
+    let c = ctx.clone();
+    n.set("connect_handover", lua.create_function(move |_, (temp, data): (Value, Table)| {
+        let (side, _) = c()?;
+        let Some(t) = any_id(&temp) else { return Ok(()) };
+        let copied = ScriptValue::from_lua(&Value::Table(data)).map_err(|e| lua_err(format!("deferrals.handover: {e}")))?;
+        let ScriptValue::Table(pairs) = copied else { return Ok(()) };
+        side.handover_connect(t, pairs).map_err(lua_err)
+    })?)?;
+    let c = ctx.clone();
+    n.set("connect_error", lua.create_function(move |_, temp: Value| {
+        let (side, res) = c()?;
+        if let Some(t) = any_id(&temp) { side.connect_callback_failed(t, res.name()); }
+        Ok(())
+    })?)?;
+    let c = ctx.clone();
+    n.set("player_handover", lua.create_function(move |lua, id: Value| {
+        let (side, _) = c()?;
+        let t = lua.create_table()?;
+        if let Some(pairs) = player_id(&id).and_then(|id| side.handovers.borrow().get(&id).cloned()) {
+            for (k, v) in pairs {
+                t.raw_set(k.to_lua(lua)?, v.to_lua(lua)?)?;
+            }
+        }
+        Ok(t)
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("drop", lua.create_function(move |_, (id, reason): (Value, Option<String>)| {
+        let (side, _) = c()?;
+        if let Some(t) = any_id(&id).filter(|t| *t >= FIRST_TEMP_ID) {
+            side.decide(t, Err(reason.filter(|r| !r.is_empty()).unwrap_or_else(|| "a server script refused your connection".into())));
+            return Ok(());
+        }
+        if let Some(id) = player_id(&id).filter(|id| side.players.borrow().contains_key(id)) {
+            side.drops_out.borrow_mut().push((id, reason.unwrap_or_default()));
+        }
+        Ok(())
+    })?)?;
+
+    // SixM v0.6: IsPlayerAceAllowed(player, object). An unknown player, a bad object or a host without an
+    // access list is a no.
+    let c = ctx.clone();
+    n.set("ace_allowed", lua.create_function(move |_, (id, object): (Value, Value)| {
+        let (side, _) = c()?;
+        let Some(id) = player_id(&id).filter(|id| side.players.borrow().contains_key(id)) else { return Ok(false) };
+        let Value::String(object) = object else { return Ok(false) };
+        let Ok(object) = object.to_str() else { return Ok(false) };
+        let check = side.ace.borrow().clone();
+        Ok(check.is_some_and(|f| f(id, &object)))
+    })?)?;
+
+    // SixM v0.6: SixM.AuditLog(player, action, outcome, detail): one line in the server's audit log.
+    let c = ctx;
+    n.set("audit", lua.create_function(move |_, (id, action, outcome, detail): (Value, String, Option<String>, Option<String>)| {
+        let (side, res) = c()?;
+        let player = match &id {
+            Value::Nil => 0,
+            v => player_id(v).ok_or_else(|| lua_err("SixM.AuditLog: the player must be a server ID (0 for the server)"))?,
+        };
+        let outcome = match outcome.as_deref() {
+            None => AuditOutcome::Ok,
+            Some(o) => AuditOutcome::parse(o).ok_or_else(|| lua_err(format!("SixM.AuditLog: outcome {o:?} is not ok, denied or failed")))?,
+        };
+        let action: String = action.chars().filter(|c| !c.is_control()).take(64).collect();
+        if action.trim().is_empty() {
+            return Err(lua_err("SixM.AuditLog: the action can't be empty"));
+        }
+        let mut q = side.audits.borrow_mut();
+        if q.len() >= MAX_PENDING_AUDITS {
+            return Ok(false);
+        }
+        q.push(ScriptAudit { resource: res.name().to_string(), player, action, outcome, detail: detail.unwrap_or_default() });
+        Ok(true)
+    })?)?;
+    Ok(())
+}
+
+/// The server-side Lua runtime. One per server.
+pub struct LuaRuntime {
+    engine: Engine,
+    side: Rc<ServerSide>,
+}
+
+impl LuaRuntime {
+    /// `root` is the resources folder the manager scans (resource paths are relative to it).
+    pub fn new(root: &Path, limits: Limits) -> Self {
+        let side = Rc::new(ServerSide::default());
+        let mut engine = Engine::new(root, limits, Side::Server, Rc::new(ServerExt(side.clone())));
+        // SixM v0.4: `.js` server and shared scripts run beside Lua, in the same registry.
+        sixm_js::JsRuntime::install(&mut engine);
+        // SixM v0.4: `.net.dll` server scripts run in their own .NET process each (crates/sixm-dotnet).
+        sixm_dotnet::DotNetRuntime::install(&mut engine, sixm_dotnet::Config::default());
+        Self { engine, side }
+    }
+
+    /// SixM v0.3: the server's voice channels, for `CreateVoiceChannel`, `MumbleSetPlayerMuted` and the rest.
+    pub fn set_voice_host(&mut self, host: Rc<dyn VoiceHost>) {
+        *self.side.voice.borrow_mut() = Some(host);
+    }
+
+    pub fn has_voice_host(&self) -> bool {
+        self.side.voice.borrow().is_some()
+    }
+
+    /// Exact live registry lookup for host diagnostics only.
+    pub fn has_registered_export(&self, resource: &str, name: &str) -> bool {
+        self.engine.has_registered_export(resource, name)
+    }
+
+    /// Server host diagnostics; registration restriction is not a permission decision.
+    pub fn registered_resource_commands(&self, resource: &str) -> Vec<(String, bool)> {
+        self.engine.registered_resource_commands(resource)
+    }
+
+    /// The shared engine, for what this wrapper doesn't forward.
+    pub fn engine(&mut self) -> &mut Engine {
+        &mut self.engine
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.engine.limits()
+    }
+
+    /// The resources folder.
+    pub fn root(&self) -> &Path {
+        self.engine.root()
+    }
+
+    /// Keeps resources' key-value stores (`SetResourceKvp` and friends) in `dir`, one file per
+    /// resource. Without a folder, resource KVP natives raise an error. Stores already open
+    /// are flushed and closed first.
+    pub fn set_kvp_dir(&mut self, dir: Option<std::path::PathBuf>) {
+        self.engine.set_kvp_dir(dir)
+    }
+
+    /// Writes every resource's buffered `_NO_SYNC` KVP changes to disk now. [`LuaRuntime::tick`]
+    /// does this every [`KVP_FLUSH_MS`]; stopping a resource and dropping the runtime do it too.
+    pub fn flush_kvp(&mut self) {
+        self.engine.flush_kvp()
+    }
+
+    /// SixM v0.5: `DropPlayer` calls since the last call, in order: (player, reason). The host removes
+    /// each player that is still there.
+    pub fn take_drops(&mut self) -> Vec<(u8, String)> {
+        std::mem::take(&mut self.side.drops_out.borrow_mut())
+    }
+
+    /// SixM v0.6: answers `IsPlayerAceAllowed` from now on (`None`: every answer is no).
+    pub fn set_ace_check(&mut self, check: Option<AceCheck>) {
+        *self.side.ace.borrow_mut() = check;
+    }
+
+    /// SixM v0.6: `SixM.AuditLog` records since the last call, in order.
+    pub fn take_audits(&mut self) -> Vec<ScriptAudit> {
+        std::mem::take(&mut self.side.audits.borrow_mut())
+    }
+
+    /// SixM v0.5: a player's identifiers, for `GetPlayerIdentifiers`. Call before [`Self::player_joined`].
+    pub fn player_identifiers(&mut self, id: u8, identifiers: Vec<String>) {
+        self.side.identifiers.borrow_mut().insert(id, identifiers);
+    }
+
+    /// Runs every thread and timeout due at `now_ms` (milliseconds on the host's clock, which
+    /// `GetGameTimer` returns). Threads that become due while this runs wait for the next call.
+    pub fn tick(&mut self, now_ms: u64) {
+        self.engine.tick(now_ms);
+        // SixM v0.4: finished HTTP requests run their callbacks.
+        http::pump(&self.side, &mut self.engine);
+    }
+
+    /// SixM v0.4: a request from the server's listener for a resource's `SetHttpHandler` handler. The
+    /// answer goes to `req.reply`: at once (404) if the resource has no handler, else when the script
+    /// answers; 503 if the resource stops first.
+    pub fn http_incoming(&mut self, req: HttpIncoming) {
+        http::incoming(&self.side, &mut self.engine, req)
+    }
+
+    /// SixM v0.4: whether `resource` has a `SetHttpHandler` handler.
+    pub fn has_http_handler(&self, resource: &str) -> bool {
+        self.side.http.borrow().has_handler(resource)
+    }
+
+    /// SixM v0.4: incoming requests waiting for a handler's answer.
+    pub fn http_pending(&self) -> usize {
+        self.side.http.borrow().pending()
+    }
+
+    /// SixM v0.4: what scripts' requests may reach. Convars (`sixm_httpAllowedHosts`...) change it too.
+    pub fn http_policy(&self) -> HttpPolicy {
+        self.side.http.borrow().policy().clone()
+    }
+
+    pub fn set_http_policy(&mut self, p: HttpPolicy) {
+        self.side.http.borrow_mut().set_policy(p)
+    }
+
+    /// Script output and errors since the last call.
+    pub fn take_log(&mut self) -> Vec<LogLine> {
+        self.engine.take_log()
+    }
+
+    /// State bag writes since the last call, in order, for the host to apply.
+    pub fn take_state_writes(&mut self) -> Vec<StateWrite> {
+        self.engine.take_state_writes()
+    }
+
+    /// Console lines from `ExecuteCommand` since the last call, in order.
+    pub fn take_commands(&mut self) -> Vec<String> {
+        self.engine.take_commands()
+    }
+
+    /// SixM v0.4: `TriggerClientEvent` calls since the last call, in order, for the host to send.
+    pub fn take_client_events(&mut self) -> Vec<ClientEvent> {
+        std::mem::take(&mut self.side.client_events.borrow_mut())
+    }
+
+    /// SixM v0.4: whether any running resource called `RegisterNetEvent` for `event`. FiveM drops a network
+    /// event nobody registered.
+    pub fn is_net_event(&self, event: &str) -> bool {
+        self.engine.is_net_event(event)
+    }
+
+    /// Triggers a server event with copied arguments, as the server. Returns true if a handler
+    /// canceled it.
+    pub fn trigger_event(&mut self, event: &str, args: Vec<ScriptValue>) -> bool {
+        self.engine.trigger_event(event, args)
+    }
+
+    /// Triggers an event that came from player `source` over the network: only handlers of
+    /// resources that called `RegisterNetEvent` for it run.
+    pub fn trigger_net_event(&mut self, source: u8, event: &str, args: Vec<ScriptValue>) -> bool {
+        self.engine.trigger_net_event(u32::from(source), event, args)
+    }
+
+    /// A player joined: `GetPlayers` lists them and `playerJoining` runs with `source` set.
+    pub fn player_joined(&mut self, id: u8, name: &str) {
+        self.player_joined_from(id, name, None)
+    }
+
+    /// SixM v0.3: as [`Self::player_joined`], for a player that connected as `temp`: its handover data moves to
+    /// it and `playerJoining` gets `temp` as its oldID argument (a string).
+    pub fn player_joined_from(&mut self, id: u8, name: &str, temp: Option<u32>) {
+        self.side.players.borrow_mut().insert(id, name.to_string());
+        self.side.world.borrow_mut().player_joined(id);
+        let mut args = Vec::new();
+        if let Some(t) = temp {
+            if let Some(c) = self.side.connecting.borrow_mut().remove(&t) {
+                if !c.handover.is_empty() {
+                    self.side.handovers.borrow_mut().insert(id, c.handover);
+                }
+            }
+            args.push(ScriptValue::str(&t.to_string()));
+        }
+        self.engine.trigger_event_from(u32::from(id), "playerJoining", args);
+    }
+
+    /// SixM v0.3 (protocol 8): a player is connecting under temporary id `temp` (65536 and up): every running
+    /// resource's `playerConnecting` handlers run with `source` = `temp`. What they decide comes out of
+    /// [`Self::take_connect_outcomes`]: at once when nobody defers, later when deferrals finish.
+    pub fn player_connecting(&mut self, temp: u32, name: &str, identifiers: Vec<String>) {
+        self.side.connecting.borrow_mut().insert(temp, Connect { name: name.to_string(), identifiers, ..Default::default() });
+        let canceled = self.engine.dispatch_player_connecting(temp, name);
+        if canceled {
+            let reason = self.side.connecting.borrow().get(&temp).and_then(|c| c.kick_reason.clone());
+            self.side.decide(temp, Err(reason.filter(|r| !r.is_empty()).unwrap_or_else(|| "a server script refused your connection".into())));
+            return;
+        }
+        if let Some(c) = self.side.connecting.borrow_mut().get_mut(&temp) {
+            c.dispatched = true;
+        }
+        self.side.settle(temp);
+    }
+
+    /// SixM v0.3: join `temp` ended before it was admitted (left, timed out, refused): its deferrals are forgotten.
+    pub fn connect_ended(&mut self, temp: u32) {
+        self.side.connecting.borrow_mut().remove(&temp);
+    }
+
+    /// SixM v0.3: deferral updates and verdicts since the last call, in order, for the host to apply.
+    pub fn take_connect_outcomes(&mut self) -> Vec<ConnectOutcome> {
+        std::mem::take(&mut self.side.connect_out.borrow_mut())
+    }
+
+    /// SixM v0.3: the temporary ids of joins scripts are still checking.
+    pub fn connecting(&self) -> Vec<u32> {
+        self.side.connecting.borrow().iter().filter(|(_, c)| !c.decided).map(|(t, _)| *t).collect()
+    }
+
+    /// A player left: `playerDropped(reason)` runs with `source` set, then the player and their
+    /// state bag are forgotten.
+    pub fn player_dropped(&mut self, id: u8, reason: &str) {
+        self.engine.trigger_event_from(u32::from(id), "playerDropped", vec![ScriptValue::str(reason)]);
+        self.side.players.borrow_mut().remove(&id);
+        self.side.world.borrow_mut().player_dropped(id);
+        self.side.identifiers.borrow_mut().remove(&id);
+        self.side.handovers.borrow_mut().remove(&id);
+        self.engine.clear_bag(Bag::Player(id));
+    }
+
+    /// A state bag change the server accepted (from a script, the server or a client). Updates
+    /// what scripts read and runs matching `AddStateBagChangeHandler` handlers.
+    pub fn state_changed(&mut self, bag: Bag, key: &str, value: Option<ScriptValue>, replicated: bool) {
+        self.engine.state_changed(bag, key, value, replicated)
+    }
+
+    /// Sets what scripts read for a state bag key without running handlers (for example after
+    /// the server refused a script's write).
+    pub fn set_state_value(&mut self, bag: Bag, key: &str, value: Option<ScriptValue>) {
+        self.engine.set_state_value(bag, key, value)
+    }
+
+    pub fn take_ordered_state_writes(&mut self) -> Vec<sixm_lua_core::QueuedStateWrite> {
+        self.engine.take_ordered_state_writes()
+    }
+
+    pub fn admits_scoped_entity_write(&self, write: &sixm_lua_core::QueuedStateWrite) -> bool {
+        self.engine.admits_scoped_entity_write(write)
+    }
+
+    /// SixM v0.4: entity, routing and lockdown changes scripts asked for since the last call, in order,
+    /// for the host to apply (world.rs).
+    pub fn take_world_ops(&mut self) -> Vec<WorldOp> {
+        self.side.world.borrow_mut().take_ops()
+    }
+
+    /// SixM v0.4: what the server holds for entity `handle` now; `None` once it is gone (deleted, refused,
+    /// cleaned up).
+    pub fn world_entity(&mut self, handle: u32, info: Option<EntityInfo>) {
+        self.side.world.borrow_mut().set_entity(handle, info);
+        if info.is_none() {
+            self.engine.clear_bag(Bag::Entity(handle));
+        }
+    }
+
+    /// Whether this runtime still holds an entity created by a script, including a pending creation.
+    pub fn has_script_entity(&self, handle: u32) -> bool {
+        self.side.world.borrow().has_script_entity(handle)
+    }
+
+    /// SixM v0.4: the handles of entities the server made for scripts, for the host to report on.
+    pub fn world_handles(&self) -> Vec<u32> {
+        self.side.world.borrow().handles()
+    }
+
+    /// SixM v0.4: where player `id` is now (its routing bucket and its ped's place).
+    pub fn world_player(&mut self, id: u8, info: PlayerInfo) {
+        self.side.world.borrow_mut().set_player(id, info);
+    }
+
+    /// SixM v0.2 (protocol 7): player `id`'s health, life and weapons as the server holds them now.
+    pub fn world_combat(&mut self, id: u8, info: CombatInfo) {
+        self.side.world.borrow_mut().set_combat(id, info);
+    }
+
+    /// SixM v0.2 (protocol 17): player `id`'s wanted level as the server holds it now.
+    pub fn world_wanted(&mut self, id: u8, level: u8) {
+        self.side.world.borrow_mut().set_wanted(id, level);
+    }
+
+    /// SixM v0.2 (protocol 17): the server's wanted rules: `default` for every routing bucket not in `buckets`.
+    pub fn world_wanted_rules(&mut self, default: WantedRules, buckets: &[(u8, WantedRules)]) {
+        self.side.world.borrow_mut().set_wanted_rules(default, buckets);
+    }
+
+    /// SixM v0.2 (protocol 7): a game event from player `source` (`weaponDamageEvent`, `explosionEvent`,
+    /// `startProjectileEvent`): every handler runs with `source` set and the arguments `(sender, data)`. Returns
+    /// true if one called `CancelEvent`.
+    pub fn trigger_game_event(&mut self, source: u8, event: &str, data: ScriptValue) -> bool {
+        let args = vec![ScriptValue::Int(i64::from(source)), data];
+        self.engine.trigger_event_from(u32::from(source), event, args)
+    }
+
+    /// SixM v0.2: whether any running resource handles `event` (`AddEventHandler`).
+    pub fn has_handler(&self, event: &str) -> bool {
+        self.engine.has_handler(event)
+    }
+
+    /// SixM v0.2: FiveM's `entityCreating` for an ambient NPC or car a host's game made: every handler runs with the
+    /// entity's handle as its argument; `GetEntityModel`, `GetEntityCoords`, `GetEntityType`,
+    /// `GetEntityPopulationType`, `GetEntityRoutingBucket` and `NetworkGetEntityOwner` (the host) read it there.
+    /// The handle lasts only while the handlers run: ambient entities are the host's, not the server's. Returns
+    /// true if one called `CancelEvent` (the server drops the entity and asks the host's game to delete it).
+    pub fn ambient_creating(&mut self, info: EntityInfo, population: u8) -> bool {
+        let Some(h) = self.side.world.borrow_mut().begin_creating(info, population) else { return false };
+        let canceled = self.engine.trigger_event("entityCreating", vec![ScriptValue::Int(i64::from(h))]);
+        self.side.world.borrow_mut().end_creating(h);
+        canceled
+    }
+
+    /// SixM v0.2 (protocol 7): an event about player `source` (`baseevents:onPlayerKilled` and the like) with
+    /// `source` set, to every handler. Returns true if one called `CancelEvent`.
+    pub fn trigger_player_event(&mut self, source: u8, event: &str, args: Vec<ScriptValue>) -> bool {
+        self.engine.trigger_event_from(u32::from(source), event, args)
+    }
+
+    /// Running resources.
+    pub fn resources(&self) -> Vec<String> {
+        self.engine.resources()
+    }
+
+    pub fn start_runtime_measurement(&mut self, name: &str) -> Result<(), &'static str> {
+        self.engine.start_runtime_measurement(name)
+    }
+
+    pub fn finish_runtime_measurement(&mut self, name: &str) -> Result<RuntimeMeasurement, &'static str> {
+        self.engine.finish_runtime_measurement(name)
+    }
+
+    pub fn runtime_usage(&self, name: &str) -> Option<RuntimeUsage> {
+        self.engine.runtime_usage(name)
+    }
+
+    pub fn stats(&self, name: &str) -> Option<ResourceStats> {
+        self.engine.stats(name)
+    }
+}
+
+impl Runtime for LuaRuntime {
+    fn restart_source_limit(&self) -> u64 { (self.limits().memory / 2) as u64 }
+
+    fn preflight_restart(
+        &self, resource: &Resource, budget: &mut RestartSourceBudget,
+    ) -> Result<Option<PreparedRestartSources>, String> {
+        let limit = self.limits().memory;
+        let mut compiler = None;
+        let dir = self.root().join(&resource.path);
+        let mut sources = Vec::new();
+        for file in resource.shared_scripts.iter().chain(resource.scripts(ScriptKind::Server)) {
+            let lower = file.to_ascii_lowercase();
+            let lua_file = lower.ends_with(".lua");
+            if !lua_file && !lower.ends_with(".js") { continue; }
+            let check = if lua_file { "Lua restart preflight" } else { "JavaScript restart staging" };
+            let bytes_left = budget.next_entry().map_err(|e| format!("{check}, {file}: {e}"))?;
+            let text = sixm_resources::files::read_file(&dir, file, bytes_left.min(sixm_lua_core::MAX_RESOURCE_FILE))
+                .map_err(|e| format!("{check}, {file}: {e}"))?
+                .ok_or_else(|| format!("{check}, {file}: missing script"))?;
+            budget.record_bytes(text.len() as u64).map_err(|e| format!("{check}, {file}: {e}"))?;
+            if lua_file {
+                if compiler.is_none() {
+                    let lua = mlua::Lua::new();
+                    lua.set_memory_limit(limit).map_err(|e| format!("Lua restart preflight: {e}"))?;
+                    compiler = Some(lua);
+                }
+                compiler.as_ref().expect("Lua compiler initialized").load(&text[..])
+                    .set_name(format!("@{}/{file}", resource.name))
+                    .set_mode(mlua::chunk::ChunkMode::Text).into_function()
+                    .map_err(|e| format!("{check}, {file}: {e}"))?;
+            }
+            sources.push((file.clone(), text));
+        }
+        Ok((!sources.is_empty()).then(|| PreparedRestartSources::new(resource, sources)))
+    }
+
+    fn start_prepared(&mut self, resource: &Resource, prepared: PreparedRestartSources) -> Result<(), String> {
+        self.engine.start_prepared_restart(resource, prepared.into_sources(resource)?)
+    }
+
+    fn start(&mut self, resource: &Resource) -> Result<(), String> {
+        self.engine.start(resource)
+    }
+
+    fn stop(&mut self, resource: &Resource) {
+        self.engine.stop(resource);
+        // SixM v0.3: a resource that stops while it defers a join can no longer finish: the join is refused.
+        let waiting: Vec<u32> = self.side.connecting.borrow().iter().filter(|(_, c)| c.deferring.contains(&resource.name)).map(|(t, _)| *t).collect();
+        for t in waiting {
+            self.side.decide(t, Err(format!("a server script ({}) stopped while checking your connection", resource.name)));
+        }
+        self.side.world.borrow_mut().release(&resource.name); // SixM v0.4: its entities go with it
+        self.side.http.borrow_mut().stop(&resource.name); // SixM v0.4: and its HTTP handler and requests
+    }
+
+    fn convar(&mut self, name: &str, value: &str) {
+        self.engine.convar(name, value);
+        // SixM v0.4: the HTTP allowlist and limits.
+        if let Some(warn) = self.side.http.borrow_mut().convar(name, value) {
+            self.engine.log("http", true, warn);
+        }
+    }
+
+    fn command(&self, name: &str) -> Option<bool> {
+        self.engine.command(name)
+    }
+
+    fn commands(&self) -> Vec<String> {
+        self.engine.commands()
+    }
+
+    fn run_command(&mut self, source: u32, name: &str, args: &[String], raw: &str) -> Result<(), String> {
+        self.engine.run_command(source, name, args, raw)
+    }
+}

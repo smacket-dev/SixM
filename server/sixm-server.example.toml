@@ -1,0 +1,18 @@
+# sixm-server.toml: copy next to sixm-server(.exe), or pass --config FILE. (SixM: renamed from revived-server.example.toml; revived-server.toml is still read.)
+port = 7777
+bind = "0.0.0.0"            # "127.0.0.1" for one-PC loopback tests
+password = ""               # empty = no password
+max_players = 16            # 1..16
+motd = "Welcome to SixM"
+exe_sha256 = ""             # 64 hex digits: only clients with this larp.exe may join
+clock_start = 720           # game clock at start, minutes since midnight (720 = noon)
+seconds_per_minute = 2.0    # real seconds per game minute
+weather = 0                 # weather type hash for joiners; 0 = don't touch the weather
+resources = ""              # SixM: resources folder, such as "resources" ("" = off)
+server_cfg = ""             # SixM: start/ensure lines run at boot, such as "server.cfg"
+identity_scope = ""         # SixM v0.3: 64 hex digits naming this server for players' sixm: ids ("" = sixm-server.identity, made on first start)
+# Roles: bind them to identifiers (each player's sixm: id is in their join line), not names:
+# ace = "add_principal identifier.sixm:0123456789abcdef0123456789abcdef01234567 group.admin"
+queue_size = 0              # SixM v0.3: players who may wait for a slot on a full server (docs/sixm/joining.md)
+queue_priority = ""         #   "group.admin = 100, group.vip = 10": principals that go first
+deferral_timeout = 120      #   seconds scripts' playerConnecting deferrals may take

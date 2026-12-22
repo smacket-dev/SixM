@@ -1,0 +1,383 @@
+// SixM JavaScript and TypeScript typings for client scripts (and shared scripts on the client).
+/// <reference path="./shared.d.ts" />
+
+/** Sends `eventName` to the server. */
+declare function emitNet(eventName: string, ...args: SixMValue[]): void;
+declare function TriggerServerEvent(eventName: string, ...args: SixMValue[]): void;
+/** Not in SixM yet: throws. */
+declare function TriggerLatentServerEvent(eventName: string, bps: number, ...args: SixMValue[]): void;
+
+/** The local player's state bag (writable; replicated writes go to the server). */
+declare var LocalPlayer: { state: StateBag };
+
+// Players. SixM's PlayerId() and GetPlayerServerId(PlayerId()) are the same number.
+declare function PlayerId(): number;
+declare function PlayerPedId(): number;
+declare function GetPlayerServerId(player: number): number;
+declare function GetPlayerFromServerId(serverId: number): number;
+declare function GetActivePlayers(): number[];
+declare function NetworkIsPlayerActive(player: number): boolean;
+
+// Entities.
+declare function GetEntityHealth(entity: number): number;
+declare function IsPedInAnyVehicle(ped: number, atGetIn: boolean): boolean;
+
+// Game control (docs/sixm/scripting.md#game-control-on-the-client). Models are GTA VI 64-bit hashes,
+// a 32-bit low half, or a vehicle's shown name; weapons and weather types are 32-bit name hashes.
+type ModelHash = number | string;
+// Entities.
+declare function SetEntityCoordsNoOffset(entity: number, x: number, y: number, z: number, ...rest: any[]): void;
+declare function SetEntityHeading(entity: number, heading: number): void;
+declare function GetEntityType(entity: number): number;
+declare function IsEntityAPed(entity: number): boolean;
+declare function IsEntityAVehicle(entity: number): boolean;
+declare function IsEntityAnObject(entity: number): boolean;
+declare function IsEntityDead(entity: number): boolean;
+declare function IsPedDeadOrDying(ped: number, p1?: boolean): boolean;
+declare function IsPedInVehicle(ped: number, vehicle: number, atGetIn: boolean): boolean;
+declare function GetVehiclePedIsIn(ped: number, lastVehicle: boolean): number;
+/** Does nothing in SixM. */
+declare function SetEntityAsMissionEntity(entity: number, p1: boolean, p2: boolean): void;
+/** Does nothing in SixM. */
+declare function SetEntityAsNoLongerNeeded(entity: number): void;
+// Health and armour.
+declare function SetEntityHealth(entity: number, health: number): void;
+declare function GetEntityMaxHealth(entity: number): number;
+declare function GetPedArmour(ped: number): number;
+declare function SetPedArmour(ped: number, amount: number): void;
+declare function AddArmourToPed(ped: number, amount: number): void;
+// Weapons.
+declare function GiveWeaponToPed(ped: number, weapon: number | string, ammo: number, isHidden: boolean, equipNow: boolean): void;
+declare function RemoveWeaponFromPed(ped: number, weapon: number | string): void;
+declare function RemoveAllPedWeapons(ped: number, p1?: boolean): void;
+declare function HasPedGotWeapon(ped: number, weapon: number | string, p2?: boolean): boolean;
+declare function GetSelectedPedWeapon(ped: number): number;
+/** [has a weapon, its hash]. */
+declare function GetCurrentPedWeapon(ped: number, p1?: boolean): [boolean, number];
+declare function SetCurrentPedWeapon(ped: number, weapon: number | string, equipNow: boolean): void;
+// Models.
+declare function RequestModel(model: ModelHash): void;
+declare function HasModelLoaded(model: ModelHash): boolean;
+declare function IsModelValid(model: ModelHash): boolean;
+declare function IsModelInCdimage(model: ModelHash): boolean;
+declare function IsModelAVehicle(model: ModelHash): boolean;
+declare function IsModelAPed(model: ModelHash): boolean;
+declare function SetModelAsNoLongerNeeded(model: ModelHash): void;
+declare function GetHashKey(name: string): number;
+// Spawning.
+declare function CreateVehicle(model: ModelHash, x: number, y: number, z: number, heading: number, isNetwork: boolean, netMissionEntity: boolean): number;
+declare function CreatePed(pedType: number, model: ModelHash, x: number, y: number, z: number, heading: number, isNetwork: boolean, bScriptHostPed: boolean): number;
+declare function DeleteEntity(entity: number): void;
+declare function DeleteVehicle(vehicle: number): void;
+declare function DeletePed(ped: number): void;
+// Vehicles. TaskEnterVehicle flag 16 warps.
+declare function SetPedIntoVehicle(ped: number, vehicle: number, seat: number): void;
+declare function TaskWarpPedIntoVehicle(ped: number, vehicle: number, seat: number): void;
+declare function TaskEnterVehicle(ped: number, vehicle: number, timeout: number, seat: number, speed: number, flag: number, p6: number): void;
+// Clock.
+declare function GetClockHours(): number;
+declare function GetClockMinutes(): number;
+declare function GetClockSeconds(): number;
+declare function SetClockTime(hour: number, minute: number, second: number): void;
+declare function NetworkOverrideClockTime(hour: number, minute: number, second: number): void;
+declare function NetworkClearClockTimeOverride(): void;
+// Weather.
+declare function SetWeatherTypeNow(weatherType: string): void;
+/** SixM v0.2: population. Multipliers last one frame (0..1); clearing removes the game's own NPCs and cars. */
+declare function SetPedDensityMultiplierThisFrame(multiplier: number): void;
+declare function SetScenarioPedDensityMultiplierThisFrame(multiplier: number, multiplier2: number): void;
+declare function SetVehicleDensityMultiplierThisFrame(multiplier: number): void;
+declare function SetRandomVehicleDensityMultiplierThisFrame(multiplier: number): void;
+declare function SetParkedVehicleDensityMultiplierThisFrame(multiplier: number): void;
+declare function ClearArea(x: number, y: number, z: number, radius: number, p4?: boolean, ignoreCopCars?: boolean, ignoreObjects?: boolean, p7?: boolean): void;
+declare function ClearAreaOfEverything(x: number, y: number, z: number, radius: number, p4?: boolean, p5?: boolean, p6?: boolean, p7?: boolean): void;
+declare function ClearAreaOfPeds(x: number, y: number, z: number, radius: number, flags?: number): void;
+declare function ClearAreaOfVehicles(x: number, y: number, z: number, radius: number, p4?: boolean, p5?: boolean, p6?: boolean, p7?: boolean, p8?: boolean, p9?: boolean, p10?: number): void;
+/** Scenario types are names (WORLD_HUMAN_SMOKING ...) or their GetHashKey. */
+declare function SetScenarioTypeEnabled(scenarioType: string | number, toggle: boolean): void;
+declare function IsScenarioTypeEnabled(scenarioType: string | number): boolean;
+declare function ResetScenarioTypesEnabled(): void;
+/** Not mapped on GTA VI build 1.0.2.1: logs once and does nothing; IsScenarioGroupEnabled is always true. */
+declare function SetScenarioGroupEnabled(scenarioGroup: string, toggle: boolean): void;
+declare function IsScenarioGroupEnabled(scenarioGroup: string): boolean;
+declare function SetWeatherTypeNowPersist(weatherType: string): void;
+declare function SetWeatherTypePersist(weatherType: string): void;
+declare function SetOverrideWeather(weatherType: string): void;
+declare function SetWeatherTypeOverTime(weatherType: string, time: number): void;
+declare function ClearOverrideWeather(): void;
+declare function ClearWeatherTypePersist(): void;
+declare function GetPrevWeatherTypeHashName(): number;
+declare function GetNextWeatherTypeHashName(): number;
+/** [previous weather hash, next weather hash, progress 0..1]. */
+declare function GetWeatherTypeTransition(): [number, number, number];
+// Text: notifications (the notice chip) and help text (the top-left box).
+declare function BeginTextCommandThefeedPost(text: string): void;
+declare function EndTextCommandThefeedPostTicker(blink: boolean, showInBrief: boolean): number;
+declare function SetNotificationTextEntry(text: string): void;
+declare function DrawNotification(blink: boolean, showInBrief: boolean): number;
+declare function ThefeedRemoveItem(notification: number): void;
+declare function BeginTextCommandDisplayHelp(text: string): void;
+declare function EndTextCommandDisplayHelp(p0: number, loop: boolean, beep: boolean, duration: number): void;
+declare function DisplayHelpTextThisFrame(label: string, p1: boolean): void;
+declare function DisplayHelpTextFromStringLabel(p0: number, loop: boolean, beep: boolean, shape: number): void;
+declare function SetTextComponentFormat(text: string): void;
+declare function AddTextComponentString(text: string): void;
+declare function AddTextComponentSubstringPlayerName(text: string): void;
+declare function AddTextComponentSubstringTextLabel(label: string): void;
+declare function AddTextComponentSubstringKeyboardDisplay(text: string): void;
+declare function AddTextComponentSubstringWebsite(text: string): void;
+declare function AddTextComponentInteger(value: number): void;
+declare function AddTextComponentFloat(value: number, decimalPlaces: number): void;
+declare function AddTextEntry(entryKey: string, entryText: string): void;
+declare function AddTextEntryByHash(entryKey: number, entryText: string): void;
+declare function GetLabelText(labelName: string): string;
+
+// Subtitles (the bottom of the screen; a new one replaces the last).
+declare function BeginTextCommandPrint(text: string): void;
+declare function EndTextCommandPrint(duration: number, drawImmediately: boolean): void;
+declare function SetTextEntry_2(text: string): void;
+declare function DrawSubtitleTimed(time: number, p1: boolean): void;
+declare function ClearPrints(): void;
+// Map blips. Handles from 65536 up; sprites and colours are FiveM's numbers. Removed when the resource stops.
+declare function AddBlipForCoord(x: number, y: number, z: number): number;
+declare function AddBlipForEntity(entity: number): number;
+declare function AddBlipForRadius(x: number, y: number, z: number, radius: number): number;
+declare function RemoveBlip(blip: number): void;
+// SixM v0.2 (protocol 12): IPLs, interiors and the door system, on this player's game only.
+declare function RequestIpl(iplName: string): void;
+declare function RemoveIpl(iplName: string): void;
+declare function IsIplActive(iplName: string): boolean;
+declare function GetInteriorAtCoords(x: number, y: number, z: number): number;
+declare function ActivateInteriorEntitySet(interior: number, entitySetName: string): void;
+declare function DeactivateInteriorEntitySet(interior: number, entitySetName: string): void;
+declare function IsInteriorEntitySetActive(interior: number, entitySetName: string): boolean;
+declare function RefreshInterior(interior: number): void;
+declare function AddDoorToSystem(doorHash: number | string, modelHash: number | string, x: number, y: number, z: number, p5?: boolean, scriptDoor?: boolean, isLocal?: boolean): void;
+declare function RemoveDoorFromSystem(doorHash: number | string, p1?: unknown): void;
+declare function DoorSystemSetDoorState(doorHash: number | string, state: number, requestDoor?: boolean, forceUpdate?: boolean): void;
+declare function DoorSystemSetOpenRatio(doorHash: number | string, ajar: number, requestDoor?: boolean, forceUpdate?: boolean): void;
+declare function DoorSystemGetDoorState(doorHash: number | string): number;
+declare function DoorSystemGetOpenRatio(doorHash: number | string): number;
+declare function IsDoorRegisteredWithSystem(doorHash: number | string): boolean;
+declare function DoesBlipExist(blip: number): boolean;
+declare function GetBlipFromEntity(entity: number): number;
+declare function SetBlipSprite(blip: number, spriteId: number): void;
+declare function GetBlipSprite(blip: number): number;
+declare function SetBlipColour(blip: number, color: number): void;
+declare function GetBlipColour(blip: number): number;
+declare function SetBlipScale(blip: number, scale: number): void;
+declare function SetBlipAlpha(blip: number, alpha: number): void;
+declare function GetBlipAlpha(blip: number): number;
+declare function SetBlipAsShortRange(blip: number, toggle: boolean): void;
+declare function IsBlipShortRange(blip: number): boolean;
+declare function SetBlipRoute(blip: number, enabled: boolean): void;
+declare function SetBlipRouteColour(blip: number, colour: number): void;
+declare function DoesBlipHaveGpsRoute(blip: number): boolean;
+declare function SetBlipFlashes(blip: number, toggle: boolean): void;
+declare function IsBlipFlashing(blip: number): boolean;
+declare function SetBlipDisplay(blip: number, displayId: number): void;
+declare function SetBlipCoords(blip: number, posX: number, posY: number, posZ: number): void;
+declare function GetBlipCoords(blip: number): Vector3;
+declare function GetBlipInfoIdCoord(blip: number): Vector3;
+declare function BeginTextCommandSetBlipName(textLabel: string): void;
+declare function EndTextCommandSetBlipName(blip: number): void;
+declare function SetBlipHighDetail(blip: number, toggle: boolean): void;
+declare function SetBlipCategory(blip: number, index: number): void;
+declare function SetBlipPriority(blip: number, priority: number): void;
+// Drawing, one frame at a time (call from setTick). Screen positions are 0..1 from the top left.
+declare function SetTextFont(fontType: number): void;
+declare function SetTextScale(scale: number, size: number): void;
+declare function SetTextColour(red: number, green: number, blue: number, alpha: number): void;
+declare function SetTextColor(red: number, green: number, blue: number, alpha: number): void;
+declare function SetTextCentre(align: boolean): void;
+declare function SetTextRightJustify(toggle: boolean): void;
+/** 0 centre, 1 left, 2 right. */
+declare function SetTextJustification(justifyType: number): void;
+declare function SetTextWrap(start: number, end: number): void;
+declare function SetTextOutline(): void;
+declare function SetTextDropShadow(): void;
+declare function SetTextDropshadow(distance: number, r: number, g: number, b: number, a: number): void;
+declare function SetTextEdge(p0: number, r: number, g: number, b: number, a: number): void;
+declare function SetTextProportional(p0: boolean): void;
+declare function SetTextLeading(p0: boolean): void;
+declare function BeginTextCommandDisplayText(text: string): void;
+declare function SetTextEntry(text: string): void;
+declare function EndTextCommandDisplayText(x: number, y: number, p2?: number): void;
+declare function DrawText(x: number, y: number): void;
+/** Later text and rectangles are placed relative to this world point on screen, until ClearDrawOrigin. */
+declare function SetDrawOrigin(x: number, y: number, z: number, p3: number): void;
+declare function ClearDrawOrigin(): void;
+declare function DrawRect(x: number, y: number, width: number, height: number, r: number, g: number, b: number, a: number): void;
+declare function DrawMarker(type: number, posX: number, posY: number, posZ: number, dirX: number, dirY: number, dirZ: number, rotX: number, rotY: number, rotZ: number, scaleX: number, scaleY: number, scaleZ: number, red: number, green: number, blue: number, alpha: number, bobUpAndDown: boolean, faceCamera: boolean, p19: number, rotate: boolean, textureDict: string | null, textureName: string | null, drawOnEnts: boolean): void;
+/** [on screen, x, y] (0..1). */
+declare function GetScreenCoordFromWorldCoord(worldX: number, worldY: number, worldZ: number): [boolean, number, number];
+declare function World3dToScreen2d(worldX: number, worldY: number, worldZ: number): [boolean, number, number];
+// Key mappings: players rebind them in F8 > Settings > Server key bindings. '+cmd' runs '-cmd' on release.
+declare function RegisterKeyMapping(commandString: string, description: string, defaultMapper: string, defaultParameter: string): void;
+// SixM v0.5: browser UI (FiveM's NUI). The resource's ui_page opens when it starts; messages arrive as
+// `message` events on its window; it calls back with fetch(`https://${GetParentResourceName()}/name`, ...).
+/** A JSON message to this resource's page. */
+declare function SendNUIMessage(message: unknown): boolean;
+/** The same, from JSON text. */
+declare function SendNuiMessage(jsonString: string): boolean;
+/** Answers the page's fetch to https://<resource>/<callbackType> with cb(result). */
+declare function RegisterNUICallback(callbackType: string, callback: (data: any, cb: (result?: unknown) => void) => void): void;
+declare function RegisterNuiCallback(callbackType: string, callback: (data: any, cb: (result?: unknown) => void) => void): void;
+/** Lets '__cfx_nui:<callbackType>' event handlers answer the page. */
+declare function RegisterNuiCallbackType(callbackType: string): void;
+/** Gives this resource's page the keyboard and/or the mouse cursor; (false, false) gives them back to the game. */
+declare function SetNuiFocus(hasFocus: boolean, hasCursor: boolean): void;
+/** While the page has focus, the game keeps its own input too. */
+declare function SetNuiFocusKeepInput(keepInput: boolean): void;
+declare function IsNuiFocused(): boolean;
+declare function IsNuiFocusKeepingInput(): boolean;
+/** A JSON message to the loading screen. */
+declare function SendLoadingScreenMessage(jsonString: string): boolean;
+/** Closes a `loadscreen_manual_shutdown 'yes'` loading screen. */
+declare function ShutdownLoadingScreenNui(): void;
+/** Used by RegisterNuiCallback: answers callback request `request` with JSON text. */
+declare function SixMNuiReplyJson(request: number, jsonText: string): boolean;
+
+declare namespace SixM {
+    /** A line in the game's chat box, seen by this player only. */
+    function ChatLine(text: string): void;
+    /** SixM v0.6: watch another player (server ID) through the camera. False where the game can't. */
+    function SpectatePlayer(serverId: number): boolean;
+    function StopSpectating(): boolean;
+    /** The server ID being watched, 0 for none. */
+    function SpectatedPlayer(): number;
+}
+
+// SixM v0.3 (protocol 9): voice (docs/sixm/voice.md). Players are server IDs. The server decides who hears whom:
+// targets reach players in this routing bucket; channels chosen here count only where the server allows client
+// channels (its voice_client_channels, FiveM's sv_mumble).
+/** 0 = normal (proximity) talking, 1 to 30 = a voice target. */
+declare function MumbleSetVoiceTarget(id: number): void;
+declare function MumbleGetVoiceTarget(): number;
+declare function MumbleClearVoiceTarget(id: number): void;
+declare function MumbleAddVoiceTargetPlayer(id: number, player: number): void;
+declare function MumbleAddVoiceTargetPlayerByServerId(id: number, serverId: number): void;
+declare function MumbleRemoveVoiceTargetPlayer(id: number, player: number): void;
+declare function MumbleRemoveVoiceTargetPlayerByServerId(id: number, serverId: number): void;
+declare function MumbleAddVoiceTargetChannel(id: number, channel: number): void;
+declare function MumbleRemoveVoiceTargetChannel(id: number, channel: number): void;
+declare function MumbleClearVoiceTargetPlayers(id: number): void;
+declare function MumbleClearVoiceTargetChannels(id: number): void;
+declare function MumbleSetVoiceChannel(channel: number): void;
+declare function MumbleClearVoiceChannel(): void;
+/** This player's own channel; -1 for anyone else (unknown on clients). */
+declare function MumbleGetVoiceChannelFromServerId(serverId: number): number;
+declare function MumbleAddVoiceChannelListen(channel: number): void;
+declare function MumbleRemoveVoiceChannelListen(channel: number): void;
+declare function MumbleDoesChannelExist(channel: number): boolean;
+declare function MumbleIsVoiceChannelListen(channel: number): boolean;
+/** How far this player is heard, in metres (0 to 1000; 0 = by nobody through proximity). Default 15. */
+declare function MumbleSetTalkerProximity(distance: number): void;
+declare function MumbleGetTalkerProximity(): number;
+declare function MumbleSetAudioInputDistance(distance: number): void;
+/** Where proximity voices fade out for this player; 0 = at each speaker's own range. */
+declare function MumbleSetAudioOutputDistance(distance: number): void;
+declare function MumbleGetAudioOutputDistance(): number;
+/** 0.0 to 4.0; a negative volume clears the override. */
+declare function MumbleSetVolumeOverride(player: number, volume: number): void;
+declare function MumbleSetVolumeOverrideByServerId(serverId: number, volume: number): void;
+declare function MumbleIsPlayerTalking(player: number): boolean;
+declare function NetworkIsPlayerTalking(player: number): boolean;
+declare function MumbleIsConnected(): boolean;
+declare function MumbleSetActive(state: boolean): void;
+declare function MumbleIsActive(): boolean;
+declare function NetworkSetVoiceActive(state: boolean): void;
+declare function NetworkSetTalkerProximity(distance: number): void;
+declare function NetworkGetTalkerProximity(): number;
+declare function NetworkSetVoiceChannel(channel: number): void;
+declare function NetworkClearVoiceChannel(): void;
+/** Accepted for compatibility: no effect in SixM. */
+declare function MumbleSetAudioInputIntent(intent: number): void;
+declare function MumbleSetServerAddress(address: string, port: number): void;
+declare function MumbleSetSubmixForServerId(serverId: number, submix: number): void;
+/** SixM v0.6: hold an entity where it is; while held, SetEntityCoords moves it there at once. */
+declare function FreezeEntityPosition(entity: number, toggle: boolean): void;
+declare function IsEntityPositionFrozen(entity: number): boolean;
+/** SixM: only `false` (stop) works; use SixM.SpectatePlayer to start. */
+declare function NetworkSetInSpectatorMode(toggle: boolean, ped: number): void;
+declare function NetworkIsInSpectatorMode(): boolean;
+
+// SixM v0.2 (protocol 13): animations, scenarios, props and attachments. What a script does to the player's own
+// ped, and props attached to it, every other player sees too.
+declare function CreateObject(model: ModelHash, x: number, y: number, z: number, isNetwork: boolean, netMissionEntity: boolean, doorFlag: boolean): number;
+declare function CreateObjectNoOffset(model: ModelHash, x: number, y: number, z: number, isNetwork: boolean, netMissionEntity: boolean, doorFlag: boolean): number;
+declare function DeleteObject(object: number): void;
+declare function RequestAnimDict(dict: string): void;
+declare function HasAnimDictLoaded(dict: string): boolean;
+declare function RemoveAnimDict(dict: string): void;
+declare function DoesAnimDictExist(dict: string): boolean;
+declare function TaskPlayAnim(ped: number, dict: string, name: string, blendIn: number, blendOut: number, duration: number, flag: number, playbackRate: number, lockX: boolean, lockY: boolean, lockZ: boolean): void;
+declare function TaskPlayAnimAdvanced(ped: number, dict: string, name: string, posX: number, posY: number, posZ: number, rotX: number, rotY: number, rotZ: number, blendIn: number, blendOut: number, duration: number, flag: number, animTime: number, p14: number, p15: number): void;
+declare function StopAnimTask(ped: number, dict: string, name: string, blendOut: number): void;
+declare function IsEntityPlayingAnim(entity: number, dict: string, name: string, taskFlag: number): boolean;
+declare function ClearPedTasks(ped: number): void;
+declare function ClearPedTasksImmediately(ped: number): void;
+declare function ClearPedSecondaryTask(ped: number): void;
+declare function TaskStartScenarioInPlace(ped: number, name: string, timeToLeave: number, playEnterAnim: boolean): void;
+declare function TaskStartScenarioAtPosition(ped: number, name: string, x: number, y: number, z: number, heading: number, duration: number, sittingScenario: boolean, teleport: boolean): void;
+declare function IsPedUsingScenario(ped: number, name: string): boolean;
+declare function IsPedUsingAnyScenario(ped: number): boolean;
+/** SixM: a tagged bone id each game resolves to its own skeleton's index when it attaches. */
+declare function GetPedBoneIndex(ped: number, boneId: number): number;
+declare function AttachEntityToEntity(entity1: number, entity2: number, boneIndex: number, xPos: number, yPos: number, zPos: number, xRot: number, yRot: number, zRot: number, p9: boolean, useSoftPinning: boolean, collision: boolean, isPed: boolean, vertexIndex: number, fixedRot: boolean): void;
+declare function DetachEntity(entity: number, dynamic: boolean, collision: boolean): void;
+declare function GetEntityAttachedTo(entity: number): number;
+declare function IsEntityAttached(entity: number): boolean;
+declare function IsEntityAttachedToEntity(from: number, to: number): boolean;
+// SixM v0.2 (protocol 17): wanted levels and police. The server's rules for this player's routing bucket come first:
+// scripts can only lower the maximum or turn services off. Only the local player's level can be set here.
+declare function GetPlayerWantedLevel(player: number): number;
+declare function IsPlayerWantedLevelGreater(player: number, wantedLevel: number): boolean;
+declare function SetPlayerWantedLevel(player: number, wantedLevel: number, delayedResponse: boolean): void;
+declare function SetPlayerWantedLevelNoDrop(player: number, wantedLevel: number, delayedResponse: boolean): void;
+declare function SetPlayerWantedLevelNow(player: number, delayedResponse: boolean): void;
+declare function ClearPlayerWantedLevel(player: number): void;
+declare function SetMaxWantedLevel(maxWantedLevel: number): void;
+declare function GetMaxWantedLevel(): number;
+/** FiveM's `ENABLE_DISPATCH_SERVICE`. */
+declare function EnableDispatchService(dispatchService: number, toggle: boolean): void;
+/** Alias of `EnableDispatchService`. */
+declare function SetDispatchServiceActive(dispatchService: number, toggle: boolean): void;
+/** SixM extra. */
+declare function IsDispatchServiceActive(dispatchService: number): boolean;
+// SixM v0.2 (protocol 11): boats, aircraft and trains. Changes reach other players through the vehicle's owner.
+/** 0 deploy, 1 retract (moving), 2 deploy (moving), 3 retract. */
+declare function ControlLandingGear(vehicle: number, state: number): void;
+declare function GetLandingGearState(vehicle: number): number;
+declare function SetHeliBladesFullSpeed(vehicle: number): void;
+declare function SetHeliBladesSpeed(vehicle: number, speed: number): void;
+declare function SetVehicleFlightNozzlePosition(vehicle: number, angle: number): void;
+declare function GetVehicleFlightNozzlePosition(vehicle: number): number;
+declare function SetBoatAnchor(vehicle: number, toggle: boolean): void;
+declare function IsBoatAnchored(vehicle: number): boolean;
+declare function SetVehicleEngineOn(vehicle: number, value: boolean, instantly: boolean, disableAutoStart: boolean): void;
+declare function GetIsVehicleEngineRunning(vehicle: number): boolean;
+declare function SetTrainSpeed(train: number, speed: number): void;
+declare function SetTrainCruiseSpeed(train: number, speed: number): void;
+declare function SetTrainStopsForStations(train: number, toggle: boolean): void;
+declare function GetTrainCarriageIndex(train: number): number;
+declare function IsThisModelAPlane(model: number | string): boolean;
+declare function IsThisModelAHeli(model: number | string): boolean;
+declare function IsThisModelABoat(model: number | string): boolean;
+declare function IsThisModelATrain(model: number | string): boolean;
+/** Not available yet on GTA VI: logs once and returns 0. */
+declare function CreateMissionTrain(variation: number, x: number, y: number, z: number, direction: boolean): number;
+
+// SixM v0.2 (protocol 15): game sounds. Ids come from GetSoundId, or -1 for a sound freed when it ends. With
+// isNetwork set, coordinate and entity sounds are heard by players of the same routing bucket within range
+// (0 = 60 m, at most 500 m) until StopSound, ReleaseSoundId, the sound's end or its resource's stop.
+/** A free sound id (1-65535), or -1 when all 100 are taken. */
+declare function GetSoundId(): number;
+declare function ReleaseSoundId(soundId: number): void;
+declare function StopSound(soundId: number): void;
+declare function HasSoundFinished(soundId: number): boolean;
+declare function SetVariableOnSound(soundId: number, variable: string, value: number): void;
+declare function PlaySound(soundId: number, audioName: string, audioRef: string | number, p3?: boolean, p4?: number, p5?: boolean): void;
+declare function PlaySoundFrontend(soundId: number, audioName: string, audioRef: string | number, p3?: boolean): void;
+declare function PlaySoundFromCoord(soundId: number, audioName: string, x: number, y: number, z: number, audioRef: string | number, isNetwork: boolean, range: number, p8?: boolean): void;
+declare function PlaySoundFromEntity(soundId: number, audioName: string, entity: number, audioRef: string | number, isNetwork: boolean, p5?: number): void;

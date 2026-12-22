@@ -1,0 +1,49 @@
+# SixM known issues
+
+## Unreleased main
+
+- **Matching builds.** Use a server, client and bots built from the same commit. Every
+  [protocol change](../protocol.md) refuses older builds, but the workspace version still reads
+  0.0.91, so refusals and logs can't tell those builds apart by version.
+- **Not verified in game.** Features added since 0.0.91-sixm.4 pass automated tests with encoded
+  sessions, bots and mock games. Most have not been watched in GTA VI. Each guide lists what
+  to check, and the [feature comparison](FEATURE-PARITY.md) gives the evidence per feature.
+- **World sync.** Client-requested ownership, culling of entities and state bags by distance,
+  and state that persists across restarts are open. Clients have no entity state bags.
+- **Sounds.** Synced script sounds reach clients but don't play: no audio function is
+  identified for this game build yet ([details](sounds.md)).
+- **HTTP.** [Script HTTP](http.md) is tested on loopback only, not behind public HTTPS.
+- **C#.** Only [server scripts](scripting.md#c) can use C#, and the host needs .NET 10.
+- **Not built yet.** On-screen text input, pages drawn on in-world surfaces, add-on vehicles, maps and
+  clothing, a client add-on policy, Discord linking and full vehicle tuning.
+
+## Experimental 0.0.91-sixm.4
+
+- The v0.1 gate is now a one-PC test with bot partners, and it remains open. Remote driving,
+  passenger seats, animation, NPC consistency, appearance after handoff and duplicate body
+  cleanup need visual checks in game. How a second game draws the local player is not
+  verified until separate-PC testers run the v1.0 ledger check.
+- The server allows up to 16 players. Up to 16 concurrent loopback bots exercised real UDP.
+  Bot and simulated runs up to 16 clients ([capacity](CAPACITY.md)) do not establish
+  supported real-player capacity.
+- Streaming is opt-in. Distant movement at 5 Hz could freeze under packet loss: one lost
+  snapshot left a 400 ms gap, beyond the 250 ms extrapolation limit. Fixed on main (protocol 4):
+  streamed-out players are drawn further behind with longer extrapolation. Before the unreleased
+  scheduling fix, distant players were sent every 250 ms on real servers. Recently retired
+  session IDs are filtered in memory, without a persistent handshake generation.
+- Bucket assignments use self-selected names. Use separate servers for separate access
+  policies. Discovery can expose player names when buckets are disabled. Server logs
+  include network addresses. Review logs locally and redact identifying data before sharing.
+- VODKA 0.7.0 is the recorded host target. Keep the game-thread hook disabled.
+  F8 can change the driving camera and Backspace may activate an add-on overlay.
+- Updating from sixm.3 to sixm.4 and rolling back passed from the launcher window on one
+  PC, including a resumed Restart with Git's Unix tools ahead of Windows on PATH.
+  Launchers up to 3.0.5 call `find` and `timeout` by name during Restart: with Git's
+  `usr\bin` first on PATH, the old launcher stays in place without an error. Updating to
+  3.0.6 still runs that older swap, so start the old launcher with a plain Windows PATH.
+  Backups that 3.0.5 made after a 3.0.4 or older update can hold a stale
+  `SHA256SUMS.txt`; 3.0.6 leaves it out of new backups. Clean-machine
+  installation and save recovery still need end-to-end validation. Keep the previous
+  install and backups.
+- That release has no public listings, voice, scripting, downloadable resources, browser UI or
+  dashboard. Do not deploy it as a public service.

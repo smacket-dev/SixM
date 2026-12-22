@@ -1,0 +1,64 @@
+name: SixM Windows validation
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: SixM test revision
+        required: true
+        default: '1'
+      fixture_only:
+        description: Run only the stubbed harness fixture (no build or package)
+        type: boolean
+        default: false
+      expected_sha:
+        description: Required full commit SHA for fixture-only runs
+        type: string
+        default: ''
+permissions:
+  contents: read
+jobs:
+  fixture:
+    if: ${{ inputs.fixture_only == true }}
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require the pinned fixture revision
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          RUN_SHA: ${{ github.sha }}
+        run: |
+          if ($env:EXPECTED_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:EXPECTED_SHA -cne $env:RUN_SHA) {
+            throw 'Fixture-only validation requires the exact dispatched commit SHA.'
+          }
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Test local harness with stubbed launches
+        shell: pwsh
+        run: ./tools/sixm/Test-VodkaLocalFixture.ps1
+  windows:
+    if: ${{ inputs.fixture_only == false }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test local harness with stubbed launches
+        shell: pwsh
+        run: ./tools/sixm/Test-VodkaLocalFixture.ps1
+      - name: Test both workspaces, build, run UDP bots and verify package
+        shell: pwsh
+        env:
+          REVISION: ${{ inputs.revision }}
+        run: ./tools/sixm/Build-Candidate.ps1 -Sixm ([int]$env:REVISION)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SixM-validation-${{ github.sha }}
+          path: |
+            target/candidates/*.zip
+            target/candidates/*-release-notes.md
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,15 @@
+[package]
+name = "sixm-http"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "SixM scripts' HTTP: outgoing requests (PerformHttpRequest) with limits and an SSRF guard, and the types of incoming requests (SetHttpHandler)"
+
+[dependencies]
+# MIT OR Apache-2.0. Default features off: no gzip (a compressed body could expand past the size limit
+# before it is counted), rustls TLS with the webpki root certificates (tls). Its TLS stack: rustls
+# (Apache-2.0 OR ISC OR MIT), ring (Apache-2.0 AND ISC), webpki-roots (CDLA-Permissive-2.0), url and
+# idna (MIT OR Apache-2.0), ICU crates under url (Unicode-3.0), subtle (BSD-3-Clause). Checked with
+# cargo metadata; see LEGAL.md.
+ureq = { version = "2.12", default-features = false, features = ["tls"] }

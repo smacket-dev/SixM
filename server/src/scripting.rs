@@ -1,0 +1,569 @@
+//! SixM v0.4: links the server-side Lua runtime (`crates/sixm-lua`) to the running server.
+//!
+//! The runtime lives inside the resource manager, inside the console, so it never holds the
+//! server. Instead, once per main-loop pass, [`Scripting::pump`]:
+//!
+//! - runs the threads and timeouts that are due,
+//! - applies scripts' `GlobalState` and `Player(id).state` writes to the server's state bags
+//!   (a refused write is logged and scripts read the server's value again),
+//! - gives every accepted state bag change (from scripts, the server or clients) back to the
+//!   runtime, which runs `AddStateBagChangeHandler` handlers,
+//! - runs `ExecuteCommand` lines as the console,
+//! - tells the server which `/commands` scripts registered, so players' chat reaches them,
+//! - (protocol 5) runs players' `TriggerServerEvent`s through the handlers of resources that called
+//!   `RegisterNetEvent` for them (with `source` set; an unregistered event is dropped and logged, as
+//!   FiveM's documentation requires registration), and sends scripts' `TriggerClientEvent`s.
+//!
+//! - (protocol 6) tells the server which running resources have client or shared scripts, so players
+//!   download and run them (`server/src/delivery.rs`). A resource is read again on every start.
+//! - (SixM v0.4) applies scripts' entity, player and routing bucket calls (`CreateVehicle`,
+//!   `SetPlayerRoutingBucket`, ...) through [`crate::script_world`], then tells the runtime what the server holds.
+//!
+//! - (SixM v0.2, protocol 7) runs players' hits, explosions and projectiles through `weaponDamageEvent`,
+//!   `explosionEvent` and `startProjectileEvent` handlers (cancelable with `CancelEvent`) before the server
+//!   applies or relays them ([`crate::weapons`]), and applies `GiveWeaponToPed` and the other weapon calls.
+//!
+//! Joins and leaves become `playerJoining` and `playerDropped` through [`Scripting::player_event`]; deaths
+//!
+//! - (protocol 8) a proven join becomes `playerConnecting` with deferrals ([`Scripting::player_event`]); `pump`
+//!   passes scripts' progress text and verdicts to the server ([`Server::connect_update`], [`Server::connect_done`]),
+//!   which refuses a join whose scripts take longer than `deferral_timeout`.
+//! become `sixm:playerDied`.
+
+use std::sync::mpsc;
+
+use revived_net::proto::netevent::unpack;
+use revived_net::proto::{BagId, Value};
+use sixm_lua::{Bag, ConnectOutcome, LuaRuntime, ScriptValue};
+
+use crate::console::{Console, Source};
+use crate::delivery::ClientResource;
+use crate::netevent::EventTarget;
+use crate::statebag::StateChange;
+use crate::{LogLine, Server};
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Rounds of writes, changes and commands one pump may run (a handler that writes state, whose
+/// change runs a handler that writes state, and so on).
+const MAX_ROUNDS: usize = 8;
+
+/// SixM v0.4: whether console `line` sets one of the HTTP convars (`set sixm_httpAllowPrivate true`).
+/// SixM v0.4: the net event the stock `chat` resource registers to receive players' typed lines
+/// (FiveM's chat client sends the same name).
+pub const CHAT_ENTERED: &str = "_chat:messageEntered";
+
+pub fn sets_http_convar(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    let cmd = words.next().unwrap_or_default().to_ascii_lowercase();
+    let name = words.next().unwrap_or_default().trim_matches('"').to_ascii_lowercase();
+    matches!(cmd.as_str(), "set" | "setr" | "sets" | "seta") && name.starts_with("sixm_http")
+}
+
+/// A script value the state bag protocol can carry.
+pub fn to_wire(v: &ScriptValue) -> Option<Value> {
+    Some(match v {
+        ScriptValue::Bool(b) => Value::Bool(*b),
+        ScriptValue::Int(i) => Value::Int(*i),
+        ScriptValue::Num(n) => Value::Float(*n),
+        ScriptValue::Str(b) => match std::str::from_utf8(b) {
+            Ok(s) => Value::Str(s.to_string()),
+            Err(_) => Value::Bytes(b.clone()),
+        },
+        ScriptValue::Nil | ScriptValue::Table(_) => return None,
+    })
+}
+
+/// A state bag value as scripts see it. A vector becomes `{ x = .., y = .., z = .. }`.
+pub fn from_wire(v: &Value) -> ScriptValue {
+    match v {
+        Value::Bool(b) => ScriptValue::Bool(*b),
+        Value::Int(i) => ScriptValue::Int(*i),
+        Value::Float(f) => ScriptValue::Num(*f),
+        Value::Str(s) => ScriptValue::str(s),
+        Value::Bytes(b) => ScriptValue::Str(b.clone()),
+        Value::Vec3(p) => ScriptValue::Table(
+            ["x", "y", "z"].iter().zip(p).map(|(k, c)| (ScriptValue::str(k), ScriptValue::Num(f64::from(*c)))).collect(),
+        ),
+    }
+}
+
+
+/// The server's side of the script runtime.
+pub struct Scripting {
+    changes: mpsc::Receiver<StateChange>,
+    /// Network events from players that no resource registered (dropped).
+    pub unregistered_events: u64,
+    /// Network events from players whose arguments didn't unpack (dropped).
+    pub malformed_events: u64,
+    /// The running client resources last given to the server: (name, start number).
+    client_sig: Vec<(String, u64)>,
+    /// SixM v0.4: scripts' entity handles and the server's entities behind them.
+    pub world: crate::script_world::ScriptWorld,
+    /// The newest server clock `pump` was given, in microseconds.
+    now_us: u64,
+    /// SixM v0.3: whether the server was told scripts check joins.
+    deferrals: bool,
+    /// SixM v0.4: requests for resources' `SetHttpHandler` handlers, from the local listener (health.rs).
+    http: Option<mpsc::Receiver<sixm_lua::HttpIncoming>>,
+    /// SixM v0.4: the asset server, when it runs (crate::assets).
+    pub assets: Option<crate::assets::Assets>,
+    /// SixM v0.6: where `SixM.AuditLog` records go (the dashboard's and anticheat's audit log). `None`: logged only.
+    pub audit: Option<crate::dashboard::audit::SharedAudit>,
+    /// SixM v0.6: moderation screenshots and players' crash reports (needs [`Scripting::assets`] for uploads).
+    pub captures: crate::captures::Captures,
+    /// SixM v0.6: the permissions revision and players `IsPlayerAceAllowed`'s copy of the access list was made for.
+    ace_key: Option<(u64, Vec<(u8, String)>)>,
+}
+
+/// SixM v0.6: `IsPlayerAceAllowed`'s copy of the access list and each player's principals.
+struct AceView {
+    acl: crate::config::perms::ace::Acl,
+    held: std::collections::BTreeMap<u8, Vec<String>>,
+}
+
+impl AceView {
+    fn allowed(&self, id: u8, object: &str) -> bool {
+        let Some(held) = self.held.get(&id) else { return false };
+        let held: Vec<&str> = held.iter().map(String::as_str).collect();
+        self.acl.allowed(&held, object)
+    }
+}
+
+impl Scripting {
+    /// Starts listening to `server`'s state bag changes.
+    pub fn attach(server: &mut Server) -> Self {
+        let (tx, rx) = mpsc::channel();
+        server.add_state_handler(None, None, move |c| {
+            let _ = tx.send(c.clone());
+        });
+        // SixM v0.2 (protocol 7): hits, explosions and projectiles wait for the scripts' verdict (one pass).
+        server.set_script_gate(true);
+        Self { changes: rx, unregistered_events: 0, malformed_events: 0, client_sig: Vec::new(), world: Default::default(), now_us: 0, deferrals: false, http: None, assets: None, audit: None, captures: Default::default(), ace_key: None }
+    }
+
+    /// SixM v0.4: passes requests from `rx` to resources' `SetHttpHandler` handlers on every pump.
+    pub fn set_http(&mut self, rx: mpsc::Receiver<sixm_lua::HttpIncoming>) {
+        self.http = Some(rx);
+    }
+
+    /// Tells scripts about a join or a leave. Call with every server log line, before printing it.
+    pub fn player_event(&self, console: &mut Console<LuaRuntime>, line: &LogLine) {
+        let Some(m) = &mut console.resources else { return };
+        match line {
+            LogLine::Joined { id, name, identifiers, temp, .. } => {
+                m.runtime_mut().player_identifiers(*id, identifiers.clone()); // SixM v0.5: GetPlayerIdentifiers
+                m.runtime_mut().player_joined_from(*id, name, *temp);
+            }
+            LogLine::Left { id, why, .. } => m.runtime_mut().player_dropped(*id, why),
+            // SixM v0.3 (protocol 8): playerConnecting with deferrals, and the end of a join that never got in.
+            LogLine::Connecting { temp, name, identifiers, .. } => m.runtime_mut().player_connecting(*temp, name, identifiers.clone()),
+            LogLine::ConnectEnded { temp, .. } => m.runtime_mut().connect_ended(*temp),
+            // SixM v0.2 (protocol 7): `sixm:playerDied` (source = the dead player; killer's id or 0, weapon hash).
+            LogLine::Died { id, killer, weapon } => {
+                let args = vec![ScriptValue::Int(i64::from(*killer)), ScriptValue::Int(i64::from(*weapon as i32))];
+                m.runtime_mut().trigger_player_event(*id, "sixm:playerDied", args);
+            }
+            _ => {}
+        }
+    }
+
+    /// SixM v0.8: `sixm:cheatDetected(check, detail, action)` for server scripts, with `source` the player.
+    pub fn cheat_event(&self, console: &mut Console<LuaRuntime>, d: &crate::anticheat::Detection) {
+        let Some(m) = &mut console.resources else { return };
+        let args = vec![ScriptValue::str(d.check.name()), ScriptValue::str(&d.detail), ScriptValue::str(d.action.name())];
+        m.runtime_mut().trigger_player_event(d.id, "sixm:cheatDetected", args);
+    }
+
+    /// One main-loop pass. `now_ms` (the server clock) runs due threads when given. Returns lines
+    /// for the server log.
+    /// SixM v0.6: screenshot requests from the console, players' answers and uploads (`crate::captures`). Each
+    /// outcome is a log line and an audit record.
+    fn captures_pump(&mut self, console: &mut Console<LuaRuntime>, server: &mut Server, internal: Vec<crate::netevent::ScriptEventIn>, out: &mut Vec<String>) {
+        use crate::captures::Who;
+        let uploads = self.assets.as_ref().map(|a| a.uploads());
+        let uploads = uploads.as_deref();
+        let who = |console: &Console<LuaRuntime>, id: u8| {
+            console.online().find(|(i, _)| *i == id).map(|(_, p)| Who { name: p.name.clone(), endpoint: p.endpoint.clone(), identifiers: p.identifiers.clone() })
+        };
+        let mut notes = Vec::new();
+        let online: std::collections::BTreeSet<u8> = console.online().map(|(id, _)| id).collect();
+        self.captures.sync_players(&online, uploads, &mut notes);
+        for e in &internal {
+            let w = who(console, e.source);
+            self.captures.internal_event(server, uploads, e, w, &mut notes);
+        }
+        for r in std::mem::take(&mut console.screenshots) {
+            let w = who(console, r.id);
+            notes.push(self.captures.request(server, uploads, &r, w));
+        }
+        notes.extend(self.captures.poll(uploads));
+        for n in notes {
+            out.push(n.line());
+            if let Some(a) = &self.audit {
+                let outcome = if n.ok { crate::dashboard::audit::Outcome::Ok } else { crate::dashboard::audit::Outcome::Failed };
+                if let Ok(mut a) = a.lock() {
+                    if let Some(e) = a.record(unix_now(), &n.operator, n.action, outcome, &n.detail) {
+                        out.push(e);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn pump(&mut self, console: &mut Console<LuaRuntime>, server: &mut Server, now_ms: Option<u64>) -> Vec<String> {
+        let mut out = Vec::new();
+        // SixM v0.3 (protocol 9): server scripts' voice natives reach the server's channels.
+        if let Some(m) = &mut console.resources {
+            if !m.runtime_mut().has_voice_host() {
+                m.runtime_mut().set_voice_host(std::rc::Rc::new(crate::voice::ScriptVoice(server.voice_channels())));
+            }
+        }
+        // SixM v0.3: with resources, scripts check joins (playerConnecting) before they reach the queue.
+        let gate = console.resources.is_some();
+        if gate != self.deferrals {
+            self.deferrals = gate;
+            server.set_deferrals(gate);
+        }
+        if let Some(now) = now_ms {
+            self.now_us = self.now_us.max(now.saturating_mul(1000));
+        }
+        if let Some(m) = &mut console.resources {
+            crate::script_world::sync_observations(m.runtime_mut(), server, self.now_us);
+        }
+        self.sync_ace(console, server);
+        // Retire host-removed entities before any Lua dispatch, including HTTP handlers.
+        if let Some(m) = &mut console.resources {
+            self.world.retire_missing(m.runtime_mut(), server);
+        }
+        // Players' network events. Without resources nobody registered them: they are dropped unseen.
+        let incoming = server.take_script_events();
+        // SixM v0.6: the runtime's own events (screenshots, crash reports) never reach scripts.
+        let (internal, incoming): (Vec<_>, Vec<_>) = incoming.into_iter().partition(|e| e.name.starts_with(sixm_lua::INTERNAL_EVENT_PREFIX));
+        self.captures_pump(console, server, internal, &mut out);
+        // SixM v0.4: HTTP requests for resources' handlers (a server without resources has none).
+        if let Some(rx) = &self.http {
+            while let Ok(req) = rx.try_recv() {
+                match &mut console.resources {
+                    Some(m) => m.runtime_mut().http_incoming(req),
+                    None => {
+                        let _ = req.reply.send(sixm_lua::HttpReply::text(404, "no handler: this server runs no resources"));
+                    }
+                }
+            }
+        }
+        // SixM v0.2 (protocol 7): game events waiting for handlers. Without resources nobody can cancel them.
+        let game = server.take_game_events();
+        // SixM v0.4: plain chat lines wait for the stock `chat` resource while one registered
+        // `_chat:messageEntered`; without it they are relayed as before.
+        let chat = server.take_script_chat();
+        let chat_hook = console.resources.as_ref().is_some_and(|m| m.runtime().is_net_event(CHAT_ENTERED));
+        server.set_chat_to_scripts(chat_hook);
+        if console.resources.is_none() {
+            server.set_ambient_gate(false); // SixM v0.2: nobody handles entityCreating
+            for ev in game {
+                server.resolve_game_event(ev, false, now_ms.unwrap_or(0).saturating_mul(1000));
+            }
+            for (id, text) in chat {
+                server.relay_chat(id, text);
+            }
+            return out;
+        }
+        if let (Some(now), Some(m)) = (now_ms, &mut console.resources) {
+            m.runtime_mut().tick(now);
+        }
+        // Players' network events, in arrival order.
+        for e in incoming {
+            let Some(m) = &mut console.resources else { break };
+            let rt = m.runtime_mut();
+            if !rt.is_net_event(&e.name) {
+                self.unregistered_events += 1;
+                out.push(format!("network event {} from player {} was dropped: no resource called RegisterNetEvent for it", e.name, e.source));
+                // SixM v0.8: a client triggering events no resource listens for is probing (anticheat.rs).
+                server.report_cheat(e.source, crate::anticheat::Check::Events, format!("sent unregistered network event {:?}", e.name), self.now_us);
+                continue;
+            }
+            match unpack(&e.payload) {
+                Ok(args) => {
+                    rt.trigger_net_event(e.source, &e.name, args.iter().map(ScriptValue::from_arg).collect());
+                }
+                Err(why) => {
+                    self.malformed_events += 1;
+                    out.push(format!("network event {} from player {} was dropped: {why}", e.name, e.source));
+                    server.report_cheat(e.source, crate::anticheat::Check::Events, format!("sent network event {:?} with malformed arguments", e.name), self.now_us);
+                }
+            }
+        }
+        // SixM v0.4: chat lines go to the chat resource as FiveM's client sends them: (author, color, message).
+        if !chat.is_empty() {
+            let names = server.player_names();
+            for (id, text) in chat {
+                let Some(m) = &mut console.resources else { break };
+                let rt = m.runtime_mut();
+                let Some((_, name)) = names.iter().find(|(p, _)| *p == id) else { continue };
+                if !rt.is_net_event(CHAT_ENTERED) {
+                    server.relay_chat(id, text);
+                    continue;
+                }
+                let white = ScriptValue::Table((1..=3).map(|i| (ScriptValue::Int(i), ScriptValue::Int(255))).collect());
+                rt.trigger_net_event(id, CHAT_ENTERED, vec![ScriptValue::str(name), white, ScriptValue::str(&text)]);
+            }
+        }
+        // SixM v0.2 (protocol 7): handlers read the health and weapons the server holds now.
+        if !game.is_empty() {
+            if let Some(m) = &mut console.resources {
+                crate::script_world::sync_combat(m.runtime_mut(), server);
+            }
+        }
+        for ev in game {
+            let Some(m) = &mut console.resources else { break };
+            let (name, data) = crate::weapons::script_data(&ev);
+            let canceled = m.runtime_mut().trigger_game_event(ev.sender(), name, data);
+            server.resolve_game_event(ev, canceled, self.now_us);
+        }
+        // SixM v0.2: a host's new NPCs and cars wait for `entityCreating` handlers while a resource has one.
+        if let Some(m) = &mut console.resources {
+            let rt = m.runtime_mut();
+            server.set_ambient_gate(rt.has_handler("entityCreating"));
+            for (bucket, c) in server.take_ambient_creating() {
+                let e = &c.entity;
+                let (sz, cw) = (f64::from(e.rot[2]), f64::from(e.rot[3]));
+                // Vehicles carry a quaternion; peds' yaw sits in the same two slots (their x/y carry the activity).
+                let heading = (2.0 * sz.atan2(cw)).to_degrees().rem_euclid(360.0) as f32;
+                let kind = match e.kind {
+                    revived_net::proto::AmbientKind::Ped => revived_net::proto::net_kind::PED,
+                    revived_net::proto::AmbientKind::Vehicle => revived_net::proto::net_kind::VEHICLE,
+                };
+                let info = sixm_lua::EntityInfo { kind, model: e.model, pos: e.pos, heading, bucket, net_id: 0, owner: c.host, vehicle: None };
+                let canceled = rt.ambient_creating(info, c.population_type());
+                server.resolve_ambient_creating(bucket, &c, canceled);
+            }
+        }
+        for _ in 0..MAX_ROUNDS {
+            let mut busy = false;
+            let Some(m) = &mut console.resources else { break };
+            let rt = m.runtime_mut();
+            // SixM v0.4: entities and routing buckets first, so state written to a new entity's bag finds it.
+            let (lines, moved) = self.world.apply(rt, server, self.now_us);
+            if moved { crate::script_world::sync_observations(rt, server, self.now_us); }
+            busy |= moved;
+            out.extend(lines);
+            for pending in rt.take_ordered_state_writes() {
+                busy = true;
+                let scoped = pending.is_scoped_entity_write();
+                if scoped && !rt.admits_scoped_entity_write(&pending) {
+                    continue;
+                }
+                let w = pending.write;
+                let (bucket, bag) = match w.bag {
+                    Bag::Global => (0, BagId::Global),
+                    Bag::Player(id) => (0, BagId::Player(id)),
+                    Bag::Entity(handle) => {
+                        let Some((bucket, id)) = self.world.live_entity(handle, server) else {
+                            rt.world_entity(handle, None);
+                            continue;
+                        };
+                        (bucket, BagId::Entity(id))
+                    }
+                };
+                let value = w.value.as_ref().and_then(to_wire);
+                if let Err(code) = server.set_state(bucket, bag, &w.key, value, w.replicated) {
+                    out.push(format!("[{}] state bag write {}.{} refused (code {code})", w.resource, w.bag, w.key));
+                    if !scoped {
+                        let now = server.state(bucket, bag, &w.key).map(|e| from_wire(&e.value));
+                        rt.set_state_value(w.bag, &w.key, now);
+                    }
+                }
+            }
+            while let Ok(c) = self.changes.try_recv() {
+                busy = true;
+                let bag = match c.bag {
+                    BagId::Global => Bag::Global,
+                    BagId::Player(id) => {
+                        // The callback can be queued across a true departure and numeric ID reuse.
+                        // Check the occupation across all buckets: a move is not a departure.
+                        if !server.worlds().any(|(_, world)| world.players.get(&id)
+                            .is_some_and(|player| Some(player.occupation) == c.occupation))
+                        {
+                            continue;
+                        }
+                        Bag::Player(id)
+                    }
+                    BagId::Entity(_) => {
+                        // A move changes the wire location, not the accepted change's identity.
+                        let Some(handle) = c.occupation.and_then(|identity| self.world.live_script_handle(identity, server)) else {
+                            continue;
+                        };
+                        if !rt.has_script_entity(handle) { continue }
+                        Bag::Entity(handle)
+                    }
+                };
+                rt.state_changed(bag, &c.key, c.value.as_ref().map(from_wire), c.replicated);
+            }
+            // SixM v0.5: DropPlayer, applied by the caller with the console's kicks.
+            for (id, reason) in rt.take_drops() {
+                busy = true;
+                let reason = crate::admin::clean_reason(&reason); // no control characters in the log; 200 bytes
+                let why = if reason.is_empty() { "dropped by a script".to_string() } else { format!("dropped by a script: {reason}") };
+                console.drops.push(crate::console::Drop { id, reason, why });
+            }
+            let rt = console.resources.as_mut().expect("checked above").runtime_mut();
+            for e in rt.take_client_events() {
+                busy = true;
+                // SixM v0.6: runtime-owned names (screenshot requests...) can't be sent by scripts.
+                if e.name.starts_with(sixm_lua::INTERNAL_EVENT_PREFIX) {
+                    out.push(format!("[{}] TriggerClientEvent {} was not sent: names starting {} belong to SixM", e.resource, e.name, sixm_lua::INTERNAL_EVENT_PREFIX));
+                    continue;
+                }
+                let target = match e.target {
+                    sixm_lua::ClientEventTarget::All => EventTarget::All,
+                    sixm_lua::ClientEventTarget::Player(id) => EventTarget::Player(id),
+                    sixm_lua::ClientEventTarget::Bucket(bucket) => EventTarget::Bucket(bucket),
+                };
+                if let Err(why) = server.trigger_client_event(target, &e.name, &e.payload) {
+                    let who = match e.target {
+                        sixm_lua::ClientEventTarget::All => "everyone".to_owned(),
+                        sixm_lua::ClientEventTarget::Player(id) => format!("player {id}"),
+                        sixm_lua::ClientEventTarget::Bucket(bucket) => format!("bucket {bucket}"),
+                    };
+                    let helper = if matches!(e.target, sixm_lua::ClientEventTarget::Bucket(_)) {
+                        "SixM.TriggerBucketClientEvent"
+                    } else { "TriggerClientEvent" };
+                    out.push(format!("[{}] {helper} {} to {who} was not sent: {why}", e.resource, e.name));
+                }
+            }
+            // SixM v0.3: deferral progress and verdicts.
+            for o in rt.take_connect_outcomes() {
+                busy = true;
+                match o {
+                    ConnectOutcome::Update { temp, text } => {
+                        server.connect_update(temp, &text);
+                    }
+                    ConnectOutcome::Done { temp, verdict } => {
+                        if let Err(why) = &verdict {
+                            out.push(format!("connecting player {temp} was refused by scripts: {}", crate::admin::clean_reason(why)));
+                        }
+                        server.connect_done(temp, verdict, self.now_us);
+                    }
+                }
+            }
+            let lines = rt.take_commands();
+            for line in lines {
+                busy = true;
+                // SixM v0.4: the HTTP allowlist and limits are the operator's; scripts can't loosen them.
+                if sets_http_convar(&line) {
+                    out.push(format!("ExecuteCommand {line:?}: Error: sixm_http* convars can only be set by the operator (server.cfg or the console)"));
+                    continue;
+                }
+                for l in console.run(Source::Console, &line) {
+                    out.push(format!("ExecuteCommand {line:?}: {l}"));
+                }
+            }
+            if !busy {
+                break;
+            }
+        }
+        if let Some(m) = &mut console.resources {
+            self.world.sync(m.runtime_mut(), server);
+            let audits = m.runtime_mut().take_audits();
+            self.record_audits(server, audits, &mut out);
+            out.extend(m.runtime_mut().take_log().iter().map(ToString::to_string));
+        }
+        self.sync_client_resources(console, server, &mut out);
+        // SixM v0.4: running resources' files and stream/ folders for players to download.
+        if let (Some(a), Some(m)) = (&mut self.assets, &console.resources) {
+            let running = m.running().into_iter().filter_map(|n| Some((m.deployed(n)?.clone(), m.start_seq(n)?))).collect();
+            a.sync(m.runtime().root(), running);
+            out.extend(a.take_log());
+        }
+        server.set_script_commands(console.script_commands());
+        out
+    }
+
+    /// SixM v0.6: gives `IsPlayerAceAllowed` a fresh copy of the access list when it or the players changed.
+    fn sync_ace(&mut self, console: &mut Console<LuaRuntime>, server: &Server) {
+        let Some(m) = &mut console.resources else { return };
+        let key = (console.perms.revision(), server.player_names());
+        if self.ace_key.as_ref() == Some(&key) {
+            return;
+        }
+        let perms = &console.perms;
+        let view = AceView { acl: perms.acl().clone(), held: key.1.iter().map(|(id, name)| (*id, perms.principals(name))).collect() };
+        m.runtime_mut().set_ace_check(Some(std::rc::Rc::new(move |id, object| view.allowed(id, object))));
+        self.ace_key = Some(key);
+    }
+
+    /// SixM v0.6: `SixM.AuditLog` records into the audit log, under the resource's name and the player's name and
+    /// identifier, and into the server log.
+    fn record_audits(&self, server: &Server, audits: Vec<sixm_lua::ScriptAudit>, out: &mut Vec<String>) {
+        use crate::dashboard::audit::Outcome;
+        for a in audits {
+            let operator = if a.player == 0 {
+                format!("script:{}", a.resource)
+            } else {
+                let name = server.player_names().into_iter().find(|(id, _)| *id == a.player).map(|(_, n)| n).unwrap_or_default();
+                let sixm = server.identifiers(a.player).and_then(|ids| ids.iter().find(|i| i.starts_with("sixm:")).cloned());
+                match sixm {
+                    Some(i) => format!("player:{name} #{} {i}", a.player),
+                    None => format!("player:{name} #{}", a.player),
+                }
+            };
+            let action = format!("{} {}", a.resource, a.action);
+            let outcome = match a.outcome {
+                sixm_lua::AuditOutcome::Ok => Outcome::Ok,
+                sixm_lua::AuditOutcome::Denied => Outcome::Denied,
+                sixm_lua::AuditOutcome::Failed => Outcome::Failed,
+            };
+            let detail = crate::dashboard::audit::redact(&a.detail);
+            out.push(format!("audit: {operator} {action} {}: {detail}", outcome.name()));
+            if let Some(audit) = &self.audit {
+                if let Ok(Some(e)) = audit.lock().map(|mut l| l.record(unix_now(), &operator, &action, outcome, &detail)) {
+                    out.push(e);
+                }
+            }
+        }
+    }
+
+    /// SixM v0.4 (protocol 6): gives the server the running resources with client or shared scripts, in start
+    /// order, when that set changed (a start, stop or restart).
+    fn sync_client_resources(&mut self, console: &Console<LuaRuntime>, server: &mut Server, out: &mut Vec<String>) {
+        let Some(m) = &console.resources else { return };
+        let has_client = |r: &sixm_resources::Resource| !r.client_scripts.is_empty() || !r.shared_scripts.is_empty();
+        let sig: Vec<(String, u64)> = m
+            .running()
+            .into_iter()
+            .filter(|n| m.deployed(n).is_some_and(has_client))
+            .filter_map(|n| Some((n.to_string(), m.start_seq(n)?)))
+            .collect();
+        if sig == self.client_sig {
+            return;
+        }
+        let root = m.runtime().root().to_path_buf();
+        let mut list = Vec::new();
+        for (name, epoch) in &sig {
+            let Some(r) = m.deployed(name) else { continue };
+            let dir = root.join(&r.path);
+            let mut files = Vec::new();
+            let mut failed = None;
+            for f in r.shared_scripts.iter().chain(&r.client_scripts) {
+                match std::fs::read(dir.join(f)) {
+                    Ok(b) => files.push((f.clone(), b)),
+                    Err(e) => {
+                        failed = Some(format!("can't read {f}: {e}"));
+                        break;
+                    }
+                }
+            }
+            match failed {
+                Some(why) => out.push(format!("[{name}] client scripts not sent to players: {why}")),
+                None => list.push(ClientResource { name: name.clone(), epoch: *epoch, files }),
+            }
+        }
+        for (name, why) in server.set_client_resources(list) {
+            out.push(format!("[{name}] client scripts not sent to players: {why}"));
+        }
+        self.client_sig = sig;
+    }
+}

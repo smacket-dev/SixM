@@ -1,0 +1,43 @@
+# SixM documentation
+
+## Play and host
+
+- [Setup guide](../tools/sixm/START-HERE.md) and [upgrading](../tools/sixm/UPGRADE.md)
+- [Known issues](sixm/KNOWN-ISSUES.md)
+- [Console, `server.cfg` and convars](sixm/console.md)
+- [Permissions](sixm/permissions.md) and [kicks, bans and the allowlist](sixm/admin.md)
+- [Web dashboard](sixm/dashboard.md) and [in-game admin menu](sixm/admin-menu.md)
+- [Joining and the queue](sixm/joining.md)
+- [Server directory and invite codes](sixm/directory.md)
+- [Health checks and restarts](sixm/monitoring.md)
+- [Cheat detection](sixm/anticheat.md)
+- [Screenshots and crash reports](sixm/screenshots.md)
+
+## Write resources
+
+- [Scripting guide](sixm/scripting.md) and [starter template](sixm/resource-starter.md)
+- [Resource manifests and lifecycle](sixm/resources.md)
+- [Stock resources](sixm/stock-resources.md)
+- [Browser UI](sixm/nui.md)
+- [Files and asset streaming](sixm/assets.md) and the [asset policy](sixm/assets-policy.md)
+- [HTTP requests and handlers](sixm/http.md)
+
+## Synchronized features
+
+- [Weapons and damage](sixm/weapons.md)
+- [Boats, aircraft and trains](sixm/vehicles.md)
+- [Animations and attachments](sixm/animations.md)
+- [Interiors and map state](sixm/map-state.md)
+- [Population and traffic](sixm/population.md)
+- [Wanted levels and police](sixm/wanted.md)
+- [Sounds](sixm/sounds.md) and [voice](sixm/voice.md)
+- [Routing buckets](sixm/routing-buckets.md) and [player streaming](sixm/scoped-sync.md)
+
+## Develop SixM
+
+- [Architecture](sixm/ARCHITECTURE.md) and [wire protocol](protocol.md)
+- [Plan](sixm/PLAN.md), [engineering roadmap](sixm/ROADMAP.md) and [next steps](sixm/NEXT-STEPS.md)
+- [Feature comparison with FiveM](sixm/FEATURE-PARITY.md) and [progress scoring](sixm/PROGRESS-SCORE.md)
+- [Test guide](sixm/TESTING.md), [capacity measurements](sixm/CAPACITY.md) and [recorded evidence](sixm/evidence)
+- [VODKA host notes](sixm/vodka-facts.md) and [research notes](research/README.md)
+- [Branding](sixm/branding/BRANDING.md)

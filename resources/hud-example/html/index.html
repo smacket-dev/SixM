@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SixM example HUD</title>
+<link rel="stylesheet" href="hud.css">
+</head>
+<body>
+  <div id="hud" class="hud" aria-live="off">
+    <div class="top"><div class="clock" id="clock">--:--</div><svg class="mark" viewBox="0 0 100 100" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M48 3H71L56 28L25 42ZM19 52L71 29L92 95H9L5 84ZM32 78H68L61 58L39 68Z"/></svg></div>
+    <div class="bar health"><span class="label">HP</span><div class="track"><div class="fill" id="health"></div></div><span class="value" id="health-value">0</span></div>
+    <div class="bar armour"><span class="label">AR</span><div class="track"><div class="fill" id="armour"></div></div><span class="value" id="armour-value">0</span></div>
+  </div>
+
+  <div id="panel" class="panel" hidden>
+    <div class="title"><svg class="mark" viewBox="0 0 100 100" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M48 3H71L56 28L25 42ZM19 52L71 29L92 95H9L5 84ZM32 78H68L61 58L39 68Z"/></svg><h1>HUD settings</h1></div>
+    <p class="who" id="who"></p>
+    <label><input type="checkbox" id="visible"> Show the HUD</label>
+    <label><input type="checkbox" id="compact"> Compact bars</label>
+    <div class="buttons"><button id="close" type="button">Done</button></div>
+    <p class="hint">Esc also closes this panel.</p>
+  </div>
+<script src="hud.js"></script>
+</body>
+</html>

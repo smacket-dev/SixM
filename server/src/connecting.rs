@@ -1,0 +1,419 @@
+//! SixM v0.3 (protocol 8): the stretch of a join between the identity proof and Welcome: connection deferrals and
+//! the join queue (docs/sixm/joining.md).
+//!
+//! Once a player's identity proof passes and no ban or allowlist refuses it, the join becomes a [`Pending`] with a
+//! temporary id (FiveM's `playerConnecting` source, [`FIRST_TEMP_ID`] and up). Then:
+//!
+//! 1. **Deferrals.** With scripts attached ([`crate::Server::set_deferrals`]) the host runs `playerConnecting` and
+//!    answers with [`crate::Server::connect_update`] (progress text the player sees) and
+//!    [`crate::Server::connect_done`] (admit, or refuse with a reason). A script that never finishes can't hold the
+//!    join forever: after `deferral_timeout` seconds it is refused. Without scripts this stage is skipped.
+//! 2. **Queue.** Joins that passed wait in one queue for the whole server (every routing bucket shares the player
+//!    limit): highest priority first ([`crate::Server::set_connect_priority`], from ACE principals), then first come
+//!    first served. While there is room the head is admitted at once. A full server keeps up to `queue_size` waiting
+//!    and refuses the rest; `queue_size = 0` refuses every join to a full server, as before protocol 8.
+//!
+//! A waiting player resends its proof every 0.5 s (`revived_net::client::HELLO_RESEND_US`); the server answers each
+//! with the current `Connecting` message. A player silent for [`CONNECT_SILENT_US`] (or that sends Bye) has left: its
+//! join ends and frees its queue place. Nothing here holds a player slot: slots are taken only at Welcome.
+
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+use revived_net::proto::{Message, Packet, RefuseReason, MAX_CONNECTING_TEXT};
+use revived_net::raw;
+
+use crate::{LogLine, Server};
+
+/// FiveM's temporary ids for connecting players start past every real player id.
+pub const FIRST_TEMP_ID: u32 = 65_536;
+/// A waiting player silent this long has left (it resends its proof every 0.5 s).
+pub const CONNECT_SILENT_US: u64 = 5_000_000;
+/// Default `deferral_timeout`, in seconds.
+pub const DEFAULT_DEFERRAL_TIMEOUT_S: u32 = 120;
+/// Most joins one world holds between proof and Welcome (deferring and queued together, beyond `queue_size`'s own
+/// bound), so a flood of proofs can't grow memory.
+pub const MAX_CONNECTING: usize = 256;
+/// Progress text shown before any script says something.
+pub const CHECKING_TEXT: &str = "Checking your connection...";
+/// Progress text while queued (the client adds the place).
+pub const QUEUED_TEXT: &str = "The server is full: waiting for a free slot";
+
+static NEXT_TEMP: AtomicU32 = AtomicU32::new(FIRST_TEMP_ID);
+static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// A new temporary id, unique in this process until it wraps (after four billion joins).
+fn next_temp() -> u32 {
+    loop {
+        let t = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        if t >= FIRST_TEMP_ID {
+            return t;
+        }
+        let _ = NEXT_TEMP.compare_exchange(t.wrapping_add(1), FIRST_TEMP_ID, Ordering::Relaxed, Ordering::Relaxed);
+    }
+}
+
+fn next_seq() -> u64 {
+    NEXT_SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// Scripts are checking the join; refused once `deadline_us` passes.
+    Deferring { deadline_us: u64 },
+    /// Waiting for a free slot.
+    Queued,
+}
+
+/// A join between the identity proof and Welcome.
+pub(crate) struct Pending {
+    pub temp: u32,
+    pub addr: SocketAddr,
+    pub name: String,
+    pub version: [u16; 3],
+    pub salt: [u8; 16],
+    pub key: [u8; 32],
+    pub nonce: [u8; 32],
+    pub identifiers: Vec<String>,
+    pub last_heard_us: u64,
+    pub stage: Stage,
+    /// The newest progress text (scripts' `deferrals.update`), cut to [`MAX_CONNECTING_TEXT`].
+    pub text: String,
+    /// Higher goes first in the queue.
+    pub priority: i32,
+    /// Assigned on first queue entry. A reconnect keeps this order through a new script check.
+    pub seq: Option<u64>,
+    /// The last Connecting sent: (text, position, queued).
+    pub sent: Option<(String, u16, u16)>,
+}
+
+impl Pending {
+    fn message(&self) -> Message {
+        let (text, position, queued) = self.sent.clone().unwrap_or_else(|| (self.text.clone(), 0, 0));
+        Message::Connecting { text, position, queued }
+    }
+}
+
+/// Cuts `text` to [`MAX_CONNECTING_TEXT`] bytes on a character boundary and drops control characters.
+pub fn clean_text(text: &str) -> String {
+    let mut s: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    if s.len() > MAX_CONNECTING_TEXT {
+        let mut end = MAX_CONNECTING_TEXT;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s.truncate(end);
+    }
+    s
+}
+
+/// One join waiting, as the host sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectingInfo {
+    pub temp: u32,
+    pub name: String,
+    pub identifiers: Vec<String>,
+    pub stage: Stage,
+    pub priority: i32,
+    /// Place in the queue (1 = next), 0 while deferring.
+    pub position: u16,
+}
+
+impl Server {
+    /// SixM v0.3: scripts check joins (`playerConnecting` with deferrals). Off: joins skip straight to the queue.
+    pub fn set_deferrals(&mut self, on: bool) {
+        for world in self.buckets.values_mut() {
+            world.deferrals = on;
+        }
+        self.deferrals = on;
+    }
+
+    /// The join that proved `key` from `from` starts waiting (called from `admit` once bans, the allowlist and the
+    /// name passed). A reconnect of a join already waiting here (same identity) takes its place in the queue.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_connecting(
+        &mut self,
+        from: SocketAddr,
+        name: String,
+        version: [u16; 3],
+        salt: [u8; 16],
+        key: [u8; 32],
+        nonce: [u8; 32],
+        identifiers: Vec<String>,
+        now_us: u64,
+        out: &mut Vec<(Packet, SocketAddr)>,
+    ) {
+        let mut seq = None;
+        let mut priority = 0;
+        let olds: Vec<usize> = (0..self.connecting.len()).rev().filter(|&i| self.connecting[i].addr == from || self.connecting[i].key == key).collect();
+        for i in olds {
+            let old = self.connecting.remove(i);
+            if old.key == key && old.seq.is_some() {
+                seq = old.seq;
+                priority = old.priority;
+            }
+            if old.addr != from {
+                out.push(self.refuse(old.addr, RefuseReason::Identity, "you started joining again from another place".into()));
+            }
+            self.log.push(LogLine::ConnectEnded { temp: old.temp, why: "joined again".into() });
+        }
+        if self.connecting.len() >= MAX_CONNECTING {
+            out.push(self.refuse(from, RefuseReason::Full, "too many players are joining right now: try again in a minute".into()));
+            return;
+        }
+        let temp = next_temp();
+        let stage = if self.deferrals {
+            Stage::Deferring { deadline_us: now_us.saturating_add(u64::from(self.cfg.deferral_timeout_s) * 1_000_000) }
+        } else {
+            Stage::Queued
+        };
+        let p = Pending {
+            temp,
+            addr: from,
+            name: name.clone(),
+            version,
+            salt,
+            key,
+            nonce,
+            identifiers: identifiers.clone(),
+            last_heard_us: now_us,
+            stage,
+            text: if self.deferrals { CHECKING_TEXT.into() } else { QUEUED_TEXT.into() },
+            priority,
+            seq: if self.deferrals { seq } else { Some(seq.unwrap_or_else(next_seq)) },
+            sent: None,
+        };
+        if self.deferrals {
+            let mut p = p;
+            p.sent = Some((p.text.clone(), 0, 0));
+            out.push((raw(p.message()), from));
+            self.connecting.push(p);
+        } else {
+            self.connecting.push(p);
+        }
+        self.log.push(LogLine::Connecting { temp, name, addr: from, identifiers });
+    }
+
+    /// A waiting player resent its proof: it is still there. `true`: it was waiting here (answered).
+    pub(crate) fn connecting_proof(&mut self, from: SocketAddr, nonce: &[u8; 32], key: &[u8; 32], now_us: u64, out: &mut Vec<(Packet, SocketAddr)>) -> bool {
+        let Some(p) = self.connecting.iter_mut().find(|p| p.addr == from && p.nonce == *nonce && p.key == *key) else {
+            return false;
+        };
+        p.last_heard_us = now_us;
+        out.push((raw(p.message()), from));
+        true
+    }
+
+    /// A Bye (session 0) from a waiting player: it left.
+    pub(crate) fn connecting_bye(&mut self, from: SocketAddr) -> bool {
+        let Some(i) = self.connecting.iter().position(|p| p.addr == from) else { return false };
+        let p = self.connecting.remove(i);
+        self.log.push(LogLine::ConnectEnded { temp: p.temp, why: "left while connecting".into() });
+        true
+    }
+
+    /// A Refuse that ends a waiting join: sent, and kept so a proof resent because it was lost hears it again.
+    pub(crate) fn refuse_pending(&mut self, p: (SocketAddr, [u8; 32]), reason: RefuseReason, text: String, now_us: u64) -> (Packet, SocketAddr) {
+        let (pkt, to) = self.refuse(p.0, reason, text);
+        if self.auth_refused.len() >= 64 {
+            self.auth_refused.pop_front();
+        }
+        self.auth_refused.push_back((p.0, p.1, pkt.clone(), now_us));
+        (pkt, to)
+    }
+
+    pub(crate) fn is_connecting(&self, from: SocketAddr) -> bool {
+        self.connecting.iter().any(|p| p.addr == from)
+    }
+
+    fn connecting_world(&mut self, temp: u32) -> Option<&mut Server> {
+        if self.connecting.iter().any(|p| p.temp == temp) {
+            return Some(self);
+        }
+        self.buckets.values_mut().find(|w| w.connecting.iter().any(|p| p.temp == temp))
+    }
+
+    /// SixM v0.3: a script's progress text for a join it is checking (`deferrals.update`, `presentCard` as text).
+    /// The player hears it at once. `false`: no such join is being checked.
+    pub fn connect_update(&mut self, temp: u32, text: &str) -> bool {
+        let Some(world) = self.connecting_world(temp) else { return false };
+        let p = world.connecting.iter_mut().find(|p| p.temp == temp).expect("found above");
+        if !matches!(p.stage, Stage::Deferring { .. }) {
+            return false;
+        }
+        p.text = clean_text(text);
+        p.sent = Some((p.text.clone(), 0, 0));
+        let pkt = (raw(p.message()), p.addr);
+        self.outbox.push(pkt);
+        true
+    }
+
+    /// SixM v0.3: scripts finished checking join `temp`: `Ok` lets it on to the queue (and in, if there is room),
+    /// `Err(reason)` refuses it with that reason. `false`: no such join is being checked (it left, timed out or was
+    /// already decided).
+    pub fn connect_done(&mut self, temp: u32, verdict: Result<(), String>, now_us: u64) -> bool {
+        // A script can finish before the next tick but after its deadline.
+        self.expire_connecting(now_us);
+        let Some(world) = self.connecting_world(temp) else { return false };
+        let i = world.connecting.iter().position(|p| p.temp == temp).expect("found above");
+        if !matches!(world.connecting[i].stage, Stage::Deferring { .. }) {
+            return false;
+        }
+        match verdict {
+            Ok(()) => {
+                let p = &mut world.connecting[i];
+                p.stage = Stage::Queued;
+                p.seq.get_or_insert_with(next_seq);
+                p.text = QUEUED_TEXT.into();
+            }
+            Err(reason) => {
+                let p = world.connecting.remove(i);
+                let reason = clean_text(&reason);
+                let text = if reason.trim().is_empty() { "a server script refused your connection".to_string() } else { reason };
+                let pkt = world.refuse_pending((p.addr, p.nonce), RefuseReason::Rejected, text.clone(), now_us);
+                world.outbox.push(pkt);
+                world.log.push(LogLine::ConnectEnded { temp, why: format!("refused by a script: {text}") });
+            }
+        }
+        let mut lines: Vec<LogLine> = Vec::new();
+        let mut packets = Vec::new();
+        for w in self.buckets.values_mut() {
+            lines.append(&mut w.log);
+            packets.append(&mut w.outbox);
+        }
+        self.log.extend(lines);
+        self.outbox.extend(packets);
+        let more = self.run_queue(now_us);
+        self.outbox.extend(more);
+        true
+    }
+
+    /// SixM v0.3: join `temp`'s queue priority (higher goes first; 0 by default). The host sets it from the ACE
+    /// principals the join's identifiers hold (`queue_priority`).
+    pub fn set_connect_priority(&mut self, temp: u32, priority: i32) -> bool {
+        let Some(world) = self.connecting_world(temp) else { return false };
+        let p = world.connecting.iter_mut().find(|p| p.temp == temp).expect("found above");
+        p.priority = priority;
+        true
+    }
+
+    /// SixM v0.3: every join between proof and Welcome, in every world: deferring first, then the queue in order.
+    pub fn connecting(&self) -> Vec<ConnectingInfo> {
+        let order = self.queue_order();
+        let mut v: Vec<ConnectingInfo> = self
+            .worlds()
+            .flat_map(|(_, w)| w.connecting.iter())
+            .filter(|p| matches!(p.stage, Stage::Deferring { .. }))
+            .map(|p| ConnectingInfo { temp: p.temp, name: p.name.clone(), identifiers: p.identifiers.clone(), stage: p.stage, priority: p.priority, position: 0 })
+            .collect();
+        for (i, (world, temp)) in order.iter().enumerate() {
+            let w = self.worlds().find(|(id, _)| id == world).expect("listed").1;
+            let p = w.connecting.iter().find(|p| p.temp == *temp).expect("listed");
+            let position = u16::try_from(i + 1).unwrap_or(u16::MAX);
+            v.push(ConnectingInfo { temp: p.temp, name: p.name.clone(), identifiers: p.identifiers.clone(), stage: p.stage, priority: p.priority, position });
+        }
+        v
+    }
+
+    /// Queued joins of every world in admission order: (world, temp).
+    fn queue_order(&self) -> Vec<(u8, u32)> {
+        let mut q: Vec<(i32, u64, u8, u32)> = self
+            .worlds()
+            .flat_map(|(id, w)| w.connecting.iter().filter(|p| p.stage == Stage::Queued).map(move |p| (p.priority, p.seq.expect("queued joins have a sequence"), id, p.temp)))
+            .collect();
+        q.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        q.into_iter().map(|(_, _, w, t)| (w, t)).collect()
+    }
+
+    /// Ends joins whose player went silent and deferrals past their deadline, in every world.
+    pub(crate) fn expire_connecting(&mut self, now_us: u64) {
+        let worlds: Vec<u8> = self.worlds().map(|(id, _)| id).collect();
+        for id in worlds {
+            let w = if id == 0 { &mut *self } else { self.buckets.get_mut(&id).expect("listed") };
+            let mut i = 0;
+            while i < w.connecting.len() {
+                let p = &w.connecting[i];
+                if now_us.saturating_sub(p.last_heard_us) > CONNECT_SILENT_US {
+                    let p = w.connecting.remove(i);
+                    w.log.push(LogLine::ConnectEnded { temp: p.temp, why: "left while connecting".into() });
+                    continue;
+                }
+                if let Stage::Deferring { deadline_us } = p.stage {
+                    if now_us >= deadline_us {
+                        let p = w.connecting.remove(i);
+                        let text = "the server took too long to check your connection: try again".to_string();
+                        let pkt = w.refuse_pending((p.addr, p.nonce), RefuseReason::Rejected, text, now_us);
+                        w.outbox.push(pkt);
+                        w.log.push(LogLine::ConnectEnded { temp: p.temp, why: "deferral timed out".into() });
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+            if id != 0 {
+                let w = self.buckets.get_mut(&id).expect("listed");
+                let (mut lines, mut packets) = (std::mem::take(&mut w.log), std::mem::take(&mut w.outbox));
+                self.log.append(&mut lines);
+                self.outbox.append(&mut packets);
+            }
+        }
+    }
+
+    /// Admits queued joins while there is room, in queue order; tells the rest their place, and refuses those past
+    /// `queue_size`. Call on the root after anything that may free a slot or queue a join.
+    pub(crate) fn run_queue(&mut self, now_us: u64) -> Vec<(Packet, SocketAddr)> {
+        let mut out = Vec::new();
+        let order = self.queue_order();
+        if order.is_empty() {
+            return out;
+        }
+        let max = usize::from(self.cfg.max_players);
+        let mut waiting = Vec::new();
+        for (world, temp) in order {
+            if self.player_count() < max {
+                let reserved: Vec<u8> = self.worlds().filter(|(id, _)| *id != world).flat_map(|(_, w)| w.players.keys().copied()).collect();
+                let w = if world == 0 { &mut *self } else { self.buckets.get_mut(&world).expect("listed") };
+                let i = w.connecting.iter().position(|p| p.temp == temp).expect("listed");
+                let p = w.connecting.remove(i);
+                w.join_now(p, now_us, &mut out, &reserved);
+                if world != 0 {
+                    let w = self.buckets.get_mut(&world).expect("listed");
+                    let (mut lines, mut cmds) = (std::mem::take(&mut w.log), std::mem::take(&mut w.commands));
+                    self.log.append(&mut lines);
+                    self.commands.append(&mut cmds);
+                }
+            } else {
+                waiting.push((world, temp));
+            }
+        }
+        let size = self.cfg.queue_size as usize;
+        let total = u16::try_from(waiting.len().min(size)).unwrap_or(u16::MAX);
+        for (i, (world, temp)) in waiting.into_iter().enumerate() {
+            let w = if world == 0 { &mut *self } else { self.buckets.get_mut(&world).expect("listed") };
+            let at = w.connecting.iter().position(|p| p.temp == temp).expect("listed");
+            if i >= size {
+                let p = w.connecting.remove(at);
+                let text = if size == 0 {
+                    format!("server is full ({} players)", w.cfg.max_players)
+                } else {
+                    format!("server is full ({} players) and so is its queue ({size})", w.cfg.max_players)
+                };
+                out.push(w.refuse_pending((p.addr, p.nonce), RefuseReason::Full, text, now_us));
+                w.log.push(LogLine::ConnectEnded { temp, why: "server and queue full".into() });
+            } else {
+                let p = &mut w.connecting[at];
+                let now = (p.text.clone(), u16::try_from(i + 1).unwrap_or(u16::MAX), total);
+                if p.sent.as_ref() != Some(&now) {
+                    p.sent = Some(now);
+                    out.push((raw(p.message()), p.addr));
+                }
+            }
+            if world != 0 {
+                let w = self.buckets.get_mut(&world).expect("listed");
+                let mut lines = std::mem::take(&mut w.log);
+                self.log.append(&mut lines);
+            }
+        }
+        out
+    }
+}

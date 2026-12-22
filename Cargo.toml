@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/revived-proto",
+    "crates/revived-net",
+    "crates/sixm-resources",
+    "crates/sixm-lua-core",
+    "crates/sixm-lua",
+    "crates/sixm-directory",
+    "crates/sixm-assets",
+    "crates/sixm-lua-client",
+    "crates/sixm-js",
+    "crates/sixm-dotnet",
+    "crates/sixm-http",
+    "crates/sixm-voice",
+    "crates/sixm-nui",
+    "crates/sixm-crash",
+    "client",
+    "server",
+    "bot",
+]
+
+[workspace.package]
+version = "0.0.91"          # SixM workspace version, separate from the launcher version
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+panic = "abort"
+
+# SixM v0.6: Argon2 password hashing is unusably slow unoptimised; keep it fast in debug builds and tests.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

@@ -1,0 +1,282 @@
+# SixM changelog
+
+## Unreleased
+
+- Screenshots and crash reports (docs/sixm/screenshots.md), no protocol change. `screenshot <id> [reason]`
+  (ACE `command.screenshot`), the dashboard's Players > Screenshot and the admin menu's Screenshot
+  (`adminmenu.screenshot`) ask a player's game, which shows a notice, captures its window and uploads a JPEG
+  to the asset port for a one-time ticket. The server keeps it in `screenshots/` with who asked and why
+  (`screenshot_keep`, `screenshot_days`, `screenshot_total_mib`, `screenshot_max_kib`), shows it on the new
+  Screenshots page and audits every step. The game client writes redacted reports of panics and unhandled
+  faults to `sixm-crash-reports\` and offers them on the next join only with consent (`crash_reports = "ask"`,
+  `always`, `never`; `/sixm_crash send|show|delete`); hosts see them on the Crash reports page. Bots upload
+  the mock game's picture. Not verified in game.
+- Synced sounds (docs/sixm/sounds.md), protocol 15. Client scripts get `GetSoundId`, `ReleaseSoundId`,
+  `PlaySound`, `PlaySoundFrontend`, `PlaySoundFromCoord`, `PlaySoundFromEntity`, `StopSound`, `HasSoundFinished`
+  and `SetVariableOnSound`. Coordinate and entity sounds played with `isNetwork` are relayed to players of the same
+  routing bucket within range (0 = 60 m, at most 500 m), start for players who walk into range and stop for those
+  who leave it, the bucket or the server. GTA VI's audio natives aren't mapped for build 1.0.2.1 yet, so the game
+  doesn't play them itself. Builds of protocols 0-14 are refused. Not verified in game.
+- Wanted levels and police (docs/sixm/wanted.md), **protocol 17** (events 88-89; protocols 0-16 are refused). The
+  server holds every player's wanted level and caps it at the routing bucket's maximum. Server scripts get
+  `SetPlayerWantedLevel`, `ClearPlayerWantedLevel`, `GetPlayerWantedLevel`, and per bucket `SetMaxWantedLevel` and
+  `EnableDispatchService` (alias `SetDispatchServiceActive`) (config `max_wanted_level`, `police`); client scripts get FiveM's local forms, which can
+  only lower the server's rules. The wanted player hosts its area's police, and the area moves to the next most
+  wanted player when it leaves. Bots: `--wanted N`. Not verified in game.
+- Scripted animations, scenarios, props and attachments (docs/sixm/animations.md), **protocol 13** (events 72-77;
+  protocols 0-12 are refused). Client and server scripts' `TaskPlayAnim`, `StopAnimTask`, `ClearPedTasks`,
+  scenarios and `AttachEntityToEntity`/`DetachEntity` show to everyone in the routing bucket and to late joiners;
+  props a client script attaches are copied by each viewer. The server checks ownership, loops and limits, and
+  cleans up on resource stop, death, leave, bucket move and entity delete. `TASK_PLAY_ANIM` needs
+  `SIXM_NATIVE_TASK_PLAY_ANIM` until its GTA VI hash is known. Not verified in game.
+- Interiors and map state per routing bucket (docs/sixm/map-state.md), protocol 12: server scripts set IPLs,
+  interior entity sets and doors (lock state, open ratio) per bucket with `SetRoutingBucketIpl`,
+  `SetRoutingBucketInteriorEntitySet`, `AddRoutingBucketDoor`, `SetRoutingBucketDoorState` and readers, and every
+  player of the bucket, late joiners and players moving in get them. Client scripts get FiveM's local `RequestIpl`,
+  `RemoveIpl`, `ActivateInteriorEntitySet`, `RefreshInterior`, `AddDoorToSystem`, `DoorSystemSetDoorState` and
+  readers. The game client holds the state and shows it in its status file; applying it in GTA VI waits for those
+  game functions to be mapped (not verified in game). Builds before protocol 12 are refused.
+- C# server resources (docs/sixm/scripting.md#c), no protocol change. `.net.dll` server scripts built
+  against `SixM.Core.dll` (FiveM's `CitizenFX.Core` names: `BaseScript`, `EventHandlers`, `Exports`,
+  `[EventHandler]`, `[Tick]`, `[Command]`, `[FromSource]`, `Delay`, `Player`, `GlobalState`, `playerConnecting`
+  deferrals, and `API` with every server native) share events, exports, commands and state bags with Lua and
+  JavaScript. Each C# resource runs in its own .NET 10 process, ended when it runs past its time budget, with its
+  heap capped at the memory limit. The server needs the .NET 10 runtime and the release's `server\dotnet` folder.
+  Client and shared C# are refused. Not verified in game.
+- Population and traffic control (docs/sixm/population.md), no protocol change. Server Lua and JS get
+  `SetRoutingBucketPopulationEnabled` (players in the bucket hear the reserved `AmbientHost` id 255 and their games
+  make no NPCs or traffic; ambient sync stops there), cancelable `entityCreating` for hosts' new ambient NPCs and
+  cars with `GetEntityPopulationType` (cancelled ones are never relayed and the host deletes them), and client
+  scripts get the density multipliers, `SetScenarioTypeEnabled` and `ClearArea` variants. On build 1.0.2.1 the
+  density multipliers are applied by removing the game's own NPCs and cars. For 15 s after an area hand-off, copies
+  of a host's NPCs whose outfit changed are replaced instead of dressed again. Not verified in game.
+- SixM look everywhere (docs/sixm/branding/BRANDING.md), no protocol change: the web dashboard, the admin menu,
+  the example HUD and loading screen use SixM's slate, burnt orange and split-six mark. The F8 menu gains a SixM
+  theme, now the default and what the launcher's SixM theme opens (it used to show Leonida dusk), with the mark
+  in its header.
+- Cheat detection (docs/sixm/anticheat.md), no protocol change. The server flags impossible speed, teleports,
+  invalid health and armor, weapons no script gave (opt-in), entity floods, blocked models and creation in
+  locked-down buckets, and flooding, broken, malformed or unregistered network events. Each check is `off`, `log`,
+  `kick` or `ban` (`ac_*` config keys, `ac_strikes` within `ac_window`, `ac_ban`); `anticheat.bypass.<check>` ACE
+  only logs. Evidence goes to the server log, `sixm-audit.log`, the dashboard's new Cheats page and Lua's
+  `sixm:cheatDetected`. The soak treats any finding as a problem; `revived-bot --cheat` acts like a cheater.
+- Browser UI for client scripts (docs/sixm/nui.md), no protocol change: each resource's `ui_page` opens in
+  Microsoft Edge WebView2 over the game when the resource starts, with FiveM's `SendNUIMessage`,
+  `RegisterNUICallback` (pages `fetch('https://<resource>/<name>')`), `SetNuiFocus` and
+  `SetNuiFocusKeepInput` in Lua and JavaScript, plus `loadscreen`, `loadscreen_manual_shutdown`,
+  `SendLoadingScreenMessage` and `ShutdownLoadingScreenNui`. Pages read only their own resource's files and
+  callbacks and can't reach this PC's own services; focus goes back to the game when a page closes, fails or
+  its resource stops. Servers list pages at `/sixm/assets/v1/ui`. Client scripts get `json` too. Examples:
+  `resources/hud-example`, `resources/loading-example`. `SIXM_NUI=0` turns it off. Not verified in game.
+
+- Protocol 8: connection deferrals and a join queue (docs/sixm/joining.md). Server Lua gets FiveM's
+  `playerConnecting(name, setKickReason, deferrals)` with `defer`, `update`, `presentCard` (shown as
+  text), `done([reason])` and `handover`, `CancelEvent` with `setKickReason`, identifiers by temporary
+  id, and `playerJoining(oldId)`; `GetPlayerHandoverData` reads handover data. A join whose scripts
+  don't finish within `deferral_timeout` (120 s) is refused, as is one whose deferring handler fails.
+  A full server can queue joins (`queue_size`, off by default), one queue across routing buckets,
+  ordered by `queue_priority` (ACE principals) and then arrival. The bot logs queue position and
+  refusal reasons. Protocol 0-7 builds are refused. Native client integration is pending.
+
+- Protocol 7: weapons and damage. The server holds every player's health, armor, death and respawn: hits from
+  players land on the server (armor first) and go out as Health to everyone, deaths name their killer (the shooter,
+  or whoever hurt the player in the last 10 s), and the dead come back only after `respawn_delay_ms` (default 5 s).
+  A player's own reports are believed only after it applied the server's newest health, so a late report never
+  undoes a hit; `health_strict = true` caps players' own healing. Players report their weapons (Loadout); shots
+  with a weapon they don't hold are dropped. Projectiles and explosions are checked and relayed. Server Lua gets
+  cancelable `weaponDamageEvent`, `explosionEvent` and `startProjectileEvent`, `sixm:playerDied`, and
+  `GiveWeaponToPed`, `RemoveWeaponFromPed`, `RemoveAllPedWeapons`, `SetPedAmmo`, `SetPedArmour`,
+  `GetEntityHealth`, `GetEntityMaxHealth`, `GetPedArmour`, `GetSelectedPedWeapon`, `GetPedCauseOfDeath`,
+  `GetPedSourceOfDeath`, `NetworkGetEntityFromNetworkId`. A player's ped's network ID is its server ID. The bot
+  follows the server's health and asks to respawn. Protocol 0-6 builds are refused. The game client doesn't send
+  loadouts, projectiles or explosions or apply Health yet.
+- HTTP for server scripts (docs/sixm/http.md): `PerformHttpRequest` and `PerformHttpRequestAwait` in
+  Lua and JavaScript run on worker threads with time limits, size limits and a concurrency cap,
+  through an operator host allowlist (`sixm_httpAllowedHosts`) and a guard that refuses loopback,
+  private and link-local addresses (also after DNS and on redirects) unless `sixm_httpAllowPrivate`
+  is set. `SetHttpHandler` serves `/<resource>/` on the local-only health port with
+  `http_handlers = true` (off by default). New crate `sixm-http` (ureq with rustls). No game protocol change.
+- Resource files and streamed assets (docs/sixm/assets.md). `LoadResourceFile` reads a started
+  resource's files (server) or its downloaded files (client); `SaveResourceFile` writes atomically
+  into the calling resource's own folder. Paths leaving the resource folder are refused and logged.
+  The server sends each running resource's `files` and `stream/` folder over HTTP on TCP at the game
+  port number (no game protocol change), pinned by size and SHA-256 in a manifest, with connection
+  caps, pacing and timeouts (`assets*` settings). The client downloads into `sixm-cache/assets/` with
+  progress, resume, checks, atomic activation, rollback and a bounded cache (`SIXM_ASSET_CACHE_MIB`).
+  Programs and code (`.dll`, `.asi`, `.exe`, ...) are never delivered; streamed game assets are kept
+  but not loaded, as VODKA has no asset loader (docs/sixm/assets-policy.md).
+- Web admin dashboard (docs/sixm/dashboard.md). `dashboard_port` serves a txAdmin-style page on
+  127.0.0.1 only, off by default, in plain HTML, CSS and JavaScript with no CDN. The first host
+  account is made with a one-time setup PIN the server prints; hosts add moderators. Passwords are
+  Argon2id hashes in `sixm-operators.txt`; sessions are revocable (`dashboard_revoke`, the
+  Operators page, or editing an operator) and time out. Hosts get the live console, resources,
+  operators and the audit log; moderators get players, kicks, bans and performance, and no ACE
+  entry can give them more. Every request is ACE-checked (`dashboard.*`, `command.*`), changes
+  need a CSRF token, and every sign-in, refusal and change goes into a redacted
+  `sixm-audit.log`. No protocol change.
+- Client scripts drive the game: entities (coordinates, heading, type, vehicle), health and armour,
+  weapons, models and streaming, `CreateVehicle`/`CreatePed`/`DeleteEntity`, getting into vehicles,
+  clock and weather (held against the server's sync until cleared), feed notifications and help text,
+  under FiveM's names with GTA VI values (64-bit models). Each group is checked against the game build
+  at start and turned off with a logged reason if it differs; a resource's entities and model requests
+  go when it stops. No protocol change. Not verified in game yet.
+- JavaScript resources: `.js` server, client and shared scripts run beside Lua (QuickJS-ng through
+  rquickjs, MIT), with FiveM's JavaScript API (`on`, `onNet`, `emit`, `emitNet`, `exports`,
+  `setTick`, timers, `RegisterCommand`, state bags, `console`) and every Lua native forwarded.
+  Events, exports, commands and state bag handlers cross between Lua and JavaScript. Same sandbox,
+  64 MiB and 250 ms budgets and cleanup on stop as Lua. TypeScript typings in
+  `crates/sixm-js/types`. No wire change.
+- Server directory and join codes: `sixm-directory` is a small, self-hosted directory (no outside
+  service). A server with `lobby = "public"` or `"private"` and `directory = "host:port"` registers
+  with signed heartbeats every minute. Its listing expires after three missed heartbeats and is
+  withdrawn on quit. Private servers aren't listed. Every registered server has a stable join code,
+  and `invite [minutes] [uses]` and `uninvite CODE` issue and revoke expiring invitations. The
+  launcher resolves codes typed in "Invite code" and lists directory servers next to LAN, favourites
+  and recent servers, which keep working while the directory is offline. Settings > You sets the
+  directory, and Host's Public and Private options now work. The directory API has its own version
+  (1). There is no game protocol change. See docs/sixm/directory.md.
+- Monitoring and recovery (docs/sixm/monitoring.md). `health_port` serves `/health` (JSON) and
+  `/metrics` (Prometheus) on 127.0.0.1 only, off by default: tick timing, players, resources, Lua
+  and process memory, uptime, traffic and the next restart. `restart_times` plans daily restarts at
+  local times with chat warnings at `restart_warnings` (txAdmin's 30 to 1 minutes); `restart_server`
+  plans or cancels one; `quit <reason>` tells players why. A restarting server exits with code 3.
+  `sixm-server --supervise` restarts it after planned restarts and crashes, backing off and giving
+  up after `--max-failures` (5) failures in a row. Panics and crashes leave redacted reports in
+  `crash-reports/`. No protocol change.
+- Protocol 6: client scripts. The server sends each running resource's `shared_scripts` and
+  `client_scripts` to players (by SHA-256, only what they don't already have, kept in
+  `sixm-cache/resources/` next to the client DLL), and the game client runs them in Lua with the
+  server's sandbox, budgets and cleanup: `TriggerServerEvent`, server events (`source` 65535),
+  `LocalPlayer.state`, client `RegisterCommand`, `PlayerPedId`, `GetEntityCoords`,
+  `SetEntityCoords` and a few more local-ped natives, and `SixM.ChatLine`. Restarts and stops reach
+  players; a reconnect starts everything afresh. Protocol 0-5 builds are refused. The Lua engine is
+  now the shared `sixm-lua-core` crate (with resource KVP), so both sides behave alike. Lua gains
+  `vector2`/`vector3`/`vector4`. `SIXM_SCRIPTS=0` turns client scripts off in a game; the bot runs
+  them with `--client-scripts on|DIR`.
+- Server Lua gets FiveM's server entity, player and routing bucket functions: `CreateVehicle`,
+  `CreatePed`, `CreateObject`, `DeleteEntity`, `DoesEntityExist`, `Get`/`SetEntityCoords`,
+  `Get`/`SetEntityHeading`, `GetEntityModel`, `GetEntityType`, `GetPlayerPed`,
+  `NetworkGetNetworkIdFromEntity`, `NetworkGetEntityOwner`, `Get`/`SetPlayerRoutingBucket`,
+  `Get`/`SetEntityRoutingBucket`, `SetRoutingBucketEntityLockdownMode`, `GetHashKey` and `vector3`.
+  Scripts move players and entities between routing buckets 0 to 255 at runtime, and a resource's
+  entities are deleted when it stops. No protocol change: `NetRefused` gains reason 4 (lockdown),
+  which older clients read as an unknown reason.
+- Protocol 5: network events. Server Lua sends `TriggerClientEvent(name, playerId or -1, ...)`;
+  players' `TriggerServerEvent` reaches handlers of resources that called `RegisterNetEvent`, with
+  `source` set. Arguments travel as MessagePack (up to 16 KiB, split into ordered chunks).
+  Events nobody registered or that don't unpack are dropped and logged; each player is held to 20
+  events and 8 KiB a second. Protocol 0-4 builds are refused with a readable reason. The bot
+  sends (`--net-event NAME=TEXT`) and logs (`--listen NAME,...`) them; the game client ignores
+  them until it runs scripts.
+- Protocol 1: the server issues network IDs (slot and lifetime generation) separate from game
+  handles, with owners, ownership epochs, migration to the nearest player when the owner leaves,
+  and cleanup. Writes from a previous owner, from before a migration, or for a deleted or reused
+  ID are refused and counted.
+- A build on another protocol version is refused with a reason it can read instead of silence.
+- The bot keeps a view of network entities and reports their count.
+- Protocol 2: state bags. The global bag, each player's bag and each network entity's bag hold typed,
+  size-limited values, replicated or server-only, with revisions so a late copy never rolls a key back.
+  Clients may write only their own player bag and entities they own (nothing with
+  `state_bag_strict = true`). Change handlers run on the server and in the client library. Joiners get
+  a bounded replay; routing buckets keep player and entity bags apart and share the global bag; an
+  entity's bag goes with its ID. Bags are not saved across restarts yet.
+- The bot can write a counter to its player bag (`--state-every`, `--state-count`) and reports what
+  it holds of everyone's.
+
+- Kicks, bans and an allowlist: `status`, `clientkick`/`kick`, `ban <id or identifier> <perm|30m|12h|7d|2w>
+  [reason]`, `unban`, `banlist` and `allowlist add|remove|list` with `sv_allowlist true`. Players run them
+  from chat with `command.<name>`. Bans and the allowlist are kept in `sixm-bans.txt` and `sixm-allowlist.txt`
+  across restarts; a banned identity is refused at join with the reason. Lua gets `DropPlayer` and
+  `GetPlayerIdentifiers`. A removed player sees the reason in chat and a Bye with reason 2.
+
+- One console dispatcher for the server console, `server.cfg` and files it runs with `exec`:
+  resource and ACE commands, FiveM-style convars (`set`, `setr`, `sets`, and a bare name reads
+  one), `cmdlist`, and clear errors for unknown commands. `exec` loops are skipped with the
+  chain shown. `sv_hostname` renames the server and `sv_maxClients` sets the player limit at
+  startup. `server_cfg` no longer needs `resources`.
+- Players run built-in commands from chat (`/ensure race`) when they hold the ACE object
+  `command.<name>`. ACE changes, `exec` and `quit` stay console-only. Other `/` chat is
+  relayed as before.
+- Server-side Lua 5.4 for resources: `shared_scripts` and `server_scripts` run in their own
+  sandboxed Lua state per resource, with threads and `Wait`, timeouts, events, exports,
+  `RegisterCommand` (from the console and from chat, restricted ones behind `command.<name>`),
+  `ExecuteCommand`, `GetConvar`, `GlobalState` and `Player(id).state` with change handlers,
+  `playerJoining` and `playerDropped`. Each resource may hold 64 MiB and run 250 ms between
+  waits; runaway loops are ended without stopping the server. Stopping a resource releases
+  everything it registered. No protocol change. See docs/sixm/scripting.md.
+- Lua string patterns (`string.find`, `match`, `gmatch`, `gsub`) honour the script time budget:
+  a pattern with many repeats ends with an error instead of blocking the server.
+- Resource KVP for server Lua: `SetResourceKvp`, `SetResourceKvpInt`/`Float`, the `NoSync` forms,
+  `GetResourceKvpString`/`Int`/`Float`, `DeleteResourceKvp`, `FlushResourceKvp` and
+  `StartFindKvp`/`FindKvp`/`EndFindKvp`. Each resource has its own store in `sixm-kvp/` in the
+  server's working folder, kept across restarts. Writes are checksummed records, so a crash
+  mid-write loses only that write. Size-limited per resource. No protocol change.
+
+- Protocol 3: authenticated player identifiers. Each player has a persistent identity file
+  (`%APPDATA%\SixM\sixm-identity.key`, created on first start) and proves it with a signature of a
+  fresh, single-use server challenge before joining. The server knows each player by a
+  server-scoped `sixm:` identifier (different on every server) and `ip:`, never shared with other
+  players. Roles and ACEs bind to them (`add_principal identifier.sixm:... group.admin`); name-based
+  roles still work and warn at start-up. One identity plays once per server; a restarted game with
+  the same identity takes its old place at once, another player can't take a silent player's name.
+  Servers keep their identity scope in `sixm-server.identity` (or `identity_scope`). `SIXM_IDENTITY`
+  picks another file for a second game on one PC; bots take `--identity FILE`.
+
+- Protocol 4: explicit player stream-in and stream-out. With `scoped_sync`, a player who moves
+  out of your interest radius is streamed out (body released, still on the roster and map) instead
+  of looking like someone who left, and streamed back in on return. Radii, hysteresis and how often
+  a distant player is sampled are set per server and per routing bucket (`stream_radius`,
+  `stream_hysteresis`, `distant_interval_ms`, `bucket.N.stream_radius`, ...). `distant_interval_ms = 0`
+  sends nothing about streamed-out players.
+- Distant players no longer freeze under packet loss: they are drawn further behind with longer
+  extrapolation, so lost samples are bridged (0 % frozen draws at 20 % loss in the scale example,
+  against 5 % before).
+
+This changes the protocol: use matching builds on all PCs.
+
+## 0.0.91-sixm.4 (experimental) · Launcher 3.0.6
+
+- Restart now swaps in the new launcher even when Git's Unix tools come first on PATH.
+  Before, the old launcher could reopen without an error.
+- A launcher update staged before the launcher was closed without Restart is offered
+  again the next time the launcher starts.
+- Backups keep `SHA256SUMS.txt` only when it matches the files kept with it.
+
+This build retains the 0.0.91 protocol and has no client or server source changes. Use matching
+builds on all PCs. See KNOWN-ISSUES.md for open validation.
+
+## 0.0.91-sixm.3 (experimental) · Launcher 3.0.5
+
+- `SHA256SUMS.txt` is now installed, backed up and restored with the mod, so the checksums
+  always describe the installed build.
+- The rollback list names the installed build with its `-sixm.<n>` revision and no longer
+  offers it as a rollback target.
+- Install is refused while a launcher update waits for Restart. Reinstalling the same build
+  keeps no duplicate backup.
+- Launcher rollbacks keep a backup of the running launcher, like mod rollbacks.
+
+This build retains the 0.0.91 protocol and has no client or server source changes. Use matching
+builds on all PCs. See KNOWN-ISSUES.md for open validation.
+
+## 0.0.91-sixm.2 (experimental) · Launcher 3.0.4
+
+- The launcher now checks the whole release package before installing. It refuses archives that are
+  too large, use unsafe paths, list files they don't contain or have more than one client or server.
+- Mod updates are staged and swapped in together. A failed update restores the previous files.
+- Server settings and logs stay in place through updates and rollbacks.
+- The server's `quit` command now works when the console sends a UTF-8 byte-order mark first.
+- Added a bot regression for an abruptly closed client: timeout, reused slot and fresh state.
+
+This build retains the 0.0.91 protocol and has no client source changes. Use matching builds
+on all PCs. See KNOWN-ISSUES.md for open validation.
+
+## 0.0.91-sixm.1 (experimental) · Launcher 3.0.3
+
+- Preserved the existing VODKA integration, launcher save backups and private release support.
+- Added optional distance scheduling, local player body streaming and name-based routing buckets.
+- Fixed delayed movement restoring departed players. A reused slot now waits for a sample from the replacement.
+- Kept reliable player updates in order across roster changes under queue pressure.
+- Reset timing and appearance state on session restart and ignore duplicate welcomes from the last 32 retired sessions.
+- Added a four-bot UDP regression for shared capacity, isolated worlds, chat, disconnects and rejoining.
+
+This build retains the 0.0.91 protocol. Use matching builds on all PCs. See KNOWN-ISSUES.md for open validation.

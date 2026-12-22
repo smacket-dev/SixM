@@ -1,0 +1,172 @@
+//! SixM v0.2: a receiver's view of the world's network entities (docs/protocol.md "Network entities").
+//!
+//! Feeds on the server's `NetSpawn`, `NetOwner` and `NetDelete` events and its relayed `Entities` writes.
+//! A write is applied only if its id names the live entity (same slot and generation), its epoch is the
+//! entity's current one, and it is not older than the newest applied (by the relay's server time). So a
+//! late relay from before a migration, a delete or a slot reuse never moves the next entity. Keys are
+//! [`NetId`]s, never the receiving game's local handles: binding those is the caller's job.
+
+use std::collections::BTreeMap;
+
+use revived_proto::{EntityWrite, Event, NetId, VehicleExt};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NetEntityView {
+    pub id: NetId,
+    pub kind: u8,
+    pub model: u32,
+    pub owner: u8,
+    pub epoch: u16,
+    pub pos: [f64; 3],
+    /// Newest applied write and its relay's server time.
+    pub last: Option<(u64, EntityWrite)>,
+    /// SixM v0.2 (protocol 11): a vehicle's class (`revived_proto::veh_class`), boat, aircraft or train state and
+    /// the engine of its train, from the server's newest `NetVehicle`.
+    pub vehicle: Option<(u8, VehicleExt, NetId)>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct NetView {
+    live: BTreeMap<u16, NetEntityView>,
+    /// `NetCreate` request number -> the id the server gave it (for the creator to bind its local entity).
+    pub created: BTreeMap<u16, NetId>,
+    /// Writes ignored: unknown or stale id, old epoch, or older than one applied.
+    pub ignored: u64,
+}
+
+impl NetView {
+    pub fn get(&self, net: NetId) -> Option<&NetEntityView> {
+        self.live.get(&net.index).filter(|e| e.id == net)
+    }
+
+    pub fn entities(&self) -> impl Iterator<Item = &NetEntityView> {
+        self.live.values()
+    }
+
+    pub fn len(&self) -> usize {
+        self.live.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.live.is_empty()
+    }
+
+    /// A new session: nothing from the old one is valid.
+    pub fn clear(&mut self) {
+        self.live.clear();
+        self.created.clear();
+    }
+
+    /// Applies one server event; others are ignored. Returns true if it was a network entity event.
+    pub fn apply_event(&mut self, ev: &Event) -> bool {
+        match *ev {
+            Event::NetSpawn { net, owner, epoch, req, kind, model, pos } => {
+                // A spawn for a slot we hold under an older generation replaces it (we missed nothing: the
+                // delete is reliable and ordered before it, but a new session's backlog may skip it).
+                let older = self.live.get(&net.index).is_some_and(|e| e.id.gen != net.gen || e.epoch != epoch || e.owner != owner);
+                if older || !self.live.contains_key(&net.index) {
+                    self.live.insert(net.index, NetEntityView { id: net, kind, model, owner, epoch, pos: pos.map(f64::from), last: None, vehicle: None });
+                }
+                if req != 0 {
+                    self.created.insert(req, net);
+                }
+                true
+            }
+            Event::NetOwner { net, owner, epoch } => {
+                if let Some(e) = self.live.get_mut(&net.index).filter(|e| e.id == net) {
+                    e.owner = owner;
+                    e.epoch = epoch;
+                }
+                true
+            }
+            Event::NetDelete { net } => {
+                if self.get(net).is_some() {
+                    self.live.remove(&net.index);
+                    for e in self.live.values_mut() {
+                        if let Some(v) = e.vehicle.as_mut().filter(|v| v.2 == net) {
+                            v.2 = NetId::NONE;
+                        }
+                    }
+                }
+                true
+            }
+            // Reliable and in order from the server, so the newest one wins whatever its epoch.
+            Event::NetVehicle { net, class, ext, engine, .. } => {
+                if let Some(e) = self.live.get_mut(&net.index).filter(|e| e.id == net) {
+                    e.vehicle = Some((class, ext, engine));
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// SixM v0.2 (protocol 11): the carriages of the train `engine` pulls, front to back (by carriage index).
+    pub fn train(&self, engine: NetId) -> Vec<NetId> {
+        let mut cars: Vec<(u8, NetId)> = self.live.values().filter_map(|e| e.vehicle.filter(|v| v.2 == engine && !engine.is_none()).map(|v| (v.1.carriage, e.id))).collect();
+        cars.sort();
+        cars.into_iter().map(|(_, n)| n).collect()
+    }
+
+    /// Applies a relayed write stamped with the relay's `server_time_us`. Returns whether it was applied.
+    pub fn apply_write(&mut self, server_time_us: u64, w: &EntityWrite) -> bool {
+        let ok = match self.live.get_mut(&w.net.index) {
+            Some(e) if e.id == w.net && e.epoch == w.epoch && e.last.is_none_or(|(t, _)| server_time_us >= t) => {
+                e.pos = w.pos;
+                e.last = Some((server_time_us, *w));
+                true
+            }
+            _ => false,
+        };
+        if !ok {
+            self.ignored += 1;
+        }
+        ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: NetId = NetId { index: 1, gen: 1 };
+
+    fn spawn(net: NetId, owner: u8, epoch: u16) -> Event {
+        Event::NetSpawn { net, owner, epoch, req: 0, kind: 1, model: 7, pos: [0.0; 3] }
+    }
+
+    fn w(net: NetId, epoch: u16, x: f64) -> EntityWrite {
+        EntityWrite { net, epoch, pos: [x, 0.0, 0.0], ..Default::default() }
+    }
+
+    #[test]
+    fn late_writes_from_before_a_migration_or_reuse_are_ignored() {
+        let mut v = NetView::default();
+        v.apply_event(&spawn(A, 1, 1));
+        assert!(v.apply_write(10, &w(A, 1, 1.0)));
+        assert!(!v.apply_write(5, &w(A, 1, 0.5)), "older relay");
+        v.apply_event(&Event::NetOwner { net: A, owner: 2, epoch: 2 });
+        assert!(!v.apply_write(20, &w(A, 1, 9.0)), "previous owner's epoch");
+        assert!(v.apply_write(21, &w(A, 2, 2.0)));
+        v.apply_event(&Event::NetDelete { net: A });
+        let b = NetId { index: 1, gen: 2 };
+        v.apply_event(&spawn(b, 3, 1));
+        assert!(!v.apply_write(30, &w(A, 1, 9.0)), "the slot's previous generation");
+        assert!(!v.apply_write(30, &w(A, 2, 9.0)));
+        assert!(v.apply_write(30, &w(b, 1, 3.0)));
+        assert_eq!(v.get(b).unwrap().pos, [3.0, 0.0, 0.0]);
+        assert!(v.get(A).is_none());
+        assert_eq!(v.ignored, 4);
+    }
+
+    #[test]
+    fn creator_learns_the_id_of_its_request() {
+        let mut v = NetView::default();
+        v.apply_event(&Event::NetSpawn { net: A, owner: 1, epoch: 1, req: 42, kind: 2, model: 7, pos: [1.0, 2.0, 3.0] });
+        assert_eq!(v.created.get(&42), Some(&A));
+        // A stale delete or owner change for an id we don't hold changes nothing.
+        v.apply_event(&Event::NetDelete { net: NetId { index: 1, gen: 9 } });
+        v.apply_event(&Event::NetOwner { net: NetId { index: 1, gen: 9 }, owner: 4, epoch: 9 });
+        assert_eq!(v.get(A).map(|e| (e.owner, e.epoch)), Some((1, 1)));
+    }
+}
