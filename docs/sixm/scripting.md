@@ -124,6 +124,10 @@ How SixM applies them:
   payload's size and how many players still get it, or nil once it is over.
   `SixM.CancelLatentEvent(id)` stops one of the resource's own events and answers whether it was
   still on its way. A player who leaves loses the rest; stopping the resource doesn't end it.
+  Latent and ordinary events keep no order between them, in either direction: a `TriggerClientEvent` sent right after
+  a latent event usually arrives first. If something must happen once the data is there, do it in the latent event's
+  own handler. After a join or a routing bucket move, latent events wait until the player has the new world's entities
+  and state.
   Events up to 64 KiB don't wait for larger ones. A player's connection carries up to the server's
   `download_rate` (256 KiB/s unless set otherwise, shared with script downloads) or what its line allows, so 1 MiB
   takes 4 to 5 seconds at best; to the server it is 64 KiB/s. The server forgets a player's

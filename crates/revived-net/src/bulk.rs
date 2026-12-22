@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use revived_proto::bulk::{pack, unpack, MAX_WINDOW, SEGMENT_BYTES};
+use revived_proto::bulk::{pack, unpack, MAX_SEGMENT_EVENTS, MAX_WINDOW, SEGMENT_BYTES};
 use revived_proto::{Event, Message, MAX_PACKET};
 
 /// Bytes a second one connection's bulk lane sends at most, unless told otherwise ([`BulkSender::set_rate`]).
@@ -66,7 +66,7 @@ struct Round {
 pub struct BulkStats {
     pub sent: u64,
     pub resent: u64,
-    /// Segments that arrived but made no sense.
+    /// Segments that arrived but made no sense, and events of this lane that came outside it.
     pub broken: u64,
 }
 
@@ -80,7 +80,9 @@ pub struct BulkSender {
     /// The newest transmission known to have arrived.
     newest_arrived: Option<u64>,
     window: f64,
+    /// The window doubles each round, up to `slow_start_to`.
     slow_start: bool,
+    slow_start_to: f64,
     srtt_us: Option<f64>,
     rttvar_us: f64,
     /// The shortest round trip of this stretch of [`BASE_RTT_US`] and of the one before.
@@ -110,6 +112,7 @@ impl Default for BulkSender {
             newest_arrived: None,
             window: START_WINDOW,
             slow_start: true,
+            slow_start_to: f64::INFINITY,
             srtt_us: None,
             rttvar_us: 0.0,
             base_rtt: [None; 2],
@@ -193,24 +196,36 @@ impl BulkSender {
         if lost == 0 {
             return;
         }
-        self.round.lost += lost as u32;
-        self.sample.1 += lost as u32;
         let all = timed_out == self.flying;
         self.flying -= lost;
-        if all {
-            // Nothing gets through: start again from the smallest window once something does.
-            self.timeouts += 1;
-            if lost > 2 || self.timeouts > 1 {
-                self.cut(0.0);
-            }
+        self.timeouts += u32::from(all);
+        if all && (lost > 2 || self.timeouts > 1) {
+            self.restart();
+        } else {
+            self.round.lost += lost as u32;
+            self.sample.1 += lost as u32;
         }
     }
 
     fn cut(&mut self, factor: f64) {
         self.window = (self.window * factor).max(MIN_WINDOW);
         self.slow_start = false;
+        self.slow_start_to = self.window;
         self.sample = (0, 0);
         self.settling = true;
+    }
+
+    /// Nothing gets through: probe with the smallest window, and once something does, double it up to half of what
+    /// it was. A line that was only gone for a moment is soon in full use again.
+    fn restart(&mut self) {
+        if self.window > MIN_WINDOW {
+            self.slow_start_to = (self.window / 2.0).max(MIN_WINDOW);
+        }
+        self.window = MIN_WINDOW;
+        self.slow_start = true;
+        self.sample = (0, 0);
+        self.settling = false;
+        self.round = Round { ends: self.order, ..Default::default() };
     }
 
     /// Takes in the receiver's `BulkAck`.
@@ -310,7 +325,12 @@ impl BulkSender {
             self.slow_start = false;
         }
         if r.limited {
-            self.window += if self.slow_start { self.window } else { (self.window / 16.0).max(1.0) };
+            if self.slow_start {
+                self.window = (2.0 * self.window).min(self.slow_start_to);
+                self.slow_start = self.window < self.slow_start_to;
+            } else {
+                self.window += (self.window / 16.0).max(1.0);
+            }
             self.window = self.window.min(f64::from(MAX_WINDOW));
         }
     }
@@ -339,7 +359,10 @@ impl BulkSender {
         }
         while left > 0 && self.segments.len() < MAX_WINDOW as usize && !self.queue.is_empty() {
             let mut data = Vec::with_capacity(SEGMENT_BYTES);
-            while self.queue.front().is_some_and(|ev| pack(&mut data, ev)) {
+            for _ in 0..MAX_SEGMENT_EVENTS {
+                if !self.queue.front().is_some_and(|ev| pack(&mut data, ev)) {
+                    break;
+                }
                 self.queue.pop_front();
             }
             if data.is_empty() {
@@ -366,20 +389,26 @@ impl BulkSender {
 pub struct BulkReceiver {
     next: u32,
     early: BTreeMap<u32, Vec<u8>>,
-    /// Segments that came since the last ack.
+    /// New segments that came since the last ack.
     unacked: u32,
-    broken: u64,
+    /// One came again: its ack may have been lost.
+    again: bool,
+    pub(crate) broken: u64,
 }
 
 impl BulkReceiver {
     /// Takes in one segment. Returns the events now deliverable.
     pub fn receive(&mut self, seq: u32, data: Vec<u8>) -> Vec<Event> {
-        // Also for one that came before: its ack may have been lost.
-        self.unacked += 1;
-        if seq < self.next || seq - self.next > MAX_WINDOW {
+        if seq < self.next || self.early.contains_key(&seq) {
+            // Acknowledged once a poll at most: copies earn no more than that.
+            self.again = true;
             return Vec::new();
         }
-        self.early.entry(seq).or_insert(data);
+        if seq - self.next > MAX_WINDOW {
+            return Vec::new();
+        }
+        self.unacked += 1;
+        self.early.insert(seq, data);
         let mut out = Vec::new();
         while let Some(data) = self.early.remove(&self.next) {
             self.next += 1;
@@ -393,10 +422,11 @@ impl BulkReceiver {
 
     /// The ack to send, if enough segments came, or if any did and this is the regular poll.
     pub fn ack(&mut self, poll: bool) -> Option<Message> {
-        if self.unacked < if poll { 1 } else { ACK_EVERY } {
+        let due = self.unacked >= ACK_EVERY || poll && (self.unacked > 0 || self.again);
+        if !due {
             return None;
         }
-        self.unacked = 0;
+        (self.unacked, self.again) = (0, false);
         let mut sack = [0; revived_proto::bulk::SACK_BYTES];
         for seq in self.early.keys() {
             let bit = seq - self.next - 1;
@@ -416,5 +446,85 @@ pub struct BulkLane {
 impl BulkLane {
     pub fn stats(&self) -> BulkStats {
         BulkStats { broken: self.rx.broken, ..self.tx.stats }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use revived_proto::netevent::LatentPart;
+
+    fn segment(i: u32) -> Vec<u8> {
+        let mut data = Vec::new();
+        assert!(pack(&mut data, &Event::Latent { id: i, part: LatentPart::More, data: vec![1] }));
+        data
+    }
+
+    fn ids(evs: Vec<Event>) -> Vec<u32> {
+        evs.into_iter().map(|e| if let Event::Latent { id, .. } = e { id } else { unreachable!() }).collect()
+    }
+
+    #[test]
+    fn segments_out_of_order_and_twice_are_delivered_once_in_order() {
+        let mut rx = BulkReceiver::default();
+        let mut got = Vec::new();
+        for seq in [2, 1, 2, 4, 0, 0, 1, 5, 3, 5, 4] {
+            got.extend(ids(rx.receive(seq, segment(seq))));
+        }
+        assert_eq!(got, [0, 1, 2, 3, 4, 5]);
+        assert_eq!((rx.early.len(), rx.broken), (0, 0));
+    }
+
+    #[test]
+    fn acks_name_what_waits_and_copies_earn_one_a_poll() {
+        let mut rx = BulkReceiver::default();
+        rx.receive(0, segment(0));
+        assert!(rx.ack(false).is_none(), "one new segment waits for the next, or the poll");
+        rx.receive(3, segment(3));
+        let Some(Message::BulkAck { next: 1, sack }) = rx.ack(false) else { panic!() };
+        assert_eq!((sack[0], sack[1..].iter().any(|b| *b != 0)), (0b10, false), "3 came, 1 and 2 are missing");
+        assert!(rx.ack(true).is_none());
+        for _ in 0..50 {
+            rx.receive(0, segment(0));
+            rx.receive(3, segment(3));
+            assert!(rx.ack(false).is_none(), "copies get no ack at once");
+        }
+        assert!(rx.ack(true).is_some(), "but one: the last may have been lost");
+        assert!(rx.ack(true).is_none());
+        rx.receive(2 + MAX_WINDOW, segment(0));
+        assert!(rx.ack(true).is_none(), "past the window: ignored");
+    }
+
+    #[test]
+    fn after_a_whole_window_went_missing_half_of_it_is_soon_back() {
+        let mut tx = BulkSender { window: 64.0, ..Default::default() };
+        tx.set_rate(16 << 20);
+        tx.credit = tx.credit_cap();
+        for i in 0..2000 {
+            tx.push(Event::Latent { id: i, part: LatentPart::More, data: vec![0; revived_proto::bulk::BULK_CHUNK] });
+        }
+        assert_eq!(tx.poll(0).len(), 64);
+        // Nothing of it arrives; then the line is back and acknowledges everything after 50 ms.
+        let mut now = 0;
+        let mut flight = Vec::new();
+        while flight.is_empty() {
+            now += 50_000;
+            flight = tx.poll(now);
+        }
+        assert_eq!(flight.len(), MIN_WINDOW as usize, "a probe first");
+        let mut rx = BulkReceiver::default();
+        let mut sizes = Vec::new();
+        for _ in 0..5 {
+            now += 50_000;
+            for m in flight.drain(..) {
+                let Message::Bulk { seq, data } = m else { unreachable!() };
+                rx.receive(seq, data);
+            }
+            let Some(Message::BulkAck { next, sack }) = rx.ack(true) else { unreachable!() };
+            tx.acked(next, &sack, now);
+            flight = tx.poll(now);
+            sizes.push(flight.len());
+        }
+        assert_eq!(sizes, [8, 16, 32, 34, 36], "doubles to half the window, then grows slowly");
     }
 }

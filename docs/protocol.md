@@ -326,15 +326,17 @@ Behaviour follows FiveM's public documentation of network events (`TriggerClient
 Client script downloads and latent events, both of which may take thousands of packets. They used to share the reliable
 part's 8 events in flight, which carried 19 KB/s at best, less with every millisecond of ping, and made ordinary
 events wait behind them.
-- **Segments.** Whole events are packed into segments of up to 1,176 bytes, one to a packet. A segment is resent as it
-  was until acknowledged. The receiver delivers segments in order, whatever the order of the ordinary events: the two
-  lanes never wait for each other, and nothing orders an event of one against an event of the other.
+- **Segments.** Whole events, 1 to 32 of them, are packed into segments of up to 1,176 bytes, one to a packet. A segment
+  is resent as it was until acknowledged. The receiver delivers segments in order, whatever the order of the ordinary
+  events: the two lanes never wait for each other, and nothing orders an event of one against an event of the other. One
+  exception: after a join or a routing bucket move the server holds latent events back until the player has acknowledged
+  the world's state, and whenever the backlog of world events is not empty.
 - **Outside the sequence.** Bulk and BulkAck packets take no `seq` and ack nothing in their header, so a burst of them
   can't push other packets out of the 33 an ack names. They count as a sign of life.
-- **Acks.** The receiver acks every second segment at once and the rest on its next poll (client) or tick (server),
-  naming everything that arrived. At most 512 segments are on their way or waiting for a gap. An ack is always 88
-  bytes: a relay passes a player 32 bytes for each byte the player sends (docs/sixm/hosting.md), so two segments' ack
-  earns the next two.
+- **Acks.** The receiver acks every second new segment at once and the rest, copies included, with one ack on its next
+  poll (client) or tick (server), naming everything that arrived. At most 512 segments are on their way or waiting for a
+  gap. An ack is always 88 bytes: a relay passes a player 32 bytes for each byte the player sends
+  (docs/sixm/hosting.md), so two segments' ack earns the next two.
 - **Loss.** A segment is lost when a later one was acknowledged and its own ack is overdue by the usual round trip plus
   four times its variation (at least 40 ms), or after more than twice that with no later ack, doubling with every
   silence.
@@ -342,13 +344,19 @@ events wait behind them.
   a sixteenth (at least one segment) for each round that used it up. It shrinks when even the quickest round trip of a
   round is longer than the shortest one of the last 10 to 20 s by a quarter and 25 ms (a queue is building up), or when
   more than 3% of 40 or more segments were lost. So a download backs off before it delays the game's own packets, and
-  the random loss of a bad link hardly slows it.
+  the random loss of a bad link hardly slows it. When a whole window goes unanswered it starts again from 4 and doubles
+  up to half of what it was.
 - **Rate.** On top of the window, the server sends each player at most `download_rate` KiB/s (256; 16-2048), resent
   segments included. Clients send at 256 KiB/s at most and keep latent events to their own budget (below).
 - **Sharing.** Ordinary packets go out first each tick. A download and latent events to one player get half the room
-  each while both have something to send. Only what may go out now is queued, so the rest can still be cancelled.
+  each while both have something to send, taking turns at an odd packet. Only what may go out now is queued, so the rest
+  can still be cancelled.
 - **Limits.** A receiver ignores segments past the 512 and acks of segments never sent. A segment that doesn't decode,
-  or holds any other event, is skipped; from a player it is evidence for the anticheat's `events` check.
+  or is empty, or holds more than 32 events or any other kind, is skipped, and so is a ResourceData or Latent in the
+  reliable part of a packet; from a player either is evidence for the anticheat's `events` check, looked at once a tick.
+  Segments waiting for a gap take up to about 600 KB per player on the server (512 of 1,176 bytes) on top of the latent
+  events' own limits. The sender believes acks: a modified client that acks segments it never got makes the server send
+  faster, but at most at `download_rate`, and only loses its own data.
 
 Speeds measured with bots are in [the capacity notes](sixm/CAPACITY.md#2026-12-22-bulk-lane-throughput).
 

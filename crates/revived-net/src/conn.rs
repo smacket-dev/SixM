@@ -146,6 +146,16 @@ impl Connection {
         self.in_flight.len() + self.queued.len()
     }
 
+    /// SixM v0.4 (protocol 23): stands for every reliable event sent so far; see [`Connection::events_arrived`].
+    pub fn events_mark(&self) -> u64 {
+        self.stats.events_sent + self.queued.len() as u64
+    }
+
+    /// Whether the peer has every reliable event sent before `mark` was taken.
+    pub fn events_arrived(&self, mark: u64) -> bool {
+        self.in_flight.front().is_none_or(|(oldest, _)| self.stats.events_sent - u64::from(self.next_rseq.wrapping_sub(*oldest)) >= mark)
+    }
+
     /// SixM v0.4 (protocol 23): how many more [`revived_proto::bulk::BULK_CHUNK`]s of bulk data to queue now.
     pub fn bulk_room(&mut self, now_us: u64) -> usize {
         self.bulk.tx.room(now_us)
@@ -309,8 +319,13 @@ impl Connection {
         }
         let mut events = Vec::new();
         while let Some(ev) = self.early.remove(&self.next_expected_rseq) {
-            events.push(ev);
             self.next_expected_rseq = self.next_expected_rseq.wrapping_add(1);
+            // SixM v0.4 (protocol 23): only the bulk lane carries these.
+            if revived_proto::bulk::is_bulk(&ev) {
+                self.bulk.rx.broken += 1;
+                continue;
+            }
+            events.push(ev);
         }
         self.stats.events_delivered += events.len() as u64;
         Some(Received { msg: p.msg, events, newest })
@@ -388,6 +403,32 @@ mod tests {
         a.receive(ping(&mut b));
         assert_eq!(a.unacked_events(), 0);
         assert!(ping(&mut a).events.is_empty());
+    }
+
+    #[test]
+    fn a_mark_is_reached_once_what_was_sent_before_it_arrived() {
+        let (mut a, mut b) = (Connection::new(0), Connection::new(0));
+        assert!(a.events_arrived(a.events_mark()));
+        (0..10).for_each(|id| a.send_event(Event::Leave { id }));
+        let mark = a.events_mark();
+        a.send_event(Event::Leave { id: 10 });
+        for arrived in [false, true] {
+            b.receive(ping(&mut a)).unwrap();
+            a.receive(ping(&mut b));
+            assert_eq!(a.events_arrived(mark), arrived, "8 at a time");
+        }
+        a.send_event(Event::Leave { id: 11 });
+        assert!(a.events_arrived(mark) && !a.events_arrived(a.events_mark()));
+    }
+
+    #[test]
+    fn events_of_the_bulk_lane_are_refused_outside_it() {
+        let (mut a, mut b) = (Connection::new(0), Connection::new(0));
+        let part = Event::Latent { id: 1, part: revived_proto::netevent::LatentPart::More, data: vec![1] };
+        let mut p = ping(&mut a);
+        p.events = vec![(0, part), (1, Event::Leave { id: 3 })];
+        assert_eq!(b.receive(p).unwrap().events, [Event::Leave { id: 3 }]);
+        assert_eq!(b.bulk_stats().broken, 1);
     }
 
     #[test]

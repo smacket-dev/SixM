@@ -15,12 +15,15 @@ pub const SACK_BYTES: usize = 64;
 /// Segments on their way at once at most: what one ack can name.
 pub const MAX_WINDOW: u32 = SACK_BYTES as u32 * 8;
 
+/// Events one segment holds at most, so that a packet of tiny ones isn't worth a hundred.
+pub const MAX_SEGMENT_EVENTS: usize = 32;
+
 /// Whether `ev` travels in the bulk lane. A receiver refuses anything else there.
 pub fn is_bulk(ev: &Event) -> bool {
     matches!(ev, Event::Latent { .. } | Event::ResourceData { .. })
 }
 
-/// Appends `ev` to segment `data` if it still fits.
+/// Appends `ev` to segment `data` if it still fits. The caller keeps to [`MAX_SEGMENT_EVENTS`].
 pub fn pack(data: &mut Vec<u8>, ev: &Event) -> bool {
     let mut w = Writer::default();
     ev.encode(&mut w);
@@ -32,11 +35,17 @@ pub fn pack(data: &mut Vec<u8>, ev: &Event) -> bool {
     true
 }
 
-/// The events of one segment, in order.
+/// The events of one segment, in order: 1 to [`MAX_SEGMENT_EVENTS`].
 pub fn unpack(data: &[u8]) -> Result<Vec<Event>> {
     let mut r = Reader::new(data);
     let mut out = Vec::new();
+    if data.is_empty() {
+        return Err(Error::BadValue("empty bulk segment"));
+    }
     while r.remaining() > 0 {
+        if out.len() == MAX_SEGMENT_EVENTS {
+            return Err(Error::BadValue("too many events in a bulk segment"));
+        }
         let len = r.u16()? as usize;
         let mut er = Reader::new(r.take(len)?);
         let ev = Event::decode(&mut er)?;
@@ -88,5 +97,11 @@ mod tests {
         let mut chat = Vec::new();
         assert!(pack(&mut chat, &Event::Chat { id: 1, text: "hi".into() }));
         assert!(unpack(&chat).is_err());
+        assert!(unpack(&[]).is_err());
+        let tiny = Event::Latent { id: 1, part: LatentPart::More, data: vec![1] };
+        let mut many = Vec::new();
+        (0..MAX_SEGMENT_EVENTS).for_each(|_| assert!(pack(&mut many, &tiny)));
+        assert_eq!(unpack(&many).unwrap().len(), MAX_SEGMENT_EVENTS);
+        assert!(pack(&mut many, &tiny) && unpack(&many).is_err());
     }
 }

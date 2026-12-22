@@ -26,11 +26,13 @@ struct Link {
     offered: u64,
     dropped: u64,
     worst_queue_us: u64,
+    /// Nothing passes from the first time to the second.
+    gone_us: (u64, u64),
 }
 
 impl Link {
     fn new(delay_us: u64, jitter_us: u64, loss: f64) -> Self {
-        Self { delay_us, jitter_us, loss, bytes_per_s: 0, queue_us: 0, free_us: 0, rng: 7, wire: vec![], offered: 0, dropped: 0, worst_queue_us: 0 }
+        Self { delay_us, jitter_us, loss, bytes_per_s: 0, queue_us: 0, free_us: 0, rng: 7, wire: vec![], offered: 0, dropped: 0, worst_queue_us: 0, gone_us: (0, 0) }
     }
 
     fn roll(&mut self) -> f64 {
@@ -54,7 +56,7 @@ impl Link {
             self.free_us = now + wait + bytes.len() as u64 * 1_000_000 / self.bytes_per_s;
             at = self.free_us;
         }
-        if self.roll() < self.loss {
+        if self.roll() < self.loss || (self.gone_us.0..self.gone_us.1).contains(&now) {
             self.dropped += 1;
             return;
         }
@@ -138,6 +140,18 @@ fn the_window_fits_itself_to_a_narrow_link() {
     let s = transfer(&mut a, 3 * MIB, &mut there, &mut Link::new(30_000, 5_000, 0.0));
     assert!(s < 3.0 * 1_048_576.0 / 125_000.0 * 1.6, "{s} s");
     assert!(there.dropped * 6 < there.offered, "{} of {} dropped", there.dropped, there.offered);
+}
+
+#[test]
+fn a_line_that_was_gone_for_a_moment_is_soon_in_full_use_again() {
+    for delay in [0, 30_000, 100_000] {
+        let time = |gone_us| {
+            let (mut there, mut back) = (Link { gone_us, ..Link::new(delay, 5_000, 0.0) }, Link { gone_us, ..Link::new(delay, 5_000, 0.0) });
+            transfer(&mut Connection::new(1), 3 * MIB, &mut there, &mut back)
+        };
+        let (steady, gone) = (time((0, 0)), time((4_000_000, 5_000_000)));
+        assert!(gone - steady < 1.5, "{delay} us: a second without a line cost {} s", gone - steady);
+    }
 }
 
 #[test]
