@@ -862,7 +862,8 @@ For Lua, put a `.luarc.json` in your resources folder:
 ```
 
 `server.lua` and `client.lua` each go with `shared.lua`. The editor doesn't know which side a script runs on, so it also offers
-the other side's functions. List two of the three files instead of the folder for one side only.
+the other side's functions. List two of the three files instead of the folder for one side only. That also
+stops false warnings where the sides differ, such as a `vector3` in place of `x, y, z`, which only client scripts take in most functions.
 
 The typings cover what SixM's scripts can call, and tests compare them with the running script engines. They leave out
 GTA VI natives SixM doesn't offer. The [natives parity list](natives.md) shows those, and what FiveM has that SixM lacks.

@@ -8,6 +8,18 @@ use std::fmt::Write as _;
 /// Declared for JavaScript only.
 const JS_ONLY: &[&str] = &["Delay", "SixMQueueOwnedEntityStateScalar"];
 
+/// Client functions of which Lua takes a `vector3` in place of three coordinates (`xyz`, `flat` and
+/// `type(x) == 'table'` in `crates/sixm-lua-client/src/client.lua`). JavaScript passes numbers.
+const VECTORS: &[&str] = &[
+    "SetEntityCoords", "SetEntityCoordsNoOffset", "CreateVehicle", "CreatePed", "CreateObject", "CreateObjectNoOffset", "AddBlipForCoord",
+    "AddBlipForRadius", "SetBlipCoords", "GetInteriorAtCoords", "SetDrawOrigin", "PlaySoundFromCoord", "AddExplosion", "AddOwnedExplosion",
+    "StartScriptFire", "StopFireInRange", "GetNumberOfFiresInRange", "GetClosestFirePos", "StartParticleFxNonLoopedAtCoord",
+    "StartNetworkedParticleFxNonLoopedAtCoord", "StartParticleFxLoopedAtCoord", "StartNetworkedParticleFxLoopedAtCoord",
+    "StartParticleFxNonLoopedOnEntity", "StartNetworkedParticleFxNonLoopedOnEntity", "StartParticleFxLoopedOnEntity",
+    "StartNetworkedParticleFxLoopedOnEntity", "StartParticleFxNonLoopedOnPedBone", "StartNetworkedParticleFxNonLoopedOnPedBone",
+    "StartParticleFxLoopedOnPedBone", "StartNetworkedParticleFxLoopedOnEntityBone",
+];
+
 const KEYWORDS: &[&str] = &[
     "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in", "local", "nil", "not",
     "or", "repeat", "return", "then", "true", "until", "while",
@@ -112,16 +124,40 @@ fn results(ts: &str) -> Vec<String> {
     }
 }
 
-fn function(d: &Decl) -> String {
+fn vectors(side: &Side, path: &str) -> bool {
+    match path {
+        // The only one the server's own `natives.lua` also takes a vector for.
+        "TaskStartScenarioAtPosition" => true,
+        _ => side.name == "client" && VECTORS.contains(&path),
+    }
+}
+
+/// The same function with a `vector3` for its first three coordinates, for `---@overload`.
+fn with_vector(params: &[(String, String)], ret: &[String]) -> String {
+    // `x`, `xPos`, `xOffset` and `offsetX` all name the first coordinate.
+    let ends = |i: usize, c: char| {
+        let name = params[i].0.trim_end_matches('?');
+        name.ends_with(c) || name.ends_with(c.to_ascii_uppercase()) || matches!(name.strip_prefix(c), Some("Pos" | "Offset"))
+    };
+    let at = (0..params.len().saturating_sub(2)).find(|&i| ends(i, 'x') && ends(i + 1, 'y') && ends(i + 2, 'z')).expect("three coordinates");
+    let mut out: Vec<String> = params.iter().map(|(n, t)| format!("{n}: {t}")).collect();
+    out.splice(at..at + 3, ["coords: vector3".to_string()]);
+    let ret = if ret.is_empty() { String::new() } else { format!(": {}", ret.join(", ")) };
+    format!("---@overload fun({}){ret}\n", out.join(", "))
+}
+
+fn function(d: &Decl, vectors: bool) -> String {
     let mut out = String::new();
     if let Some(doc) = d.doc.as_deref().filter(|d| !d.is_empty()) {
         let _ = writeln!(out, "---{doc}");
     }
     let mut names = Vec::new();
+    let mut typed = Vec::new();
     for p in split_params(&d.params) {
         let (name, t) = p.split_once(':').unwrap_or((&p, "any"));
         if name.starts_with("...") {
             let _ = writeln!(out, "---@param ... {}", ty(t.trim().trim_end_matches("[]")));
+            typed.push(("...".to_string(), ty(t.trim().trim_end_matches("[]"))));
             names.push("...".to_string());
             continue;
         }
@@ -129,10 +165,15 @@ fn function(d: &Decl) -> String {
         let lua = if KEYWORDS.contains(&bare) { format!("_{bare}") } else { bare.to_string() };
         let optional = if name.trim().ends_with('?') { "?" } else { "" };
         let _ = writeln!(out, "---@param {lua}{optional} {}", ty(t));
+        typed.push((format!("{lua}{optional}"), ty(t)));
         names.push(lua);
     }
-    for r in results(&d.ret) {
+    let ret = results(&d.ret);
+    for r in &ret {
         let _ = writeln!(out, "---@return {r}");
+    }
+    if vectors {
+        out.push_str(&with_vector(&typed, &ret));
     }
     let _ = writeln!(out, "function {}({}) end", d.path, names.join(", "));
     out
@@ -153,7 +194,7 @@ pub fn generate(side: &Side) -> String {
     for d in parse(side.dts) {
         if upper(&d.path) && !JS_ONLY.contains(&d.path.as_str()) && !by_hand.contains(&d.path) && seen.insert(d.path.clone()) {
             out.push('\n');
-            out.push_str(&function(&d));
+            out.push_str(&function(&d, vectors(side, &d.path)));
         }
     }
     out
@@ -186,8 +227,10 @@ mod tests {
     fn functions() {
         let d = parse("/** Does it. */\ndeclare function Do(end: number, how?: 'a' | 'b', ...rest: any[]): [boolean, number];\n");
         assert_eq!(
-            function(&d[0]),
+            function(&d[0], false),
             "---Does it.\n---@param _end number\n---@param how? 'a'|'b'\n---@param ... any\n---@return boolean\n---@return number\nfunction Do(_end, how, ...) end\n"
         );
+        let d = parse("declare function Put(ped: number, xPos: number, yPos: number, zPos: number, r?: number): number;\n");
+        assert!(function(&d[0], true).contains("---@overload fun(ped: number, coords: vector3, r?: number): number\nfunction Put("));
     }
 }

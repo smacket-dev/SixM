@@ -39,24 +39,40 @@ pub const OFF: &[Off] = &[
         functions: &[
             "RequestNamedPtfxAsset", "HasNamedPtfxAssetLoaded", "RemoveNamedPtfxAsset", "UseParticleFxAsset",
             "UseParticleFxAssetNextCall", "StartParticleFxNonLoopedAtCoord", "StartParticleFxLoopedAtCoord", "StartParticleFxNonLoopedOnEntity",
-            "StartParticleFxLoopedOnEntity", "StopParticleFxLooped", "RemoveParticleFx", "DoesParticleFxLoopedExist",
+            "StartParticleFxLoopedOnEntity", "StartParticleFxNonLoopedOnPedBone", "StartParticleFxLoopedOnPedBone",
+            "StartNetworkedParticleFxNonLoopedAtCoord", "StartNetworkedParticleFxLoopedAtCoord", "StartNetworkedParticleFxNonLoopedOnEntity",
+            "StartNetworkedParticleFxLoopedOnEntity", "StartNetworkedParticleFxNonLoopedOnPedBone", "StartNetworkedParticleFxLoopedOnEntityBone",
+            "StopParticleFxLooped", "RemoveParticleFx", "DoesParticleFxLoopedExist",
         ],
         candidates: &["REQUEST_NAMED_PTFX_ASSET", "HAS_NAMED_PTFX_ASSET_LOADED", "USE_PARTICLE_FX_ASSET", "STOP_PARTICLE_FX_LOOPED", "REMOVE_PARTICLE_FX", "START_PARTICLE_FX_LOOPED_AT_COORD", "START_PARTICLE_FX_NON_LOOPED_AT_COORD"],
     },
     Off {
         what: "Animations",
-        functions: &["TaskPlayAnim", "TaskPlayAnimAdvanced"],
+        functions: &[
+            "RequestAnimDict", "HasAnimDictLoaded", "RemoveAnimDict", "TaskPlayAnim", "TaskPlayAnimAdvanced", "StopAnimTask",
+            "ClearPedTasks", "ClearPedTasksImmediately", "ClearPedSecondaryTask",
+        ],
         candidates: &["TASK_PLAY_ANIM", "TASK_PLAY_ANIM_ADVANCED"],
     },
     Off {
         what: "Sounds",
-        functions: &["PlaySound", "PlaySoundFrontend", "PlaySoundFromCoord", "PlaySoundFromEntity", "StopSound"],
+        functions: &["PlaySound", "PlaySoundFrontend", "PlaySoundFromCoord", "PlaySoundFromEntity", "StopSound", "HasSoundFinished", "SetVariableOnSound"],
         candidates: &["PLAY_SOUND", "PLAY_SOUND_FRONTEND", "PLAY_SOUND_FROM_COORD", "PLAY_SOUND_FROM_ENTITY", "STOP_SOUND"],
     },
     Off {
         what: "GPS routes to blips",
         functions: &["SetBlipRoute", "SetBlipRouteColour"],
         candidates: &["SET_BLIP_ROUTE", "SET_BLIP_ROUTE_COLOUR"],
+    },
+    Off {
+        what: "Mission trains",
+        functions: &["CreateMissionTrain"],
+        candidates: &["CREATE_MISSION_TRAIN"],
+    },
+    Off {
+        what: "Scenario groups",
+        functions: &["SetScenarioGroupEnabled"],
+        candidates: &["SET_SCENARIO_GROUP_ENABLED"],
     },
     Off {
         what: "Spectating",
@@ -113,6 +129,7 @@ pub fn generate(db: &Database, fivem: &FiveM, client_calls: &[Call]) -> String {
     // What Lua or JavaScript offers: the JavaScript typings, and what Lua has in its own form.
     let [shared, server, client] = [(SHARED, 0), (SERVER, 1), (CLIENT, 2)].map(|(dts, i)| {
         let mut names = declared(dts);
+        names.extend([["GlobalState"].as_slice(), &[], &["LocalPlayer"]][i].iter().map(|n| n.to_string()));
         names.extend(lua::defined(&lua::generate(&lua::SIDES[i])).into_iter().filter(|n| !n.starts_with("Citizen.") && n.starts_with(|c: char| c.is_ascii_uppercase()) && !n.starts_with("StateBag.")));
         names
     });
@@ -177,8 +194,9 @@ pub fn generate(db: &Database, fivem: &FiveM, client_calls: &[Call]) -> String {
 
     o.push_str(
         "## Functions that are off in the game, and natives that could turn them on\n\n\
-         These functions exist and sync between players, but the game client doesn't carry them out on build 1.0.2.1. Test a\n\
-         candidate's arguments in game before using it. Those marked *not named* still have to be found.\n\n\
+         Scripts can call these functions, but the game client doesn't carry them out on build 1.0.2.1. Animations work once a\n\
+         tester sets `SIXM_NATIVE_TASK_PLAY_ANIM` ([animations](animations.md)). Test a candidate's arguments in game before\n\
+         using it. Those marked *not named* still have to be found.\n\n\
          | Functions | Candidates |\n| --- | --- |\n",
     );
     for f in OFF {

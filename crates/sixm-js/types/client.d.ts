@@ -20,12 +20,13 @@ declare function NetworkIsPlayerActive(player: number): boolean;
 
 // Entities.
 declare function GetEntityHealth(entity: number): number;
-declare function IsPedInAnyVehicle(ped: number, atGetIn: boolean): boolean;
+declare function IsPedInAnyVehicle(ped: number, atGetIn?: boolean): boolean;
 
 // Game control (docs/sixm/scripting.md#game-control-on-the-client). Models are GTA VI 64-bit hashes,
 // a 32-bit low half, or a vehicle's shown name; weapons and weather types are 32-bit name hashes.
 type ModelHash = number | string;
 // Entities.
+declare function SetEntityCoords(entity: number, x: number, y: number, z: number, ...rest: any[]): void;
 declare function SetEntityCoordsNoOffset(entity: number, x: number, y: number, z: number, ...rest: any[]): void;
 declare function SetEntityHeading(entity: number, heading: number): void;
 declare function GetEntityType(entity: number): number;
@@ -34,8 +35,8 @@ declare function IsEntityAVehicle(entity: number): boolean;
 declare function IsEntityAnObject(entity: number): boolean;
 declare function IsEntityDead(entity: number): boolean;
 declare function IsPedDeadOrDying(ped: number, p1?: boolean): boolean;
-declare function IsPedInVehicle(ped: number, vehicle: number, atGetIn: boolean): boolean;
-declare function GetVehiclePedIsIn(ped: number, lastVehicle: boolean): number;
+declare function IsPedInVehicle(ped: number, vehicle: number, atGetIn?: boolean): boolean;
+declare function GetVehiclePedIsIn(ped: number, lastVehicle?: boolean): number;
 /** Does nothing in SixM. */
 declare function SetEntityAsMissionEntity(entity: number, p1: boolean, p2: boolean): void;
 /** Does nothing in SixM. */
@@ -71,8 +72,8 @@ declare function DeleteEntity(entity: number): void;
 declare function DeleteVehicle(vehicle: number): void;
 declare function DeletePed(ped: number): void;
 // Vehicles. TaskEnterVehicle flag 16 warps.
-declare function SetPedIntoVehicle(ped: number, vehicle: number, seat: number): void;
-declare function TaskWarpPedIntoVehicle(ped: number, vehicle: number, seat: number): void;
+declare function SetPedIntoVehicle(ped: number, vehicle: number, seat?: number): void;
+declare function TaskWarpPedIntoVehicle(ped: number, vehicle: number, seat?: number): void;
 declare function TaskEnterVehicle(ped: number, vehicle: number, timeout: number, seat: number, speed: number, flag: number, p6: number): void;
 // Clock.
 declare function GetClockHours(): number;
@@ -103,7 +104,7 @@ declare function IsScenarioGroupEnabled(scenarioGroup: string): boolean;
 declare function SetWeatherTypeNowPersist(weatherType: string): void;
 declare function SetWeatherTypePersist(weatherType: string): void;
 declare function SetOverrideWeather(weatherType: string): void;
-declare function SetWeatherTypeOverTime(weatherType: string, time: number): void;
+declare function SetWeatherTypeOverTime(weatherType: string, time?: number): void;
 declare function ClearOverrideWeather(): void;
 declare function ClearWeatherTypePersist(): void;
 declare function GetPrevWeatherTypeHashName(): number;
@@ -196,7 +197,7 @@ declare function SetTextJustification(justifyType: number): void;
 declare function SetTextWrap(start: number, end: number): void;
 declare function SetTextOutline(): void;
 declare function SetTextDropShadow(): void;
-declare function SetTextDropshadow(distance: number, r: number, g: number, b: number, a: number): void;
+declare function SetTextDropshadow(distance?: number, r?: number, g?: number, b?: number, a?: number): void;
 declare function SetTextEdge(p0: number, r: number, g: number, b: number, a: number): void;
 declare function SetTextProportional(p0: boolean): void;
 declare function SetTextLeading(p0: boolean): void;
@@ -246,7 +247,7 @@ declare namespace SixM {
     /** A line in the game's chat box, seen by this player only. */
     function ChatLine(text: string): void;
     /** SixM v0.6: watch another player (server ID) through the camera. False where the game can't. */
-    function SpectatePlayer(serverId: number): boolean;
+    function SpectatePlayer(serverId: number | null): boolean;
     function StopSpectating(): boolean;
     /** The server ID being watched, 0 for none. */
     function SpectatedPlayer(): number;

@@ -587,6 +587,13 @@ function ClearPedSecondaryTask(ped) end
 ---@param playEnterAnim boolean
 function TaskStartScenarioInPlace(ped, name, timeToLeave, playEnterAnim) end
 
+---@param entity number
+---@param x number
+---@param y number
+---@param z number
+---@param ... any
+function SetEntityCoords(entity, x, y, z, ...) end
+
 ---@param ped number
 ---@param name string
 ---@param x number
@@ -596,6 +603,7 @@ function TaskStartScenarioInPlace(ped, name, timeToLeave, playEnterAnim) end
 ---@param duration number
 ---@param sittingScenario boolean
 ---@param teleport boolean
+---@overload fun(ped: number, name: string, coords: vector3, heading: number, duration: number, sittingScenario: boolean, teleport: boolean)
 function TaskStartScenarioAtPosition(ped, name, x, y, z, heading, duration, sittingScenario, teleport) end
 
 ---@param entity1 number

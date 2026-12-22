@@ -5,6 +5,7 @@
 source = nil
 
 ---@class vector2
+---@field [integer] number
 ---@field x number
 ---@field y number
 ---@operator add(vector2|number): vector2
@@ -14,6 +15,7 @@ source = nil
 ---@operator unm: vector2
 
 ---@class vector3
+---@field [integer] number
 ---@field x number
 ---@field y number
 ---@field z number
@@ -24,6 +26,7 @@ source = nil
 ---@operator unm: vector3
 
 ---@class vector4
+---@field [integer] number
 ---@field x number
 ---@field y number
 ---@field z number

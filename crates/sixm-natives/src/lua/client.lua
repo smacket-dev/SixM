@@ -12,3 +12,8 @@ function RegisterNUICallback(callbackType, callback) end
 ---@param callback fun(data: any, cb: fun(result?: any))
 ---@return SixMEventHandler
 function RegisterNuiCallback(callbackType, callback) end
+
+---The hash of a name, as GetHashKey.
+---@param name string
+---@return number
+function joaat(name) end

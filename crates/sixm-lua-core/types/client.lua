@@ -17,6 +17,11 @@ function RegisterNUICallback(callbackType, callback) end
 ---@return SixMEventHandler
 function RegisterNuiCallback(callbackType, callback) end
 
+---The hash of a name, as GetHashKey.
+---@param name string
+---@return number
+function joaat(name) end
+
 ---@param eventName string
 ---@param ... any
 function TriggerServerEvent(eventName, ...) end
@@ -54,7 +59,7 @@ function NetworkIsPlayerActive(player) end
 function GetEntityHealth(entity) end
 
 ---@param ped number
----@param atGetIn boolean
+---@param atGetIn? boolean
 ---@return boolean
 function IsPedInAnyVehicle(ped, atGetIn) end
 
@@ -63,6 +68,15 @@ function IsPedInAnyVehicle(ped, atGetIn) end
 ---@param y number
 ---@param z number
 ---@param ... any
+---@overload fun(entity: number, coords: vector3, ...: any)
+function SetEntityCoords(entity, x, y, z, ...) end
+
+---@param entity number
+---@param x number
+---@param y number
+---@param z number
+---@param ... any
+---@overload fun(entity: number, coords: vector3, ...: any)
 function SetEntityCoordsNoOffset(entity, x, y, z, ...) end
 
 ---@param entity number
@@ -96,12 +110,12 @@ function IsPedDeadOrDying(ped, p1) end
 
 ---@param ped number
 ---@param vehicle number
----@param atGetIn boolean
+---@param atGetIn? boolean
 ---@return boolean
 function IsPedInVehicle(ped, vehicle, atGetIn) end
 
 ---@param ped number
----@param lastVehicle boolean
+---@param lastVehicle? boolean
 ---@return number
 function GetVehiclePedIsIn(ped, lastVehicle) end
 
@@ -210,6 +224,7 @@ function GetHashKey(name) end
 ---@param isNetwork boolean
 ---@param netMissionEntity boolean
 ---@return number
+---@overload fun(model: number|string, coords: vector3, heading: number, isNetwork: boolean, netMissionEntity: boolean): number
 function CreateVehicle(model, x, y, z, heading, isNetwork, netMissionEntity) end
 
 ---@param pedType number
@@ -221,6 +236,7 @@ function CreateVehicle(model, x, y, z, heading, isNetwork, netMissionEntity) end
 ---@param isNetwork boolean
 ---@param bScriptHostPed boolean
 ---@return number
+---@overload fun(pedType: number, model: number|string, coords: vector3, heading: number, isNetwork: boolean, bScriptHostPed: boolean): number
 function CreatePed(pedType, model, x, y, z, heading, isNetwork, bScriptHostPed) end
 
 ---@param entity number
@@ -234,12 +250,12 @@ function DeletePed(ped) end
 
 ---@param ped number
 ---@param vehicle number
----@param seat number
+---@param seat? number
 function SetPedIntoVehicle(ped, vehicle, seat) end
 
 ---@param ped number
 ---@param vehicle number
----@param seat number
+---@param seat? number
 function TaskWarpPedIntoVehicle(ped, vehicle, seat) end
 
 ---@param ped number
@@ -362,7 +378,7 @@ function SetWeatherTypePersist(weatherType) end
 function SetOverrideWeather(weatherType) end
 
 ---@param weatherType string
----@param time number
+---@param time? number
 function SetWeatherTypeOverTime(weatherType, time) end
 
 function ClearOverrideWeather() end
@@ -476,6 +492,7 @@ function ClearPrints() end
 ---@param y number
 ---@param z number
 ---@return number
+---@overload fun(coords: vector3): number
 function AddBlipForCoord(x, y, z) end
 
 ---@param entity number
@@ -487,6 +504,7 @@ function AddBlipForEntity(entity) end
 ---@param z number
 ---@param radius number
 ---@return number
+---@overload fun(coords: vector3, radius: number): number
 function AddBlipForRadius(x, y, z, radius) end
 
 ---@param blip number
@@ -506,6 +524,7 @@ function IsIplActive(iplName) end
 ---@param y number
 ---@param z number
 ---@return number
+---@overload fun(coords: vector3): number
 function GetInteriorAtCoords(x, y, z) end
 
 ---@param interior number
@@ -634,6 +653,7 @@ function SetBlipDisplay(blip, displayId) end
 ---@param posX number
 ---@param posY number
 ---@param posZ number
+---@overload fun(blip: number, coords: vector3)
 function SetBlipCoords(blip, posX, posY, posZ) end
 
 ---@param blip number
@@ -699,11 +719,11 @@ function SetTextOutline() end
 
 function SetTextDropShadow() end
 
----@param distance number
----@param r number
----@param g number
----@param b number
----@param a number
+---@param distance? number
+---@param r? number
+---@param g? number
+---@param b? number
+---@param a? number
 function SetTextDropshadow(distance, r, g, b, a) end
 
 ---@param p0 number
@@ -739,6 +759,7 @@ function DrawText(x, y) end
 ---@param y number
 ---@param z number
 ---@param p3 number
+---@overload fun(coords: vector3, p3: number)
 function SetDrawOrigin(x, y, z, p3) end
 
 function ClearDrawOrigin() end
@@ -860,7 +881,7 @@ function SixM.CancelLatentEvent(id) end
 function SixM.ChatLine(text) end
 
 ---SixM v0.6: watch another player (server ID) through the camera. False where the game can't.
----@param serverId number
+---@param serverId number|nil
 ---@return boolean
 function SixM.SpectatePlayer(serverId) end
 
@@ -1030,6 +1051,7 @@ function NetworkIsInSpectatorMode() end
 ---@param isInvisible boolean
 ---@param cameraShake number
 ---@param noDamage? boolean
+---@overload fun(coords: vector3, explosionType: number, damageScale: number, isAudible: boolean, isInvisible: boolean, cameraShake: number, noDamage?: boolean)
 function AddExplosion(x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake, noDamage) end
 
 ---@param ped number
@@ -1041,6 +1063,7 @@ function AddExplosion(x, y, z, explosionType, damageScale, isAudible, isInvisibl
 ---@param isAudible boolean
 ---@param isInvisible boolean
 ---@param cameraShake number
+---@overload fun(ped: number, coords: vector3, explosionType: number, damageScale: number, isAudible: boolean, isInvisible: boolean, cameraShake: number)
 function AddOwnedExplosion(ped, x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake) end
 
 ---Returns a fire handle for RemoveScriptFire. The server shows the fire to everyone in the routing bucket.
@@ -1050,6 +1073,7 @@ function AddOwnedExplosion(ped, x, y, z, explosionType, damageScale, isAudible, 
 ---@param maxChildren number
 ---@param isGasFire boolean
 ---@return number
+---@overload fun(coords: vector3, maxChildren: number, isGasFire: boolean): number
 function StartScriptFire(x, y, z, maxChildren, isGasFire) end
 
 ---@param fireHandle number
@@ -1059,6 +1083,7 @@ function RemoveScriptFire(fireHandle) end
 ---@param y number
 ---@param z number
 ---@param radius number
+---@overload fun(coords: vector3, radius: number)
 function StopFireInRange(x, y, z, radius) end
 
 ---SixM: counts the script fires SixM knows of, not the game's own.
@@ -1067,6 +1092,7 @@ function StopFireInRange(x, y, z, radius) end
 ---@param z number
 ---@param radius number
 ---@return number
+---@overload fun(coords: vector3, radius: number): number
 function GetNumberOfFiresInRange(x, y, z, radius) end
 
 ---@param x number
@@ -1074,6 +1100,7 @@ function GetNumberOfFiresInRange(x, y, z, radius) end
 ---@param z number
 ---@return boolean
 ---@return vector3
+---@overload fun(coords: vector3): boolean, vector3
 function GetClosestFirePos(x, y, z) end
 
 ---@param fxName string
@@ -1104,6 +1131,7 @@ function UseParticleFxAssetNextCall(name) end
 ---@param yAxis boolean
 ---@param zAxis boolean
 ---@return boolean
+---@overload fun(effectName: string, coords: vector3, xRot: number, yRot: number, zRot: number, scale: number, xAxis: boolean, yAxis: boolean, zAxis: boolean): boolean
 function StartParticleFxNonLoopedAtCoord(effectName, x, y, z, xRot, yRot, zRot, scale, xAxis, yAxis, zAxis) end
 
 ---@param effectName string
@@ -1118,6 +1146,7 @@ function StartParticleFxNonLoopedAtCoord(effectName, x, y, z, xRot, yRot, zRot, 
 ---@param yAxis boolean
 ---@param zAxis boolean
 ---@return boolean
+---@overload fun(effectName: string, coords: vector3, xRot: number, yRot: number, zRot: number, scale: number, xAxis: boolean, yAxis: boolean, zAxis: boolean): boolean
 function StartNetworkedParticleFxNonLoopedAtCoord(effectName, x, y, z, xRot, yRot, zRot, scale, xAxis, yAxis, zAxis) end
 
 ---@param effectName string
@@ -1132,6 +1161,7 @@ function StartNetworkedParticleFxNonLoopedAtCoord(effectName, x, y, z, xRot, yRo
 ---@param yAxis boolean
 ---@param zAxis boolean
 ---@return number
+---@overload fun(effectName: string, coords: vector3, xRot: number, yRot: number, zRot: number, scale: number, xAxis: boolean, yAxis: boolean, zAxis: boolean): number
 function StartParticleFxLoopedAtCoord(effectName, x, y, z, xRot, yRot, zRot, scale, xAxis, yAxis, zAxis) end
 
 ---@param effectName string
@@ -1146,6 +1176,7 @@ function StartParticleFxLoopedAtCoord(effectName, x, y, z, xRot, yRot, zRot, sca
 ---@param yAxis boolean
 ---@param zAxis boolean
 ---@return number
+---@overload fun(effectName: string, coords: vector3, xRot: number, yRot: number, zRot: number, scale: number, xAxis: boolean, yAxis: boolean, zAxis: boolean): number
 function StartNetworkedParticleFxLoopedAtCoord(effectName, x, y, z, xRot, yRot, zRot, scale, xAxis, yAxis, zAxis) end
 
 ---@param effectName string
@@ -1161,6 +1192,7 @@ function StartNetworkedParticleFxLoopedAtCoord(effectName, x, y, z, xRot, yRot, 
 ---@param axisY boolean
 ---@param axisZ boolean
 ---@return boolean
+---@overload fun(effectName: string, entity: number, coords: vector3, rotX: number, rotY: number, rotZ: number, scale: number, axisX: boolean, axisY: boolean, axisZ: boolean): boolean
 function StartParticleFxNonLoopedOnEntity(effectName, entity, offsetX, offsetY, offsetZ, rotX, rotY, rotZ, scale, axisX, axisY, axisZ) end
 
 ---SixM: others see it only on the player's own ped (PlayerPedId).
@@ -1177,6 +1209,7 @@ function StartParticleFxNonLoopedOnEntity(effectName, entity, offsetX, offsetY, 
 ---@param axisY boolean
 ---@param axisZ boolean
 ---@return boolean
+---@overload fun(effectName: string, entity: number, coords: vector3, rotX: number, rotY: number, rotZ: number, scale: number, axisX: boolean, axisY: boolean, axisZ: boolean): boolean
 function StartNetworkedParticleFxNonLoopedOnEntity(effectName, entity, offsetX, offsetY, offsetZ, rotX, rotY, rotZ, scale, axisX, axisY, axisZ) end
 
 ---@param effectName string
@@ -1192,6 +1225,7 @@ function StartNetworkedParticleFxNonLoopedOnEntity(effectName, entity, offsetX, 
 ---@param yAxis boolean
 ---@param zAxis boolean
 ---@return number
+---@overload fun(effectName: string, entity: number, coords: vector3, xRot: number, yRot: number, zRot: number, scale: number, xAxis: boolean, yAxis: boolean, zAxis: boolean): number
 function StartParticleFxLoopedOnEntity(effectName, entity, xOffset, yOffset, zOffset, xRot, yRot, zRot, scale, xAxis, yAxis, zAxis) end
 
 ---@param effectName string
@@ -1207,6 +1241,7 @@ function StartParticleFxLoopedOnEntity(effectName, entity, xOffset, yOffset, zOf
 ---@param yAxis boolean
 ---@param zAxis boolean
 ---@return number
+---@overload fun(effectName: string, entity: number, coords: vector3, xRot: number, yRot: number, zRot: number, scale: number, xAxis: boolean, yAxis: boolean, zAxis: boolean): number
 function StartNetworkedParticleFxLoopedOnEntity(effectName, entity, xOffset, yOffset, zOffset, xRot, yRot, zRot, scale, xAxis, yAxis, zAxis) end
 
 ---SixM: bones aren't mapped for GTA VI yet; these play on the ped itself, at the offset.
@@ -1224,6 +1259,7 @@ function StartNetworkedParticleFxLoopedOnEntity(effectName, entity, xOffset, yOf
 ---@param axisY boolean
 ---@param axisZ boolean
 ---@return boolean
+---@overload fun(effectName: string, ped: number, coords: vector3, rotX: number, rotY: number, rotZ: number, boneIndex: number, scale: number, axisX: boolean, axisY: boolean, axisZ: boolean): boolean
 function StartParticleFxNonLoopedOnPedBone(effectName, ped, offsetX, offsetY, offsetZ, rotX, rotY, rotZ, boneIndex, scale, axisX, axisY, axisZ) end
 
 ---@param effectName string
@@ -1240,6 +1276,7 @@ function StartParticleFxNonLoopedOnPedBone(effectName, ped, offsetX, offsetY, of
 ---@param axisY boolean
 ---@param axisZ boolean
 ---@return boolean
+---@overload fun(effectName: string, ped: number, coords: vector3, rotX: number, rotY: number, rotZ: number, boneIndex: number, scale: number, axisX: boolean, axisY: boolean, axisZ: boolean): boolean
 function StartNetworkedParticleFxNonLoopedOnPedBone(effectName, ped, offsetX, offsetY, offsetZ, rotX, rotY, rotZ, boneIndex, scale, axisX, axisY, axisZ) end
 
 ---@param effectName string
@@ -1256,6 +1293,7 @@ function StartNetworkedParticleFxNonLoopedOnPedBone(effectName, ped, offsetX, of
 ---@param yAxis boolean
 ---@param zAxis boolean
 ---@return number
+---@overload fun(effectName: string, ped: number, coords: vector3, xRot: number, yRot: number, zRot: number, boneIndex: number, scale: number, xAxis: boolean, yAxis: boolean, zAxis: boolean): number
 function StartParticleFxLoopedOnPedBone(effectName, ped, xOffset, yOffset, zOffset, xRot, yRot, zRot, boneIndex, scale, xAxis, yAxis, zAxis) end
 
 ---@param effectName string
@@ -1272,6 +1310,7 @@ function StartParticleFxLoopedOnPedBone(effectName, ped, xOffset, yOffset, zOffs
 ---@param yAxis boolean
 ---@param zAxis boolean
 ---@return number
+---@overload fun(effectName: string, entity: number, coords: vector3, xRot: number, yRot: number, zRot: number, boneIndex: number, scale: number, xAxis: boolean, yAxis: boolean, zAxis: boolean): number
 function StartNetworkedParticleFxLoopedOnEntityBone(effectName, entity, xOffset, yOffset, zOffset, xRot, yRot, zRot, boneIndex, scale, xAxis, yAxis, zAxis) end
 
 ---@param ptfxHandle number
@@ -1324,6 +1363,7 @@ function SetParticleFxLoopedEvolution(ptfxHandle, propertyName, amount, noNetwor
 ---@param netMissionEntity boolean
 ---@param doorFlag boolean
 ---@return number
+---@overload fun(model: number|string, coords: vector3, isNetwork: boolean, netMissionEntity: boolean, doorFlag: boolean): number
 function CreateObject(model, x, y, z, isNetwork, netMissionEntity, doorFlag) end
 
 ---@param model number|string
@@ -1334,6 +1374,7 @@ function CreateObject(model, x, y, z, isNetwork, netMissionEntity, doorFlag) end
 ---@param netMissionEntity boolean
 ---@param doorFlag boolean
 ---@return number
+---@overload fun(model: number|string, coords: vector3, isNetwork: boolean, netMissionEntity: boolean, doorFlag: boolean): number
 function CreateObjectNoOffset(model, x, y, z, isNetwork, netMissionEntity, doorFlag) end
 
 ---@param object number
@@ -1421,6 +1462,7 @@ function TaskStartScenarioInPlace(ped, name, timeToLeave, playEnterAnim) end
 ---@param duration number
 ---@param sittingScenario boolean
 ---@param teleport boolean
+---@overload fun(ped: number, name: string, coords: vector3, heading: number, duration: number, sittingScenario: boolean, teleport: boolean)
 function TaskStartScenarioAtPosition(ped, name, x, y, z, heading, duration, sittingScenario, teleport) end
 
 ---@param ped number
@@ -1645,6 +1687,7 @@ function PlaySoundFrontend(soundId, audioName, audioRef, p3) end
 ---@param isNetwork boolean
 ---@param range number
 ---@param p8? boolean
+---@overload fun(soundId: number, audioName: string, coords: vector3, audioRef: string|number, isNetwork: boolean, range: number, p8?: boolean)
 function PlaySoundFromCoord(soundId, audioName, x, y, z, audioRef, isNetwork, range, p8) end
 
 ---@param soundId number

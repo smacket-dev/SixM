@@ -9,6 +9,7 @@
 source = nil
 
 ---@class vector2
+---@field [integer] number
 ---@field x number
 ---@field y number
 ---@operator add(vector2|number): vector2
@@ -18,6 +19,7 @@ source = nil
 ---@operator unm: vector2
 
 ---@class vector3
+---@field [integer] number
 ---@field x number
 ---@field y number
 ---@field z number
@@ -28,6 +30,7 @@ source = nil
 ---@operator unm: vector3
 
 ---@class vector4
+---@field [integer] number
 ---@field x number
 ---@field y number
 ---@field z number
@@ -179,7 +182,7 @@ function LoadResourceFile(resourceName, fileName) end
 ---@param resourceName string
 ---@param fileName string
 ---@param data string
----@param dataLength number
+---@param dataLength? number
 ---@return boolean
 function SaveResourceFile(resourceName, fileName, data, dataLength) end
 
@@ -261,10 +264,3 @@ function GetPlayerName(player) end
 ---@param player number|string
 ---@return number
 function GetPlayerPed(player) end
-
----@param entity number
----@param x number
----@param y number
----@param z number
----@param ... any
-function SetEntityCoords(entity, x, y, z, ...) end
