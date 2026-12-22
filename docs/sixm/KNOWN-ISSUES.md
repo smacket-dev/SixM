@@ -1,12 +1,14 @@
 # SixM known issues
 
-## Experimental 0.0.92-sixm.5
+## Experimental 0.0.92-sixm.6
 
 - **Not verified in game.** This build has not been played in GTA VI. Features added since
   0.0.91-sixm.4 pass automated tests with encoded sessions, bots and mock games. Most have not been
   watched in GTA VI. Each guide lists what to check, and the [feature comparison](FEATURE-PARITY.md)
   gives the evidence per feature.
 - **Two PCs.** Two people on two PCs, a clean-machine install and long sessions with real players are untested.
+- **Updating from an older launcher.** Launchers up to 3.0.7 refuse this archive ("unexpected executable"). Download the
+  ZIP by hand once and extract it into a new folder.
 - **Matching builds.** Use a server, client and bots from the same release or commit. Every
   [protocol change](../protocol.md) refuses other builds.
 - **Unsigned programs.** The programs have no Windows code signature, so SmartScreen or an antivirus may

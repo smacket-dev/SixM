@@ -50,8 +50,8 @@ JavaScript or C#, and build custom game modes the way you would on FiveM.
 
 ## Get started
 
-**Play or host.** The first public build isn't out yet. When it is, download it from
-[Releases](https://github.com/smacket-dev/SixM/releases) and follow the [setup guide](tools/sixm/START-HERE.md).
+**Play or host.** Download the latest test build from [Releases](https://github.com/smacket-dev/SixM/releases) and
+follow the [setup guide](tools/sixm/START-HERE.md).
 You need [VODKA](https://github.com/skuza-oss/vodka) and your own copy of the game. Every player and the server must use the same SixM build.
 
 **Write scripts.** Read the [scripting guide](docs/sixm/scripting.md), then start from an example in
