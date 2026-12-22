@@ -14,5 +14,6 @@
    Restore settings from the backup if needed. Keep saves separate from program files.
 
 The launcher offers experimental builds only with **Test builds** selected under **Settings > Updates**.
-If a launcher up to 3.0.6 says a release has no `SHA256SUMS.txt`, download the Windows ZIP by hand.
+Launchers up to 3.0.7 refuse newer archives with "unexpected executable" or "missing SHA256SUMS.txt" and change nothing.
+Download the Windows ZIP by hand once and extract it into a new folder.
 Rolling back between published builds has been tested on one PC only.
