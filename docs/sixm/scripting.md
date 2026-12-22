@@ -841,6 +841,35 @@ FiveM's client entity classes (`Ped`, `Vehicle`, `World`). Assemblies built agai
 `CitizenFX.Core` are pointed at SixM.Core, which works only where the members they use match:
 rebuild against SixM.Core. Not verified in game yet.
 
+## Editor typings
+
+Editors complete and check SixM's functions from its typings. Release archives have them in `server/types/`:
+
+| Language | In a release | In the repository | Use |
+| --- | --- | --- | --- |
+| Lua | `types/lua` | [`crates/sixm-lua-core/types`](../../crates/sixm-lua-core/types) | [Lua Language Server](https://luals.github.io) and other editors that read its annotations |
+| JavaScript, TypeScript | `types/js` | [`crates/sixm-js/types`](../../crates/sixm-js/types) | See [JavaScript](#javascript) |
+| C# (server) | `dotnet/SixM.Core.dll` and its `.xml` | [`dotnet/SixM.Core`](../../dotnet/SixM.Core) | Reference the assembly; see [C#](#c) |
+
+For Lua, put a `.luarc.json` in your resources folder:
+
+```json
+{
+  "runtime.version": "Lua 5.4",
+  "workspace.library": ["<server folder>/types/lua"],
+  "workspace.ignoreDir": ["fxmanifest.lua"]
+}
+```
+
+`server.lua` and `client.lua` each go with `shared.lua`. The editor doesn't know which side a script runs on, so it also offers
+the other side's functions. List two of the three files instead of the folder for one side only.
+
+The typings cover what SixM's scripts can call, and tests compare them with the running script engines. They leave out
+GTA VI natives SixM doesn't offer. The [natives parity list](natives.md) shows those, and what FiveM has that SixM lacks.
+
+A change that adds a native adds it to the JavaScript typings, then rewrites the generated files with
+`SIXM_UPDATE_GENERATED=1 cargo test -p sixm-natives -p sixm-dotnet --test generated --test api`.
+
 ## Not supported yet
 
 - JavaScript's and C#'s own gaps are listed in [their](#javascript) [sections](#c).

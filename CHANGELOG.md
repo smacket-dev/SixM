@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Editor typings for Lua scripts (docs/sixm/scripting.md#editor-typings), generated from the JavaScript typings, and release
+  archives now carry both in `server/types/`. A natives parity list (docs/sixm/natives.md) shows which FiveM functions
+  SixM has and which GTA VI natives have public names. No protocol change.
 - Latent events (docs/sixm/scripting.md), **protocol 21** (event 96; protocols 0-20 are refused).
   `TriggerLatentClientEvent` and `TriggerLatentServerEvent` send up to 4 MiB little by little at a byte rate, behind
   ordinary events, from Lua, JavaScript and server C#. They return an id for SixM's `SixM.GetLatentEventProgress` and

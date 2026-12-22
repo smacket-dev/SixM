@@ -11,6 +11,7 @@ members = [
     "crates/sixm-lua-client",
     "crates/sixm-js",
     "crates/sixm-dotnet",
+    "crates/sixm-natives",
     "crates/sixm-http",
     "crates/sixm-voice",
     "crates/sixm-nui",

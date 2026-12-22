@@ -1411,6 +1411,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sixm-natives"
+version = "0.0.91"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sixm-dotnet",
+]
+
+[[package]]
 name = "sixm-nui"
 version = "0.0.91"
 dependencies = [

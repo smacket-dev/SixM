@@ -39,7 +39,8 @@ sample data.
 
 **Information about the game.** To make two copies of the game agree, the documentation records facts observed while
 the game runs: memory addresses and data layouts in one game version, numeric identifiers (hashes), the names of 816
-script functions as published in the third-party ScriptHookVI SDK, and 1,112 map place names with coordinates for the
+script functions as published in the third-party ScriptHookVI SDK, the names, identifiers and argument types of about 2,200
+script functions from public community databases ([sources](crates/sixm-natives/data/README.md); no addresses), and 1,112 map place names with coordinates for the
 launcher's teleport presets. These are short factual references written in the project's own words and numbers. They
 are not copies of the game's code or assets, and they are useless without the game.
 
@@ -124,6 +125,10 @@ monetisation of any kind. Please don't sell it or put it behind a paywall.
 | Darner / TrustNo1 | GPL-3.0 | Origin of the vehicle reads and call-hook code that larp ported and SixM ported from larp (`client/src/game/vehicle.rs`, `client/src/core/hook.rs`). |
 | Kelvaroq launcher (Stellarr Studio) | GPL-3.0-or-later | Inspired the launcher's window layout. No code taken. |
 | ScriptHookVI SDK | its own terms | Script function names referenced in the docs (section 3). No SDK code included. |
+| GTA VI NativeDB from ScriptHook VI (`github.com/modpapi/scripthook-vi`, no longer online), via [ViceHook](https://github.com/0x000NULL/vicehook) (commit `7cc1112`) | [CC BY 4.0](crates/sixm-natives/data/LICENSE-CC-BY-4.0.txt) | Names, hashes and argument types of script functions, changed and without addresses, in `crates/sixm-natives/data` and [docs/sixm/natives.md](docs/sixm/natives.md). The [data notes](crates/sixm-natives/data/README.md) list the changes. |
+| [ViceHook](https://github.com/0x000NULL/vicehook) (Copyright (c) 2026 Ethan Aldrich, commit `7cc1112`) | MIT ([notice](crates/sixm-natives/data/LICENSE-MIT.txt)) | Names it found for script functions the NativeDB lacks. No code taken. |
+| [VI:MP](https://github.com/VI-MP/VI-MP) (commit `5386a2f`) | GPL-3.0-or-later | Corrections to script function names, and the list of FiveM functions the parity list compares with. No code taken. |
+| [gtavi-natives-db](https://github.com/argonz-dev/gtavi-natives-db) (Copyright (c) 2026 ARGONZ Dev, commit `720aec0`) | MIT ([notice](crates/sixm-natives/data/LICENSE-MIT.txt)) | Compared with the names above. No code or addresses taken. |
 | DejaVu fonts | DejaVu font licence ([client/src/overlay/nametags/DejaVu-LICENSE](client/src/overlay/nametags/DejaVu-LICENSE)) | Font in the name-tag overlay. |
 | [VIper runtime and layout](https://github.com/viper-community/viper/tree/e05638128b3624caecafd74a8b3d2145ba6bb59a) | GPL-3.0-or-later | Windows client integration, pinned in Cargo.lock. |
 | [Lua 5.4](https://www.lua.org/license.html) (PUC-Rio) and [mlua](https://github.com/mlua-rs/mlua) | MIT | The server's Lua runtime for resources. Lua's source is fetched by Cargo (the `lua-src` crate) and built into the server. |

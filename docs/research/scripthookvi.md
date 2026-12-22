@@ -29,6 +29,8 @@ the game's own script update.
   on it or ship it.** Only facts from its SDK (names, hashes, calling convention) are used here.
 
 ## 1. 816 named natives (tools/shvi/shvi_native_names.json)
+The larger [native data](../../crates/sixm-natives/data/README.md) now includes these, with where the sources disagree.
+
 `sdk/natives.h` gives names to 816 GTA VI native hashes. They are grouped as PLAYER, ENTITY, PED, WEAPON,
 INVENTORY, VEHICLE, CAMERA, SHAPETEST, WORLD, CLOCK, WEATHER, MAP, AUDIO, TXD, STREAMING, GRAPHICS, PAD, INTERIOR
 and HUD.

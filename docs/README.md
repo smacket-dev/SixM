@@ -19,6 +19,7 @@
 
 - [Scripting guide](sixm/scripting.md) and [starter template](sixm/resource-starter.md)
 - [Resource manifests and lifecycle](sixm/resources.md)
+- [Editor typings](sixm/scripting.md#editor-typings) and the [natives parity list](sixm/natives.md)
 - [Stock resources](sixm/stock-resources.md)
 - [Browser UI](sixm/nui.md)
 - [Files and asset streaming](sixm/assets.md) and the [asset policy](sixm/assets-policy.md)

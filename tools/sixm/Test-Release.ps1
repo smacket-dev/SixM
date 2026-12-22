@@ -92,7 +92,9 @@ function Assert-ReleaseContents([IO.Compression.ZipArchive]$Archive) {
     )
     $docs = @('CHANGELOG.md', 'KNOWN-ISSUES.md', 'SOURCE.md', 'TEST-RESULTS.md',
               'UPGRADE.md', 'server/sixm-server.example.toml', 'server/sixm-directory.exe', 'server/sixm-relay.exe',  # SixM v0.3: the directory
-              'server/BUILD.txt')  # SixM v0.6: the server's release number for updates
+              'server/BUILD.txt',  # SixM v0.6: the server's release number for updates
+              'server/types/lua/shared.lua', 'server/types/lua/server.lua', 'server/types/lua/client.lua',  # editor typings
+              'server/types/js/shared.d.ts', 'server/types/js/server.d.ts', 'server/types/js/client.d.ts')
     # SixM v0.4: C# support, only there when the .NET SDK built the archive: allowed, never required.
     $optional = 'SixM.Core.dll', 'SixM.Core.xml', 'SixM.DotNetHost.deps.json', 'SixM.DotNetHost.dll',
              'SixM.DotNetHost.runtimeconfig.json', 'SixM.DotNetHost.xml' | ForEach-Object { "server/dotnet/$_" }

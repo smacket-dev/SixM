@@ -315,7 +315,7 @@ declare function RemoveScriptFire(fireHandle: number): void;
 declare function StopFireInRange(x: number, y: number, z: number, radius: number): void;
 /** SixM: counts the script fires SixM knows of, not the game's own. */
 declare function GetNumberOfFiresInRange(x: number, y: number, z: number, radius: number): number;
-declare function GetClosestFirePos(x: number, y: number, z: number): [boolean, [number, number, number]];
+declare function GetClosestFirePos(x: number, y: number, z: number): [boolean, Vector3];
 declare function RequestNamedPtfxAsset(fxName: string): void;
 declare function HasNamedPtfxAssetLoaded(fxName: string): boolean;
 declare function RemoveNamedPtfxAsset(fxName: string): void;
