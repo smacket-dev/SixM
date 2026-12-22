@@ -6,7 +6,7 @@ SixM v0.3, protocol 8. Code: [connecting.rs](../../server/src/connecting.rs), th
 
 ## Headless verification, 2026-12-16
 
-Unreleased. Use server and bot binaries built from the same commit for local tests.
+Use server and bot binaries built from the same commit for local tests.
 Protocol 8 intentionally refuses older builds. A protocol 7 bot received
 `WrongVersion` naming both versions and exited with code 3. Upgrade both sides
 together. For rollback, stop the test session, restore the previous matched pair

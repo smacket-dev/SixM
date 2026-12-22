@@ -117,6 +117,9 @@ For a public GitHub repository, attach all of them to a release and use
 `https://github.com/<owner>/<repository>/releases/latest/download`. A private repository's downloads need a
 sign-in, which the server doesn't do: use a folder instead.
 
+A release marked as a prerelease is not "latest" on GitHub, so that address skips it. SixM's own releases are
+prereleases and carry no signed list yet.
+
 - Windows: `tools/sixm/Build-Release.ps1 -Sixm 3 -UpdateKey sixm-update.key` makes and signs the release
   archive. Add `-LinuxArchive out\SixM-0.0.92-sixm.3-linux-x86_64.zip` to sign the Linux one with it.
 - Linux: `tools/sixm/Pack-Server.py --revision 3 --out out` packs a built server as
