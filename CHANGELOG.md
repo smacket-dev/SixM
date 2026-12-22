@@ -1,6 +1,6 @@
 # SixM changelog
 
-## Unreleased
+## 0.0.91-sixm.5 (experimental) · Launcher 3.0.6
 
 - Editor typings for Lua scripts (docs/sixm/scripting.md#editor-typings), generated from the JavaScript typings, and release
   archives now carry both in `server/types/`. A natives parity list (docs/sixm/natives.md) shows which FiveM functions
