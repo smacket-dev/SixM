@@ -899,8 +899,9 @@ pub trait GameHost {
 
     fn release_ptfx_asset(&mut self, _asset: u32) {}
 
-    /// Plays a particle effect; a looped one returns the host's number for [`GameHost::stop_ptfx`] (a one-shot
-    /// returns 0).
+    /// Plays a particle effect. A host may load the asset itself and play once it is in: effects of other players
+    /// arrive without a request. A looped one returns the host's number for
+    /// [`GameHost::stop_ptfx`] (a one-shot returns 0).
     fn start_ptfx(&mut self, _fx: &Ptfx) -> HostResult<u32> {
         Err(HostError::unsupported("this game host doesn't implement it"))
     }

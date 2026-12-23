@@ -18,6 +18,7 @@ pub static WELCOME_MAX_PLAYERS: std::sync::atomic::AtomicU8 = std::sync::atomic:
 pub static WELCOME_MORE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 use crate::game::{Camera, GameApi, PuppetId};
+use crate::sixm::map_rules;
 
 /// A failed `puppet_create` is retried this often per player.
 pub const PUPPET_RETRY_US: u64 = 1_000_000;
@@ -211,16 +212,10 @@ pub struct Session {
     /// SixM v0.4: the server's client scripts (None = off).
     pub scripts: Option<crate::sixm::scripts::Scripts>,
     /// SixM v0.2 (protocol 12): the map state the server holds for our routing bucket (IPLs, entity sets, doors).
-    /// Kept and shown in the status file; the game side doesn't apply it yet (see [`MAP_NOT_APPLIED`]).
+    /// Shown in the status file and handed to the game side (`sixm::map_rules::MAP`), which applies it.
     pub map: revived_net::proto::map::MapView,
     map_noted: bool,
 }
-
-/// SixM v0.2 (protocol 12): why this build holds the server's map state without applying it. GTA VI's IPL,
-/// interior entity set and door system functions aren't mapped for build 1.0.2.1 (the SHVI list names
-/// DOOR_SYSTEM_SET_DOOR_STATE and GET_INTERIOR_AT_COORDS but not their arguments, and no IPL or
-/// ADD_DOOR_TO_SYSTEM command). `sixm_lua_client::MapSync` applies it once a game host serves those groups.
-pub const MAP_NOT_APPLIED: &str = "GTA VI's IPL, interior and door system functions aren't mapped for build 1.0.2.1 yet";
 
 impl Default for Session {
     fn default() -> Self {
@@ -304,6 +299,7 @@ impl Session {
                     outfits.clear();
                 }
                 self.map = Default::default(); // SixM v0.2 (protocol 12): a new session gets its bucket's state again
+                map_rules::map(|m| m.set(&self.map));
                 self.player_id = Some(player_id);
                 crate::game::LOCAL_ID.store(player_id, std::sync::atomic::Ordering::Relaxed);
                 // A137: a new session: PvP states come again from this server.
@@ -555,11 +551,11 @@ impl Session {
                 crate::game::SERVER_CLOCK.store(n << 16 | u64::from(minutes % 1440), Relaxed);
                 None
             }
-            // SixM v0.2 (protocol 12): our routing bucket's map state. Held (and shown in the status file); the first
-            // one logs that this build doesn't apply it.
+            // SixM v0.2 (protocol 12): our routing bucket's map state, for the game side to apply.
             FromNet::Event(e @ (Event::MapIpl { .. } | Event::MapEntitySet { .. } | Event::MapDoor { .. } | Event::MapReset)) => {
                 self.map.apply(&e);
-                (!std::mem::replace(&mut self.map_noted, true)).then(|| format!("server map state received, not applied: {MAP_NOT_APPLIED}"))
+                map_rules::map(|m| m.set(&self.map));
+                (!std::mem::replace(&mut self.map_noted, true)).then(|| "server map state received".to_string())
             }
             FromNet::Event(Event::Latent { .. }) => None, // SixM v0.4: for the scripts (above), up to 4 MiB of parts
             FromNet::Event(e) => Some(format!("event: {e:?}")),
@@ -575,6 +571,9 @@ impl Session {
                 self.refused = None;
                 self.closed = Some(why.clone());
                 self.body_scope.clear(); // SixM
+                // SixM v0.2 (protocol 12): the server's map state goes with its session.
+                self.map = Default::default();
+                map_rules::map(|m| m.set(&self.map));
                 crate::game::LOCAL_ID.store(0, std::sync::atomic::Ordering::Relaxed);
                 crate::game::reset_wanted(); // SixM v0.2 (protocol 17)
                 self.set_ambient_host(0);
@@ -945,7 +944,12 @@ impl Session {
         }
         // SixM v0.2 (protocol 12): the routing bucket's map state as the server holds it.
         if !self.map.is_empty() {
-            let _ = write!(j, ",\"map\":\"{}\",\"map_applied\":false", esc(&self.map.summary()));
+            // What the game was asked to do, not what is seen: see docs/sixm/map-state.md.
+            let (applied, waiting, problems) = map_rules::map(|m| (*m.want == self.map && m.applied(), m.waiting, m.problems.join("; ")));
+            let _ = write!(j, ",\"map\":\"{}\",\"map_applied\":{applied},\"map_waiting\":{waiting}", esc(&self.map.summary()));
+            if !problems.is_empty() {
+                let _ = write!(j, ",\"map_problems\":\"{}\"", esc(&problems));
+            }
         }
         match &self.local {
             Some(l) => {
@@ -1264,23 +1268,26 @@ mod tests {
         assert!(!s.status_json("v", None).contains("\"refused\":"));
     }
 
-    /// SixM v0.2 (protocol 12): the bucket's map state is held, shown in the status file, noted once as not
-    /// applied, emptied by a bucket move and by a new session.
+    /// SixM v0.2 (protocol 12): the bucket's map state is held, shown in the status file (not applied while the game
+    /// side hasn't taken it in), emptied by a bucket move, by a new session and when the session ends.
     #[test]
     fn map_state_is_held_shown_and_reset() {
         let mut s = Session::new();
         s.on_net(FromNet::Joined { player_id: 1, players: vec![] });
         assert!(!s.status_json("v", None).contains("\"map\""));
         let line = s.on_net(FromNet::Event(Event::MapIpl { name: "hei_carrier".into(), state: 1 }));
-        assert!(line.unwrap().contains("not applied"));
+        assert!(line.unwrap().contains("map state received"));
         assert!(s.on_net(FromNet::Event(Event::MapDoor { hash: 1, model: 2, pos: [0.0; 3], state: 1, ratio: None })).is_none());
         let j = s.status_json("v", None);
         assert!(j.contains("\"map\":\"ipls=1 sets=0 doors=1 digest=") && j.contains("\"map_applied\":false"), "{j}");
         s.on_net(FromNet::Event(Event::MapReset));
         assert!(s.map.is_empty());
-        s.on_net(FromNet::Event(Event::MapIpl { name: "a".into(), state: 2 }));
-        s.on_net(FromNet::Joined { player_id: 1, players: vec![] });
-        assert!(s.map.is_empty());
+        for end in [FromNet::Joined { player_id: 1, players: vec![] }, FromNet::Closed(None)] {
+            s.on_net(FromNet::Event(Event::MapIpl { name: "a".into(), state: 2 }));
+            assert!(!s.map.is_empty());
+            s.on_net(end);
+            assert!(s.map.is_empty());
+        }
     }
 
     #[test]

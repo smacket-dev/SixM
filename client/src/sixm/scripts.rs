@@ -7,7 +7,7 @@
 //! `crate::game` statics the rest of the session uses.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -17,18 +17,21 @@ use revived_net::proto::{Event, PlayerState};
 use revived_net::LinkEvent;
 use sixm_lua_client::{
     remote_player, AnimPlay, AttachTo, ScenarioPlay,
-    Blip, BlipAt, BlipInfo, ClearArea, ClientScripts, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, GameHost, HostError, HostResult, Key, KeyMapping,
+    Blip, BlipAt, BlipInfo, ClearArea, ClientScripts, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, FxAt, GameHost, HostError, HostResult, Key, KeyMapping,
     Limits, Mapper, ModelInfo, Ptfx, SoundHandle, SoundSpec, Weather, LOCAL_PED,
 };
 
 use crate::game::Camera;
 
 use super::game_bridge::{self as bridge, Op, Snapshot};
+use super::map_rules;
 
 /// Script entities one client may have at once (each is a real ped or vehicle in this game).
 pub const MAX_SCRIPT_ENTITIES: usize = 256;
 /// Ops waiting for the game thread beyond this are dropped (the game isn't ticking: loading, a stall).
 const MAX_QUEUED_OPS: usize = 4096;
+/// Doors scripts may have in the door system at once.
+const MAX_SCRIPT_DOORS: usize = 1024;
 /// Handles scripts get for entities they make start here (1 is the local ped).
 const FIRST_HANDLE: Entity = 0x100;
 
@@ -57,6 +60,15 @@ struct HostState {
     camera: Option<Camera>,
     /// The overlay draws scripts' markers and text (`overlay = true`).
     overlay: bool,
+    /// SixM v0.2: the last number given to a script fire or looped effect.
+    last_fx: u32,
+    /// SixM v0.2: what the game side was asked to watch, oldest first (IPLs, places with their handle, entity sets).
+    ipls: VecDeque<String>,
+    interiors: VecDeque<([u64; 3], i64)>,
+    last_interior: i64,
+    sets: VecDeque<(i64, String)>,
+    /// SixM v0.2: doors scripts put in the door system: lock state and open ratio.
+    doors: BTreeMap<u32, (u8, f32)>,
     /// Pad buttons read this tick (read at the first pad mapping, once a tick).
     pad: std::cell::Cell<Option<u32>>,
 }
@@ -173,6 +185,28 @@ impl HostState {
             Err(HostError::Failed(_)) => Ok(()),
             r => r,
         }
+    }
+
+    fn next_fx(&mut self) -> u32 {
+        self.last_fx = self.last_fx.wrapping_add(1).max(1);
+        self.last_fx
+    }
+
+    /// The lock state and ratio of a door scripts or the server put in the door system.
+    fn door(&self, hash: u32) -> Option<(u8, f32)> {
+        self.doors.get(&hash).copied().or_else(|| map_rules::map(|m| m.want.doors.get(&hash).map(|d| (d.state, d.ratio.unwrap_or(0.0)))))
+    }
+
+    /// Remembers that the game side watches `what`, forgetting the oldest past the cap. False if it already did.
+    fn watch<T: PartialEq>(list: &mut VecDeque<T>, what: T) -> bool {
+        if list.contains(&what) {
+            return false;
+        }
+        if list.len() >= bridge::MAX_WATCHED {
+            list.pop_front();
+        }
+        list.push_back(what);
+        true
     }
 
     fn ped(&self, e: Entity) -> HostResult<()> {
@@ -606,8 +640,8 @@ impl GameHost for TickHost {
     fn remove_blip(&mut self, id: Blip) {
         self.0.borrow_mut().send(Op::RemoveBlip(id));
     }
-    // SixM v0.2 (protocol 18): explosions and fire clears through the game's natives; script fires and particle
-    // effects stay off until their natives are mapped for this build (the game side says why).
+    // SixM v0.2 (protocol 18): explosions and fire clears through the game's natives, script fires and
+    // particle effects through VIper's checked routines (`game::map_fx`, which keeps them going until told to stop).
     fn add_explosion(&mut self, e: &Explosion) -> HostResult<()> {
         let mut s = self.0.borrow_mut();
         s.on_or_queue(Feature::Explosions)?;
@@ -623,21 +657,152 @@ impl GameHost for TickHost {
         s.send(Op::StopFireInRange(pos, radius));
         Ok(())
     }
-    fn start_fire(&mut self, _pos: [f64; 3], _children: u8, _gas: bool) -> HostResult<u32> {
-        self.0.borrow().on_or_queue(Feature::Fire)?;
-        Err(HostError::unsupported("START_SCRIPT_FIRE isn't mapped for build 1.0.2.1 yet"))
+    fn start_fire(&mut self, pos: [f64; 3], _children: u8, _gas: bool) -> HostResult<u32> {
+        let mut s = self.0.borrow_mut();
+        s.on_or_queue(Feature::Fire)?;
+        if !pos.iter().all(|c| c.is_finite()) {
+            return Err(HostError::failed("the fire's place isn't a number"));
+        }
+        let id = s.next_fx();
+        s.send(Op::Fire(id, pos));
+        Ok(id)
     }
-    fn request_ptfx_asset(&mut self, _asset: u32) -> HostResult<()> {
-        self.0.borrow().on_or_queue(Feature::Particles)?;
-        Err(HostError::unsupported("particle effect natives aren't mapped for build 1.0.2.1 yet"))
+    fn remove_fire(&mut self, fire: u32) {
+        self.0.borrow_mut().send(Op::FireOut(fire));
     }
-    fn ptfx_asset_loaded(&self, _asset: u32) -> HostResult<bool> {
-        self.0.borrow().on_or_queue(Feature::Particles)?;
-        Err(HostError::unsupported("particle effect natives aren't mapped for build 1.0.2.1 yet"))
+    fn request_ptfx_asset(&mut self, asset: u32) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on_or_queue(Feature::Particles)?;
+        if !s.snap.ptfx_assets.contains(&asset) {
+            s.send(Op::PtfxAsset(asset, true));
+        }
+        Ok(())
     }
-    fn start_ptfx(&mut self, _fx: &Ptfx) -> HostResult<u32> {
-        self.0.borrow().on_or_queue(Feature::Particles)?;
-        Err(HostError::unsupported("particle effect natives aren't mapped for build 1.0.2.1 yet"))
+    fn ptfx_asset_loaded(&self, asset: u32) -> HostResult<bool> {
+        let s = self.0.borrow();
+        s.on_or_queue(Feature::Particles)?;
+        Ok(s.snap.ptfx_assets.contains(&asset))
+    }
+    fn release_ptfx_asset(&mut self, asset: u32) {
+        self.0.borrow_mut().send(Op::PtfxAsset(asset, false));
+    }
+    fn start_ptfx(&mut self, fx: &Ptfx) -> HostResult<u32> {
+        let mut s = self.0.borrow_mut();
+        s.on_or_queue(Feature::Particles)?;
+        if !(fx.pos.iter().all(|c| c.is_finite()) && fx.rot.iter().all(|c| c.is_finite()) && fx.scale.is_finite()) {
+            return Err(HostError::failed("the effect's place, rotation or scale isn't a number"));
+        }
+        if let FxAt::Entity(e) = fx.at {
+            s.entity(e).ok_or_else(|| HostError::failed(format!("no entity {e}")))?;
+        }
+        let id = if fx.looped { s.next_fx() } else { 0 };
+        s.send(Op::Ptfx(id, fx.clone()));
+        Ok(id)
+    }
+    fn stop_ptfx(&mut self, fx: u32) {
+        self.0.borrow_mut().send(Op::PtfxStop(fx));
+    }
+    // SixM v0.2: client scripts' own IPLs, entity sets and doors. The server's reach the game thread on their own
+    // (`map_rules::MAP`), with or without client scripts. What scripts read is what the game side saw a frame ago;
+    // the first question about an IPL or entity set answers false and starts the watching.
+    fn ipl_active(&self, name: &str) -> HostResult<bool> {
+        let mut s = self.0.borrow_mut();
+        s.on_or_queue(Feature::Ipls)?;
+        let name = name.to_ascii_lowercase();
+        if HostState::watch(&mut s.ipls, name.clone()) {
+            s.send(Op::WatchIpl(name.clone()));
+        }
+        Ok(s.snap.ipls.get(&name).copied().unwrap_or(false))
+    }
+    fn set_ipl(&mut self, name: &str, active: bool) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on_or_queue(Feature::Ipls)?;
+        s.send(Op::Ipl(name.to_ascii_lowercase(), active));
+        Ok(())
+    }
+    fn interior_at(&self, pos: [f64; 3]) -> HostResult<i64> {
+        let mut s = self.0.borrow_mut();
+        s.on_or_queue(Feature::Interiors)?;
+        // Where the player stands (scripts ask every frame): the interior the player is in.
+        if let (Some(me), Some(i)) = (s.local, s.snap.player_interior) {
+            if map_rules::distance(me.pos, pos) <= 1.0 {
+                return Ok(i);
+            }
+        }
+        let key = pos.map(f64::to_bits);
+        let known = s.interiors.iter().find(|(k, _)| *k == key).map(|(_, h)| *h);
+        let handle = known.unwrap_or_else(|| {
+            let h = s.last_interior.max(bridge::FIRST_INTERIOR) + 1;
+            s.last_interior = h;
+            HostState::watch(&mut s.interiors, (key, h));
+            s.send(Op::WatchInterior(h, pos));
+            h
+        });
+        Ok(s.snap.interiors.get(&handle).copied().unwrap_or(handle))
+    }
+    fn entity_set_active(&self, interior: i64, name: &str) -> HostResult<bool> {
+        let mut s = self.0.borrow_mut();
+        s.on_or_queue(Feature::Interiors)?;
+        if interior == 0 {
+            return Ok(false);
+        }
+        let key = (interior, name.to_ascii_lowercase());
+        if HostState::watch(&mut s.sets, key.clone()) {
+            s.send(Op::WatchEntitySet(key.0, key.1.clone()));
+        }
+        Ok(s.snap.entity_sets.get(&key).copied().unwrap_or(false))
+    }
+    fn set_entity_set(&mut self, interior: i64, name: &str, active: bool) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on_or_queue(Feature::Interiors)?;
+        if interior == 0 {
+            return Err(HostError::failed("no interior there"));
+        }
+        s.send(Op::EntitySet(interior, name.to_ascii_lowercase(), active));
+        Ok(())
+    }
+    // The game has no named REFRESH_INTERIOR; its entity set commands switch the props themselves.
+    fn refresh_interior(&mut self, _interior: i64) -> HostResult<()> {
+        self.0.borrow().on_or_queue(Feature::Interiors)
+    }
+    fn add_door(&mut self, hash: u32, model: u32, pos: [f64; 3]) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on_or_queue(Feature::Doors)?;
+        if s.doors.len() >= MAX_SCRIPT_DOORS && !s.doors.contains_key(&hash) {
+            return Err(HostError::failed(format!("scripts already have {MAX_SCRIPT_DOORS} doors in this game")));
+        }
+        let was = s.door(hash).unwrap_or((0, 0.0));
+        s.doors.entry(hash).or_insert(was);
+        s.send(Op::AddDoor(hash, model, pos));
+        Ok(())
+    }
+    fn remove_door(&mut self, hash: u32) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on_or_queue(Feature::Doors)?;
+        s.doors.remove(&hash).ok_or_else(|| HostError::failed(format!("no script put door {hash:#010x} in the door system")))?;
+        s.send(Op::RemoveDoor(hash));
+        Ok(())
+    }
+    fn door(&self, hash: u32) -> HostResult<Option<(u8, f32)>> {
+        let s = self.0.borrow();
+        s.on_or_queue(Feature::Doors)?;
+        Ok(s.door(hash))
+    }
+    fn set_door_state(&mut self, hash: u32, state: u8) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on_or_queue(Feature::Doors)?;
+        let d = s.doors.get_mut(&hash).ok_or_else(|| HostError::failed(format!("no script put door {hash:#010x} in the door system")))?;
+        d.0 = state;
+        s.send(Op::DoorState(hash, state));
+        Ok(())
+    }
+    fn set_door_ratio(&mut self, hash: u32, ratio: f32) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on_or_queue(Feature::Doors)?;
+        let d = s.doors.get_mut(&hash).ok_or_else(|| HostError::failed(format!("no script put door {hash:#010x} in the door system")))?;
+        d.1 = ratio;
+        s.send(Op::DoorRatio(hash, ratio));
+        Ok(())
     }
     fn draw(&mut self, items: &[Draw]) {
         if !self.0.borrow().overlay {
@@ -844,7 +1009,16 @@ impl Scripts {
             s.pending.extend(ops.iter().cloned());
             (s.teleport.take(), std::mem::take(&mut s.chat), ops)
         };
-        bridge::ACTIVE.store(!self.rt.resources().is_empty() || self.fx_seen, Relaxed);
+        let active = !self.rt.resources().is_empty() || self.fx_seen;
+        if !active {
+            // The game side lets go of everything scripts asked for (`map_fx_script_stop`).
+            let mut s = self.host.0.borrow_mut();
+            s.ipls.clear();
+            s.interiors.clear();
+            s.sets.clear();
+            s.doors.clear();
+        }
+        bridge::ACTIVE.store(active, Relaxed);
         if !ops.is_empty() {
             if let Ok(mut q) = bridge::OPS.lock() {
                 q.extend(ops);
@@ -1078,6 +1252,83 @@ mod tests {
             "scripts: [g] 0",
             "scripts: [g] 256\tfalse",
             "scripts: [g] in\ttrue",
+        ]);
+        bridge::ACTIVE.store(false, Relaxed);
+        *bridge::SNAPSHOT.lock().unwrap() = None;
+    }
+
+    /// SixM v0.2: map, fire and effect natives become ops; what they read comes from the game side a frame later.
+    #[test]
+    fn map_fire_and_effect_natives_cross_to_the_game_side() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        use sixm_lua_client::{EntityInfo, EntityKind};
+        let me = EntityInfo { kind: EntityKind::Ped, model: 7, pos: [1.0, 2.0, 3.0], heading: 0.0, health: 150, max_health: 200, armour: 0, vehicle: 0, weapon: 0 };
+        let mut snap = bridge::Snapshot { player_interior: Some(77), ..Default::default() };
+        snap.entities.insert(1, me);
+        *bridge::SNAPSHOT.lock().unwrap() = Some(Arc::new(snap.clone()));
+        bridge::OPS.lock().unwrap().clear();
+        let mut s = Scripts::new(None);
+        s.on_link_event(&LinkEvent::Joined { player_id: 3, players: vec![] });
+        let files = vec![("c.lua".to_string(), br#"
+            CreateThread(function()
+                RequestIpl('Hei_Carrier')
+                print(IsIplActive('hei_carrier'), GetInteriorAtCoords(1.0, 2.0, 3.0))
+                local i = GetInteriorAtCoords(500.0, 0.0, 0.0)
+                print(i ~= 0, IsInteriorEntitySetActive(i, 'Bar'))
+                ActivateInteriorEntitySet(i, 'bar')
+                AddDoorToSystem(9, 11, 4.0, 5.0, 6.0, false, false, false)
+                DoorSystemSetDoorState(9, 1, false, false)
+                print(DoorSystemGetDoorState(9), IsDoorRegisteredWithSystem(9), IsDoorRegisteredWithSystem(10))
+                fire = StartScriptFire(1.0, 2.0, 3.0, 2, false)
+                RequestNamedPtfxAsset('core')
+                Wait(0)
+                print(IsIplActive('hei_carrier'), GetInteriorAtCoords(500.0, 0.0, 0.0), IsInteriorEntitySetActive(i, 'bar'), HasNamedPtfxAssetLoaded('core'))
+                UseParticleFxAssetNextCall('core')
+                local fx = StartParticleFxLoopedAtCoord('ent_amb_smoke', 1.0, 2.0, 3.0, 0.0, 0.0, 90.0, 1.5, false, false, false, false)
+                StopParticleFxLooped(fx, false)
+                RemoveScriptFire(fire)
+                RemoveDoorFromSystem(9)
+            end)
+        "#.to_vec())];
+        let list = FileList::of(&files).encode();
+        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "m".into(), list: resource::digest(&list), size: list.len() as u32 }));
+        for blob in [&list, &files[0].1] {
+            for ev in resource::split(blob) {
+                s.on_link_event(&LinkEvent::Event(ev));
+            }
+        }
+        let local = Some(PlayerState { pos: [1.0, 2.0, 3.0], ..Default::default() });
+        let ops = || -> Vec<Op> { bridge::OPS.lock().unwrap().drain(..).map(|(_, o)| o).collect() };
+        let _ = s.tick(local, None, 1_000);
+        let handle = bridge::FIRST_INTERIOR + 1;
+        let core = 0xc27bfea1; // joaat("core")
+        assert_eq!(ops(), [
+            Op::Ipl("hei_carrier".into(), true),
+            Op::WatchIpl("hei_carrier".into()),
+            Op::WatchInterior(handle, [500.0, 0.0, 0.0]),
+            Op::WatchEntitySet(handle, "bar".into()),
+            Op::EntitySet(handle, "bar".into(), true),
+            Op::AddDoor(9, 11, [4.0, 5.0, 6.0]),
+            Op::DoorState(9, 1),
+            Op::Fire(1, [1.0, 2.0, 3.0]),
+            Op::PtfxAsset(core, true),
+        ]);
+        snap.applied = 9;
+        snap.ipls.insert("hei_carrier".into(), true);
+        snap.interiors.insert(handle, 1234);
+        snap.entity_sets.insert((handle, "bar".into()), true);
+        snap.ptfx_assets.insert(core);
+        *bridge::SNAPSHOT.lock().unwrap() = Some(Arc::new(snap.clone()));
+        let _ = s.tick(local, None, 2_000);
+        let got = ops();
+        assert!(matches!(&got[0], Op::Ptfx(2, fx) if fx.asset == core && fx.looped && fx.rot == [0.0, 0.0, 90.0] && fx.scale == 1.5), "{got:?}");
+        assert_eq!(&got[1..], [Op::PtfxStop(2), Op::FireOut(1), Op::RemoveDoor(9)]);
+        let log = s.take_log();
+        assert_eq!(&log[1..], [
+            "scripts: [m] false\t77",
+            "scripts: [m] true\tfalse",
+            "scripts: [m] 1\ttrue\tfalse",
+            "scripts: [m] true\t1234\ttrue\ttrue",
         ]);
         bridge::ACTIVE.store(false, Relaxed);
         *bridge::SNAPSHOT.lock().unwrap() = None;

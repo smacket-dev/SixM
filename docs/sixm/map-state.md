@@ -2,7 +2,8 @@
 
 SixM v0.2, protocol 12. Code: `server/src/map.rs`, `crates/revived-proto/src/map.rs`,
 `crates/sixm-lua/src/world.rs` (server natives), `crates/sixm-lua-client/src/map.rs` (`MapSync`) and
-`crates/sixm-lua-client/src/game/map.rs` (client natives). Written from FiveM's public native reference only.
+`crates/sixm-lua-client/src/game/map.rs` (client natives), `client/src/sixm/map_rules.rs` and
+`client/src/game/map_fx.rs` (the game). Written from FiveM's public native reference only.
 
 ## What FiveM does and what SixM adds
 
@@ -64,7 +65,29 @@ move sends `MapReset`, then the new bucket's state.
 
 `MapSync` (in `sixm-lua-client`) applies it through the game host: it remembers what the game had before the
 server's first state for each IPL or entity set, so a clear or a reset puts it back, and takes the server's doors
-out of the door system. An entity set whose interior isn't loaded yet waits and is tried every tick.
+out of the door system. An entity set whose interior isn't loaded yet waits and is tried again.
+
+## In the game
+
+The game client applies the state on the game thread once the player is in the world, with or without client scripts.
+
+| | How | On only if |
+| --- | --- | --- |
+| Interior entity sets | The game's own activate, deactivate and "is active" commands, and `GET_INTERIOR_AT_COORDS` for the place | The commands' bytes match build 1.0.2.1 and `GET_INTERIOR_AT_COORDS` is in the running game |
+| IPLs | `REQUEST_IPL_HASH`, `REMOVE_IPL` and `IS_IPL_ACTIVE_HASH`, by name hash | All three are there and their code reads a 32-bit hash (a string's address there would close the game) |
+| Doors | The door object of that model within 1.5 m of the door's place, then `GET_DOOR_FROM_ENTITY` and `SET_DOOR_OPEN_RATIO` | Both are there, and the second's code reads a 32-bit door number |
+
+A group that isn't on says why in the log, and nothing of it is called. What differs from FiveM:
+
+- GTA VI's lock flag isn't known, so a **locked door is held at its open ratio** (shut without one) every frame.
+  An unlocked door with a ratio is held at it too. States 3 and 4 count as locked; 5 (open) and 6 (shut) are set once.
+- `RefreshInterior` does nothing: the game has no named function for it, and the entity set commands switch props.
+- What client scripts read is up to a quarter of a second old. The first `IsIplActive` or `IsInteriorEntitySetActive`
+  for a name returns false, and `GetInteriorAtCoords` returns a stand-in number for a new place until the game has
+  looked (the next frame); that number stays usable for the interior. At most 256 of each are kept.
+
+The status file shows `"map"` (the server's state), `"map_applied"` (the game was asked for all of it),
+`"map_waiting"` (entity sets without an interior yet and doors not near the player) and `"map_problems"`.
 
 ## Status
 
@@ -79,11 +102,11 @@ out of the door system. An entity set whose interior isn't loaded yet waits and 
   Late:  map: ipls=2 sets=1 doors=1 digest=913b7495, then 8f1ae8d2 with Early
   ```
 
-- **Not verified in game.** GTA VI's IPL, interior entity set and door system functions aren't mapped for build
-  1.0.2.1 (the SHVI list names `DOOR_SYSTEM_SET_DOOR_STATE` and `GET_INTERIOR_AT_COORDS`, without their arguments,
-  and no IPL or `ADD_DOOR_TO_SYSTEM` command). The game client holds the server's state, shows it in its status file
-  (`"map"`, `"map_applied": false`) and logs once that it isn't applied; client natives report the groups as off.
-- **Open:** hidden map objects (`CreateModelHide`); applying the state in game once the functions are mapped.
+- **Not verified in game.** The Windows client compiles, and the parts that don't touch the game are tested. To check in
+  game: that the three IPL commands pass the code check and load and unload a map piece, that an entity set appears and
+  goes, that a locked door can't be pushed and a held one stays open, and that a late joiner and a bucket move see the
+  same map.
+- **Open:** hidden map objects (`CreateModelHide`), and the checks in game listed above.
 
 ## Try it with bots
 

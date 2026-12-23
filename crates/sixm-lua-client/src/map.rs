@@ -29,8 +29,8 @@ pub struct MapSync {
     set_before: BTreeMap<([u32; 3], String), (i64, bool)>,
     /// Entity sets whose interior wasn't loaded: (point bits, set) -> (point, state).
     waiting: BTreeMap<([u32; 3], String), ([f32; 3], u8)>,
-    /// Doors the server put in the door system.
-    doors: BTreeSet<u32>,
+    /// Doors the server put in the door system, and whether it holds them at an open ratio.
+    doors: BTreeMap<u32, bool>,
     said: BTreeSet<String>,
     /// Lines for the log (drained by the caller).
     pub log: Vec<String>,
@@ -94,6 +94,16 @@ impl MapSync {
         }
     }
 
+    /// Gives the game everything the server holds again (the game loaded its world anew and may have dropped it).
+    /// What the game had before the server's state is still remembered.
+    pub fn reapply(&mut self, host: &mut dyn GameHost) {
+        let all = MapView::default().changes_to(&self.view);
+        self.waiting.clear();
+        for ev in all {
+            self.apply(&ev, host);
+        }
+    }
+
     /// Entity sets still waiting for their interior to load.
     pub fn waiting(&self) -> usize {
         self.waiting.len()
@@ -129,26 +139,27 @@ impl MapSync {
             }
             return true;
         }
-        let interior = match self.set_before.get(&key) {
-            Some((i, _)) => *i,
-            None => match host.interior_at(point(pos)) {
-                Ok(0) => return false,
-                Ok(i) => match host.entity_set_active(i, name) {
-                    Ok(before) => {
-                        self.set_before.insert(key, (i, before));
-                        i
-                    }
-                    Err(e) => {
-                        self.note("interior", e);
-                        return true;
-                    }
-                },
+        // Looked up every time: the game may give the interior another number once it loads its world anew.
+        let interior = match host.interior_at(point(pos)) {
+            Ok(0) => return false,
+            Ok(i) => i,
+            Err(e) => {
+                self.note("interior", e);
+                return true;
+            }
+        };
+        match self.set_before.get_mut(&key) {
+            Some((i, _)) => *i = interior,
+            None => match host.entity_set_active(interior, name) {
+                Ok(before) => {
+                    self.set_before.insert(key, (interior, before));
+                }
                 Err(e) => {
                     self.note("interior", e);
                     return true;
                 }
             },
-        };
+        }
         let r = host.set_entity_set(interior, name, state == map_state::ACTIVE).and_then(|()| host.refresh_interior(interior));
         self.ok("interior", r);
         true
@@ -156,17 +167,22 @@ impl MapSync {
 
     fn door(&mut self, host: &mut dyn GameHost, hash: u32, model: u32, pos: [f32; 3], state: u8, ratio: Option<f32>) {
         if state == door_state::REMOVED {
-            if self.doors.remove(&hash) {
+            if self.doors.remove(&hash).is_some() {
                 let r = host.remove_door(hash);
                 self.ok("door system", r);
             }
             return;
         }
+        // The door system has no "stop holding it open": the door is taken out and added again.
+        if ratio.is_none() && self.doors.get(&hash) == Some(&true) {
+            let r = host.remove_door(hash);
+            self.ok("door system", r);
+        }
         // Added every time: adding a hash again moves it to this model and place and keeps its state.
         if let Err(e) = host.add_door(hash, model, point(pos)) {
             return self.note("door system", e);
         }
-        self.doors.insert(hash);
+        self.doors.insert(hash, ratio.is_some());
         let mut r = host.set_door_state(hash, state);
         if let (Ok(()), Some(ratio)) = (&r, ratio) {
             r = host.set_door_ratio(hash, ratio);
@@ -190,7 +206,7 @@ impl MapSync {
             let r = host.refresh_interior(interior);
             self.ok("interior", r);
         }
-        for hash in std::mem::take(&mut self.doors) {
+        for hash in std::mem::take(&mut self.doors).into_keys() {
             let r = host.remove_door(hash);
             self.ok("door system", r);
         }
@@ -253,6 +269,36 @@ mod tests {
         assert!(!g.doors.contains_key(&1));
         m.apply(&Event::MapReset, &mut g);
         assert!(g.doors.is_empty());
+    }
+
+    #[test]
+    fn a_door_the_server_stops_holding_open_swings_freely_again() {
+        let mut g = MockHost::default();
+        let mut m = MapSync::default();
+        let door = |ratio| Event::MapDoor { hash: 1, model: 5, pos: [1.0; 3], state: door_state::LOCKED, ratio };
+        m.apply(&door(Some(0.5)), &mut g);
+        m.apply(&door(None), &mut g);
+        assert_eq!(g.doors[&1].3, 0.0);
+        assert_eq!(g.doors[&1].2, door_state::LOCKED);
+    }
+
+    #[test]
+    fn reapplying_sets_the_state_again_and_keeps_what_the_game_had() {
+        let mut g = MockHost::default();
+        g.interiors.push((77, [100.0, 205.0, -50.0]));
+        let mut m = MapSync::default();
+        m.apply(&ipl("extra", map_state::ACTIVE), &mut g);
+        m.apply(&Event::MapEntitySet { pos: [100.0, 200.0, -50.0], name: "set_a".into(), state: map_state::ACTIVE }, &mut g);
+        m.apply(&Event::MapDoor { hash: 1, model: 5, pos: [1.0; 3], state: door_state::LOCKED, ratio: None }, &mut g);
+        // The game loads a save: all of it is gone there.
+        g.ipls.clear();
+        g.entity_sets.clear();
+        g.doors.clear();
+        m.reapply(&mut g);
+        assert!(g.ipls.contains("extra") && g.entity_sets.contains(&(77, "set_a".into())) && g.doors.contains_key(&1));
+        // Leaving still puts back what was there before the server, not what reapplying found.
+        m.apply(&Event::MapReset, &mut g);
+        assert!(g.ipls.is_empty() && g.entity_sets.is_empty() && g.doors.is_empty());
     }
 
     #[test]

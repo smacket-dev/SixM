@@ -184,6 +184,28 @@ fn others_effects_play_on_their_ped_and_stop() {
 }
 
 #[test]
+fn an_asset_stays_until_the_last_resource_that_asked_for_it_lets_go() {
+    let (mut c, host) = setup();
+    for r in ["one", "two"] {
+        deliver(&mut c, r, "c.lua", "RequestNamedPtfxAsset('shared')");
+    }
+    let _ = c.tick(10);
+    let _ = c.tick(20);
+    assert!(host.borrow().ptfx_loaded.contains(&h("shared")));
+    c.on_link_event(&LinkEvent::Event(Event::ResourceStop { name: "one".into() }));
+    assert!(host.borrow().ptfx_loaded.contains(&h("shared")), "two still uses it");
+    c.on_link_event(&LinkEvent::Event(Event::ResourceStop { name: "two".into() }));
+    assert!(!host.borrow().ptfx_loaded.contains(&h("shared")));
+}
+
+#[test]
+fn others_effects_do_not_hold_their_asset_for_scripts() {
+    let (mut c, host) = setup();
+    c.on_link_event(&LinkEvent::Event(Event::Ptfx { id: 2, handle: 8, asset: 9, effect: 2, pos: [5.0; 3], rot: [0.0; 3], scale: 1.0, entity: 0, axis: 0, flags: 0 }));
+    assert!(host.borrow().ptfx_requested.is_empty(), "the host loads (and lets go of) what a remote effect needs itself");
+}
+
+#[test]
 fn a_stopped_resource_puts_out_its_fires_and_stops_its_effects() {
     let (mut c, host) = setup();
     host.borrow_mut().ptfx_loaded.insert(h(DEFAULT_PTFX_ASSET));

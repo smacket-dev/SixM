@@ -103,6 +103,31 @@ impl MapView {
         true
     }
 
+    /// The events that turn this view into `to`: what `to` no longer holds is cleared or removed, what is new or
+    /// different is set. A client that missed steps in between catches up with these.
+    pub fn changes_to(&self, to: &MapView) -> Vec<Event> {
+        let mut out = Vec::new();
+        for name in self.ipls.keys().filter(|n| !to.ipls.contains_key(*n)) {
+            out.push(Event::MapIpl { name: name.clone(), state: map_state::CLEAR });
+        }
+        for (key, (pos, _)) in self.sets.iter().filter(|(k, _)| !to.sets.contains_key(*k)) {
+            out.push(Event::MapEntitySet { pos: *pos, name: key.1.clone(), state: map_state::CLEAR });
+        }
+        for (hash, d) in self.doors.iter().filter(|(h, _)| !to.doors.contains_key(*h)) {
+            out.push(Event::MapDoor { hash: *hash, model: d.model, pos: d.pos, state: door_state::REMOVED, ratio: None });
+        }
+        for (name, state) in to.ipls.iter().filter(|(n, s)| self.ipls.get(*n) != Some(*s)) {
+            out.push(Event::MapIpl { name: name.clone(), state: *state });
+        }
+        for (key, (pos, state)) in to.sets.iter().filter(|(k, v)| self.sets.get(*k) != Some(*v)) {
+            out.push(Event::MapEntitySet { pos: *pos, name: key.1.clone(), state: *state });
+        }
+        for (hash, d) in to.doors.iter().filter(|(h, d)| self.doors.get(*h) != Some(*d)) {
+            out.push(Event::MapDoor { hash: *hash, model: d.model, pos: d.pos, state: d.state, ratio: d.ratio });
+        }
+        out
+    }
+
     pub fn is_empty(&self) -> bool {
         self.ipls.is_empty() && self.sets.is_empty() && self.doors.is_empty()
     }
@@ -142,6 +167,29 @@ mod tests {
         assert_eq!(map_name("a\nb"), None);
         assert_eq!(map_name(&"x".repeat(MAX_MAP_NAME)).map(|s| s.len()), Some(MAX_MAP_NAME));
         assert_eq!(map_name(&"x".repeat(MAX_MAP_NAME + 1)), None);
+    }
+
+    #[test]
+    fn changes_turn_one_view_into_another_and_nothing_else() {
+        let ipl = |n: &str, state| Event::MapIpl { name: n.into(), state };
+        let set = |x: f32, state| Event::MapEntitySet { pos: [x, 0.0, 0.0], name: "s".into(), state };
+        let door = |hash, state, ratio| Event::MapDoor { hash, model: 5, pos: [1.0; 3], state, ratio };
+        let view = |evs: &[Event]| {
+            let mut v = MapView::default();
+            evs.iter().for_each(|e| assert!(v.apply(e)));
+            v
+        };
+        let a = view(&[ipl("same", 1), ipl("gone", 1), ipl("flip", 1), set(1.0, 1), door(1, 1, None), door(2, 0, None)]);
+        let b = view(&[ipl("same", 1), ipl("flip", 2), ipl("new", 1), set(2.0, 2), door(1, 1, Some(0.5))]);
+        let mut changes = a.changes_to(&b);
+        assert_eq!(changes.len(), 7, "{changes:?}");
+        assert!(!changes.contains(&ipl("same", 1)));
+        assert!(changes.contains(&ipl("gone", map_state::CLEAR)) && changes.contains(&set(1.0, map_state::CLEAR)));
+        assert!(changes.contains(&Event::MapDoor { hash: 2, model: 5, pos: [1.0; 3], state: door_state::REMOVED, ratio: None }));
+        let mut v = a.clone();
+        changes.drain(..).for_each(|e| assert!(v.apply(&e)));
+        assert_eq!(v, b);
+        assert!(b.changes_to(&b).is_empty());
     }
 
     #[test]
