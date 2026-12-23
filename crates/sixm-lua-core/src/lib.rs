@@ -1627,9 +1627,11 @@ pub trait Foreign {
     fn stop(&self, res: &str);
     /// `(memory in bytes, timers waiting, overruns)` of `res`.
     fn stats(&self, res: &str) -> Option<(usize, usize, u64)>;
-    /// SixM: frees what `res`'s code no longer uses, before its memory is judged about a second later.
-    /// Default: nothing to do.
-    fn collect(&self, _res: &str) {}
+    /// SixM: with `start`, begins freeing what `res`'s code no longer uses. Without, whether that is finished;
+    /// [`Foreign::stats`] then tells what is still held. Default: nothing to do.
+    fn collect(&self, _res: &str, _start: bool) -> bool {
+        true
+    }
     /// SixM: the operator changed `res`'s memory limit while it runs. Default: it applies on the next start.
     fn set_memory_limit(&self, _res: &str, _bytes: usize) {}
     /// The language, for messages ("JavaScript", "C#").
@@ -2220,19 +2222,24 @@ impl Engine {
     fn judge(&self, res: &Rc<Res>, now: u64) {
         let Some(window) = res.meter.roll(now) else { return };
         let budget = self.sh.budgets.borrow().of(&res.name);
-        let notices = res.meter.judge(&res.name, window, budget, || self.memory_of(res), || self.collect(res));
+        let notices = res.meter.judge(&res.name, window, budget, || self.memory_of(res), |start| self.collect(res, start));
         self.sh.limit_notices.borrow_mut().extend(notices);
     }
 
     /// Frees what `res`'s scripts no longer use, on the resource's own time.
-    fn collect(&self, res: &Rc<Res>) {
-        let Ok(_entered) = self.sh.enter(res, self.sh.limits.call) else { return };
-        let _ = res.lua.gc_collect();
+    /// Without `start`, returns whether every runtime has finished.
+    fn collect(&self, res: &Rc<Res>, start: bool) -> bool {
+        let Ok(_entered) = self.sh.enter(res, self.sh.limits.call) else { return true };
+        if start {
+            let _ = res.lua.gc_collect();
+        }
+        let mut done = true;
         for slot in res.foreign_slots.borrow().iter() {
             if let Some(rt) = self.sh.foreign(*slot) {
-                rt.collect(&res.name);
+                done &= rt.collect(&res.name, start);
             }
         }
+        done
     }
 
     fn memory_of(&self, res: &Res) -> usize {

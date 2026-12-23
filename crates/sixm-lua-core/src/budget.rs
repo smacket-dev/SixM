@@ -18,6 +18,10 @@ use std::time::{Duration, Instant};
 /// Usage is averaged and judged over windows this long (milliseconds of the host clock).
 pub const WINDOW_MS: u64 = 1000;
 /// A resource over its budget this long is warned about.
+/// The server's tick, for which time budgets are given.
+const TICK_MS: u64 = 50;
+/// Windows a background collection may take before memory is judged without it.
+const COLLECT_WINDOWS: u32 = 5;
 pub const WARN_AFTER_MS: u64 = 5000;
 /// Memory counts as over its budget from this share of the limit: past it, allocations are about to fail.
 pub const MEMORY_FULL_PERCENT: usize = 90;
@@ -214,7 +218,7 @@ impl fmt::Display for LimitNotice {
 struct Strikes {
     over_ms: Cell<u64>,
     warned: Cell<bool>,
-    /// Warned about at least once and over ever since; unlike `warned`, a new count doesn't clear it.
+    /// Warned about, and still over in the last window.
     over: Cell<bool>,
 }
 
@@ -235,6 +239,7 @@ impl Strikes {
     /// Counts one window. A stop always comes in a later window than its warning.
     fn judge(&self, over: bool, add_ms: u64, stop_ms: u64) -> Verdict {
         if !over {
+            self.over.set(false);
             self.over_ms.set(self.over_ms.get().saturating_sub(add_ms));
             if self.over_ms.get() == 0 {
                 self.forgive();
@@ -245,6 +250,9 @@ impl Strikes {
         let total = self.over_ms.get().saturating_add(add_ms);
         self.over_ms.set(total);
         if !due {
+            if self.warned.get() {
+                self.over.set(true);
+            }
             return Verdict::Fine;
         }
         if self.warned.replace(true) {
@@ -263,12 +271,20 @@ impl Strikes {
     }
 }
 
-/// How long one resource has been over each of its budgets. It outlives a restart, so a resource can't
-/// escape a stop by restarting itself.
+/// What one resource has used of its budgets lately. It outlives a restart, unfinished window included, so a
+/// resource can't escape a stop by restarting itself, however often.
 #[derive(Default)]
 pub(crate) struct Record {
     time: Strikes,
     memory: Strikes,
+    /// Time since the last host tick began.
+    turn_ns: Cell<u64>,
+    window_start: Cell<Option<u64>>,
+    window_ns: Cell<u64>,
+    window_max_ns: Cell<u64>,
+    window_ticks: Cell<u64>,
+    /// A script ran out of memory since the last window.
+    refused: Cell<bool>,
 }
 
 impl Record {
@@ -285,8 +301,11 @@ impl Record {
 /// One finished window of a resource.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Window {
-    /// Average and longest time in one tick.
+    /// Time per host tick of [`TICK_MS`]: the average over the ticks that ran, or the share of the clock time if
+    /// that is less. When something else makes ticks long, each brings more work, which isn't this resource's
+    /// fault.
     pub mean: Duration,
+    /// The longest tick.
     pub max: Duration,
     /// How much this window counts for: its length, but no more than a second or the time the resource
     /// really ran in it, so a clock that jumps (a sleeping computer) doesn't stop anything.
@@ -297,18 +316,10 @@ pub(crate) struct Window {
 #[derive(Default)]
 pub(crate) struct Meter {
     record: Rc<Record>,
-    /// Time since the last host tick began.
-    turn_ns: Cell<u64>,
     total_ns: Cell<u64>,
-    window_start: Cell<Option<u64>>,
-    window_ns: Cell<u64>,
-    window_max_ns: Cell<u64>,
-    window_ticks: Cell<u64>,
     last: Cell<Window>,
-    /// A script ran out of memory since the last window.
-    refused: Cell<bool>,
-    /// Garbage was collected at the end of the last window, because a memory notice was due.
-    collected: Cell<bool>,
+    /// Windows since a collection was started because a memory notice was due; 0 when none is awaited.
+    collecting: Cell<u32>,
 }
 
 impl Meter {
@@ -318,23 +329,22 @@ impl Meter {
 
     pub fn charge(&self, d: Duration) {
         let ns = u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
-        self.turn_ns.set(self.turn_ns.get().saturating_add(ns));
+        self.record.turn_ns.set(self.record.turn_ns.get().saturating_add(ns));
         self.total_ns.set(self.total_ns.get().saturating_add(ns));
     }
 
-    /// Forgets the current window: loading a resource isn't judged.
+    /// The resource has loaded. Its first load isn't judged; loading again is, or restarting in a loop would
+    /// be free.
     pub fn started(&self) {
-        self.turn_ns.set(0);
-        self.window_ns.set(0);
-        self.window_max_ns.set(0);
-        self.window_ticks.set(0);
-        self.window_start.set(None);
-        self.refused.set(false);
+        if self.record.window_start.get().is_none() {
+            self.record.turn_ns.set(0);
+            self.record.refused.set(false);
+        }
         self.record.started();
     }
 
     pub fn this_tick(&self) -> Duration {
-        Duration::from_nanos(self.turn_ns.get())
+        Duration::from_nanos(self.record.turn_ns.get())
     }
 
     pub fn total(&self) -> Duration {
@@ -346,7 +356,7 @@ impl Meter {
     }
 
     pub fn memory_refused(&self) {
-        self.refused.set(true);
+        self.record.refused.set(true);
     }
 
     /// Whether the resource was warned about and is still over.
@@ -357,39 +367,40 @@ impl Meter {
     /// A host tick begins at `now_ms`: what ran since the last one counts as that tick's. Returns the
     /// window this ends, if it ends one.
     pub fn roll(&self, now_ms: u64) -> Option<Window> {
-        let turn = self.turn_ns.replace(0);
-        let Some(start) = self.window_start.get() else {
+        let r = &*self.record;
+        let turn = r.turn_ns.replace(0);
+        let Some(start) = r.window_start.get() else {
             // The first tick after the start, whose time isn't a whole tick's.
-            self.window_start.set(Some(now_ms));
+            r.window_start.set(Some(now_ms));
             return None;
         };
-        let sum = self.window_ns.get().saturating_add(turn);
-        self.window_ns.set(sum);
-        self.window_max_ns.set(self.window_max_ns.get().max(turn));
-        self.window_ticks.set(self.window_ticks.get() + 1);
+        let sum = r.window_ns.get().saturating_add(turn);
+        r.window_ns.set(sum);
+        r.window_max_ns.set(r.window_max_ns.get().max(turn));
+        r.window_ticks.set(r.window_ticks.get() + 1);
         let len = now_ms.saturating_sub(start);
         if len < WINDOW_MS {
             return None;
         }
         let w = Window {
-            mean: Duration::from_nanos(sum / self.window_ticks.get()),
-            max: Duration::from_nanos(self.window_max_ns.get()),
+            mean: Duration::from_nanos((sum / r.window_ticks.get()).min(sum / len * TICK_MS)),
+            max: Duration::from_nanos(r.window_max_ns.get()),
             weight_ms: len.min((sum / 1_000_000).max(WINDOW_MS)),
         };
         self.last.set(w);
-        self.window_start.set(Some(now_ms));
-        self.window_ns.set(0);
-        self.window_max_ns.set(0);
-        self.window_ticks.set(0);
+        r.window_start.set(Some(now_ms));
+        r.window_ns.set(0);
+        r.window_max_ns.set(0);
+        r.window_ticks.set(0);
         Some(w)
     }
 
-    /// Judges a finished window. `memory` measures the bytes held. `collect` frees what the scripts no longer
-    /// use; it is slow and a C# process does it in the background, so it runs only when a notice depends on
-    /// it, and the next window decides.
-    pub fn judge(&self, name: &str, w: Window, b: Budget, memory: impl Fn() -> usize, collect: impl Fn()) -> Vec<LimitNotice> {
-        let Record { time, memory: full_for } = &*self.record;
-        let refused = self.refused.replace(false);
+    /// Judges a finished window. `memory` measures the bytes held. `collect(true)` starts freeing what the
+    /// scripts no longer use; it is slow and a C# process does it in the background, so it runs only when a
+    /// notice depends on it, and a later window decides, once `collect(false)` says it is done.
+    pub fn judge(&self, name: &str, w: Window, b: Budget, memory: impl Fn() -> usize, collect: impl Fn(bool) -> bool) -> Vec<LimitNotice> {
+        let Record { time, memory: full_for, .. } = &*self.record;
+        let refused = self.record.refused.replace(false);
         if b.action == Action::Off {
             time.forgive();
             full_for.forgive();
@@ -397,15 +408,20 @@ impl Meter {
         }
         let stop_ms = u64::try_from(b.stop_after.as_millis()).unwrap_or(u64::MAX);
         let full = b.memory / 100 * MEMORY_FULL_PERCENT;
-        let held = memory();
         let mut skip_memory = false;
-        if self.collected.replace(false) {
+        let waited = self.collecting.replace(0);
+        let collected = waited > 0 && (collect(false) || waited >= COLLECT_WINDOWS);
+        let held = memory();
+        if waited > 0 && !collected {
+            self.collecting.set(waited + 1);
+            skip_memory = !refused;
+        } else if collected {
             if held < full && !refused {
                 full_for.forgive();
             }
         } else if held >= full && !refused && full_for.due(w.weight_ms, stop_ms) {
-            collect();
-            self.collected.set(true);
+            collect(true);
+            self.collecting.set(1);
             skip_memory = true;
         }
         let mut out = Vec::new();
@@ -475,7 +491,7 @@ mod tests {
             for t in 1..=20 {
                 m.charge(per_tick);
                 if let Some(w) = m.roll(s * 1000 + t * 50) {
-                    out.extend(m.judge("race", w, b, || held, || ()).into_iter().map(|n| (s, n)));
+                    out.extend(m.judge("race", w, b, || held, |_| true).into_iter().map(|n| (s, n)));
                 }
             }
         }
@@ -548,9 +564,12 @@ mod tests {
         let (collected, held) = (Cell::new(0), Cell::new(63 * MIB));
         for t in 1..=400 {
             if let Some(w) = m.roll(t * 50) {
-                let n = m.judge("race", w, budget(Action::Stop), || held.replace(63 * MIB), || {
-                    collected.set(collected.get() + 1);
+                let n = m.judge("race", w, budget(Action::Stop), || held.replace(63 * MIB), |start| {
+                    if start {
+                        collected.set(collected.get() + 1);
+                    }
                     held.set(MIB);
+                    true
                 });
                 assert!(n.is_empty(), "{n:?}");
             }
@@ -577,10 +596,10 @@ mod tests {
         m.charge(Duration::from_secs(40));
         let w = m.roll(40_000).unwrap();
         assert_eq!(w.weight_ms, 40_000);
-        let n = m.judge("race", w, budget(Action::Stop), || 0, || ());
+        let n = m.judge("race", w, budget(Action::Stop), || 0, |_| true);
         assert!(n.len() == 1 && !n[0].stop, "{n:?}");
         m.charge(Duration::from_secs(1));
-        assert!(m.judge("race", m.roll(41_000).unwrap(), budget(Action::Stop), || 0, || ())[0].stop);
+        assert!(m.judge("race", m.roll(41_000).unwrap(), budget(Action::Stop), || 0, |_| true)[0].stop);
         // Eight hours asleep.
         let m = started();
         m.charge(20 * MS);
@@ -614,5 +633,75 @@ mod tests {
             assert!(BudgetChange::parse(&[bad]).is_err(), "{bad}");
         }
         assert!(BudgetChange::parse::<&str>(&[]).is_err());
+    }
+
+    #[test]
+    fn long_ticks_caused_by_others_do_not_count_against_a_resource() {
+        // 9 ms of work per 50 ms, but another resource makes each tick 200 ms long: 36 ms per tick.
+        let m = started();
+        for t in 1..=300 {
+            m.charge(36 * MS);
+            if let Some(w) = m.roll(t * 200) {
+                assert_eq!((w.mean, w.max), (9 * MS, 36 * MS));
+                assert!(m.judge("race", w, budget(Action::Stop), || 0, |_| true).is_empty());
+            }
+        }
+        // The one that makes them long is over.
+        let m = started();
+        let mut n = 0;
+        for t in 1..=100 {
+            m.charge(150 * MS);
+            if let Some(w) = m.roll(t * 200) {
+                n += m.judge("race", w, budget(Action::Stop), || 0, |_| true).len();
+            }
+        }
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn restarting_within_a_window_does_not_hide_its_time() {
+        let record = Rc::new(Record::default());
+        let mut m = Meter::new(record.clone());
+        m.started();
+        let mut stops = 0;
+        for t in 0..1200 {
+            if t % 18 == 17 {
+                m = Meter::new(record.clone());
+                m.started();
+            }
+            m.charge(20 * MS);
+            if let Some(w) = m.roll(t * 50) {
+                stops += m.judge("race", w, budget(Action::Stop), || 0, |_| true).iter().filter(|n| n.stop).count();
+            }
+        }
+        assert!(stops >= 1);
+    }
+
+    #[test]
+    fn over_ends_with_the_first_window_under_the_budget() {
+        let m = started();
+        run(&m, 0, 20, 20 * MS, budget(Action::Stop), 0);
+        assert!(m.is_over());
+        run(&m, 20, 1, MS, budget(Action::Stop), 0);
+        assert!(!m.is_over());
+        run(&m, 21, 1, 20 * MS, budget(Action::Stop), 0);
+        assert!(m.is_over());
+    }
+
+    #[test]
+    fn memory_waits_for_a_background_collection() {
+        let m = started();
+        let polls = Cell::new(0);
+        let mut n = Vec::new();
+        for t in 1..=200 {
+            if let Some(w) = m.roll(t * 50) {
+                n.extend(m.judge("race", w, budget(Action::Stop), || 63 * MIB, |start| {
+                    polls.set(polls.get() + 1);
+                    !start && polls.get() > 3
+                }).into_iter().map(|n| (t / 20, n.stop)));
+            }
+        }
+        // Started in the fifth second, done in the eighth.
+        assert_eq!((n, polls.get()), (vec![(8, false)], 4));
     }
 }

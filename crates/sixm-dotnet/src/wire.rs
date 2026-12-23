@@ -26,7 +26,7 @@ pub mod to {
     pub const REPLY: u8 = 5;
     pub const CONNECTING: u8 = 6;
     pub const STOP: u8 = 7;
-    /// Start freeing garbage in the background.
+    /// 1: start freeing garbage in the background. The answer, also to 0: whether that has finished.
     pub const COLLECT: u8 = 8;
 }
 

@@ -167,12 +167,15 @@ namespace CitizenFX.Core.Host
                         }
                     case Kind.Collect:
                         {
+                            bool start = r.U8() != 0;
                             r.End();
-                            _collectionsBefore = GC.CollectionCount(2);
-                            _collectAsked = Environment.TickCount64;
-                            _live = long.MaxValue;
-                            // In the background: a blocking one can take longer than a call may.
-                            GC.Collect(2, GCCollectionMode.Forced, blocking: false);
+                            if (start)
+                            {
+                                _collectAfter = LastFull().Index;
+                                // In the background: a blocking one can take longer than a call may.
+                                GC.Collect(2, GCCollectionMode.Forced, blocking: false);
+                            }
+                            results.Add(CollectionFinished());
                             break;
                         }
                     default:
@@ -205,20 +208,41 @@ namespace CitizenFX.Core.Host
             w.Send(_out);
         }
 
-        private static int _collectionsBefore;
-        private static long _collectAsked = long.MinValue / 2;
+        /// <summary>The last full collection before the one the server asked for; -1: none is awaited.</summary>
+        private static long _collectAfter = -1;
+        /// <summary>What the collection the server asked for left, and until when that is reported.</summary>
         private static long _live;
+        private static long _liveUntil = long.MinValue;
         private static bool _outOfMemory;
 
+        /// <summary>The last finished collection of the whole heap.</summary>
+        private static GCMemoryInfo LastFull()
+        {
+            var background = GC.GetGCMemoryInfo(GCKind.Background);
+            var blocking = GC.GetGCMemoryInfo(GCKind.FullBlocking);
+            return background.Index > blocking.Index ? background : blocking;
+        }
+
+        /// <summary>Whether the collection the server asked for has finished.</summary>
+        private static bool CollectionFinished()
+        {
+            if (_collectAfter < 0) return true;
+            var last = LastFull();
+            if (last.Index <= _collectAfter) return false;
+            _collectAfter = -1;
+            _live = last.HeapSizeBytes - last.FragmentedBytes;
+            _liveUntil = Environment.TickCount64 + 500;
+            return true;
+        }
+
         /// <summary>
-        /// The managed heap's size. For three seconds after the server asked for a collection it is the least
-        /// seen since, so new garbage doesn't hide what the collection freed.
+        /// The managed heap's size. Just after the server learned that its collection finished, it is what that
+        /// left, so new garbage doesn't hide what was freed.
         /// </summary>
         private static long HeldMemory()
         {
             long held = GC.GetTotalMemory(false);
-            if (Environment.TickCount64 - _collectAsked > 3000 || GC.CollectionCount(2) == _collectionsBefore) return held;
-            return _live = Math.Min(_live, held);
+            return Environment.TickCount64 < _liveUntil ? Math.Min(_live, held) : held;
         }
 
         private static void Stats(FrameWriter w)

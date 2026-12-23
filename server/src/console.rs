@@ -303,7 +303,7 @@ impl<R: Runtime> Console<R> {
             };
         }
         match word.as_str() {
-            w if RESOURCE.contains(&w) => self.resource(line),
+            w if RESOURCE.contains(&w) => self.resource(line, src == Source::Script),
             w if CONVAR.contains(&w) => {
                 let kind = Kind::from_command(w).expect("convar command");
                 match args {
@@ -567,11 +567,12 @@ impl<R: Runtime> Console<R> {
         self.resources.as_ref().map(|m| m.runtime().commands()).unwrap_or_default()
     }
 
-    fn resource(&mut self, line: &str) -> Vec<String> {
+    fn resource(&mut self, line: &str, by_script: bool) -> Vec<String> {
         let Some(m) = &mut self.resources else {
             return vec![RESOURCES_OFF.into()];
         };
-        match m.run_line(line) {
+        let done = if by_script { m.run_script_line(line) } else { m.run_line(line) };
+        match done {
             Ok(None) => Vec::new(),
             Ok(Some(outcome)) => {
                 let refreshed = outcome.events.iter().any(|e| matches!(e, Event::Refreshed { .. }));

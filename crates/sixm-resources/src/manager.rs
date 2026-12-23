@@ -359,12 +359,16 @@ pub struct Manager<R: Runtime> {
     running: BTreeMap<String, Deployment>,
     next_seq: u64,
     runtime: R,
+    /// Stopped by [`Manager::stop_over_limit`], and not started since.
+    over_limit: BTreeSet<String>,
+    /// The command being run comes from a script, which may not start those.
+    by_script: bool,
 }
 
 impl<R: Runtime> Manager<R> {
     /// Scans `root` once. Nothing is started.
     pub fn new(root: &Path, runtime: R) -> Self {
-        Self { root: root.to_path_buf(), scan: discover(root), running: BTreeMap::new(), next_seq: 0, runtime }
+        Self { root: root.to_path_buf(), scan: discover(root), running: BTreeMap::new(), next_seq: 0, runtime, over_limit: BTreeSet::new(), by_script: false }
     }
 
     /// The latest scan, including its diagnostics.
@@ -444,6 +448,15 @@ impl<R: Runtime> Manager<R> {
     /// Parses and runs a line. See [`Command::parse`].
     pub fn run_line(&mut self, line: &str) -> Result<Option<Outcome>, CommandError> {
         Ok(Command::parse(line)?.map(|c| self.run(&c)))
+    }
+
+    /// [`Manager::run_line`] for a script, which can't start what [`Manager::stop_over_limit`] stopped, itself
+    /// included.
+    pub fn run_script_line(&mut self, line: &str) -> Result<Option<Outcome>, CommandError> {
+        self.by_script = true;
+        let done = self.run_line(line);
+        self.by_script = false;
+        done
     }
 
     /// Runs every resource command in `server.cfg`-style text, line by line. A failed
@@ -569,6 +582,9 @@ impl<R: Runtime> Manager<R> {
         let order: Vec<String> =
             self.scan.activation_plan().order.iter().filter(|n| need.contains(n.as_str())).cloned().collect();
         debug_assert_eq!(order.len(), need.len());
+        if let Some(n) = order.iter().find(|n| self.by_script && self.over_limit.contains(*n)) {
+            return Err(format!("{n} was stopped for staying over its limits; only the operator can start it again"));
+        }
         Ok(order)
     }
 
@@ -611,6 +627,7 @@ impl<R: Runtime> Manager<R> {
 
     fn deploy(&mut self, resource: Resource) {
         self.next_seq += 1;
+        self.over_limit.remove(&resource.name);
         self.running.insert(resource.name.clone(), Deployment { resource, seq: self.next_seq });
     }
 
@@ -686,7 +703,7 @@ impl<R: Runtime> Manager<R> {
     }
 
     /// Stops `name` and its dependents because it used too much, unless that would stop one of `required`:
-    /// then nothing stops and the error names it.
+    /// then nothing stops and the error names it. Scripts can't start `name` again; the operator can.
     pub fn stop_over_limit(&mut self, name: &str, required: &[&str]) -> Result<Outcome, String> {
         if !self.is_running(name) {
             return Err(format!("{name} is not running"));
@@ -696,6 +713,7 @@ impl<R: Runtime> Manager<R> {
             return Err(if *r == name { format!("{name} is a required resource") } else { format!("the required resource {r} depends on it") });
         }
         let mut events = Vec::new();
+        self.over_limit.insert(name.to_string());
         self.stop_planned(name, dependents, &mut events);
         Ok(Outcome { events })
     }

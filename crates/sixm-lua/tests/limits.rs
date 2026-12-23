@@ -49,11 +49,13 @@ fn limit(m: &mut Manager<LuaRuntime>, line: &str) -> Vec<String> {
     m.runtime_mut().resource_limit(&words).unwrap()
 }
 
-/// Host ticks a second apart, so each one ends a window. Returns the notices.
+/// Host ticks 50 ms apart, as on the server. Returns the notices.
 fn seconds(m: &mut Manager<LuaRuntime>, range: std::ops::Range<u64>) -> Vec<LimitNotice> {
     let mut out = Vec::new();
     for s in range {
-        m.runtime_mut().tick(s * 1000);
+        for t in 0..20 {
+            m.runtime_mut().tick(s * 1000 + t * 50);
+        }
         out.extend(m.runtime_mut().take_limit_notices());
     }
     out
@@ -106,9 +108,12 @@ fn restarting_does_not_reset_the_count() {
     let (_d, mut m) = start(&[("slow", "a.lua", &lua)], Limits::default());
     limit(&mut m, "* tick=3 after=10");
     let mut n = Vec::new();
-    for round in 0..5 {
-        n.extend(seconds(&mut m, round * 8..round * 8 + 8));
-        m.run_line("restart slow").unwrap();
+    for t in 0..800 {
+        m.runtime_mut().tick(t * 50);
+        n.extend(m.runtime_mut().take_limit_notices());
+        if t % 18 == 17 {
+            m.run_line("restart slow").unwrap(); // every 900 ms, before a second is judged
+        }
     }
     assert!(n.iter().any(|n| n.stop), "{n:?}");
 }
@@ -142,7 +147,7 @@ fn cyclic_javascript_garbage_does_not_run_a_large_resource_out_of_memory() {
         setTick(() => { for (let i = 0; i < 2000; i++) { const a = { b: new Uint8Array(200) }; a.self = a; } });";
     let (_d, mut m) = start(&[("big", "a.js", js)], Limits { memory: 16 << 20, ..Limits::default() });
     limit(&mut m, "* tick=1000 after=10");
-    let n = seconds(&mut m, 0..60);
+    let n = seconds(&mut m, 0..15);
     assert!(n.is_empty() && log(&mut m).is_empty(), "{n:?} {:?}", m.runtime().runtime_usage("big"));
 }
 
@@ -171,10 +176,10 @@ fn time_is_charged_to_the_resource_whose_code_runs() {
 #[test]
 fn a_full_tick_leaves_the_other_threads_for_the_next_one() {
     let lua = format!(
-        "{BURN_LUA} ran = 0 for i = 1, 6 do SetTimeout(0, function() ran = ran + 1 print('lua', i) burn(30) end) end"
+        "{BURN_LUA} ran = 0 for i = 1, 6 do SetTimeout(0, function() ran = ran + 1 print('lua', i) burn(120) end) end"
     );
-    let js = format!("{BURN_JS} for (let i = 1; i <= 6; i++) setTimeout(() => {{ console.log('js', i); burn(30); }}, 0);");
-    let (_d, mut m) = start(&[("a", "a.lua", &lua), ("b", "b.js", &js)], Limits { tick: Duration::from_millis(50), ..Limits::default() });
+    let js = format!("{BURN_JS} for (let i = 1; i <= 6; i++) setTimeout(() => {{ console.log('js', i); burn(120); }}, 0);");
+    let (_d, mut m) = start(&[("a", "a.lua", &lua), ("b", "b.js", &js)], Limits { tick: Duration::from_millis(200), ..Limits::default() });
     let mut lines = Vec::new();
     for i in 1..=3 {
         m.runtime_mut().tick(i);
@@ -249,4 +254,14 @@ fn resmon_lists_the_busiest_first() {
     assert!(r[0].starts_with("resource ") && r[1].starts_with("busy ") && r[2].starts_with("aaa ") && r[3].starts_with("total (2) "), "{r:#?}");
     assert_eq!(m.runtime().usage_report(Some("aaa")).unwrap().len(), 2);
     assert_eq!(m.runtime().usage_report(Some("nope")).unwrap_err(), "nope is not running");
+}
+
+/// JavaScript can't catch them.
+#[test]
+fn memory_errors_lua_catches_do_not_count() {
+    let lua = "CreateThread(function() while true do assert(not pcall(string.rep, 'x', 20 << 20)) Wait(0) end end)";
+    let (_d, mut m) = start(&[("careful", "a.lua", lua)], Limits { memory: 16 << 20, ..Limits::default() });
+    limit(&mut m, "* tick=1000 after=10");
+    let n = seconds(&mut m, 0..15);
+    assert!(n.is_empty() && log(&mut m).is_empty(), "{n:?}");
 }

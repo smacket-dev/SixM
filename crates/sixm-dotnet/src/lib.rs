@@ -47,6 +47,9 @@ pub const HOST_DLL: &str = "SixM.DotNetHost.dll";
 /// The .NET major version SixM's managed side targets.
 pub const DOTNET_MAJOR: u32 = 10;
 const BUDGET_ERROR: &str = "C# ran past its time budget; SixM ended this resource's .NET process (restart the resource; await Delay in long loops)";
+/// How long a process may take to answer that it collects garbage, which it does in the background.
+const COLLECT_BUDGET: Duration = Duration::from_secs(2);
+
 /// Smallest managed heap a process gets, whatever the engine's memory limit (the runtime needs some).
 const MIN_HEAP: usize = 16 * 1024 * 1024;
 /// A process is ticked at least this often, so work it was handed from other threads runs.
@@ -741,10 +744,17 @@ impl Foreign for DotNetRuntime {
         }
     }
 
-    fn collect(&self, res: &str) {
-        let Some(r) = self.inner.get(res).filter(|r| r.proc.dead.borrow().is_none()) else { return };
-        if let Err(e) = r.exchange(Out::new(to::COLLECT), self.inner.limits.call) {
-            r.host.log(res, true, format!("garbage collection: {e}"));
+    fn collect(&self, res: &str, start: bool) -> bool {
+        let Some(r) = self.inner.get(res).filter(|r| r.proc.dead.borrow().is_none()) else { return true };
+        let mut out = Out::new(to::COLLECT);
+        out.u8(start.into());
+        // Its pauses are short, but the resource didn't ask for this one, so it isn't ended for a slow one.
+        match r.exchange(out, self.inner.limits.call.max(COLLECT_BUDGET)) {
+            Ok(done) => done != [ScriptValue::Bool(false)],
+            Err(e) => {
+                r.host.log(res, true, format!("garbage collection: {e}"));
+                true
+            }
         }
     }
 

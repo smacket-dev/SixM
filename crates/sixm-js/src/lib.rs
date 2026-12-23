@@ -217,9 +217,6 @@ impl JsRes {
         };
         if outer {
             self.deadline.set(None);
-            if self.oom.get() {
-                self.host.memory_refused(&self.name);
-            }
             self.collect_when_nearly_full();
         }
         Ok(out)
@@ -240,7 +237,9 @@ impl JsRes {
         if self.tripped.get() {
             return BUDGET_ERROR.to_string();
         }
-        if self.oom.get() {
+        if self.oom.get() && ran_out(v) {
+            // QuickJS doesn't let scripts catch this one, so it always gets here.
+            self.host.memory_refused(&self.name);
             return format!("out of memory (a resource's JavaScript may hold {} MiB)", self.memory.get() / (1024 * 1024));
         }
         if let Some(o) = v.as_object() {
@@ -314,6 +313,14 @@ impl JsRes {
             }
             Ok(vec![from_js(&v)?])
         })?
+    }
+}
+
+/// Whether a thrown value is QuickJS's out of memory error. It throws null when it can't even make that.
+fn ran_out(v: &Value) -> bool {
+    match v.as_object() {
+        Some(o) => o.get::<_, String>("message").is_ok_and(|m| m.contains("out of memory")),
+        None => v.is_null(),
     }
 }
 
@@ -927,10 +934,11 @@ impl Foreign for JsRuntime {
         self.inner.resources.borrow_mut().remove(res);
     }
 
-    fn collect(&self, res: &str) {
-        if let Some(r) = self.inner.get(res).filter(|r| r.active.get().is_none()) {
+    fn collect(&self, res: &str, start: bool) -> bool {
+        if let Some(r) = self.inner.get(res).filter(|r| start && r.active.get().is_none()) {
             r.runtime.run_gc();
         }
+        true
     }
 
     fn set_memory_limit(&self, res: &str, bytes: usize) {

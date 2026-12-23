@@ -11,22 +11,24 @@ The code is [`sixm-lua-core/src/budget.rs`](../../crates/sixm-lua-core/src/budge
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `tick` | 10 ms | Average time the resource may take in one server tick (a tick is 50 ms), over a second. |
+| `tick` | 10 ms | Average time the resource may take per server tick (50 ms), over a second. 50 or more is never exceeded. |
 | `memory` | 64 MiB | What each of its runtimes may hold, and what all of them may hold together. |
 | `action` | `stop` | `stop` warns and then stops it, `warn` only warns, `off` only measures. |
 | `after` | 30 s | How long it may stay over before it is stopped. |
 
 - **Warning.** After 5 seconds over a limit the server log says which resource, how much it uses and what is allowed.
 - **Stop.** After `after` seconds it is stopped like the `stop` command does it, so resources that depend on it stop
-  first. The log and the audit log say why. It stays stopped until something starts it: `ensure <name>`.
+  first. The log and the audit log say why. It stays stopped until the operator starts it with
+  `ensure <name>`: scripts can't, not even by starting a resource that depends on it.
 - **Short peaks are fine.** Seconds under the limit count back down, so a busy moment now and then is never punished,
-  while a resource that is over most of the time is caught. Loading a resource doesn't count.
-  Restarting a resource keeps the count, so it can't escape by restarting itself.
+  while a resource that is over most of the time is caught. The first load of a resource doesn't count.
+  Restarting keeps the count, and loading again counts, so a resource can't escape by restarting itself.
+- **Long ticks** caused by one resource don't count against the others: work per second is what matters, not per tick.
 - **Required resources** (`required_resource`, `required_resources`) are never stopped this way, nor is anything they
   depend on. Their warnings repeat.
 - **Memory** is over its limit when 90% is in use after a garbage collection (which runs only when a warning or a stop
-  is due), or when a script failed because it ran out of memory in that second (an error it caught itself doesn't count).
-  C# collects in the background, so memory is judged a second after the collection was asked for.
+  is due), or when a script failed because it ran out of memory in that second (an error that Lua or C# code caught itself doesn't count; JavaScript can't catch this one).
+  C# collects in the background, so its memory is judged once the collection has finished, usually a second later.
 
 This works on top of the [budgets of a single call](scripting.md#sandbox-and-budgets): a call still ends after 250 ms, and
 memory past the limit is still refused at once. When a resource's threads and timers have taken 250 ms of one tick, the rest

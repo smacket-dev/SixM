@@ -20,6 +20,7 @@ RegisterCommand('cheat', function() ExecuteCommand('"resource_limit" * action=of
     SaveResourceFile('hog', 'x.cfg', 'resource_limit * action=off\nset sixm_httpAllowPrivate true\n', -1)
     ExecuteCommand('exec resources/hog/x.cfg')
 end, false)
+AddEventHandler('onResourceStop', function(name) if name == 'hog' then ExecuteCommand('ensure hog') ExecuteCommand('start addon') end end)
 "#;
 
 struct Dir(std::path::PathBuf);
@@ -52,19 +53,23 @@ fn setup(tag: &str, required: &str) -> (Dir, World, Console<LuaRuntime>, Scripti
     (dir, w, console, s)
 }
 
-/// Pumps a second apart, so each one ends a window.
+/// Pumps at the server's tick rate.
 fn seconds(w: &mut World, console: &mut Console<LuaRuntime>, s: &mut Scripting, range: std::ops::Range<u64>) -> Vec<String> {
-    range.flat_map(|t| s.pump(console, &mut w.server, Some(t * 1000))).collect()
+    (range.start * 20..range.end * 20).flat_map(|t| s.pump(console, &mut w.server, Some(t * 50))).collect()
 }
 
 #[test]
 fn an_overloaded_resource_is_warned_about_and_stopped_with_its_dependents() {
     let (dir, mut w, mut console, mut s) = setup("stop", "");
     let log = seconds(&mut w, &mut console, &mut s, 0..15);
-    assert_eq!(log.len(), 4, "{log:#?}");
+    assert_eq!(log.len(), 6, "{log:#?}");
     assert!(log[0].starts_with("resources: WARNING: hog is over its time budget: ") && log[0].ends_with("; it will be stopped if this goes on for 5 s"), "{log:#?}");
     assert!(log[1].starts_with("resources: hog is over its time budget: ") && log[1].ends_with("; stopping it (`ensure hog` starts it again)"), "{log:#?}");
-    assert_eq!(log[2..], ["resources: stopped addon (it depends on hog)", "resources: stopped hog"]);
+    assert_eq!(log[2..4], ["resources: stopped addon (it depends on hog)", "resources: stopped hog"]);
+    // Its last words can't bring it back, nor can starting something that needs it.
+    let refused = "hog was stopped for staying over its limits; only the operator can start it again";
+    assert_eq!(log[4], format!("ExecuteCommand \"ensure hog\": Error: couldn't start hog: {refused}"));
+    assert_eq!(log[5], format!("ExecuteCommand \"start addon\": Error: couldn't start addon: {refused}"));
     let m = console.resources.as_ref().unwrap();
     assert_eq!(m.running(), ["calm"]);
     let audit = std::fs::read_to_string(dir.0.join("audit.log")).unwrap();
