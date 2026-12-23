@@ -250,3 +250,36 @@ fn clients_cannot_make_or_take_pickups_and_bad_values_are_refused() {
     assert_eq!(w.server.change_pickup(0, 1, PickupChange::Create(good)), Err(PickupError::Exists));
     assert_eq!(w.server.change_pickup(0, 1, PickupChange::Radius(0.0)), Err(PickupError::BadValue));
 }
+
+/// A joiner still waiting for the pickups gets them all when a script turns the bucket's population off and on.
+#[test]
+fn a_population_switch_during_a_join_loses_no_pickups() {
+    let mut w = World::new(Config::default());
+    for i in 1..=60 {
+        put(&mut w, 0, i, spec(5000.0, PickupReward::Custom));
+    }
+    let a = w.add(cfg("A", ""));
+    stand(&mut w, &[Some(0.0)], 6);
+    assert!(ids(&w.clients[a]).len() < 60, "still on their way");
+    assert!(w.server.set_population(0, false) && w.server.set_population(0, true));
+    stand(&mut w, &[Some(0.0)], 100);
+    assert_eq!(ids(&w.clients[a]).len(), 60);
+}
+
+/// Standing in a pile claims a few at a time, and gets them all.
+#[test]
+fn a_pile_of_pickups_is_collected_over_several_reports() {
+    let mut w = World::new(Config::default());
+    for i in 1..=30 {
+        put(&mut w, 0, i, spec(0.0, PickupReward::Custom));
+    }
+    w.add(cfg("A", ""));
+    let mut left = 30;
+    for _ in 0..60 {
+        stand(&mut w, &[Some(0.0)], 1);
+        let now = lying(&w, 0).len();
+        assert!(left - now <= 16, "{left} to {now} in one step");
+        left = now;
+    }
+    assert_eq!(left, 0);
+}

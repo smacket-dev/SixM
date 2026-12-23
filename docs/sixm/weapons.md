@@ -103,7 +103,7 @@ logs deaths and respawns, and asks to respawn after `--respawn-after S`.
 
 ## Not yet
 
-- The game client: sending Loadout, Projectile and Explosion, applying Health and Respawn, and sending the weapon of
+- The game client: applying Loadout, so weapons from scripts and [pickups](pickups.md) reach the player's hands, sending Loadout, Projectile and Explosion, applying Health and Respawn, and sending the weapon of
   its hits. Until then it applies Hit damage itself and others see the server's health.
 - Damage to vehicles and the game's own peds through the server, and validating hits beyond range, rate and life
   (the cheat detection row).

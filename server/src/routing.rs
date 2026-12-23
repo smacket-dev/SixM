@@ -463,7 +463,7 @@ impl Server {
             if let Some(p) = w.players.get_mut(&id) {
                 p.conn.send_event(Event::AmbientHost { id: host });
                 p.scope.clear_appearances();
-                p.backlog.retain(|e| matches!(e, Event::WorldObject { .. } | Event::NetSpawn { .. }));
+                p.backlog.retain(|e| !crate::names_ambient(e));
                 p.backlog.extend(outfits.into_iter().map(|(key, items)| Event::AmbientOutfit { key, items }));
                 p.backlog.extend(looks.into_iter().map(|(key, items)| Event::VehicleLook { id: 0, key, items }));
             }

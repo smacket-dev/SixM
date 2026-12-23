@@ -222,9 +222,15 @@ impl World {
 
     /// A player collected pickup `id` a moment ago, before its handlers run.
     pub(crate) fn pickup_taken(&mut self, id: u32) {
-        if let Some(p) = self.pickups.get_mut(&id) {
+        if self.pickups.get(&id).is_some_and(|p| p.spec.once) {
+            self.pickups.remove(&id);
+        } else if let Some(p) = self.pickups.get_mut(&id) {
             p.collected = true;
         }
+    }
+
+    pub(crate) fn pickup_lies(&self, bucket: u8, id: u32) -> bool {
+        self.pickups.get(&id).is_some_and(|p| p.bucket == bucket)
     }
 
     /// Every pickup the server holds now, and whether it was collected and isn't back.

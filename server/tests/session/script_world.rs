@@ -2259,3 +2259,28 @@ fn the_pickup_example_places_pickups_and_keeps_a_second_money_case_from_the_same
     assert_eq!(cmd(&mut w, &mut console, &mut s, "pickups"), ["[garage] pickups removed"]);
     assert_eq!(w.server.all_pickups().count(), 0);
 }
+
+/// What a script takes away while a player's claim waits isn't given too, and an ambient pickup is gone by the time
+/// its handlers run.
+#[test]
+fn a_pickup_taken_away_while_scripts_are_asked_is_not_given() {
+    const LUA: &str = r#"
+        AddEventHandler('sixm:pickupCollecting', function(_, data)
+            if data.reward == 'weapon' then RemovePickup(data.pickup) end
+        end)
+        AddEventHandler('sixm:pickupCollected', function(_, data) print('collected', data.reward, DoesPickupExist(data.pickup)) end)
+        RegisterCommand('two', function(_, args)
+            for _, name in ipairs({ 'PICKUP_WEAPON_PISTOL', 'PICKUP_MONEY_CASE' }) do
+                SetPickupCollectionRadius(CreateAmbientPickup(name, tonumber(args[1]), 0.0, 10.0, 0, 0, 0, true, false), 20.0)
+            end
+        end)
+    "#;
+    let (mut w, mut console, mut s) = setup_scripts("pickup-withdrawn", LUA, None);
+    let a = w.add(cfg("Ann", ""));
+    run(&mut w, &mut console, &mut s, 10);
+    let line = format!("two {}", w.now as f64 / 1e6);
+    let log = [cmd(&mut w, &mut console, &mut s, &line), run(&mut w, &mut console, &mut s, 30)].concat();
+    assert_eq!(log, ["[garage] collected\tcustom\tfalse"], "{log:?}");
+    assert!(w.server.fighter(id_of(&w.clients[a])).unwrap().loadout.is_none());
+    assert_eq!(w.server.all_pickups().count(), 0);
+}

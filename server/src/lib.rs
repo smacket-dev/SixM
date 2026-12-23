@@ -25,8 +25,8 @@ pub mod netevent; // SixM v0.4: script network events (protocol 5)
 pub mod map; // SixM v0.2: interiors and map state per routing bucket (protocol 12)
 pub mod mods; // SixM v0.5: the client mod policy (protocol 19)
 pub mod netid; // SixM v0.2: server-issued network ids
-pub mod perf;
-pub mod pickups; // SixM v0.2: pickups the server holds (protocol 26) // SixM: tick timing and traffic reports
+pub mod pickups; // SixM v0.2: pickups the server holds (protocol 26)
+pub mod perf; // SixM: tick timing and traffic reports
 pub mod pvp;
 pub mod record;
 pub mod restart; // SixM v0.6: scheduled restarts with warnings
@@ -224,6 +224,12 @@ enum Settling {
 
 /// B121: a player's join backlog is fed into its connection while fewer reliable events than this wait there.
 pub const BACKLOG_IN_FLIGHT: usize = 4;
+
+/// The backlog event is about an ambient ped or car, by the key its host gave it: it means nothing once the player has
+/// another host. Everything else a joiner waits for (objects, network entities, state, map, pickups) stays true.
+pub(crate) fn names_ambient(ev: &Event) -> bool {
+    matches!(ev, Event::AmbientOutfit { .. } | Event::VehicleLook { id: 0, .. })
+}
 
 /// B121: the backlog event `ev` is about the same thing as `live` (an ambient ped outfit or vehicle look by key).
 fn same_subject(ev: &Event, live: &Event) -> bool {
@@ -1743,11 +1749,8 @@ impl Server {
             if let Some(p) = self.players.get_mut(id) {
                 p.conn.send_event(Event::AmbientHost { id: *source });
                 p.scope.clear_appearances(); // SixM: keys belong to the previous source
-                // B121: a new source makes the old one's keys meaningless, pending ones too. B124: object
-                // states name their object by model and place, so they stay.
-                // SixM v0.2: network entities don't belong to an ambient source either.
-                // SixM v0.2 (protocol 12): nor does the bucket's map state, nor (protocol 26) its pickups.
-                p.backlog.retain(|e| matches!(e, Event::WorldObject { .. } | Event::NetSpawn { .. } | Event::NetVehicle { .. }) || map::is_map_event(e) || pickups::is_pickup_event(e));
+                // B121: a new source makes the old one's keys meaningless, pending ones too.
+                p.backlog.retain(|e| !names_ambient(e));
                 p.backlog.extend(outfits.into_iter().map(|(key, items)| Event::AmbientOutfit { key, items }));
                 p.backlog.extend(looks.into_iter().map(|(key, items)| Event::VehicleLook { id: 0, key, items }));
             }

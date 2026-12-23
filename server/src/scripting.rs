@@ -318,8 +318,17 @@ impl Scripting {
         }
         for ev in game {
             let Some(m) = &mut console.resources else { break };
-            let (name, data) = crate::weapons::script_data(&ev);
-            let canceled = m.runtime_mut().trigger_game_event(ev.sender(), name, data);
+            let rt = m.runtime_mut();
+            // SixM v0.2 (protocol 26): a pickup scripts took away since, or take away while they are asked, stays
+            // ungiven, although the server hears of that only after this loop.
+            let there = |rt: &LuaRuntime| match &ev {
+                crate::weapons::GameEvent::Pickup { bucket, pickup, .. } => rt.world_pickup_lies(*bucket, *pickup),
+                _ => true,
+            };
+            let canceled = !there(rt) || {
+                let (name, data) = crate::weapons::script_data(&ev);
+                rt.trigger_game_event(ev.sender(), name, data)
+            } || !there(rt);
             server.resolve_game_event(ev, canceled, self.now_us);
         }
         // SixM v0.2 (protocol 26): what was collected, with the reward given.

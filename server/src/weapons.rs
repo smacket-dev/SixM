@@ -101,6 +101,8 @@ pub struct Combatant {
     pub death_cause: (u8, u32),
     /// `None` until the player's game reports its weapons or a script gives one.
     pub loadout: Option<Loadout>,
+    /// Only gifts filled the loadout: the game never said what else the player holds, so other weapons may shoot.
+    gifts_only: bool,
     /// Raised by every script change of the loadout.
     pub loadout_rev: u16,
     last_correction_us: Option<u64>,
@@ -122,6 +124,7 @@ impl Default for Combatant {
             last_attacker: None,
             death_cause: (0, 0),
             loadout: None,
+            gifts_only: false,
             loadout_rev: 0,
             last_correction_us: None,
             given: Default::default(),
@@ -267,6 +270,7 @@ impl Combatant {
             return false;
         }
         self.loadout = Some(Loadout::from_wire(current, weapons));
+        self.gifts_only = false;
         true
     }
 
@@ -282,7 +286,7 @@ impl Combatant {
                 *ammo = ammo.saturating_sub(1);
                 true
             }
-            None => false,
+            None => self.gifts_only,
         }
     }
 
@@ -293,6 +297,7 @@ impl Combatant {
 
     /// `GiveWeaponToPed`: adds the weapon (or its ammo to the one held); `in_hand` makes it the current one.
     pub fn give(&mut self, weapon: u32, ammo: u16, in_hand: bool) {
+        self.gifts_only |= self.loadout.is_none();
         let l = self.loadout_mut();
         let a = l.weapons.entry(weapon).or_insert(0);
         *a = a.saturating_add(ammo);
@@ -304,6 +309,7 @@ impl Combatant {
 
     /// `RemoveWeaponFromPed`.
     pub fn remove(&mut self, weapon: u32) {
+        self.gifts_only = false;
         let l = self.loadout_mut();
         l.weapons.remove(&weapon);
         if l.current == weapon {
@@ -314,6 +320,7 @@ impl Combatant {
 
     /// `RemoveAllPedWeapons`.
     pub fn remove_all(&mut self) {
+        self.gifts_only = false;
         let l = self.loadout_mut();
         l.weapons.clear();
         l.current = 0;
@@ -1010,6 +1017,11 @@ mod tests {
     fn loadout_reports_and_script_changes() {
         let mut c = Combatant::default();
         assert!(c.fire(77), "unknown loadout: anything goes");
+        let mut gifted = Combatant::default();
+        gifted.give(5, 10, false);
+        assert!(gifted.fire(77), "a gift says nothing about the player's other weapons");
+        gifted.remove_all();
+        assert!(!gifted.fire(77));
         assert!(c.report_loadout(0, 77, &[(77, 2)]));
         assert!(c.fire(77) && c.fire(77) && c.fire(77));
         assert_eq!(c.loadout.as_ref().unwrap().weapons[&77], 0, "ammo counts down to 0");

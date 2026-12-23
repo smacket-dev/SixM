@@ -7,7 +7,11 @@
   `CreatePickupRotate`, `CreateAmbientPickup`, `SetPickupRegenerationTime` and their readers, in Lua, JavaScript and C#.
   The server decides who collects one and gives the reward. Scripts can cancel `sixm:pickupCollecting` and hear
   `sixm:pickupCollected`. The game shows a prop. `resources/pickup-example` shows them all, and `revived-bot` logs what it
-  could collect. Not verified in game.
+  could collect. The game client doesn't apply weapons, health and armour from the server yet, so those rewards count on
+  the server only. Not verified in game.
+- Fixed: a player who was still joining when its area host changed, or when a script switched the bucket's population, lost
+  the state bags, animations and vehicle states it hadn't received yet.
+- Fixed: a script's `GiveWeaponToPed` no longer hides the shots of the weapons the player already had from everyone else.
 - Fixed: in a routing bucket first used after the server started, `weaponDamageEvent`, `explosionEvent` and the other
   cancelable game events didn't run, so scripts couldn't refuse anything there.
 - Limits per resource (docs/sixm/resource-limits.md), no protocol change. The server measures each Lua, JavaScript and C#

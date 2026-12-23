@@ -19,6 +19,10 @@ use crate::Server;
 /// After a script refuses a player a pickup, that player isn't offered it again for this long.
 pub const RETRY_US: u64 = 1_000_000;
 
+/// Most pickups one position report claims: a pile of them leaves room for the player's hits among the events that
+/// wait for scripts.
+const CLAIMS_PER_STATE: usize = 8;
+
 /// Why a pickup change was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickupError {
@@ -68,10 +72,6 @@ pub struct PickupStats {
     /// Claims scripts refused.
     pub canceled: u64,
     pub regenerated: u64,
-}
-
-pub(crate) fn is_pickup_event(ev: &Event) -> bool {
-    matches!(ev, Event::Pickup { .. } | Event::PickupOut { .. })
 }
 
 /// Backlog events about the same pickup (a later one replaces an earlier one still waiting).
@@ -194,13 +194,19 @@ impl Server {
             })
             .map(|(id, _)| *id)
             .collect();
+        let mut claims = 0;
         for pickup in near {
+            if claims == CLAIMS_PER_STATE {
+                break;
+            }
             // Asked for each: the one before may have filled the player up.
             let Some(spec) = self.pickups.get(&pickup).map(|p| p.spec).filter(|s| self.wants_pickup(id, &s.reward)) else { continue };
-            if self.gate(GameEvent::Pickup { bucket: self.bucket_id, sender: id, pickup, spec }, now_us) {
-                if let Some(p) = self.pickups.get_mut(&pickup).filter(|p| p.taken_us.is_none()) {
-                    p.claim = Some(id);
-                }
+            if !self.gate(GameEvent::Pickup { bucket: self.bucket_id, sender: id, pickup, spec }, now_us) {
+                break; // Too much waits for scripts: a later report claims it.
+            }
+            claims += 1;
+            if let Some(p) = self.pickups.get_mut(&pickup).filter(|p| p.taken_us.is_none()) {
+                p.claim = Some(id);
             }
         }
     }

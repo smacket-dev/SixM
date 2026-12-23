@@ -823,6 +823,12 @@ impl LuaRuntime {
         self.side.world.borrow_mut().pickup_gone(id);
     }
 
+    /// SixM v0.2 (protocol 26): whether scripts still have pickup `id` in `bucket`, with what they changed since the
+    /// server last heard from them.
+    pub fn world_pickup_lies(&self, bucket: u8, id: u32) -> bool {
+        self.side.world.borrow().pickup_lies(bucket, id)
+    }
+
     /// SixM v0.2 (protocol 26): a player just collected pickup `id`, for the handlers about to run.
     pub fn world_pickup_taken(&mut self, id: u32) {
         self.side.world.borrow_mut().pickup_taken(id);
