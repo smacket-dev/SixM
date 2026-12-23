@@ -1179,6 +1179,10 @@ pub struct MockHost {
     pub body: Option<LocalBody>,
     /// SixM v0.2: how many frames more the body read is behind (a game thread slower than the scripts').
     pub lag: usize,
+    /// SixM v0.2: frames until added ammo arrives (GTA VI's inventory queues it), and what is on its way:
+    /// (frame, weapon, rounds).
+    pub ammo_lag: u64,
+    pub ammo_coming: Vec<(u64, u32, i32)>,
     pub bodies: std::collections::VecDeque<Option<LocalBody>>,
     /// Models the game defines (full hash -> kind) and optional display names.
     pub models: BTreeMap<u64, EntityKind>,
@@ -1350,6 +1354,8 @@ impl Default for MockHost {
             writes: 0,
             body: None,
             lag: 0,
+            ammo_lag: 0,
+            ammo_coming: Vec::new(),
             bodies: Default::default(),
         }
     }
@@ -1433,7 +1439,12 @@ impl GameHost for MockHost {
             return Ok(());
         }
         let held = self.arms.entry(ped).or_default().owned.get_mut(&weapon);
-        *held.ok_or_else(|| HostError::failed(format!("the ped has no weapon {weapon:#010x}")))? = ammo.max(0);
+        let held = held.ok_or_else(|| HostError::failed(format!("the ped has no weapon {weapon:#010x}")))?;
+        if ammo > *held && self.ammo_lag > 0 {
+            self.ammo_coming.push((self.frames + self.ammo_lag, weapon, ammo - *held));
+        } else {
+            *held = ammo.max(0);
+        }
         Ok(())
     }
     fn revive_local(&mut self) -> HostResult<()> {
@@ -1450,6 +1461,13 @@ impl GameHost for MockHost {
     }
     fn begin_frame(&mut self) {
         self.frames += 1;
+        for (at, weapon, rounds) in std::mem::take(&mut self.ammo_coming) {
+            if at > self.frames {
+                self.ammo_coming.push((at, weapon, rounds));
+            } else if let Some(a) = self.arms.get_mut(&LOCAL_PED).and_then(|a| a.owned.get_mut(&weapon)) {
+                *a += rounds;
+            }
+        }
         self.bodies.push_back(self.read_body());
         while self.bodies.len() > self.lag + 1 {
             self.bodies.pop_front();

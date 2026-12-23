@@ -118,7 +118,8 @@ scripts.
 Limits:
 
 - A weapon or ammo the player finds at the same moment a script changes its weapons can be overruled by the server's list.
-  An ammo gift of three rounds or fewer that crosses with shots can be taken for those shots.
+  An ammo gift smaller than the shots since the last report can be taken for those shots, and a bigger one can come with the
+  shots that were still on their way.
 - GTA VI keeps ammo by type, so two weapons of one type share it, and changing one changes the other.
 - The game may refuse a weapon or cap its ammo. The next report then tells the server what the player really has.
 
@@ -139,7 +140,8 @@ Limits:
 mock game, also with each group off or without effect. [server/tests/session/fighter.rs](../../server/tests/session/fighter.rs)
 connects mock games to the real server at 20% loss with reordering: every pickup reward, hits and falls, a kill, respawn and
 revive, a gift during a death, scripts on both sides at once, changes before the first report, a bucket move, and a
-restarted or reconnected game. Each ends with the server and the game holding the same.
+restarted or reconnected game. Each ends with the server and the game holding the same. The mock game is simpler than GTA
+VI: its weapons don't share ammo, and it takes a weapon at once.
 
 [server/tests/session/weapons.rs](../../server/tests/session/weapons.rs) drives the server with real links:
 protocol 5 and 6 builds refused by name; hits under 20% loss with reordering landing exactly once with the server,

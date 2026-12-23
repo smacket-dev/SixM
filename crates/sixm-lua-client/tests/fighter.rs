@@ -447,3 +447,119 @@ fn a_new_session_starts_over() {
     assert_eq!(g.c.vitals(), alive(200, 0, 0), "revisions start over");
     assert_eq!(g.sent(), [(0, 0, vec![(PISTOL, 5), (RIFLE, 1)])]);
 }
+
+#[test]
+fn shots_the_server_has_not_heard_of_are_no_gift() {
+    let mut g = Game::new(|_| ());
+    g.own(PISTOL, 50);
+    g.own(RIFLE, 50);
+    g.run(100);
+    // Ten fired with the pistol; the rifle shares its ammo. The pistol gets 30, five shots still on their way: those
+    // can't be told from the gift.
+    g.own(PISTOL, 40);
+    g.own(RIFLE, 40);
+    g.run(50);
+    g.list(1, 0, &[(PISTOL, 75), (RIFLE, 50), (KNIFE, 0)]);
+    g.run(1000);
+    assert_eq!(g.owned(), [(PISTOL, 75), (RIFLE, 40), (KNIFE, 0)], "the rifle isn't set, or the shared rounds would go back");
+}
+
+#[test]
+fn ammo_the_game_adds_later_is_waited_for() {
+    let mut g = Game::new(|m| m.ammo_lag = 5);
+    g.own(PISTOL, 10);
+    g.run(100);
+    g.sent();
+    g.list(1, 0, &[(PISTOL, 30)]);
+    g.list(2, 0, &[(PISTOL, 35)]);
+    g.run(3000);
+    assert_eq!(g.owned(), [(PISTOL, 35)], "not added twice");
+    assert_eq!(g.sent(), [(2, 0, vec![(PISTOL, 35)])]);
+    // A game that adds nothing (full already) holds up the reports for a moment only.
+    g.host.borrow_mut().deaf.insert(Feature::Ammo);
+    g.list(3, 0, &[(PISTOL, 99)]);
+    g.run(1500);
+    assert_eq!(g.sent().last().unwrap(), &(3, 0, vec![(PISTOL, 35)]));
+}
+
+#[test]
+fn an_unknown_weapon_does_not_hold_up_reports() {
+    let mut g = Game::new(|_| ());
+    g.run(100);
+    g.list(1, 0, &[(0x99, 5)]);
+    g.run(50);
+    g.own(PISTOL, 5);
+    g.run(400);
+    assert_eq!(g.sent().last().unwrap(), &(1, 0, vec![(PISTOL, 5)]));
+    assert_eq!(g.noted("no weapon 0x00000099"), 1);
+}
+
+#[test]
+fn a_switch_that_crosses_a_script_change_stands() {
+    let mut g = Game::new(|_| ());
+    g.own(PISTOL, 5);
+    g.own(RIFLE, 5);
+    let hold = |g: &Game, w| g.host.borrow_mut().arms.get_mut(&LOCAL_PED).unwrap().selected = w;
+    hold(&g, PISTOL);
+    g.run(1000);
+    hold(&g, RIFLE);
+    g.run(100);
+    assert_eq!(g.sent().last().unwrap().1, RIFLE);
+    g.list(1, PISTOL, &[(PISTOL, 5), (RIFLE, 5), (KNIFE, 0)]); // sent before the server heard of the switch
+    g.run(3000);
+    assert_eq!(g.sent().last().unwrap().1, RIFLE);
+    g.list(2, PISTOL, &[(PISTOL, 5), (RIFLE, 5), (KNIFE, 0)]); // a script's own wish, later
+    g.run(1000);
+    assert_eq!(g.sent().last().unwrap().1, PISTOL);
+}
+
+#[test]
+fn burning_while_the_servers_health_lands_neither_heals_nor_stalls() {
+    let mut g = Game::new(|m| m.lag = 1);
+    g.health(200, 0, 0);
+    g.run(200);
+    g.health(150, 0, 1);
+    let mut low = 200;
+    for _ in 0..40 {
+        g.run(50);
+        assert!(g.hp() <= low.max(150), "healed back to {}", g.hp());
+        low = g.hp() - 2;
+        g.set_hp(low);
+    }
+    assert!(g.hp() < 90);
+    assert_eq!(g.c.vitals().map(|v| (v.rev, v.health.abs_diff(g.hp()) <= 4)), Some((1, true)));
+}
+
+#[test]
+fn armour_that_stops_being_readable_keeps_its_last_value() {
+    let mut g = Game::new(|_| ());
+    g.health(200, 100, 1);
+    g.run(200);
+    g.host.borrow_mut().local_armour = 60;
+    g.run(100);
+    assert_eq!(g.c.vitals(), alive(200, 60, 1));
+    g.host.borrow_mut().off.insert(Feature::Armour, "bytes differ".into());
+    g.run(500);
+    assert_eq!(g.c.vitals(), alive(200, 60, 1), "not back to the server's older 100");
+}
+
+#[test]
+fn with_health_off_a_killed_player_still_asks_to_come_back() {
+    let mut g = Game::new(|m| {
+        m.off.insert(Feature::Health, "bytes differ".into());
+    });
+    g.own(PISTOL, 5);
+    g.health(200, 0, 0);
+    g.run(100);
+    g.set_dead(true);
+    g.health(0, 0, 1);
+    g.run(1000);
+    assert_eq!(g.respawns(), 0);
+    g.set_dead(false);
+    g.run(100);
+    assert_eq!(g.respawns(), 1);
+    g.health(200, 0, 2);
+    g.own(RIFLE, 5);
+    g.run(2000);
+    assert_eq!(g.sent().last().unwrap().2.len(), 2, "and its weapons go on being reported");
+}

@@ -80,20 +80,23 @@ const ARMS_EVERY: Duration = Duration::from_millis(250);
 #[derive(Debug, PartialEq)]
 enum Armour {
     Is(f32, f32),
-    /// Can't be told from health right now.
-    Unsure,
-    /// Not armour: the commands mean something else in this game.
+    /// The same numbers as the ped's health: chance, or the commands read health.
+    Health,
+    /// Not armour, or a ped that has none (yet).
     No,
 }
+/// Bad readings of the local player in a row (frames), or different healths read as armour, that turn armour off.
+const ARMOUR_BAD_FRAMES: u32 = 300;
+const ARMOUR_BAD_HEALTHS: u32 = 3;
 
 /// Judges an armour reading. The commands were matched by hash only, so a number that can't be armour, or that is the
-/// ped's health, turns armour off instead of a wrong value being written.
+/// ped's health, is never followed by a write, and turns armour off if the local player keeps giving it.
 fn armour_reading(value: f32, max: f32, health: (f32, f32)) -> Armour {
     if !value.is_finite() || !max.is_finite() || !(1.0..=1000.0).contains(&max) || !(-0.5..=max + 0.5).contains(&value) {
         return Armour::No;
     }
     if (value, max) == health {
-        return if value < max { Armour::No } else { Armour::Unsure };
+        return Armour::Health;
     }
     Armour::Is(value.max(0.0), max)
 }
@@ -200,8 +203,10 @@ pub(super) struct ScriptGame {
     applied: u64,
     /// SixM v0.2: the local ped's weapons and their ammo, and when they were read (`None`: read them again).
     arms: Option<(Instant, BTreeMap<u32, u16>)>,
-    /// SixM v0.2: the armour commands read something that is no armour, once: off from then on.
+    /// SixM v0.2: the armour commands keep reading something that is no armour: off from then on.
     armour_wrong: bool,
+    /// Bad readings of the local player in a row, healths read as armour, and the last of those.
+    armour_bad: (u32, u32, f32),
     /// Weapons to draw once they are in the inventory: (ped, weapon, since).
     arming: Vec<(Entity, u32, Instant)>,
     /// Peds to put in cars once the world has finished them: (ped, vehicle, seat, warp, since).
@@ -548,8 +553,14 @@ impl World {
                 self.set_ammo(ptr, *w, (*rounds).max(0))?;
             }
             Op::Revive => {
-                if local == 0 || engine::death_state(local) < g::death_state::DYING {
-                    return Ok(()); // up again already
+                if local == 0 {
+                    return Err("revive: no local player".into());
+                }
+                if engine::death_state(local) < g::death_state::DYING {
+                    if engine::health_and_max(local).0 <= 0.0 {
+                        engine::heal(local); // down with no health left, but not dying: the menu's heal gets it up
+                    }
+                    return Ok(());
                 }
                 cmd::call(&g::RESURRECT_PED, Args::new().handle(Handle(engine::script_handle(local))), 0);
             }
@@ -817,13 +828,21 @@ impl World {
         }
         let (get, max) = (self.native(N_VI_GET_PED_VITAL)?, self.native(N_VI_GET_PED_VITAL_MAX)?);
         let read = |n: usize| cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ped))).i32(ARMOUR_SLOT), 1).f32();
-        match armour_reading(read(get), read(max), engine::health_and_max(ped)) {
-            Armour::Is(a, m) => Some((a, m)),
-            Armour::Unsure => None,
-            Armour::No => {
-                self.script.armour_wrong = true;
-                None
+        let value = read(get);
+        let r = armour_reading(value, read(max), engine::health_and_max(ped));
+        if ped == engine::local_ped() {
+            let bad = &mut self.script.armour_bad;
+            match r {
+                Armour::Is(..) => *bad = (0, 0, f32::NAN),
+                Armour::No => bad.0 += 1,
+                Armour::Health if bad.2 != value => *bad = (bad.0, bad.1 + 1, value),
+                Armour::Health => {}
             }
+            self.script.armour_wrong = bad.0 >= ARMOUR_BAD_FRAMES || bad.1 >= ARMOUR_BAD_HEALTHS;
+        }
+        match r {
+            Armour::Is(a, m) => Some((a, m)),
+            _ => None,
         }
     }
 
@@ -1290,8 +1309,8 @@ mod tests {
     #[test]
     fn a_reading_that_is_no_armour_is_refused() {
         assert_eq!(armour_reading(40.0, 100.0, (150.0, 200.0)), Armour::Is(40.0, 100.0));
-        assert_eq!(armour_reading(100.0, 100.0, (100.0, 100.0)), Armour::Unsure, "full armour, full health");
-        assert_eq!(armour_reading(60.0, 100.0, (60.0, 100.0)), Armour::No, "that is the health");
+        assert_eq!(armour_reading(100.0, 100.0, (100.0, 100.0)), Armour::Health, "full armour, full health");
+        assert_eq!(armour_reading(60.0, 100.0, (60.0, 100.0)), Armour::Health);
         for (a, m) in [(f32::NAN, 100.0), (1.0, f32::INFINITY), (0.0, 0.0), (1.0, 5000.0), (101.0, 100.0), (-3.0, 100.0)] {
             assert_eq!(armour_reading(a, m, (150.0, 200.0)), Armour::No, "{a} of {m}");
         }

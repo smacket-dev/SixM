@@ -25,6 +25,8 @@ const FULL_ARMOUR: f32 = 100.0;
 const RETRY_MS: u64 = 1_000;
 /// After this many tries the log says so. Armour and weapons are then left alone.
 const TRIES: u8 = 3;
+/// A list that names the hand of the report before the last one within this time hadn't heard of the switch yet.
+const SWITCH_MS: u64 = 1_500;
 /// How often a respawn is asked for (the server refuses quietly until its delay has passed).
 const ASK_RESPAWN_MS: u64 = 1_000;
 /// Fastest loadout reports, below the server's limit of 4 a second: another weapon or hand, and ammo alone.
@@ -57,6 +59,10 @@ struct Write {
     seq: u64,
     at_ms: u64,
     tries: u8,
+    /// The game took the call (it doesn't while loading).
+    asked: bool,
+    /// What the game showed when it was asked.
+    from: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -71,6 +77,8 @@ struct Held {
 struct Change {
     give: BTreeMap<u32, u16>,
     take: BTreeSet<u32>,
+    /// Ammo changed: what the game showed before. It adds rounds a little later.
+    ammo: BTreeMap<u32, u16>,
     /// To put in hand, 0 for none.
     hand: u32,
     write: Write,
@@ -88,6 +96,8 @@ pub(crate) struct Fighter {
     armour_on: bool,
     armour_write: Option<Write>,
     armour_bad: bool,
+    /// The game's armour as last reported under this revision: it stands when the game can't be read any more.
+    armour_said: Option<u8>,
     /// The server holds the player dead / has brought it back and the game hasn't yet.
     server_dead: bool,
     reviving: bool,
@@ -104,6 +114,8 @@ pub(crate) struct Fighter {
     applied_rev: u16,
     /// What the server knows of our weapons: the last report, or its own list after one was applied.
     known: Option<(u32, BTreeMap<u32, u16>)>,
+    /// The hand of the report before, and when it was reported to have changed.
+    hand_before: Option<(u32, u64)>,
     /// Rounds gone from each weapon since then, which the server counts down by itself.
     fired: BTreeMap<u32, u32>,
     last: BTreeMap<u32, u16>,
@@ -170,6 +182,7 @@ impl Fighter {
                 self.write = None;
                 self.armour_write = None;
                 self.armour_on = false;
+                self.armour_said = None;
                 if *health == 0 {
                     self.server_dead = true;
                 } else if std::mem::take(&mut self.server_dead) {
@@ -202,11 +215,15 @@ impl Fighter {
 
     fn life(&mut self, host: &mut dyn GameHost, body: &LocalBody, now_ms: u64, out: &mut Vec<Event>) {
         let Some(held) = self.held else { return };
+        let dead = body.dead || body.health <= 0.0;
         if let Err(why) = host.feature(Feature::Health) {
             self.note(format!("health is off in this game ({why}); hits are applied here instead"));
+            self.reviving = false;
+            if self.server_dead && !dead {
+                self.ask_respawn(host, now_ms, out);
+            }
             return;
         }
-        let dead = body.dead || body.health <= 0.0;
         if dead && !self.server_dead && !self.reviving {
             self.died = true;
         }
@@ -215,17 +232,13 @@ impl Fighter {
             let applied = self.vitals.is_some_and(|v| v.dead && v.rev == held.rev);
             if !applied && !dead && !self.died {
                 self.write_health(host, 0, body, now_ms);
-                self.killed_seq = self.write.map_or(0, |w| w.seq);
+                self.killed_seq = self.write.filter(|w| w.asked).map_or(self.killed_seq, |w| w.seq);
                 return;
             }
             self.vitals = report_dead;
             self.write = None;
-            if !dead && self.asked_ms.is_none_or(|t| now_ms.saturating_sub(t) >= ASK_RESPAWN_MS) {
-                // The game brought the player back: where it put it is where it comes back for everyone.
-                if let Some(p) = host.local_player() {
-                    self.asked_ms = Some(now_ms);
-                    out.push(Event::Respawn { id: 0, pos: p.pos.map(|c| c as f32), heading: p.heading });
-                }
+            if !dead {
+                self.ask_respawn(host, now_ms, out);
             }
             return;
         }
@@ -248,12 +261,16 @@ impl Fighter {
         if self.vitals.is_none_or(|v| v.dead || v.rev != held.rev) {
             let target = to_game(held.health, FULL_HEALTH, body.max_health);
             let seen = self.write.map_or(body.seen >= host.last_write(), |w| body.seen >= w.seq);
-            if !(seen && (body.health - target).abs() <= 1.0) {
+            let there = (body.health - target).abs() <= 1.0;
+            // Written, and hurt again before we looked: what is missing is the game's own damage. Below the target and
+            // away from where it was, so not a game that ignored the write.
+            let hurt = self.write.is_some_and(|w| w.asked && body.health < target && (body.health - w.from).abs() > 1.0);
+            if !(seen && (there || hurt)) {
                 self.write_health(host, held.health, body, now_ms);
                 return;
             }
             self.write = None;
-            self.base = Some(body.health);
+            self.base = Some(if there { body.health } else { target });
         }
         let health = match self.base {
             Some(b) if (body.health - b).abs() < 0.5 => held.health,
@@ -261,6 +278,17 @@ impl Fighter {
         };
         let armor = self.armour(host, body, held.armor, now_ms);
         self.vitals = Some(Vitals { health, armor, dead: false, rev: held.rev });
+    }
+
+    /// The game brought the player back: where it put it is where it comes back for everyone.
+    fn ask_respawn(&mut self, host: &dyn GameHost, now_ms: u64, out: &mut Vec<Event>) {
+        if self.asked_ms.is_some_and(|t| now_ms.saturating_sub(t) < ASK_RESPAWN_MS) {
+            return;
+        }
+        if let Some(p) = host.local_player() {
+            self.asked_ms = Some(now_ms);
+            out.push(Event::Respawn { id: 0, pos: p.pos.map(|c| c as f32), heading: p.heading });
+        }
     }
 
     /// Writes the server's health, again every second until the game shows it.
@@ -274,7 +302,7 @@ impl Fighter {
         }
         // A game that isn't ready (loading) just means asking again, and is no failed try.
         let asked = host.set_health(LOCAL_PED, to_game(health, FULL_HEALTH, body.max_health) as i32).is_ok();
-        self.write = Some(Write { seq: host.last_write(), at_ms: now_ms, tries: tries.saturating_add(asked.into()) });
+        self.write = Some(Write { seq: host.last_write(), at_ms: now_ms, tries: tries.saturating_add(asked.into()), asked, from: body.health });
     }
 
     /// The server brought the player back where it lies (`SixM.RevivePlayer`).
@@ -292,12 +320,13 @@ impl Fighter {
             return;
         }
         let _ = host.revive_local();
-        self.write = Some(Write { seq: host.last_write(), at_ms: now_ms, tries: tries + 1 });
+        self.write = Some(Write { seq: host.last_write(), at_ms: now_ms, tries: tries + 1, asked: true, from: 0.0 });
     }
 
     /// Brings the server's armour into the game and returns what to report. While the game doesn't show it, the
     /// server's own number goes back, so armour that is off here never changes the server's.
-    fn armour(&mut self, host: &mut dyn GameHost, body: &LocalBody, held: u8, now_ms: u64) -> u8 {
+    fn armour(&mut self, host: &mut dyn GameHost, body: &LocalBody, server: u8, now_ms: u64) -> u8 {
+        let held = self.armour_said.unwrap_or(server);
         if self.armour_bad {
             return held;
         }
@@ -308,7 +337,9 @@ impl Fighter {
         let Some((armour, max)) = body.armour.filter(|(a, m)| a.is_finite() && *m > 0.0) else { return held };
         if self.armour_on {
             let same = (armour - to_game(held, FULL_ARMOUR, max)).abs() < 0.5;
-            return if same { held } else { to_server(armour, FULL_ARMOUR, max) };
+            let now = if same { held } else { to_server(armour, FULL_ARMOUR, max) };
+            self.armour_said = Some(now);
+            return now;
         }
         let target = to_game(held, FULL_ARMOUR, max);
         let seen = self.armour_write.map_or(body.seen >= host.last_write(), |w| body.seen >= w.seq);
@@ -327,7 +358,7 @@ impl Fighter {
             return held;
         }
         let asked = host.set_armour(LOCAL_PED, target as i32).is_ok();
-        self.armour_write = Some(Write { seq: host.last_write(), at_ms: now_ms, tries: tries + u8::from(asked) });
+        self.armour_write = Some(Write { seq: host.last_write(), at_ms: now_ms, tries: tries + u8::from(asked), asked, from: armour });
         held
     }
 
@@ -380,6 +411,9 @@ impl Fighter {
     fn report(&mut self, body: &LocalBody, have: &BTreeMap<u32, u16>, now_ms: u64, out: &mut Vec<Event>) {
         let weapons = have.iter().map(|(w, a)| (*w, *a)).collect();
         out.push(Event::Loadout { rev: self.applied_rev, current: body.held, weapons });
+        if let Some((hand, _)) = self.known.as_ref().filter(|(hand, _)| *hand != body.held) {
+            self.hand_before = Some((*hand, now_ms));
+        }
         self.known = Some((body.held, have.clone()));
         self.fired.clear();
         self.reported_ms = Some(now_ms);
@@ -390,7 +424,7 @@ impl Fighter {
     #[allow(clippy::too_many_arguments)]
     fn apply(&mut self, host: &mut dyn GameHost, body: &LocalBody, have: &BTreeMap<u32, u16>, rev: u16, current: u32, list: BTreeMap<u32, u16>, now_ms: u64) {
         let (known_hand, known) = self.known.take().unwrap_or_default();
-        let mut c = Change { give: BTreeMap::new(), take: BTreeSet::new(), hand: 0, write: Write { seq: 0, at_ms: now_ms, tries: 1 } };
+        let mut c = Change { give: BTreeMap::new(), take: BTreeSet::new(), ammo: BTreeMap::new(), hand: 0, write: Write { seq: 0, at_ms: now_ms, tries: 1, asked: true, from: 0.0 } };
         for (w, ammo) in &list {
             // The server counted our shots down from the last report by itself.
             let was = known.get(w).map(|k| i64::from(*k) - i64::from(self.fired.get(w).copied().unwrap_or(0)));
@@ -409,29 +443,34 @@ impl Fighter {
                         // The server never heard of ours: it has at least what was given.
                         None => (*now).max(*ammo),
                         Some(_) if *ammo == 0 => 0,
-                        // A few rounds still on their way to the server are no gift.
-                        Some(was) if (0..=3).contains(&(i64::from(*ammo) - was)) && *ammo <= known[w] => *now,
+                        // Between the last report and what is left: shots the server hasn't heard of, or fired from
+                        // another weapon with the same ammo. No gift.
+                        Some(was) if i64::from(*ammo) >= was && *ammo <= known[w] => *now,
                         Some(was) => (i64::from(*now) + i64::from(*ammo) - was).clamp(0, i64::from(u16::MAX)) as u16,
                     };
-                    if to != *now {
-                        self.set_ammo(host, *w, to);
+                    if to != *now && self.set_ammo(host, *w, to) {
+                        c.ammo.insert(*w, *now);
                     }
                 }
             }
         }
         // An empty list takes everything (`RemoveAllPedWeapons`), also what was only just picked up.
         c.take = have.keys().filter(|w| !list.contains_key(w) && (list.is_empty() || known.contains_key(w))).copied().collect();
-        if current != 0 && current != known_hand && current != body.held {
+        let crossed = self.hand_before.is_some_and(|(hand, at)| hand == current && now_ms.saturating_sub(at) < SWITCH_MS);
+        if current != 0 && current != known_hand && current != body.held && !crossed {
             c.hand = current;
         }
         for w in &c.take {
             let _ = host.remove_weapon(LOCAL_PED, *w);
         }
-        for (w, ammo) in &c.give {
-            if host.give_weapon(LOCAL_PED, *w, i32::from(*ammo), *w == c.hand).is_err() {
+        let hand = c.hand;
+        c.give.retain(|w, ammo| {
+            let given = host.give_weapon(LOCAL_PED, *w, i32::from(*ammo), *w == hand).is_ok();
+            if !given {
                 self.note(format!("this game has no weapon {w:#010x}, or can't be given it"));
             }
-        }
+            given
+        });
         if c.hand != 0 && !c.give.contains_key(&c.hand) {
             let _ = host.select_weapon(LOCAL_PED, c.hand);
         }
@@ -443,12 +482,13 @@ impl Fighter {
         self.change = Some(c);
     }
 
-    fn set_ammo(&mut self, host: &mut dyn GameHost, w: u32, ammo: u16) {
+    /// True if the game was asked.
+    fn set_ammo(&mut self, host: &mut dyn GameHost, w: u32, ammo: u16) -> bool {
         if let Err(why) = host.feature(Feature::Ammo) {
             self.note(format!("ammo is off in this game ({why}); weapons it already has keep theirs"));
-        } else {
-            let _ = host.set_ammo(LOCAL_PED, w, i32::from(ammo));
+            return false;
         }
+        host.set_ammo(LOCAL_PED, w, i32::from(ammo)).is_ok()
     }
 
     /// True once the game shows the last change, or won't.
@@ -459,7 +499,10 @@ impl Fighter {
         }
         c.give.retain(|w, _| !have.contains_key(w));
         c.take.retain(|w| have.contains_key(w));
-        if c.give.is_empty() && c.take.is_empty() {
+        // Ammo is asked for once: a game that is full never shows more, and a second time might add twice.
+        let waited = now_ms.saturating_sub(c.write.at_ms) >= RETRY_MS;
+        c.ammo.retain(|w, before| !waited && have.get(w) == Some(before));
+        if c.give.is_empty() && c.take.is_empty() && c.ammo.is_empty() {
             self.change = None;
             return true;
         }
@@ -478,7 +521,7 @@ impl Fighter {
         for (w, ammo) in &c.give {
             let _ = host.give_weapon(LOCAL_PED, *w, i32::from(*ammo), *w == c.hand);
         }
-        c.write = Write { seq: host.last_write(), at_ms: now_ms, tries: c.write.tries + 1 };
+        c.write = Write { seq: host.last_write(), at_ms: now_ms, tries: c.write.tries + 1, asked: true, from: 0.0 };
         false
     }
 }
