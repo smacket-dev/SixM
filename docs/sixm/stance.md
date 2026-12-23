@@ -31,8 +31,8 @@ as a [script scenario](animations.md) and isn't reported a second time.
 
 ## Switches
 
-`SIXM_POSTURES=0` leaves other players' bodies standing (no cover, seats or drive-bys). `SIXM_WEAPON_LOOKS=0`
-neither reads nor applies attachments. A native this game build doesn't have turns off only what needs it.
+`SIXM_POSTURES=0` turns off cover, seats and drive-bys on other players' bodies (in cover they duck). `SIXM_WEAPON_LOOKS=0`
+neither reads nor applies attachments. A native this game build doesn't have turns off only what needs it, and attachments are off if the game's inventory routines differ from build 1.0.2.1.
 
 ## Known gaps
 

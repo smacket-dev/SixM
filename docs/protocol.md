@@ -591,7 +591,8 @@ aim_pitch i16    + up, ±32767 = ±90° (clamped)
 ```
 **Aim (B117):** `PlayerState::aim = Some([yaw, pitch])` (radians) replaces A105's stopgap of the camera yaw in
 `heading` and the pitch in `armor` while AIMING. Send it whenever the player aims (AIMING, FIRING or DRIVE_BY), `None`
-otherwise; `heading` stays the body's facing. Receivers interpolate it (yaw the short way) only between two
+otherwise. `heading` is the body's facing; while aiming on foot the game client sends the aim's yaw there too, since
+a body on foot turns to where it aims. Receivers interpolate it (yaw the short way) only between two
 samples that both have it.
 The `in_vehicle` flag decides whether the vehicle part follows. A whole state is 53 to 149 bytes; the server packs a
 tick's movement by encoded size into 980 bytes per datagram (`server/src/snapshot.rs`), which leaves at least 190 for

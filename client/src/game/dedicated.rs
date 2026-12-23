@@ -262,6 +262,7 @@ pub fn install(base: usize) -> Result<(), String> {
     let _ = super::blips::validate(base);
     // SixM v0.4: client scripts' native groups; a mismatch turns only that group off.
     script_game::validate(base);
+    posture::validate(base);
     // Only the SDK's engine, command and UI routines are used. Those access
     // the title base directly. Rust allocations use the host DLL's allocator.
     let link = LINK.get_or_init(|| Link {
@@ -2439,7 +2440,8 @@ impl World {
                     if speed < 0.3 && err <= 0.6 && !aim_holds {
                         if actor.held.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
                             // A102: a crouched player's body ducks instead of standing.
-                            if let Some(n) = if p.crouching { n_duck.or(n_stand_still) } else { n_stand_still } {
+                            let duck = p.crouching || stances.get(&p.id).is_some_and(|s| s.ducks());
+                            if let Some(n) = if duck { n_duck.or(n_stand_still) } else { n_stand_still } {
                                 let handle = Handle(unsafe { engine::script_handle(actor.ptr) });
                                 unsafe { cmd::invoke(n, Args::new().handle(handle).i32(2600), 0) };
                                 cmd_file::FOOT_HOLDS.fetch_add(1, Relaxed);
@@ -3524,7 +3526,7 @@ impl World {
                     // Not dressed yet (or the last try did not take), or the host sent a different list
                     // since (A115: the original was still being dressed when it was first captured).
                     let fold = outfit_fold(items);
-                    let changed = self.amb_outfit_worn.get(k).is_some_and(|f| *f != fold);
+                    let changed = self.amb_outfit_worn.get(k).map_or(body == super::handoff::Body::Staff, |f| *f != fold);
                     let what = super::handoff::clothes(body, a.dressed, changed, handoff);
                     if what == Clothes::Replace {
                         replace.push(*k);

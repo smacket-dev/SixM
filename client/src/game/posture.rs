@@ -3,8 +3,8 @@
 //!
 //! **Build checks.** Every native is found by its name hash; the part that needs a missing one stays off, and the
 //! body then does what it did before: stands, ducks, or rides with its hands in its lap. Attachments use VIper's
-//! inventory calls, whose addresses are checked at install with the rest, and read items' bytes through
-//! `mem::read_into`, which fails instead of faulting. `SIXM_WEAPON_LOOKS=0` turns attachments off and
+//! inventory calls: [`validate`] checks at install the addresses the world's own list doesn't, and a mismatch turns
+//! attachments off. Items' bytes are read through `mem::read_into`, which fails instead of faulting. `SIXM_WEAPON_LOOKS=0` turns attachments off and
 //! `SIXM_POSTURES=0` the poses of other players' bodies.
 use super::*;
 use crate::game::stance::{self, CoverIn, CoverTrack, LookTrack, Posture, PostureIn, RawItem, SitTrack};
@@ -40,7 +40,29 @@ fn postures_on() -> bool {
 }
 fn looks_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    switch(&ON, "SIXM_WEAPON_LOOKS")
+    LOOKS_CHECKED.load(Relaxed) && switch(&ON, "SIXM_WEAPON_LOOKS")
+}
+
+/// The item and inventory routines attachments call are this build's (set by [`validate`]).
+static LOOKS_CHECKED: AtomicBool = AtomicBool::new(false);
+
+/// Checks what `give_items`, `remove_item` and `item_def` call. Two globals have no bytes of their own: a checked
+/// instruction reads each (`INV_TXN_NONE` in `INV_ADD_ITEMS_CHECKED`, `ITEMDEF_REGISTRY` in `ITEMDEF_REGISTRY_READ`).
+pub(super) fn validate(base: usize) {
+    let sites = [
+        g::INV_ADD_ITEMS_CHECKED,
+        g::INV_BEGIN_TXN,
+        g::INV_TXN_REMOVE,
+        g::INV_SUBMIT_TXN,
+        g::ITEMDEF_FIND,
+        g::ITEMDEF_REGISTRY_READ,
+        g::ITEMDEF_NAME_LABEL,
+    ];
+    let ok = sites.iter().all(|site| {
+        let mut bytes = vec![0; site.bytes.len()];
+        site.is_known() && crate::game::mem::read_into(base + site.rva as usize, &mut bytes) && bytes == site.bytes
+    });
+    LOOKS_CHECKED.store(ok, Relaxed);
 }
 
 /// What we follow about the local player.
@@ -199,6 +221,11 @@ impl BodyStance {
     /// Sitting or in cover: the body stays as it is while its player shoots.
     pub(super) fn holds(&self) -> bool {
         matches!(self.now, Posture::Cover | Posture::Sit(_))
+    }
+
+    /// It should duck: its player crouches, or is in cover that this game can't give the body.
+    pub(super) fn ducks(&self) -> bool {
+        self.now == Posture::Duck
     }
 
     /// A body on foot. True = it sits or is in cover: nothing else moves it this tick.

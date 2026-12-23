@@ -59,16 +59,18 @@ impl CoverTrack {
             return false;
         };
         let fast = held(&mut self.fast_since, i.speed > COVER_FAST, now_ms, COVER_FAST_MS);
-        if !self.settled && now_ms.saturating_sub(since) >= COVER_SETTLE_MS {
+        let arrived = now_ms.saturating_sub(since) >= COVER_SETTLE_MS;
+        // An empty list is one that can't be read.
+        let tasks = i.tasks.filter(|t| !t.is_empty());
+        if let Some(t) = tasks.filter(|_| arrived && !self.settled) {
             self.settled = true;
-            self.own = i.tasks.unwrap_or_default().iter().copied().filter(|t| !self.before.contains(t)).collect();
+            self.own = t.iter().copied().filter(|t| !self.before.contains(t)).collect();
         }
+        // Until settled any new task counts, so a way in that was called off ends too.
+        let running = tasks.is_none_or(|t| t.iter().any(|t| if self.settled { self.own.contains(t) } else { !self.before.contains(t) }));
+        let gone = held(&mut self.gone_since, !i.asked && !running, now_ms, COVER_GONE_MS);
         // The way in can be a run: speed counts only once the player had time to arrive.
-        let left = self.settled && !i.asked && {
-            let running = i.tasks.is_none_or(|t| self.own.iter().any(|o| t.contains(o)));
-            let gone = held(&mut self.gone_since, !self.own.is_empty() && !running, now_ms, COVER_GONE_MS);
-            gone || fast || i.speed > COVER_RUN
-        };
+        let left = !i.asked && (gone || (arrived && (fast || i.speed > COVER_RUN)));
         if i.out || left {
             self.since = None;
             self.read_ms = None;
@@ -210,6 +212,9 @@ pub struct PostureIn {
     pub sit_works: bool,
 }
 
+/// A body is put in cover below this speed.
+const COVER_BODY_SPEED: f32 = 2.0;
+
 pub fn posture(i: PostureIn) -> Posture {
     if i.airborne || i.aiming {
         // The aim task (or the jump) needs the body; it can't aim out of a cover it was put in.
@@ -218,7 +223,8 @@ pub fn posture(i: PostureIn) -> Posture {
     if i.sitting != 0 && i.sit_works && i.speed < 0.8 {
         return Posture::Sit(i.sitting);
     }
-    match (i.in_cover, i.cover_works, i.crouching) {
+    // Still running there (or away): the usual walking tasks do that better than one cover task after another.
+    match (i.in_cover && i.speed < COVER_BODY_SPEED, i.cover_works, i.crouching) {
         (true, true, _) => Posture::Cover,
         (true, false, _) | (_, _, true) => Posture::Duck, // behind a low wall, ducking comes closest
         _ => Posture::Stand,
@@ -296,6 +302,16 @@ mod tests {
         // And again.
         assert!(step(&mut c, &mut t, 100, CoverIn { asked: true, tasks: Some(&[1, 9]), ..Default::default() }));
         assert!(!step(&mut c, &mut t, 50, CoverIn { out: true, tasks: Some(&[1, 9]), ..Default::default() }), "got in a car");
+    }
+
+    #[test]
+    fn a_way_into_cover_that_was_called_off_is_no_cover() {
+        for asked_ms in [100, 500, 1_000] {
+            let (mut c, mut t) = (CoverTrack::default(), 0);
+            step(&mut c, &mut t, 300, CoverIn { tasks: Some(&[1, 2]), ..Default::default() });
+            assert!(step(&mut c, &mut t, asked_ms, CoverIn { asked: true, tasks: Some(&[1, 2]), ..Default::default() }));
+            assert!(!step(&mut c, &mut t, 400, CoverIn { tasks: Some(&[1, 2]), ..Default::default() }), "{asked_ms}");
+        }
     }
 
     #[test]
@@ -386,6 +402,7 @@ mod tests {
         assert_eq!(posture(PostureIn { in_cover: true, crouching: true, ..i }), Posture::Cover);
         assert_eq!(posture(PostureIn { in_cover: true, cover_works: false, ..i }), Posture::Duck);
         assert_eq!(posture(PostureIn { in_cover: true, aiming: true, ..i }), Posture::Stand);
+        assert_eq!(posture(PostureIn { in_cover: true, speed: 4.0, ..i }), Posture::Stand, "still running there");
         assert_eq!(posture(PostureIn { sitting: 4, in_cover: true, ..i }), Posture::Sit(4));
         assert_eq!(posture(PostureIn { sitting: 4, speed: 1.4, ..i }), Posture::Stand, "walked off before the news came");
         assert_eq!(posture(PostureIn { sitting: 4, sit_works: false, ..i }), Posture::Stand);
