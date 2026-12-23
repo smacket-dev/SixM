@@ -166,6 +166,14 @@ pub struct Plan {
     pub steps: Vec<String>,
 }
 
+/// SixM: another multiplayer mod, or an older SixM, in a mods folder that isn't the launcher's to change.
+fn conflict_in(mods: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(mods).ok()?.flatten().map(|e| e.path()).find(|p| {
+        let n = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        p.is_file() && (crate::vodka::is_other_mod(&n) || is_client_dll(&n))
+    })
+}
+
 /// Checks a request. Ok with the plan (and warnings), or Err with what to fix.
 pub fn plan(req: &JoinRequest) -> Result<(Plan, Vec<Problem>), Vec<Problem>> {
     let mut problems = Vec::new();
@@ -173,17 +181,19 @@ pub fn plan(req: &JoinRequest) -> Result<(Plan, Vec<Problem>), Vec<Problem>> {
     let vodka = crate::vodka::is_vodka(&req.larp_root); // SixM: no console scripts
     let check = larp::check(&req.larp_root);
     if req.larp_root.as_os_str().is_empty() {
-        block("Choose your VODKA folder under Settings > Game.".into()); // SixM: host
+        block("Choose your VODKA or larp folder under Settings > Game.".into()); // SixM: host
     } else if !check.is_larp() {
-        block("Choose the folder containing vodka.exe and vodka-launcher.exe.".into()); // SixM: host
+        block("Choose the folder with vodka.exe and vodka-launcher.exe, or larp's folder with series-s.cmd, under Settings > Game.".into()); // SixM: host
     } else if vodka {
         if let Some(path) = crate::vodka::mods_elsewhere(&req.larp_root) {
             block(format!("VODKA loads mods from {}. Reset its mods folder to the default before joining.", path.display()));
         }
     } else if !req.larp_root.join(req.console.script()).is_file() {
-        block(format!("This Larp folder has no {}.", req.console.script()));
+        block(format!("This larp folder has no {}. Choose the other console under Settings > Game.", req.console.script()));
     } else if !check.game_ok {
-        block("Larp doesn't know where your game is yet: choose your game folder on the Larp page.".into());
+        block("larp doesn't know where your game is yet: choose your game folder under Settings > Game.".into());
+    } else if let Some(p) = std::env::var_os("LOCALAPPDATA").and_then(|l| conflict_in(&Path::new(&l).join("larp").join("mods"))) {
+        block(format!("larp would also load {}, another multiplayer mod. Move it out of that folder before joining.", p.display()));
     }
     if let Err(e) = check_name(&req.name) {
         block(e);
@@ -335,7 +345,7 @@ pub fn launch(req: &JoinRequest, plan: &Plan, cache: &Path) -> io::Result<Vec<St
 /// Everything LAUNCH does before starting larp: the DLL into `mods\`, the chosen save into larp.
 pub fn prepare(req: &JoinRequest, plan: &Plan, cache: &Path) -> io::Result<Vec<String>> {
     if larp::is_running() {
-        return Err(io::Error::other("Close the game and VODKA launcher first."));
+        return Err(io::Error::other("Close the game and VODKA's launcher first."));
     }
     let mut notes = Vec::new();
     if !req.addons_ready && crate::addons::in_place(&req.larp_root) { // SixM v0.5: another server's add-ons don't come along
@@ -345,10 +355,8 @@ pub fn prepare(req: &JoinRequest, plan: &Plan, cache: &Path) -> io::Result<Vec<S
             Err(e) => return Err(io::Error::other(format!("the last server's add-ons can't be taken out: {e}"))),
         }
     }
-    if crate::vodka::is_vodka(&req.larp_root) { // SixM: avoid loading two multiplayer mods
-        for n in crate::vodka::park_other_mods(&req.larp_root)? {
-            notes.push(format!("Moved {n} to mods-off"));
-        }
+    for n in crate::vodka::park_other_mods(&req.larp_root)? { // SixM: avoid loading two multiplayer mods
+        notes.push(format!("Moved {n} to mods-off"));
     }
     for n in install_dll(&req.larp_root, &plan.dll)? {
         notes.push(format!("Moved {n} to mods-off"));
@@ -365,9 +373,8 @@ pub fn prepare(req: &JoinRequest, plan: &Plan, cache: &Path) -> io::Result<Vec<S
 fn start(root: &Path, script: &Path, env: &[(String, String)]) -> io::Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-    std::process::Command::new("cmd.exe")
-        .arg("/c")
-        .arg(script)
+    // Rust quotes a .cmd path for cmd.exe itself; `cmd /c` with a path like `Larp (1)` runs only its first word.
+    std::process::Command::new(script)
         .current_dir(root)
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .creation_flags(CREATE_NEW_CONSOLE)
@@ -472,6 +479,37 @@ mod tests {
         req.host = "1.2".into();
         let errs = plan(&req).unwrap_err();
         assert_eq!(errs.iter().filter(|p| p.blocks).count(), 2);
+    }
+
+    /// SixM: joining on larp puts everything in place, as it does on VODKA, up to starting `series-s.cmd`.
+    #[test]
+    fn prepares_a_larp_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let root = larp_folder(t.path());
+        std::fs::create_dir_all(root.join("mods/loose/mine")).unwrap();
+        std::fs::write(root.join("mods/larp_online.dll"), b"other").unwrap();
+        std::fs::create_dir_all(root.join("bin/mods")).unwrap();
+        std::fs::write(root.join("bin/mods/larp_online.dll"), b"other").unwrap();
+        std::fs::write(root.join("bin/mods/sixm-0.0.91-sixm.4-lan.dll"), b"old").unwrap();
+        std::fs::write(root.join("bin/mods/mine.dll"), b"mine").unwrap();
+        assert!(conflict_in(&root.join("bin/mods")).is_some() && conflict_in(&root.join("none")).is_none());
+        let dll = t.path().join("sixm-0.0.92-sixm.7-lan.dll");
+        std::fs::write(&dll, b"client").unwrap();
+        let mut req = JoinRequest { larp_root: root.clone(), name: "Lucia".into(), host: "25.1.2.3".into(), dll: Some(dll), ..Default::default() };
+        let (p, _) = plan(&req).unwrap();
+        assert!(p.steps.iter().any(|s| s.starts_with("Start larp (Xbox Series S)")), "{:?}", p.steps);
+        prepare(&req, &p, &t.path().join("cache")).unwrap();
+        assert_eq!(std::fs::read(root.join("mods/sixm-0.0.92-sixm.7-lan.dll")).unwrap(), b"client");
+        assert!(root.join("mods-off/larp_online.dll").is_file() && !root.join("mods/larp_online.dll").exists());
+        assert!(root.join("mods/loose/mine").is_dir());
+        assert_eq!(std::fs::read_dir(root.join("bin/mods")).unwrap().count(), 1, "only the player's own mod stays");
+        assert_eq!(std::fs::read_dir(root.join("mods-off")).unwrap().count(), 3);
+        // Nothing starts without the console's script or the game folder.
+        req.console = Console::SeriesX;
+        assert!(plan(&req).unwrap_err()[0].text.contains("series-x.cmd"));
+        req.console = Console::SeriesS;
+        std::fs::remove_file(root.join("game-dir.txt")).unwrap();
+        assert!(plan(&req).unwrap_err()[0].text.contains("where your game is"));
     }
 
     #[test]

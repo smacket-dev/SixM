@@ -1,5 +1,6 @@
 # SixM: puts this PC's SixM logs into one ZIP on the Desktop, to send to the host after a crash or a test.
-# SixM's version of upstream's Send-Logs.ps1, for VODKA's layout.
+# SixM's version of upstream's Send-Logs.ps1, for VODKA's layout. The launcher also runs it with larp's folder as
+# -VodkaRoot; larp's own logs\play.log then goes in instead of VODKA's log.
 # In it: the newest client log and status, the sessions Join-Vodka kept (<VODKA folder>\sixm-logs, the five
 # newest), the end of VODKA's own log (%APPDATA%\app.skuza.vodka\logs\launcher.log, last 8 MB: it only grows),
 # the SixM launcher's session logs and, on the host's PC, the server logs.
@@ -46,7 +47,11 @@ foreach ($f in @('mods\sixm-lan-client.log', 'mods\sixm-lan-status.json', 'mods\
              'mods\revived-lan-client.log', 'mods\revived-lan-status.json', 'mods\revived.log')) {
     Take (Join-Path $vodka $f) 'newest'
 }
-Take-Tail (Join-Path $env:APPDATA 'app.skuza.vodka\logs\launcher.log') 'vodka' 8MB
+if (Test-Path -LiteralPath (Join-Path $vodka 'bin\larp.exe') -PathType Leaf) {
+    foreach ($f in 'play.log', 'play.log.err') { Take-Tail (Join-Path $vodka "logs\$f") 'larp' 8MB }
+} else {
+    Take-Tail (Join-Path $env:APPDATA 'app.skuza.vodka\logs\launcher.log') 'vodka' 8MB
+}
 foreach ($kept in (Join-Path $vodka 'sixm-logs'), (Join-Path $vodka 'revived-logs')) {  # revived-logs: older kits
 if (Test-Path -LiteralPath $kept) {
     Get-ChildItem -LiteralPath $kept -Directory | Sort-Object Name -Descending | Select-Object -First 5 | ForEach-Object {

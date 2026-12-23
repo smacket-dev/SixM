@@ -131,7 +131,7 @@ struct Client {
 
 impl Client {
     fn new(name: &str, addr: SocketAddr) -> Self {
-        let cfg = ClientConfig { name: name.into(), password: String::new(), version: V, exe_sha256: [0; 32], identity: revived_net::Identity::for_bot(name) };
+        let cfg = ClientConfig { name: name.into(), password: String::new(), version: V, game_host: Default::default(), exe_sha256: [0; 32], identity: revived_net::Identity::for_bot(name) };
         Self { link: ClientLink::new(cfg), addr, id: None, heard: [0; 256], arrived: [0; 256], sent_rseq: None, stream: StreamView::default(), bufs: BTreeMap::new(), roster: BTreeMap::new() }
     }
 }

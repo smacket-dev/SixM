@@ -1,5 +1,7 @@
 # VODKA facts (Phase 0)
 
+How SixM handles the differences between VODKA and larp today: [game hosts](hosts.md).
+
 Checked 2026-12-13 against **VODKA v0.7.0** (tag `v0.7.0`, commit `ad61e45`, source
 [skuza-oss/vodka](https://github.com/skuza-oss/vodka), GPL-3.0-or-later) and ReVIvedMP 0.0.91. Static checks
 only (source and the installed `vodka.exe`); nothing has been run in game yet.

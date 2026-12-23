@@ -331,7 +331,7 @@ mod tests {
             max_seen
         });
         let epoch = Instant::now();
-        let cfg = |name: &str| ClientConfig { name: name.into(), password: String::new(), version: [0, 0, 1], exe_sha256: [0; 32], identity: revived_net::Identity::for_bot(name) };
+        let cfg = |name: &str| ClientConfig { name: name.into(), password: String::new(), version: [0, 0, 1], game_host: Default::default(), exe_sha256: [0; 32], identity: revived_net::Identity::for_bot(name) };
         // The "bot": a second net thread whose tick side sends a fixed state 10 m ahead of the mock player.
         let (bot_in_tx, _bot_in_rx) = channel();
         let (bot_out_tx, bot_out_rx) = channel();
@@ -378,7 +378,7 @@ mod tests {
         let config = revived_server::Config::parse("mods_refuse = \"trainer.asi\"").unwrap();
         let mut server = revived_server::Server::new(config, [0, 0, 1]);
         let stop = Arc::new(AtomicBool::new(false));
-        let cfg = ClientConfig { name: "me".into(), password: String::new(), version: [0, 0, 1], exe_sha256: [0; 32], identity: revived_net::Identity::for_bot("me") };
+        let cfg = ClientConfig { name: "me".into(), password: String::new(), version: [0, 0, 1], game_host: Default::default(), exe_sha256: [0; 32], identity: revived_net::Identity::for_bot("me") };
         let (in_tx, in_rx) = channel();
         let (_out_tx, out_rx) = channel();
         let (log_tx, log_rx) = channel();
@@ -411,7 +411,7 @@ mod tests {
             let addr = srv.local_addr().unwrap();
             let expected = revived_net::Identity::from_seed([1; 32]).server_key();
             let trust = Trust::new(std::path::Path::new("unused"), "local", addr, Some(expected)).unwrap();
-            let cfg = ClientConfig { name: "me".into(), password: String::new(), version: [0, 0, 1], exe_sha256: [0; 32], identity: revived_net::Identity::for_bot("me") };
+            let cfg = ClientConfig { name: "me".into(), password: String::new(), version: [0, 0, 1], game_host: Default::default(), exe_sha256: [0; 32], identity: revived_net::Identity::for_bot("me") };
             let stop = Arc::new(AtomicBool::new(false));
             let ((in_tx, in_rx), (_out_tx, out_rx), (key_tx, key_rx)) = (channel(), channel(), channel());
             let nstop = stop.clone();
@@ -470,7 +470,7 @@ mod tests {
             left
         });
         let epoch = Instant::now();
-        let cfg = |name: &str| ClientConfig { name: name.into(), password: String::new(), version: [0, 0, 1], exe_sha256: [0; 32], identity: revived_net::Identity::for_bot(name) };
+        let cfg = |name: &str| ClientConfig { name: name.into(), password: String::new(), version: [0, 0, 1], game_host: Default::default(), exe_sha256: [0; 32], identity: revived_net::Identity::for_bot(name) };
         let (other_tx, other_rx) = channel();
         let (_other_out, other_out_rx) = channel::<ToNet>();
         let ostop = stop.clone();

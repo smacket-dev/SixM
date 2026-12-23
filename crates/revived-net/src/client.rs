@@ -28,6 +28,8 @@ pub struct ClientConfig {
     /// SixM v0.3: who this player is. Signs the server's challenge; the server derives the player's `sixm:`
     /// identifier from it.
     pub identity: crate::Identity,
+    /// SixM (protocol 29): what this player's game runs on.
+    pub game_host: revived_proto::host::HostInfo,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -395,7 +397,7 @@ impl ClientLink {
             (LinkState::Connecting, Message::AuthChallenge { scope, nonce }) => {
                 self.last_heard_us = Some(now_us);
                 let (key, signature) = self.cfg.identity.sign(&scope, &nonce, &self.channel);
-                let proof = raw(Message::AuthProof { nonce, key, signature });
+                let proof = raw(Message::AuthProof { nonce, key, signature, game_host: self.cfg.game_host.clone() });
                 self.proof = Some((scope, proof.clone()));
                 self.last_hello_us = Some(now_us);
                 out.push(proof);

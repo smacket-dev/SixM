@@ -6,7 +6,7 @@ use revived_net::{ClientConfig, ClientLink, Connection, Identity, LinkEvent};
 const SESSION: u32 = 0x5EED;
 
 fn joined() -> (ClientLink, Connection) {
-    let mut c = ClientLink::new(ClientConfig { name: "me".into(), password: String::new(), version: [0, 0, 0], exe_sha256: [0; 32], identity: Identity::for_bot("me") });
+    let mut c = ClientLink::new(ClientConfig { name: "me".into(), password: String::new(), version: [0, 0, 0], game_host: Default::default(), exe_sha256: [0; 32], identity: Identity::for_bot("me") });
     let mut s = Connection::new(SESSION);
     c.receive(s.build(Message::Welcome { player_id: 0, tick_rate: 20, server_time_us: 0, players: Vec::new(), max_players: 16, more: 0 }), 0);
     (c, s)

@@ -7,7 +7,7 @@ fn movement_continues_before_health_application_and_restarts_clear_ack() {
         name: "me".into(),
         password: String::new(),
         version: [0, 0, 0],
-        exe_sha256: [0; 32],
+        game_host: Default::default(), exe_sha256: [0; 32],
         identity: Identity::for_bot("me"),
     });
     let welcome = |session| {

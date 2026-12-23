@@ -185,7 +185,7 @@ $(Get-NotesSection "$dir\CHANGELOG.md")
 
 ## Get started
 
-You need Windows, VODKA and your own copy of the game. Extract **$name.zip** into a new folder, start **SixM-Launcher.exe** and follow START-HERE.md. Read UPGRADE.md before replacing a build.
+You need Windows, VODKA or larp, and your own copy of the game. Extract **$name.zip** into a new folder, start **SixM-Launcher.exe** and follow START-HERE.md. Read UPGRADE.md before replacing a build.
 
 [Every change](https://github.com/smacket-dev/SixM/blob/$commit/CHANGELOG.md) - [Source of this build](https://github.com/smacket-dev/SixM/tree/$commit) - Credits are in LEGAL.md, NOTICE.md and LICENSE.
 

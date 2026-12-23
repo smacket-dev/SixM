@@ -14,7 +14,7 @@ fn addr(n: u16) -> SocketAddr {
 }
 
 fn cfg(name: &str, password: &str) -> ClientConfig {
-    ClientConfig { name: name.into(), password: password.into(), version: V, exe_sha256: [7; 32], identity: Identity::for_bot(name) }
+    ClientConfig { name: name.into(), password: password.into(), version: V, game_host: Default::default(), exe_sha256: [7; 32], identity: Identity::for_bot(name) }
 }
 
 struct Client {

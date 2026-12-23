@@ -23,6 +23,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use revived_net::proto::{ChannelId, Message, Packet, RefuseReason, MAX_CONNECTING_TEXT};
+use revived_net::proto::host::HostInfo;
 use revived_net::proto::mods::ModEntry;
 use revived_net::raw;
 
@@ -85,6 +86,8 @@ pub(crate) struct Pending {
     /// SixM (protocol 27): the encrypted channel the proof came in on.
     pub channel: ChannelId,
     pub identifiers: Vec<String>,
+    /// SixM (protocol 29): what its game runs on.
+    pub game_host: HostInfo,
     pub last_heard_us: u64,
     pub stage: Stage,
     /// The newest progress text (scripts' `deferrals.update`), cut to [`MAX_CONNECTING_TEXT`].
@@ -181,6 +184,7 @@ impl Server {
         nonce: [u8; 32],
         channel: ChannelId,
         identifiers: Vec<String>,
+        game_host: HostInfo,
         now_us: u64,
         out: &mut Vec<(Packet, SocketAddr)>,
     ) {
@@ -219,6 +223,7 @@ impl Server {
             nonce,
             channel,
             identifiers,
+            game_host,
             last_heard_us: now_us,
             stage: Stage::Mods { deadline_us: now_us.saturating_add(mods::REPORT_TIMEOUT_US) },
             text: String::new(),

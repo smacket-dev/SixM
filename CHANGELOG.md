@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Players on VODKA and larp can share a server (docs/sixm/hosts.md), **protocol 29** (AuthProof grows; protocols 0-28 are
+  refused). The launcher finds, prepares and starts larp again beside VODKA, with its game folder and console under
+  Settings > Game. The game tells the server its host, versions and whether it has the add-on mod loader.
+  `status`, the join log line and the dashboard show them, and `set sixm_allowedHosts "vodka, larp@1.0.2.1"` chooses who may
+  join. On a game version SixM doesn't know, it now stays off and says so on screen. On VODKA it never installs the
+  look-function hook that VODKA uses itself. `revived-bot --game-host` poses as a host. Not verified in game.
 - Weapons, ammo, health and armour from the server now reach the player's game: `GiveWeaponToPed`, `SetPedArmour`, pickup
   rewards, hits, deaths and `SixM.RevivePlayer` (docs/sixm/weapons.md "In the game"). No protocol change. The client tells
   the server which health it has applied only once the game shows it, so a hit counts once and falls reach the server.

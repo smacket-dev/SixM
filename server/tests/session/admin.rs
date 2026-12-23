@@ -73,7 +73,7 @@ impl Host {
             for l in std::mem::take(&mut self.w.server.log) {
                 self.s.player_event(&mut self.console, &l);
                 match &l {
-                    LogLine::Joined { id, name, addr, identifiers, .. } => self.console.joined(*id, name, &addr.to_string(), identifiers),
+                    LogLine::Joined { id, name, addr, identifiers, game_host, .. } => self.console.joined(*id, name, &addr.to_string(), identifiers, game_host),
                     LogLine::Left { id, name, why } => {
                         self.console.left(*id, name);
                         self.log.push(format!("left #{id} {name}: {why}"));
@@ -144,7 +144,7 @@ fn a_kicked_player_hears_why_and_may_come_back() {
     let (ia, ib) = (h.id(a), h.id(b));
     let status = h.console("status");
     assert_eq!(status[0], "2 players");
-    assert_eq!(status[1], format!("#{ia} \"Ari\" {} {}", sixm("Ari"), h.w.clients[a].addr));
+    assert_eq!(status[1], format!("#{ia} \"Ari\" {} {} on unknown, game unknown", sixm("Ari"), h.w.clients[a].addr));
 
     assert_eq!(h.console(&format!("clientkick {ia} spamming chat")), [format!("Kicked #{ia} \"Ari\".")]);
     h.run(4);
@@ -234,7 +234,7 @@ fn players_need_command_aces_to_kick_and_ban() {
     // Kim's identifier holds group.mod: ban works, kick (not granted) doesn't. status hides addresses from players.
     h.chat(kim, "/status");
     let said: Vec<String> = chat(&h.w.clients[kim]).into_iter().map(|(_, t)| t).collect();
-    assert!(said.contains(&format!("#{is} \"Sam\" {}", sixm("Sam"))), "{said:?}");
+    assert!(said.contains(&format!("#{is} \"Sam\" {} on unknown, game unknown", sixm("Sam"))), "{said:?}");
     h.chat(kim, &format!("/kick {ij}"));
     h.chat(kim, &format!("/ban {is} 1d griefing"));
     let said: Vec<String> = chat(&h.w.clients[kim]).into_iter().map(|(_, t)| t).collect();

@@ -14,7 +14,7 @@ without scripts. This is roadmap item "Live administration". It changes no wire 
 
 | Command | What it does |
 | --- | --- |
-| `status` | Lists players: server ID, name and `sixm:` identifier. The console also sees each player's address. |
+| `status` | Lists players: server ID, name, `sixm:` identifier and [what their game runs on](hosts.md). The console also sees each player's address. |
 | `clientkick <id> [reason]`, `kick <id> [reason]` | Removes a player. They see the reason and may join again. |
 | `ban <id or identifier> <length> [reason]` | Bans an identity and removes every player holding it. `<length>` is `perm` or a number with `m`, `h`, `d` or `w` (`30m`, `12h`, `7d`, `2w`), at most ten years. |
 | `unban <identifier>` | Lifts a ban. |
