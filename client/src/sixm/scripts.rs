@@ -235,6 +235,7 @@ impl HostState {
                     armour: 0,
                     vehicle: 0,
                     weapon: s.weapon,
+                    upright: 1.0,
                 })
             });
         }
@@ -546,16 +547,19 @@ impl GameHost for TickHost {
     fn vehicle_class_state(&self, veh: Entity) -> HostResult<(u8, revived_proto::VehicleExt)> {
         let s = self.0.borrow();
         s.on(Feature::Entities)?;
-        s.snap.vehicles.get(&veh).copied().ok_or_else(|| HostError::failed(format!("{veh} is not a vehicle a script made")))
+        s.snap.vehicles.get(&veh).copied().ok_or_else(|| HostError::failed(format!("{veh} is not a vehicle a script made or this player was in")))
     }
     fn control_vehicle(&mut self, veh: Entity, c: sixm_lua_client::VehicleControl) -> HostResult<()> {
         let mut s = self.0.borrow_mut();
         s.on(c.feature())?;
-        if s.made.get(&veh) != Some(&EntityKind::Vehicle) {
-            return Err(HostError::failed(format!("{veh} is not a vehicle a script made")));
+        if s.made.get(&veh) != Some(&EntityKind::Vehicle) && !s.snap.vehicles.contains_key(&veh) {
+            return Err(HostError::failed(format!("{veh} is not a vehicle a script made or this player was in")));
         }
         s.send(Op::Vehicle(veh, c));
         Ok(())
+    }
+    fn show_back_weapons(&mut self, on: bool) {
+        crate::game::BACK_HIDDEN.store(!on, std::sync::atomic::Ordering::Relaxed);
     }
     // SixM v0.2 (protocol 17): the game side applies these once a second with the server's rules (wanted_rules_tick).
     fn wanted_level(&self) -> HostResult<u8> {
@@ -1193,7 +1197,7 @@ mod tests {
         use std::sync::Arc;
         let mut index = bridge::ModelIndex::default();
         index.insert(0xAAAA_0000_1234_5678, EntityKind::Vehicle);
-        let me = EntityInfo { kind: EntityKind::Ped, model: 7, pos: [1.0, 2.0, 3.0], heading: 0.0, health: 150, max_health: 200, armour: 0, vehicle: 0, weapon: 0 };
+        let me = EntityInfo { kind: EntityKind::Ped, model: 7, pos: [1.0, 2.0, 3.0], heading: 0.0, health: 150, max_health: 200, armour: 0, vehicle: 0, weapon: 0, upright: 1.0 };
         let mut snap = bridge::Snapshot { models: Some(Arc::new(index)), clock: Some([8, 30, 0]), ..Default::default() };
         snap.entities.insert(1, me);
         snap.off.insert(Feature::Armour, "GET_PED_ARMOUR isn't in this game".into());
@@ -1240,7 +1244,7 @@ mod tests {
         assert!(matches!(ops.as_slice(), [(3, Op::Create { handle: 0x100, kind: EntityKind::Vehicle, model: 0xAAAA_0000_1234_5678, .. })]), "{ops:?}");
         // The car exists once the game side reports it.
         snap.applied = 3;
-        snap.entities.insert(0x100, EntityInfo { kind: EntityKind::Vehicle, model: 0xAAAA_0000_1234_5678, pos: [5.0, 0.0, 0.0], heading: 90.0, health: 1000, max_health: 1000, armour: 0, vehicle: 0, weapon: 0 });
+        snap.entities.insert(0x100, EntityInfo { kind: EntityKind::Vehicle, model: 0xAAAA_0000_1234_5678, pos: [5.0, 0.0, 0.0], heading: 90.0, health: 1000, max_health: 1000, armour: 0, vehicle: 0, weapon: 0, upright: 1.0 });
         *bridge::SNAPSHOT.lock().unwrap() = Some(Arc::new(snap.clone()));
         let _ = s.tick(local, None, 3_000);
         let ops: Vec<Op> = bridge::OPS.lock().unwrap().drain(..).map(|(_, o)| o).collect();
@@ -1263,7 +1267,7 @@ mod tests {
     fn map_fire_and_effect_natives_cross_to_the_game_side() {
         let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         use sixm_lua_client::{EntityInfo, EntityKind};
-        let me = EntityInfo { kind: EntityKind::Ped, model: 7, pos: [1.0, 2.0, 3.0], heading: 0.0, health: 150, max_health: 200, armour: 0, vehicle: 0, weapon: 0 };
+        let me = EntityInfo { kind: EntityKind::Ped, model: 7, pos: [1.0, 2.0, 3.0], heading: 0.0, health: 150, max_health: 200, armour: 0, vehicle: 0, weapon: 0, upright: 1.0 };
         let mut snap = bridge::Snapshot { player_interior: Some(77), ..Default::default() };
         snap.entities.insert(1, me);
         *bridge::SNAPSHOT.lock().unwrap() = Some(Arc::new(snap.clone()));
@@ -1335,13 +1339,59 @@ mod tests {
         *bridge::SNAPSHOT.lock().unwrap() = None;
     }
 
+    /// SixM v0.2 (protocol 24): the vehicle this player sits in can be controlled though no script made it, but not deleted.
+    #[test]
+    fn a_vehicle_the_game_made_takes_lights_and_siren_but_no_delete() {
+        use sixm_lua_client::VehicleControl as V;
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        const CAR: Entity = 0x7D00_0000_0001;
+        let ped = EntityInfo { kind: EntityKind::Ped, model: 7, pos: [1.0, 2.0, 3.0], heading: 0.0, health: 150, max_health: 200, armour: 0, vehicle: CAR, weapon: 0, upright: 1.0 };
+        let mut snap = bridge::Snapshot::default();
+        snap.entities.insert(1, ped);
+        snap.entities.insert(CAR, EntityInfo { kind: EntityKind::Vehicle, vehicle: 0, upright: -0.5, ..ped });
+        let ext = revived_proto::VehicleExt { lights: revived_proto::light_bits::SIREN, ..Default::default() };
+        snap.vehicles.insert(CAR, (0, ext));
+        *bridge::SNAPSHOT.lock().unwrap() = Some(Arc::new(snap));
+        bridge::OPS.lock().unwrap().clear();
+        let mut s = Scripts::new(None);
+        s.on_link_event(&LinkEvent::Joined { player_id: 3, players: vec![] });
+        let files = vec![("c.lua".to_string(), br#"
+            CreateThread(function()
+            local v = GetVehiclePedIsIn(PlayerPedId(), false)
+            print(IsVehicleSirenOn(v), IsVehicleSirenAudioOn(v), IsEntityUpsidedown(v), IsEntityUpright(v, 60.0))
+            SetVehicleHasMutedSirens(v, true) SetVehicleIndicatorLights(v, 1, true) SetVehicleOnGroundProperly(v)
+            DeleteEntity(v)
+            SetVehicleSiren(999, true)
+            SixM.ShowBackWeapons(false)
+            end)
+        "#.to_vec())];
+        let list = FileList::of(&files).encode();
+        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "v".into(), list: resource::digest(&list), size: list.len() as u32 }));
+        for blob in [&list, &files[0].1] {
+            for ev in resource::split(blob) {
+                s.on_link_event(&LinkEvent::Event(ev));
+            }
+        }
+        let _ = s.tick(Some(PlayerState::default()), None, 1_000);
+        let ops: Vec<Op> = bridge::OPS.lock().unwrap().drain(..).map(|(_, o)| o).collect();
+        assert_eq!(ops, [Op::Vehicle(CAR, V::SirenMuted(true)), Op::Vehicle(CAR, V::Indicator { left: true, on: true }), Op::Vehicle(CAR, V::OnGround)]);
+        assert!(crate::game::BACK_HIDDEN.load(Relaxed));
+        s.on_link_event(&LinkEvent::Event(Event::ResourceStop { name: "v".into() }));
+        assert!(!crate::game::BACK_HIDDEN.load(Relaxed), "a stopped resource hides nothing");
+        let log = s.take_log();
+        assert!(log.iter().any(|l| l.ends_with("true\ttrue\ttrue\tfalse")), "{log:?}");
+        assert!(log.iter().any(|l| l.contains("SetVehicleSiren") && l.contains("this player was in")), "{log:?}");
+        bridge::ACTIVE.store(false, Relaxed);
+        *bridge::SNAPSHOT.lock().unwrap() = None;
+    }
+
     #[test]
     fn blips_subtitles_draws_and_key_mappings_cross_to_the_game_side() {
         use sixm_lua_client::{Device, Rebind};
         let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let mut snap = bridge::Snapshot::default();
         snap.off.insert(Feature::BlipRoutes, "GPS routes aren't mapped".into());
-        snap.entities.insert(1, EntityInfo { kind: EntityKind::Ped, model: 7, pos: [1.0, 2.0, 3.0], heading: 0.0, health: 150, max_health: 200, armour: 0, vehicle: 0, weapon: 0 });
+        snap.entities.insert(1, EntityInfo { kind: EntityKind::Ped, model: 7, pos: [1.0, 2.0, 3.0], heading: 0.0, health: 150, max_health: 200, armour: 0, vehicle: 0, weapon: 0, upright: 1.0 });
         *bridge::SNAPSHOT.lock().unwrap() = Some(Arc::new(snap));
         bridge::OPS.lock().unwrap().clear();
         bridge::KEY_MAPPINGS.lock().unwrap().clear();

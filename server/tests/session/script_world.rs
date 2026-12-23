@@ -1959,6 +1959,15 @@ RegisterCommand('vinfo', function(_, a)
         GetTrainCarriageIndex(v), GetTrainCarriageEngine(v) ~= 0, GetTrainTrackIndex(v), GetTrainDirection(v),
         GetTrainForwardCarriage(v) ~= 0, GetTrainBackwardCarriage(v) ~= 0, IsTrainCaboose(v))
 end)
+RegisterCommand('lights', function(_, a)
+    local v = tonumber(a[1])
+    local known, on, high = GetVehicleLightsState(v)
+    print('lights', IsVehicleSirenOn(v), IsVehicleSirenAudioOn(v), known, on, high, GetVehicleIndicatorLights(v))
+end)
+RegisterCommand('back', function(_, a)
+    local b = SixM.GetPlayerBackWeapons(a[1])
+    print('back', #b, b[1], b[2], #SixM.GetPlayerBackWeapons(200))
+end)
 RegisterCommand('badtype', function()
     print('badtype', pcall(CreateVehicleServerSetter, 1, 'spaceship', 0.0, 0.0, 0.0, 0.0))
 end)
@@ -1984,6 +1993,19 @@ end)
     run(&mut w, &mut console, &mut s, 6);
     let log = cmd(&mut w, &mut console, &mut s, &format!("vinfo {h}"));
     assert_eq!(log, [format!("[garage] vinfo\tplane\t3\ttrue\t1.0\t-1\tfalse\t-1\tfalse\tfalse\tfalse\tfalse")]);
+    // SixM v0.2 (protocol 24): its lights and a silent siren, and what a player carries on its back.
+    let log = cmd(&mut w, &mut console, &mut s, &format!("lights {h}"));
+    assert_eq!(log, ["[garage] lights\tfalse\tfalse\ttrue\t0\t0\t0"]);
+    use revived_net::proto::light_bits as l;
+    ext.lights = l::ON | l::FULLBEAM | l::LEFT | l::RIGHT | l::SIREN | l::SIREN_MUTED;
+    w.clients[a].link.send_event(Event::NetVehicle { net, epoch, class: veh_class::PLANE, ext, engine: revived_net::proto::NetId::NONE });
+    w.clients[a].link.send_event(Event::BackWeapons { id: 0, weapons: vec![0x11, 0x22] });
+    run(&mut w, &mut console, &mut s, 6);
+    let log = cmd(&mut w, &mut console, &mut s, &format!("lights {h}"));
+    assert_eq!(log, ["[garage] lights\ttrue\tfalse\ttrue\t1\t1\t3"]);
+    let id = w.clients[a].link.player_id().unwrap();
+    let log = cmd(&mut w, &mut console, &mut s, &format!("back {id}"));
+    assert_eq!(log, ["[garage] back\t2\t17\t34\t0"]);
     let log = cmd(&mut w, &mut console, &mut s, "badtype");
     assert!(log[0].starts_with("[garage] badtype\tfalse\t") && log[0].contains("unknown vehicle type"), "{log:?}");
 }

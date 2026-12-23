@@ -28,7 +28,9 @@ mod map_fx; // SixM v0.2: IPLs, entity sets, doors, script fires and particle ef
 #[path = "population.rs"]
 mod population; // SixM v0.2: density, scenarios, ClearArea and the server's ambient removals
 #[path = "vehicle_class.rs"]
-mod vehicle_class; // SixM v0.2 (protocol 11): boats, aircraft and trains
+mod vehicle_class; // SixM v0.2 (protocol 11): boats, aircraft and trains; every vehicle's lights and siren
+#[path = "back_weapons.rs"]
+mod back_weapons; // SixM v0.2 (protocol 24): long guns on the back
 use viper_rt::{
     command::{self as cmd, Args, Handle},
     engine,
@@ -757,6 +759,7 @@ struct World {
     car_stuck: BTreeMap<usize, (f32, Instant)>,
     /// SixM v0.2 (protocol 11): boats, aircraft and trains (vehicle_class.rs).
     class: vehicle_class::ClassState,
+    back: back_weapons::BackState,
     veh_status_sent: BTreeMap<u16, ([u8; 6], Instant)>,
     veh_status_want: BTreeMap<(u8, u16), [u8; 6]>,
     veh_status_have: BTreeMap<usize, [u8; 6]>,
@@ -1215,10 +1218,11 @@ impl World {
             self.entry_wait.remove(&id);
             self.cars_made += 1;
         }
-        // SixM v0.2 (protocol 11): their landing gear, rotors, anchor and engine on our copy of their vehicle.
+        // SixM v0.2 (protocol 11): their landing gear, rotors, anchor, engine, lights and siren on our copy of their vehicle.
         if let (Some(x), Some(ptr)) = (v.ext, self.cars.get(&id).filter(|c| c.live() && c.awake).map(|c| c.ptr)) {
             // SAFETY: a live, awake vehicle this game holds for them, on the game thread.
-            unsafe { self.class_apply(ptr, v.veh_type, &x) };
+            let speed = v.vel.iter().map(|c| c * c).sum::<f32>().sqrt();
+            unsafe { self.class_apply(ptr, v.veh_type, &x, speed) };
         }
         let (n_engine, n_brake, n_spin) = (
             self.native(N_SET_VEHICLE_ENGINE_ON),
@@ -1285,7 +1289,8 @@ impl World {
                     // Engine on and handbrake off once, so the game doesn't brake what we drive.
                     car.started = true;
                     let h = Handle(engine::script_handle(car.ptr));
-                    if let Some(f) = n_engine {
+                    // Unless their engine is off (protocol 24).
+                    if let Some(f) = n_engine.filter(|_| v.ext.is_none_or(|x| x.has(revived_proto::ext_bits::ENGINE_ON))) {
                         cmd::invoke(f, Args::new().handle(h).bool(true).bool(true).bool(false), 0);
                     }
                     if let Some(f) = n_brake {
@@ -1616,10 +1621,11 @@ impl World {
             }
             let pct = if max > 0.0 { (h / max * 100.0).clamp(0.0, 100.0).round() as u16 } else { 0 };
             super::LOCAL_MODEL.store(unsafe { engine::model_of(local) }, Relaxed);
-            // SixM v0.2 (protocol 11): the local vehicle's landing gear and engine, for boats, aircraft and trains.
+            // SixM v0.2 (protocol 11): the local vehicle's landing gear, engine, lights and siren.
+            let road = self.reads_engine();
             let ext = unsafe { engine::ped_vehicle(local) }
                 .map(|car| unsafe { self.class_read(car) })
-                .filter(|(c, _)| revived_proto::veh_class::is_aircraft(*c) || revived_proto::veh_class::is_boat(*c) || revived_proto::veh_class::is_train(*c))
+                .filter(|(c, _)| revived_proto::veh_class::is_aircraft(*c) || revived_proto::veh_class::is_boat(*c) || revived_proto::veh_class::is_train(*c) || road)
                 .map_or(0, |(_, e)| super::vehicle::pack(&e));
             super::LOCAL_VEH_EXT.store(ext, Relaxed);
             // A78: what we hold (HUD's hash) and whether we aim.
@@ -1684,6 +1690,7 @@ impl World {
             } else {
                 self.last_ammo = None;
             }
+            unsafe { self.back_local(local) };
             if self.outfit_read.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 self.outfit_read = Some(Instant::now());
                 if let Some(items) = unsafe { read_outfit(local) } {
@@ -1847,6 +1854,11 @@ impl World {
             }
             false
         });
+        // SixM v0.2 (protocol 24): long guns other players carry on their back.
+        for p in peers.iter().filter(|p| p.vehicle.is_none() && !p.dead) {
+            // SAFETY: the game thread; it checks the body is live.
+            unsafe { self.back_body(p.id, p.weapon) };
+        }
         // A78/B103: other players' shots, fired by their bodies (the game's muzzle flash and sound).
         let n_bullet = if bullet_shots() { self.native(N_SHOOT_SINGLE_BULLET_IGNORE_ENTITY) } else { None };
         crumb("shots");

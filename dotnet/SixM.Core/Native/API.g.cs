@@ -285,6 +285,18 @@ namespace CitizenFX.Core.Native
         public static int GetLandingGearState(object vehicle) => Native.Invoke<int>("GetLandingGearState", new object?[] { vehicle });
         /// <remarks>From server.d.ts: <c>GetIsVehicleEngineRunning(vehicle: number): boolean</c></remarks>
         public static bool GetIsVehicleEngineRunning(object vehicle) => Native.Invoke<bool>("GetIsVehicleEngineRunning", new object?[] { vehicle });
+        /// <summary>SixM v0.2 (protocol 24): the siren's lights flash.</summary>
+        /// <remarks>From server.d.ts: <c>IsVehicleSirenOn(vehicle: number): boolean</c></remarks>
+        public static bool IsVehicleSirenOn(object vehicle) => Native.Invoke<bool>("IsVehicleSirenOn", new object?[] { vehicle });
+        /// <summary>The siren is on and makes its sound.</summary>
+        /// <remarks>From server.d.ts: <c>IsVehicleSirenAudioOn(vehicle: number): boolean</c></remarks>
+        public static bool IsVehicleSirenAudioOn(object vehicle) => Native.Invoke<bool>("IsVehicleSirenAudioOn", new object?[] { vehicle });
+        /// <summary>Whether the vehicle is known, then lights and high beams as 1 or 0.</summary>
+        /// <remarks>From server.d.ts: <c>GetVehicleLightsState(vehicle: number): [boolean, number, number]</c></remarks>
+        public static dynamic GetVehicleLightsState(object vehicle) => Native.Invoke<dynamic>("GetVehicleLightsState", new object?[] { vehicle });
+        /// <summary>0 none, 1 left, 2 right, 3 both.</summary>
+        /// <remarks>From server.d.ts: <c>GetVehicleIndicatorLights(vehicle: number): number</c></remarks>
+        public static int GetVehicleIndicatorLights(object vehicle) => Native.Invoke<int>("GetVehicleIndicatorLights", new object?[] { vehicle });
         /// <remarks>From server.d.ts: <c>GetHeliMainRotorHealth(vehicle: number): number</c></remarks>
         public static int GetHeliMainRotorHealth(object vehicle) => Native.Invoke<int>("GetHeliMainRotorHealth", new object?[] { vehicle });
         /// <remarks>From server.d.ts: <c>GetHeliTailRotorHealth(vehicle: number): number</c></remarks>
@@ -350,6 +362,9 @@ namespace CitizenFX.Core.Native
             /// <summary>SixM v0.6: the cheat checks ignore the player's speed and teleports for up to 60 s (0 ends it).</summary>
             /// <remarks>From server.d.ts: <c>SixM.ExemptPlayerMovement(player: number | string, seconds: number): boolean</c></remarks>
             public static bool ExemptPlayerMovement(object player, object seconds) => Native.Invoke<bool>("SixM.ExemptPlayerMovement", new object?[] { player, seconds });
+            /// <summary>SixM v0.2 (protocol 24): hashes of the long guns a player shows on its back.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.GetPlayerBackWeapons(player: number | string): number[]</c></remarks>
+            public static dynamic GetPlayerBackWeapons(object player) => Native.Invoke<dynamic>("SixM.GetPlayerBackWeapons", new object?[] { player });
             /// <summary>SixM v0.2 (protocol 18): AddExplosion, StartScriptFire and StopFireInRange in another routing bucket.</summary>
             /// <remarks>From server.d.ts: <c>SixM.AddExplosionInBucket(bucket: number, x: number, y: number, z: number, explosionType: number, damageScale: number, isAudible: boolean, isInvisible: boolean, cameraShake: number): void</c></remarks>
             public static void AddExplosionInBucket(object bucket, object x, object y, object z, object explosionType, object damageScale, bool isAudible, bool isInvisible, object cameraShake) => Native.InvokeVoid("SixM.AddExplosionInBucket", new object?[] { bucket, x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake });

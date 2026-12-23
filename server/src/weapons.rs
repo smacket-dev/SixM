@@ -647,6 +647,7 @@ impl Server {
         if let Some(&(w, _)) = weapons.iter().find(|(w, _)| *w != 0 && !p.fighter.given.contains(w) && !self.cfg.anticheat.allowed_weapons.contains(w)) {
             self.watch_weapon(id, w, "reported", now_us);
         }
+        self.back_prune(id); // SixM v0.2 (protocol 24)
     }
 
     /// A dead player asks to come back at `pos`.
@@ -873,6 +874,7 @@ impl Server {
             }
         }
         w.send_loadout(id);
+        w.back_prune(id); // SixM v0.2 (protocol 24)
         true
     }
 

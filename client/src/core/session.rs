@@ -51,6 +51,8 @@ pub enum ToNet {
     Chat(String),
     /// The local outfit (A77).
     Outfit(Vec<[u32; 2]>),
+    /// SixM v0.2 (protocol 24): the long guns the local player carries.
+    BackWeapons(Vec<u32>),
     /// A shot the local player fired (B103/A78).
     Shot { origin: [f64; 3], dir: [f32; 3], weapon: u32 },
     /// B108/A79: the local player's shot hit `target`'s body for `damage` (shooter decides).
@@ -173,6 +175,8 @@ pub struct Session {
     pub hits_dropped: u64,
     outfit_sent: Vec<[u32; 2]>,
     outfit_sent_us: Option<u64>,
+    /// SixM v0.2 (protocol 24): the long guns this server was last told of (a new session starts with none).
+    back_sent: Vec<u32>,
     pub phase: Phase,
     /// A113: when our weather was last sent.
     weather_sent_us: Option<u64>,
@@ -247,6 +251,7 @@ impl Session {
             last_send_us: None,
             outfit_sent: Vec::new(),
             outfit_sent_us: None,
+            back_sent: Vec::new(),
             views: Vec::new(),
             body_scope: Default::default(), // SixM
             local: None,
@@ -293,6 +298,10 @@ impl Session {
                 self.rtt_us = None;
                 self.last_send_us = None;
                 self.outfit_sent_us = None;
+                self.back_sent.clear();
+                if let Ok(mut backs) = crate::game::REMOTE_BACKS.lock() {
+                    backs.clear();
+                }
                 self.weather_sent_us = None;
                 self.views.clear();
                 if let Ok(mut outfits) = crate::game::REMOTE_OUTFITS.lock() {
@@ -388,6 +397,12 @@ impl Session {
                 }
                 Some(format!("#{id} outfit: {n} items"))
             }
+            FromNet::Event(Event::BackWeapons { id, weapons }) => {
+                if let Ok(mut m) = crate::game::REMOTE_BACKS.lock() {
+                    m.insert(id, weapons);
+                }
+                None
+            }
             FromNet::Event(Event::Shot { id, origin, dir, weapon }) => {
                 if let Ok(mut q) = crate::game::REMOTE_SHOTS.lock() {
                     if q.len() < 64 {
@@ -415,6 +430,9 @@ impl Session {
                     m.remove(&id);
                 }
                 if let Ok(mut m) = crate::game::REMOTE_OUTFITS.lock() {
+                    m.remove(&id);
+                }
+                if let Ok(mut m) = crate::game::REMOTE_BACKS.lock() {
                     m.remove(&id);
                 }
                 Some(format!("#{id} {:?} left", self.names.remove(&id).unwrap_or_default()))
@@ -776,6 +794,12 @@ impl Session {
                     self.outfit_sent_us = Some(now_us);
                     self.outfit_sent = outfit.clone();
                     out.push(ToNet::Outfit(outfit));
+                }
+                // SixM v0.2 (protocol 24): the long guns we carry, when they change (the server keeps them for joiners).
+                let back = crate::game::LOCAL_BACK.lock().map(|b| b.clone()).unwrap_or_default();
+                if back != self.back_sent {
+                    self.back_sent.clone_from(&back);
+                    out.push(ToNet::BackWeapons(back));
                 }
                 if self.last_send_us.is_none_or(|t| now_us.saturating_sub(t) >= SEND_EVERY_US) {
                     self.last_send_us = Some(now_us);
@@ -1365,6 +1389,32 @@ mod tests {
 
     fn car(key: u16) -> AmbientEntity {
         AmbientEntity { key, rot: [0.0, 0.0, 0.0, 1.0], ..Default::default() }
+    }
+
+    /// SixM v0.2 (protocol 24): our long guns go out when they change and again to a new session; others' are kept until
+    /// they leave.
+    #[test]
+    fn back_weapons_go_out_on_change_and_others_are_kept() {
+        let mut s = Session::new();
+        let mut g = MockGame::new();
+        let sent = |out: Vec<ToNet>| out.into_iter().filter_map(|m| if let ToNet::BackWeapons(w) = m { Some(w) } else { None }).collect::<Vec<_>>();
+        let hold = |w: &[u32]| *crate::game::LOCAL_BACK.lock().unwrap() = w.to_vec();
+        s.on_net(FromNet::Joined { player_id: 1, players: vec![] });
+        assert!(sent(s.tick(&mut g, 10_000)).is_empty(), "nothing carried, nothing said");
+        hold(&[7, 9]);
+        assert_eq!(sent(s.tick(&mut g, 20_000)), [vec![7, 9]]);
+        assert!(sent(s.tick(&mut g, 30_000)).is_empty());
+        s.on_net(FromNet::Joined { player_id: 1, players: vec![] });
+        assert_eq!(sent(s.tick(&mut g, 40_000)), [vec![7, 9]], "a new session starts with none");
+        hold(&[]);
+        assert_eq!(sent(s.tick(&mut g, 50_000)), [Vec::<u32>::new()]);
+        // Another test's join may clear the shared map in between, so try again.
+        assert!((0..100).any(|_| {
+            s.on_net(FromNet::Event(Event::BackWeapons { id: 201, weapons: vec![5] }));
+            crate::game::REMOTE_BACKS.lock().unwrap().get(&201) == Some(&vec![5])
+        }));
+        s.on_net(FromNet::Event(Event::Leave { id: 201 }));
+        assert_eq!(crate::game::REMOTE_BACKS.lock().unwrap().get(&201), None);
     }
 
     /// B111: the ambient outfit queues are process-wide statics; tests that touch them take turns.

@@ -23,7 +23,7 @@ pub mod flags {
     /// the decoder clears it, so in memory it is always 0.
     pub const AIM_DIR: u16 = 1 << 11;
     /// SixM v0.2 (protocol 11), wire only: the vehicle part carries `ext` (a boat's, aircraft's or train's
-    /// [`crate::VehicleExt`], 12 bytes after `colours`). Set by the encoder from `VehicleState::ext`, cleared by
+    /// [`crate::VehicleExt`], 13 bytes after `colours`; since protocol 24 road vehicles' too). Set by the encoder from `VehicleState::ext`, cleared by
     /// the decoder, so in memory it is always 0.
     pub const VEH_EXT: u16 = 1 << 12;
 }
@@ -79,8 +79,8 @@ pub struct VehicleState {
     /// B102: the game's paint indices (primary, secondary, pearlescent, wheel); `None` = unknown,
     /// the receiver keeps the car's own colours.
     pub colours: Option<[u8; 4]>,
-    /// SixM v0.2 (protocol 11): landing gear, rotors, anchor or train state; `None` for road vehicles and when
-    /// the sender's game doesn't know.
+    /// SixM v0.2 (protocol 11): landing gear, rotors, anchor or train state, and (protocol 24) any vehicle's
+    /// engine, lights and siren; `None` when the sender's game doesn't know.
     pub ext: Option<crate::VehicleExt>,
 }
 
@@ -136,7 +136,7 @@ impl PlayerState {
 use crate::codec::{Error, Reader, Result, Writer};
 
 impl PlayerState {
-    /// Bytes on the wire: 53 on foot, 129 in a vehicle, 133 in a vehicle with colours, 12 more with `ext`;
+    /// Bytes on the wire: 53 on foot, 129 in a vehicle, 133 in a vehicle with colours, 13 more with `ext`;
     /// 4 more with `aim`.
     pub fn encoded_len(&self) -> usize {
         53 + match &self.vehicle {
@@ -448,11 +448,11 @@ mod tests {
     /// SixM v0.2 (protocol 11): a vehicle extension rides after the colours and before the aim.
     #[test]
     fn vehicle_ext_round_trips_and_keeps_its_flag_off_the_struct() {
-        use crate::{gear, VehicleExt};
+        use crate::{gear, VehicleExt, VEHICLE_EXT_LEN};
         let ext = VehicleExt { gear: gear::CLOSING, rotor: 255, ..Default::default() };
         let mut s = PlayerState { aim: Some([0.25, 0.1]), ..Default::default() };
         s.set_vehicle(Some(VehicleState { model: 5, veh_type: 1, colours: Some([1, 2, 3, 4]), ext: Some(ext), ..Default::default() }));
-        assert_eq!(s.encoded_len(), 133 + 12 + 4);
+        assert_eq!(s.encoded_len(), 133 + VEHICLE_EXT_LEN + 4);
         let out = round_trip(&s);
         assert_eq!(out.vehicle.unwrap().ext, Some(ext));
         assert!(!out.has(flags::VEH_EXT));
@@ -463,7 +463,7 @@ mod tests {
         // A flag without its bytes is a short read; a bad gear state is refused.
         let mut w = Writer::default();
         s.encode(&mut w);
-        let bad_gear_at = w.buf.len() - 4 - 12;
+        let bad_gear_at = w.buf.len() - 4 - VEHICLE_EXT_LEN;
         let mut short = w.buf.clone();
         short.truncate(bad_gear_at + 3);
         assert!(PlayerState::decode(&mut Reader::new(&short)).is_err());

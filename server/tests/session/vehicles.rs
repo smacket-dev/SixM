@@ -4,7 +4,7 @@
 
 use super::*;
 use revived_net::netview::NetView;
-use revived_net::proto::{ext_bits, gear, net_kind, veh_class, Event, NetId, VehicleExt, VehicleState};
+use revived_net::proto::{ext_bits, gear, light_bits, net_kind, veh_class, Event, NetId, VehicleExt, VehicleState};
 
 fn view(c: &Client) -> NetView {
     let mut v = NetView::default();
@@ -185,4 +185,80 @@ fn sixteen_aircraft_with_every_part_still_pack_and_reach_everyone() {
             .collect();
         assert_eq!(ids.len(), 15);
     }
+}
+
+/// SixM v0.2 (protocol 24): a road vehicle's engine, lights and silent siren reach others under loss, and their last
+/// change arrives.
+#[test]
+fn a_cars_engine_lights_and_siren_reach_others() {
+    let car = |t: u64| {
+        let mut ext = VehicleExt::default();
+        ext.set(ext_bits::ENGINE_ON, t < 4_000_000);
+        ext.lights = if t < 3_000_000 { light_bits::SIREN | light_bits::ON } else { light_bits::SIREN | light_bits::SIREN_MUTED | light_bits::LEFT };
+        let mut s = PlayerState { pos: [10.0, 0.0, 10.0], ..Default::default() };
+        s.set_vehicle(Some(VehicleState { model: 0xCA2, veh_type: veh_class::CAR, pos: s.pos, rot: [0.0, 0.0, 0.0, 1.0], ext: Some(ext), ..Default::default() }));
+        s
+    };
+    let mut w = World::new(Config::default());
+    w.loss = 0.2;
+    w.reorder = true;
+    let (a, b) = (w.add(cfg("driver", "")), w.add(cfg("watcher", "")));
+    steps(&mut w, 200, |ci, t| Some(if ci == 0 { car(t) } else { PlayerState { pos: [0.0, 5.0, 10.0], ..Default::default() } }));
+    let id = w.clients[a].link.player_id().unwrap();
+    let seen: Vec<VehicleExt> = w.clients[b]
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            LinkEvent::Snapshot { players, .. } => players.iter().find(|p| p.id == id).and_then(|p| p.state.vehicle).and_then(|v| v.ext),
+            _ => None,
+        })
+        .collect();
+    assert!(seen.iter().any(|x| x.has(ext_bits::ENGINE_ON) && x.lights == light_bits::SIREN | light_bits::ON));
+    let last = seen.last().unwrap();
+    assert_eq!((last.has(ext_bits::ENGINE_ON), last.lights), (false, light_bits::SIREN | light_bits::SIREN_MUTED | light_bits::LEFT));
+}
+
+/// A player at `pos`, at the controls (`seat` 0) of a helicopter or on foot.
+fn at(pos: [f64; 3], seat: Option<u8>) -> PlayerState {
+    let mut s = PlayerState { pos, ..Default::default() };
+    s.set_vehicle(seat.map(|seat| VehicleState { model: 0x4E11, veh_type: veh_class::HELI, seat, pos, rot: [0.0, 0.0, 0.0, 1.0], ..Default::default() }));
+    s
+}
+
+/// SixM v0.2 (protocol 24): who takes a network aircraft's pilot seat becomes its owner; passengers and players on
+/// foot don't, and a script's choice during the flight stands.
+#[test]
+fn a_pilot_owns_the_aircraft_it_flies() {
+    let mut w = World::new(Config::default());
+    w.loss = 0.1;
+    let (a, b, c) = (w.add(cfg("alice", "")), w.add(cfg("bob", "")), w.add(cfg("cat", "")));
+    let foot = |ci: usize, _| Some(at([ci as f64 * 3.0, 0.0, 10.0], None));
+    steps(&mut w, 30, foot);
+    for (req, x) in [(1, 0.0), (2, 200.0)] {
+        w.clients[a].link.send_event(Event::NetCreate { req, kind: net_kind::VEHICLE, model: 0x4E11, pos: [x, 0.0, 10.0] });
+    }
+    steps(&mut w, 30, foot);
+    let (heli, far) = (created(&w, a, 1), created(&w, a, 2));
+    let id = |w: &World, ci: usize| w.clients[ci].link.player_id().unwrap();
+    let (ia, ib, ic) = (id(&w, a), id(&w, b), id(&w, c));
+    let owner = |w: &World, n: NetId| w.server.net.get(n).unwrap().owner;
+    assert_eq!((owner(&w, heli), owner(&w, far)), (ia, ia));
+    // Cat rides along: nothing changes. Bob flies: the near helicopter is bob's, and everyone hears it.
+    steps(&mut w, 30, |ci, _| Some(at([ci as f64 * 3.0, 0.0, 10.0], (ci == 2).then_some(2))));
+    assert_eq!(owner(&w, heli), ia);
+    let flying = |ci: usize, _| Some(at([ci as f64 * 3.0, 0.0, 10.0], match ci { 1 => Some(0), 2 => Some(2), _ => None }));
+    steps(&mut w, 40, flying);
+    assert_eq!((owner(&w, heli), owner(&w, far)), (ib, ia));
+    assert_eq!(view(&w.clients[c]).get(heli).unwrap().owner, ib);
+    // Cat claims the pilot's seat too: the one flying it keeps it.
+    steps(&mut w, 30, |ci, _| Some(at([ci as f64 * 3.0, 0.0, 10.0], (ci > 0).then_some(0))));
+    assert_eq!(owner(&w, heli), ib);
+    // A script gives it to cat during bob's flight: it stands until bob takes off again.
+    assert!(w.server.set_entity_owner(heli, ic));
+    steps(&mut w, 30, flying);
+    assert_eq!(owner(&w, heli), ic);
+    steps(&mut w, 20, foot);
+    assert_eq!(owner(&w, heli), ic, "it stays with its owner after landing");
+    steps(&mut w, 40, flying);
+    assert_eq!(owner(&w, heli), ib);
 }

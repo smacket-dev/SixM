@@ -420,6 +420,11 @@ function SixM.RevivePlayer(player) end
 ---@return boolean
 function SixM.ExemptPlayerMovement(player, seconds) end
 
+---SixM v0.2 (protocol 24): hashes of the long guns a player shows on its back.
+---@param player number|string
+---@return number[]
+function SixM.GetPlayerBackWeapons(player) end
+
 ---SixM v0.2 (protocol 18): AddExplosion, StartScriptFire and StopFireInRange in another routing bucket.
 ---@param bucket number
 ---@param x number
@@ -684,6 +689,28 @@ function GetLandingGearState(vehicle) end
 ---@param vehicle number
 ---@return boolean
 function GetIsVehicleEngineRunning(vehicle) end
+
+---SixM v0.2 (protocol 24): the siren's lights flash.
+---@param vehicle number
+---@return boolean
+function IsVehicleSirenOn(vehicle) end
+
+---The siren is on and makes its sound.
+---@param vehicle number
+---@return boolean
+function IsVehicleSirenAudioOn(vehicle) end
+
+---Whether the vehicle is known, then lights and high beams as 1 or 0.
+---@param vehicle number
+---@return boolean
+---@return number
+---@return number
+function GetVehicleLightsState(vehicle) end
+
+---0 none, 1 left, 2 right, 3 both.
+---@param vehicle number
+---@return number
+function GetVehicleIndicatorLights(vehicle) end
 
 ---@param vehicle number
 ---@return number

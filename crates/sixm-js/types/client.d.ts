@@ -249,6 +249,8 @@ declare namespace SixM {
     /** SixM v0.6: watch another player (server ID) through the camera; null or false stops. False where the game can't. */
     function SpectatePlayer(serverId: number | false | null): boolean;
     function StopSpectating(): boolean;
+    /** SixM v0.2 (protocol 24): long guns carried on this player's back, for everyone (on unless a resource hides them). */
+    function ShowBackWeapons(toggle: boolean): void;
     /** The server ID being watched, 0 for none. */
     function SpectatedPlayer(): number;
 }
@@ -402,6 +404,28 @@ declare function SetBoatAnchor(vehicle: number, toggle: boolean): void;
 declare function IsBoatAnchored(vehicle: number): boolean;
 declare function SetVehicleEngineOn(vehicle: number, value: boolean, instantly: boolean, disableAutoStart: boolean): void;
 declare function GetIsVehicleEngineRunning(vehicle: number): boolean;
+// SixM v0.2 (protocol 24): siren, headlights and indicators. Headlights, indicators and a muted siren read as a script here set them.
+declare function SetVehicleSiren(vehicle: number, toggle: boolean): void;
+declare function IsVehicleSirenOn(vehicle: number): boolean;
+/** The siren's lights without its sound. */
+declare function SetVehicleHasMutedSirens(vehicle: number, toggle: boolean): void;
+declare function IsVehicleSirenAudioOn(vehicle: number): boolean;
+/** 0 up to the game, 1 off, 2 on. */
+declare function SetVehicleLights(vehicle: number, state: number): void;
+declare function SetVehicleFullbeam(vehicle: number, toggle: boolean): void;
+/** Whether the vehicle is known, then lights and high beams as 1 or 0. */
+declare function GetVehicleLightsState(vehicle: number): [boolean, number, number];
+/** turnSignal: 1 left, 0 right. */
+declare function SetVehicleIndicatorLights(vehicle: number, turnSignal: number, toggle: boolean): void;
+/** 0 none, 1 left, 2 right, 3 both. */
+declare function GetVehicleIndicatorLights(vehicle: number): number;
+/** Puts a vehicle back on its wheels where it is. */
+declare function SetVehicleOnGroundProperly(vehicle: number): boolean;
+/** 1 upright, 0 on its side, -1 upside down. */
+declare function GetEntityUprightValue(entity: number): number;
+declare function IsEntityUpsidedown(entity: number): boolean;
+/** Whether it leans at most `angle` degrees. */
+declare function IsEntityUpright(entity: number, angle: number): boolean;
 declare function SetTrainSpeed(train: number, speed: number): void;
 declare function SetTrainCruiseSpeed(train: number, speed: number): void;
 declare function SetTrainStopsForStations(train: number, toggle: boolean): void;

@@ -304,6 +304,9 @@ function StopFireInRange(x, y, z, radius)
     N.stop_fire_in_range(x, y, z, radius)
 end
 
+-- SixM v0.2 (protocol 24): the hashes of the long guns a player shows on its back.
+SixM.GetPlayerBackWeapons = function(player) return N.back_weapons(player) end
+
 SixM.AddExplosionInBucket = function(bucket, x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake)
     N.add_explosion(x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake, nil, bucket)
 end
@@ -333,6 +336,31 @@ end
 function GetIsVehicleEngineRunning(v)
     local s = veh(v)
     return s ~= nil and s.engineOn
+end
+
+-- SixM v0.2 (protocol 24): siren and lights. Headlights and indicators read as a script on the owner's game set
+-- them (GTA VI names no reader for them): headlights left to the game read as off.
+function IsVehicleSirenOn(v)
+    local s = veh(v)
+    return s ~= nil and s.siren
+end
+
+function IsVehicleSirenAudioOn(v)
+    local s = veh(v)
+    return s ~= nil and s.siren and not s.sirenMuted
+end
+
+-- FiveM's shape: whether the vehicle is known, then lights and high beams as 1 or 0.
+function GetVehicleLightsState(v)
+    local s = veh(v)
+    if s == nil then return false, 0, 0 end
+    return true, s.headlights == 2 and 1 or 0, s.fullbeam and 1 or 0
+end
+
+-- 0 none, 1 left, 2 right, 3 both (hazard lights).
+function GetVehicleIndicatorLights(v)
+    local s = veh(v)
+    return s and (s.left and 1 or 0) + (s.right and 2 or 0) or 0
 end
 
 function GetHeliMainRotorHealth(v)

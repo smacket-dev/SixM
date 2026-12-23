@@ -35,7 +35,7 @@ end)
 
 AddEventHandler('fireEvent', function(sender, fires)
     local f = fires[1]
-    if f.isGasFire and #(vector3(f.posX, f.posY, f.posZ) - vector3(300.0, -580.0, 43.0)) < 100.0 then CancelEvent() end
+    if f.isGasFire and vector_length(vector3(f.posX, f.posY, f.posZ) - vector3(300.0, -580.0, 43.0)) < 100.0 then CancelEvent() end
 end)
 
 AddEventHandler('ptFxEvent', function(sender, ev)

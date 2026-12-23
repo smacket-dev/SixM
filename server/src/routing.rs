@@ -583,6 +583,7 @@ impl Server {
         self.net_changes(&changes);
         p.backlog.clear(); // about this world, and not sent yet
         p.pvp_known.clear();
+        p.flying = None; // SixM v0.2 (protocol 24): its aircraft stayed behind
         // SixM v0.2 (protocol 12): it undoes this bucket's IPLs, entity sets and doors before the next bucket's.
         p.conn.send_event(Event::MapReset);
         self.map_stats.resets += 1;
@@ -627,6 +628,10 @@ impl Server {
         let carried = std::mem::take(&mut p.anims_carry);
         p.roster = self.roster_for(id);
         self.broadcast(Event::Join { id, name: p.name.clone() }, None);
+        // SixM v0.2 (protocol 24): what it carries on its back, after the Join that names it.
+        if let Some(ev) = p.back_event() {
+            self.broadcast(ev, None);
+        }
         let name = p.name.clone();
         self.by_addr.insert(p.addr, id);
         self.players.insert(id, p);

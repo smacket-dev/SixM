@@ -17,6 +17,7 @@ ensure spawnmanager
 ensure sessionmanager
 ensure mapmanager
 ensure adminmenu     # in-game admin menu, see admin-menu.md
+ensure vehiclecontrols # engine, lights, indicators, siren and /flip
 # ensure interiors   # loads interiors from your own lists
 # ensure hardcap
 ensure race          # your game type
@@ -185,6 +186,25 @@ end)
 
 An in-game moderation menu (players, spectate, teleports, heal, revive, freeze, noclip, warn, kick, ban,
 announcements, weather and time), checked on the server with ACE and audited. See [admin-menu.md](admin-menu.md).
+
+## vehiclecontrols
+
+Commands for the vehicle the player is in. Each works from the chat or F8 and can be bound to a key in F8 > Settings >
+Server key bindings. Other players see the change when this player drives. See [vehicles.md](vehicles.md).
+
+| Command | Default key | What it does |
+| --- | --- | --- |
+| `/engine` | | Engine on or off |
+| `/headlights` | | Automatic, low beams, high beams, off, in turn |
+| `/indicateleft`, `/indicateright` | `-`, `=` | An indicator on or off |
+| `/hazards` | Backspace | Both indicators |
+| `/siren` | | Siren on or off |
+| `/silentsiren` | | The siren's lights with or without its sound |
+| `/flip` | | Puts a tipped-over vehicle back on its wheels |
+
+`/flip` works on the vehicle the player is in, or was in last and stands within 6 m of. It has to lean at least 60 degrees
+and stand still, and it works once every 5 seconds. Stop the resource, or leave it out, if your game type shouldn't have
+these.
 
 ## Callbacks between resources
 

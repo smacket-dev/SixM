@@ -13,9 +13,9 @@ A named native is a lead, not a feature. SixM scripts can call only the function
 
 | What | Count |
 | --- | --- |
-| Functions in SixM's client scripts | 377 |
-| Functions in SixM's server scripts | 174 |
-| Natives common FiveM resources call, in SixM's client scripts | 127 of 273 (11 of them do nothing in the game yet) |
+| Functions in SixM's client scripts | 391 |
+| Functions in SixM's server scripts | 179 |
+| Natives common FiveM resources call, in SixM's client scripts | 130 of 273 (11 of them do nothing in the game yet) |
 | FiveM's own functions, each counted once per side it runs on | 124 of 386 |
 | GTA VI natives with a name (build 1.0.2.1) | 2234 of 6829 |
 
@@ -270,12 +270,12 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `SetVehicleFixed` | No | No | `0x562E51A9867EED7D` (fits the code layout) |
 | `SetVehicleForwardSpeed` | No | No | `0x60ED09180606D50B` (fits the code layout) |
 | `SetVehicleFuelLevel` | No | No | Not named |
-| `SetVehicleLights` | No | No | `0x6AD351829D60F5F1` (fits the code layout) |
+| `SetVehicleLights` | Yes | No | `0x6AD351829D60F5F1` (fits the code layout) |
 | `SetVehicleMod` | No | No | Not named |
 | `SetVehicleModKit` | No | No | `0x3A33F4F946FA55EE` (inferred) |
 | `SetVehicleNumberPlateText` | No | No | Not named |
-| `SetVehicleOnGroundProperly` | No | No | `0xFE1F80AD8D9CCCDA` (fits the code layout) |
-| `SetVehicleSiren` | No | No | `0x1B9107B9A2DDFF65` (inferred) |
+| `SetVehicleOnGroundProperly` | Yes | No | `0xFE1F80AD8D9CCCDA` (fits the code layout) |
+| `SetVehicleSiren` | Yes | No | `0x1B9107B9A2DDFF65` (inferred) |
 | `SetVehicleUndriveable` | No | No | `0x8EC5D56B9177B454` (fits the code layout) |
 | `SetWeatherTypeNow` | Yes | No | Not named |
 | `SetWeatherTypeNowPersist` | Yes | No | Not named |

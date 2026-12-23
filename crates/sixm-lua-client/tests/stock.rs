@@ -14,6 +14,7 @@ use sixm_lua_client::{ClientScripts, Limits, MockHost};
 const CHAT: &str = include_str!("../../../resources/[sixm]/chat/client.lua");
 const SPAWN: &str = include_str!("../../../resources/[sixm]/spawnmanager/client.lua");
 const MAPS: &str = include_str!("../../../resources/[sixm]/mapmanager/client.lua");
+const VEHICLES: &str = include_str!("../../../resources/[sixm]/vehiclecontrols/client.lua");
 
 fn deliver(c: &mut ClientScripts, name: &str, src: &str) {
     let files = vec![("client.lua".to_string(), src.as_bytes().to_vec())];
@@ -190,4 +191,70 @@ fn mapmanager_hands_map_spawn_points_to_spawnmanager() {
     run(&mut c, &mut t, 100);
     let log = c.take_log();
     assert!(log.iter().any(|l| l.contains("no spawn points to choose from")), "{log:?}");
+}
+
+/// The stock vehicle controls: engine, lights and siren of the vehicle the player is in, and /flip only for a
+/// tipped-over vehicle that is close and still.
+#[test]
+fn vehicle_controls_and_flip() {
+    use revived_net::proto::{ext_bits, light_bits, veh_class, VehicleExt};
+    use sixm_lua_client::{EntityInfo, EntityKind};
+    const CAR: i64 = 500;
+    let (mut c, host) = setup();
+    let mut t = 0;
+    deliver(&mut c, "vehiclecontrols", VEHICLES);
+    run(&mut c, &mut t, 300);
+    quiet(&mut c);
+    c.run_command("engine");
+    c.run_command("flip");
+    run(&mut c, &mut t, 50);
+    let said = |h: &Rc<RefCell<MockHost>>| std::mem::take(&mut h.borrow_mut().chat);
+    assert_eq!(said(&host), ["You are not in a vehicle.", "Stand next to the vehicle you were in last."]);
+    {
+        let mut h = host.borrow_mut();
+        h.entities.insert(CAR, EntityInfo { kind: EntityKind::Vehicle, model: 1, pos: [1.0, 2.0, 3.0], heading: 0.0, health: 1000, max_health: 1000, armour: 0, vehicle: 0, weapon: 0, upright: 1.0 });
+        h.vehicle_states.insert(CAR, (veh_class::CAR, VehicleExt::default()));
+        h.local_vehicle = CAR;
+    }
+    let ext = |h: &Rc<RefCell<MockHost>>| h.borrow().vehicle_states[&CAR].1;
+    run(&mut c, &mut t, 600);
+    for cmd in ["engine", "siren", "silentsiren", "headlights", "headlights", "indicateleft"] {
+        c.run_command(cmd);
+    }
+    run(&mut c, &mut t, 50);
+    assert!(ext(&host).has(ext_bits::ENGINE_ON));
+    assert_eq!(ext(&host).lights, light_bits::SIREN | light_bits::SIREN_MUTED | light_bits::ON | light_bits::FULLBEAM | light_bits::LEFT);
+    c.run_command("hazards");
+    assert!(ext(&host).lit(light_bits::LEFT) && ext(&host).lit(light_bits::RIGHT));
+    for cmd in ["hazards", "siren", "silentsiren", "headlights", "headlights", "engine"] {
+        c.run_command(cmd);
+    }
+    assert_eq!((ext(&host).lights, ext(&host).has(ext_bits::ENGINE_ON)), (0, false));
+    said(&host);
+
+    c.run_command("flip");
+    assert_eq!(said(&host), ["That vehicle is not tipped over."]);
+    let set = |f: fn(&mut EntityInfo)| f(host.borrow_mut().entities.get_mut(&CAR).unwrap());
+    let upright = || host.borrow().entities[&CAR].upright;
+    // Out of it, still rolling, then still.
+    host.borrow_mut().local_vehicle = 0;
+    set(|i| (i.upright, i.pos) = (-1.0, [3.0, 2.0, 3.0]));
+    run(&mut c, &mut t, 250);
+    c.run_command("flip");
+    assert_eq!(said(&host), ["Wait until the vehicle stops."]);
+    run(&mut c, &mut t, 600);
+    c.run_command("flip");
+    assert_eq!(upright(), 1.0);
+    set(|i| i.upright = 0.0);
+    c.run_command("flip");
+    assert_eq!(said(&host), ["Wait a few seconds before you do that again."]);
+    run(&mut c, &mut t, 5_000);
+    c.run_command("flip");
+    assert_eq!(upright(), 1.0);
+    // Too far away.
+    set(|i| (i.upright, i.pos) = (-1.0, [30.0, 2.0, 3.0]));
+    run(&mut c, &mut t, 6_000);
+    c.run_command("flip");
+    assert_eq!((upright(), said(&host)), (-1.0, vec!["Stand next to the vehicle you were in last.".to_string()]));
+    quiet(&mut c);
 }

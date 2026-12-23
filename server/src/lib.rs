@@ -7,6 +7,8 @@ pub mod assets; // SixM v0.4: resource files and streamed assets over HTTP
 pub mod admin; // SixM v0.5: bans and the allowlist
 pub mod anticheat; // SixM v0.8: cheat detection (no wire change)
 pub mod ambient;
+pub mod carry; // SixM v0.2: long guns on the back (protocol 24)
+pub mod pilots; // SixM v0.2: network aircraft belong to their pilot (protocol 24)
 pub mod anims; // SixM v0.2: scripted animations and attachments (protocol 13)
 pub mod combat;
 pub mod config;
@@ -180,6 +182,11 @@ struct Player {
     voice: voice::VoiceState,
     /// SixM v0.8: its cheat checks (anticheat.rs). Moves with it between worlds.
     watch: anticheat::Watch,
+    /// SixM v0.2 (protocol 24): the long guns on its back, and the budget of its reports (carry.rs).
+    back: Vec<u32>,
+    backs: combat::Bucket,
+    /// SixM v0.2 (protocol 24): the network aircraft it took over by flying it (pilots.rs).
+    flying: Option<NetId>,
     /// SixM v0.2 (protocol 15): the budget of its networked sounds (sound.rs).
     sounds: combat::Bucket,
     /// SixM v0.2 (protocol 13): its ped's animation and props, carried to the next world on a bucket move.
@@ -383,6 +390,8 @@ pub struct Server {
     sound_stats: sound::SoundStats,
     /// SixM v0.2 (protocol 13): kept animations, scenarios and attachments (anims.rs).
     anims: anims::Anims,
+    /// SixM v0.2 (protocol 24): when pilots are next looked at (pilots.rs).
+    next_pilots_us: u64,
     /// SixM v0.8: what this world's cheat checks found, drained by [`Server::take_cheats`].
     cheats: Vec<anticheat::Finding>,
 }
@@ -510,6 +519,7 @@ impl Server {
             sounds: Default::default(),
             sound_stats: Default::default(),
             anims: Default::default(),
+            next_pilots_us: 0,
             cheats: Vec::new(),
             effects: Default::default(),
         }
@@ -858,6 +868,8 @@ impl Server {
                     }
                     self.broadcast(Event::Outfit { id, items }, Some(id));
                 }
+                // SixM v0.2 (protocol 24): the long guns on its back (carry.rs).
+                Event::BackWeapons { weapons, .. } => self.back_report(id, weapons, now_us),
                 Event::Shot { origin, dir, weapon, .. } => self.shot(id, origin, dir, weapon, now_us),
                 // SixM v0.3 (protocol 9): how the player talks (voice.rs).
                 Event::VoiceSetup { range, channel, listen } => self.voice_setup(id, range, channel, &listen),
@@ -1517,6 +1529,8 @@ impl Server {
                     self.net_changes(&adopted);
                     self.health_roster(id);
                     self.effects_restarted(id); // SixM v0.2 (protocol 18)
+                    self.set_back(id, Vec::new()); // SixM v0.2 (protocol 24): its game says again what it carries
+                    self.players.get_mut(&id).unwrap().flying = None;
                     self.send_loadout(id);
                 }
                 let pl = self.players.get_mut(&id).unwrap();
@@ -1613,7 +1627,7 @@ impl Server {
         self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), // SixM: fresh scope
             id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), settling: Settling::Sending, latent_turn: false, bulk_broken: 0,
             key, auth_nonce, identifiers: identifiers.clone(), placed: false, chat_muted: false,
-            fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), sounds: combat::Bucket::new(sound::SOUND_BURST) });
+            fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), sounds: combat::Bucket::new(sound::SOUND_BURST), back: Vec::new(), backs: combat::Bucket::new(carry::BACK_BURST), flying: None });
         self.by_addr.insert(from, id);
         if let Some(p) = self.players.get(&id) {
             self.voice_channels.lock().unwrap_or_else(|e| e.into_inner()).joined(id, p.occupation); // SixM v0.3
@@ -1641,6 +1655,9 @@ impl Server {
         for p in self.players.values().filter(|p| p.id != id) {
             if let Some(items) = &p.outfit {
                 conn.send_event(Event::Outfit { id: p.id, items: items.clone() });
+            }
+            if let Some(ev) = p.back_event() {
+                conn.send_event(ev); // SixM v0.2 (protocol 24)
             }
         }
         let host = self.ambient.source_of(id);
@@ -1980,6 +1997,7 @@ impl Server {
                 }
             }
         }
+        self.pilots_tick(now_us); // SixM v0.2 (protocol 24)
         // SixM v0.2 (protocol 11): vehicles' class state changed since the last tick, to everyone but the owner
         // that reported it.
         let vehicles = self.net.take_vehicle_dirty();

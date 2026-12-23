@@ -12,6 +12,10 @@
 //! and its state: a plane raises its landing gear 3 s after setting off, a helicopter spins its rotors up over
 //! 4 s, a boat drops anchor whenever it stops, a train runs forward on track 0 at `--speed`. Every bot logs the
 //! boat, aircraft and train state it sees others send when it changes.
+//! `--engine off`, `--lights off|on|high`, `--indicators left|right|hazard`, `--siren on|silent` (SixM v0.2, protocol
+//! 24): with `--vehicle`, that vehicle's engine, lights and siren, as a game sends them for any class.
+//! `--back-weapons HEX,HEX`: long guns carried on the back, reported on join. Every bot logs what others carry, and
+//! who owns a networked entity when that changes.
 //! `--wanted N` (SixM v0.2, protocol 17): reports wanted level N (0..6) on join and every 10 s while above 0, as a
 //! game does. Every bot takes a level the server sets (`WantedSet`, logged) and reports it back, and logs its bucket's
 //! wanted rules and other players' wanted levels when they change.
@@ -104,7 +108,7 @@ use revived_net::{ClientConfig, ClientLink, LinkEvent, Socket};
 
 const USAGE: &str = "usage: revived-bot [--server HOST:PORT] [--relay HOST:PORT] [--local-bind IP] [--name NAME] [--password PW] [--path FILE] \
 [--identity FILE] [--circle X,Y,Z] [--offset X,Y,Z] [--exe-sha256 HEX] [--seconds N] [--chat TEXT] [--mods NAME[=SHA256],...|silent] [--addons MODS_DIR] \
-[--latency-ms MS] [--jitter-ms MS] [--loss FRACTION] [--seed N] [--bandwidth-kbit N [--queue-ms MS]] [--die-at S] [--respawn-after S] [--rejoin-after S] [--model HEX32] [--speed M/S] [--vehicle HEX32 --drive-from S --drive-to S] [--vehicle-shape bot|client|client-0.0.34] [--outfit H:V,...] [--weapon HEX --shoot-every S [--shoot-at NAME_OR_ID]] [--hit-target NAME_OR_ID --hit-every S --hit-damage N] [--vehicle-colours P,S,PE,W] [--vehicle-class TYPE] [--wanted N] [--ambient-host N] [--ambient-models HEX32,...] [--ambient-swap-every S] [--ambient-paths DIR] [--ride-with NAME_OR_ID [--ride-seat N] [--ride-lag-ms MS]] [--state-every S [--state-count N]] [--net-event NAME[=TEXT]] [--listen NAME,...] [--client-scripts on|DIR] [--cheat KIND,...] [--voice-tone HZ [--voice-target N]] [--voice-range M] [--voice-channel N] [--voice-listen on]";
+[--latency-ms MS] [--jitter-ms MS] [--loss FRACTION] [--seed N] [--bandwidth-kbit N [--queue-ms MS]] [--die-at S] [--respawn-after S] [--rejoin-after S] [--model HEX32] [--speed M/S] [--vehicle HEX32 --drive-from S --drive-to S] [--vehicle-shape bot|client|client-0.0.34] [--outfit H:V,...] [--weapon HEX --shoot-every S [--shoot-at NAME_OR_ID]] [--hit-target NAME_OR_ID --hit-every S --hit-damage N] [--vehicle-colours P,S,PE,W] [--vehicle-class TYPE] [--engine on|off] [--lights off|on|high] [--indicators left|right|hazard] [--siren on|silent] [--back-weapons HEX,HEX] [--wanted N] [--ambient-host N] [--ambient-models HEX32,...] [--ambient-swap-every S] [--ambient-paths DIR] [--ride-with NAME_OR_ID [--ride-seat N] [--ride-lag-ms MS]] [--state-every S [--state-count N]] [--net-event NAME[=TEXT]] [--listen NAME,...] [--client-scripts on|DIR] [--cheat KIND,...] [--voice-tone HZ [--voice-target N]] [--voice-range M] [--voice-channel N] [--voice-listen on]";
 const SEND_EVERY_US: u64 = 50_000;
 
 struct Args {
@@ -145,6 +149,9 @@ struct Args {
     /// B101: send the vehicle part as a real client build does.
     shape: Shape,
     outfit: Vec<[u32; 2]>,
+    /// SixM v0.2 (protocol 24): (engine off, `light_bits`) of the bot's vehicle, when a flag named them.
+    lights: Option<(bool, u8)>,
+    back_weapons: Vec<u32>,
     weapon: u32,
     shoot_every: Option<f64>,
     /// B112: aim and shoot at this player (name or id).
@@ -263,6 +270,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let (mut hit_target, mut hit_every, mut hit_damage) = (None, 1.0f64, 25u16);
     let mut colours = None;
     let mut veh_class = None;
+    let mut lights: Option<(bool, u8)> = None;
+    let mut back_weapons = Vec::new();
     let mut wanted = 0u8;
     let mut ambient_host = 0u16;
     let mut state_every = 0.0f64;
@@ -344,6 +353,31 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--vehicle-class" => {
                 veh_class = Some(revived_net::proto::veh_class::from_fivem_name(&v).ok_or_else(|| format!("--vehicle-class: {v:?} is not automobile, bike, boat, heli, plane, submarine, trailer or train"))?)
             }
+            "--engine" | "--lights" | "--indicators" | "--siren" => {
+                use revived_net::proto::light_bits as l;
+                let (engine_off, bits) = lights.get_or_insert((false, 0));
+                match (flag, v.as_str()) {
+                    ("--engine", "on") => *engine_off = false,
+                    ("--engine", "off") => *engine_off = true,
+                    ("--lights", "off") => *bits |= l::OFF,
+                    ("--lights", "on") => *bits |= l::ON,
+                    ("--lights", "high") => *bits |= l::ON | l::FULLBEAM,
+                    ("--indicators", "left") => *bits |= l::LEFT,
+                    ("--indicators", "right") => *bits |= l::RIGHT,
+                    ("--indicators", "hazard") => *bits |= l::LEFT | l::RIGHT,
+                    ("--siren", "on") => *bits |= l::SIREN,
+                    ("--siren", "silent") => *bits |= l::SIREN | l::SIREN_MUTED,
+                    _ => return Err(format!("{flag}: {v:?} is not one of its values (see the usage line)")),
+                }
+            }
+            "--back-weapons" => {
+                for w in v.split(',').filter(|x| !x.trim().is_empty()) {
+                    back_weapons.push(u32::from_str_radix(w.trim().trim_start_matches("0x"), 16).map_err(|_| format!("--back-weapons: {w:?} is not hex"))?);
+                }
+                if back_weapons.len() > revived_net::proto::MAX_BACK_WEAPONS {
+                    return Err(format!("--back-weapons: at most {}", revived_net::proto::MAX_BACK_WEAPONS));
+                }
+            }
             "--wanted" => {
                 wanted = v.parse().ok().filter(|l| *l <= revived_net::proto::MAX_WANTED_LEVEL).ok_or_else(|| format!("--wanted: {v:?} is not 0-6"))?
             }
@@ -424,7 +458,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         Some(f) => revived_net::Identity::load_or_create(std::path::Path::new(&f)).map_err(|e| format!("--identity {f}: {e}"))?.0,
         None => revived_net::Identity::for_bot(&name),
     };
-    Ok(Args { server, relay, bind, name, password, identity, path, exe, mods, addons, seconds, chat, cheat, net_event, listen, client_scripts, bad, die_at, vanish_at, return_after, rejoin_after, respawn_after, model, vehicle: veh.map(|m| (m, drive_from, drive_to)), shape, outfit, weapon, shoot_every, shoot_at, hit: hit_target.map(|t| (t, hit_every, hit_damage)), colours, veh_class, wanted, ambient_host, state_every, state_count, ambient_models, ambient_swap_every, ambient_paths, ride: ride_with.map(|r| (r, ride_seat, ride_lag_us)), voice_tone, voice_target, voice_range, voice_channel, voice_listen })
+    Ok(Args { server, relay, bind, name, password, identity, path, exe, mods, addons, seconds, chat, cheat, net_event, listen, client_scripts, bad, die_at, vanish_at, return_after, rejoin_after, respawn_after, model, vehicle: veh.map(|m| (m, drive_from, drive_to)), shape, outfit, lights, back_weapons, weapon, shoot_every, shoot_at, hit: hit_target.map(|t| (t, hit_every, hit_damage)), colours, veh_class, wanted, ambient_host, state_every, state_count, ambient_models, ambient_swap_every, ambient_paths, ride: ride_with.map(|r| (r, ride_seat, ride_lag_us)), voice_tone, voice_target, voice_range, voice_channel, voice_listen })
 }
 
 /// B113: every readable path file directly in `dir`, by file name. Errors if there is none.
@@ -502,8 +536,17 @@ fn fake_traffic(centre: [f64; 3], n: u16, t: f64, models: &[u32], swap_every: Op
         .collect()
 }
 
+/// SixM v0.2 (protocol 24): `bot_ext` with the engine and lights of `--engine`, `--lights`, `--indicators` and `--siren`.
+fn bot_lit(mut x: revived_net::proto::VehicleExt, lights: Option<(bool, u8)>) -> revived_net::proto::VehicleExt {
+    if let Some((engine_off, bits)) = lights {
+        x.set(revived_net::proto::ext_bits::ENGINE_ON, !engine_off);
+        x.lights = bits;
+    }
+    x
+}
+
 /// SixM v0.2 (protocol 11): what `--vehicle-class` sends `secs` after setting off at velocity `vel`.
-fn bot_ext(class: u8, secs: f64, vel: [f32; 3]) -> Option<revived_net::proto::VehicleExt> {
+fn bot_ext(class: u8, secs: f64, vel: [f32; 3]) -> revived_net::proto::VehicleExt {
     use revived_net::proto::{ext_bits, gear, veh_class, VehicleExt};
     let speed = vel[0].hypot(vel[1]);
     let mut x = VehicleExt::default();
@@ -522,15 +565,14 @@ fn bot_ext(class: u8, secs: f64, vel: [f32; 3]) -> Option<revived_net::proto::Ve
         x.carriage = 0;
         x.cruise = speed.min(revived_net::proto::MAX_TRAIN_SPEED);
         x.set(ext_bits::TRAIN_FORWARD, true);
-    } else {
-        return None;
     }
-    Some(x)
+    x
 }
 
-/// SixM v0.2 (protocol 11): a log line's words for a boat, aircraft or train state.
+/// SixM v0.2 (protocol 11): a log line's words for a vehicle's state.
 fn describe_ext(class: u8, x: &revived_net::proto::VehicleExt) -> String {
     use revived_net::proto::{ext_bits, veh_class};
+    use revived_net::proto::light_bits;
     let name = veh_class::fivem_name(class).unwrap_or("vehicle");
     let mut s = format!("{name}: gear {} rotor {:.2} engine {}", if x.gear == 0xff { "-".to_string() } else { x.gear.to_string() }, x.rotor_speed(), if x.has(ext_bits::ENGINE_ON) { "on" } else { "off" });
     if x.has(ext_bits::ANCHORED) {
@@ -538,6 +580,16 @@ fn describe_ext(class: u8, x: &revived_net::proto::VehicleExt) -> String {
     }
     if x.carriage != 0xff {
         s += &format!(" track {} carriage {} cruise {:.1}", x.track, x.carriage, x.cruise);
+    }
+    s += match x.headlights() {
+        light_bits::OFF => " lights off",
+        light_bits::ON => " lights on",
+        _ => "",
+    };
+    for (bit, word) in [(light_bits::FULLBEAM, " high beams"), (light_bits::LEFT, " left indicator"), (light_bits::RIGHT, " right indicator"), (light_bits::SIREN, " siren"), (light_bits::SIREN_MUTED, " (muted)")] {
+        if x.lit(bit) {
+            s += word;
+        }
     }
     s
 }
@@ -798,6 +850,7 @@ fn main() -> ExitCode {
     let mut next_send = 0u64;
     let mut next_status = 5_000_000u64;
     let mut next_outfit = 0u64;
+    let mut back_sent = false;
     // SixM v0.2 (protocol 17): our wanted level and when to report it next; others' as last logged.
     let (mut my_wanted, mut next_wanted) = (args.wanted, 0u64);
     let mut others_wanted: std::collections::HashMap<u8, u8> = std::collections::HashMap::new();
@@ -1098,7 +1151,7 @@ fn main() -> ExitCode {
                         for line in peer_changes(p.id, gear_seen.insert(p.id, now), now) {
                             log(line);
                         }
-                        // SixM v0.2 (protocol 11): what boats, aircraft and trains others drive, when it changes.
+                        // SixM v0.2 (protocol 11): the engine, lights and class state of what others drive, when it changes.
                         let ext = p.state.vehicle.and_then(|v| v.ext.map(|x| (v.veh_type, x)));
                         let old = ext_seen.get(&p.id).copied().flatten();
                         let news = match (old, ext) {
@@ -1110,7 +1163,7 @@ fn main() -> ExitCode {
                             ext_seen.insert(p.id, ext);
                             log(match ext {
                                 Some((c, x)) => format!("peer #{} {}", p.id, describe_ext(c, &x)),
-                                None => format!("peer #{} left its boat, aircraft or train", p.id),
+                                None => format!("peer #{} left its vehicle", p.id),
                             });
                         }
                         seen.insert(p.id, t);
@@ -1152,6 +1205,13 @@ fn main() -> ExitCode {
                     if others_wanted.insert(id, level).unwrap_or(0) != level {
                         log(format!("#{id} wanted level {level}"));
                     }
+                }
+                LinkEvent::Event(Event::BackWeapons { id, weapons }) => {
+                    let list: Vec<String> = weapons.iter().map(|w| format!("{w:08x}")).collect();
+                    log(format!("peer #{id} carries on its back: {}", if list.is_empty() { "nothing".into() } else { list.join(", ") }));
+                }
+                LinkEvent::Event(Event::NetOwner { net, owner, .. }) => {
+                    log(format!("network entity {} now belongs to {}", net.to_script(), if owner == 0 { "the server".to_string() } else { format!("#{owner}") }));
                 }
                 LinkEvent::Event(Event::Hit { id, damage, .. }) => {
                     hits_taken += 1;
@@ -1385,7 +1445,7 @@ fn main() -> ExitCode {
                             rot: [0.0, 0.0, sh, ch],
                             vel: state.vel,
                             colours: args.colours,
-                            ext: args.veh_class.and_then(|c| bot_ext(c, since - from, state.vel)),
+                            ext: (args.veh_class.is_some() || args.lights.is_some()).then(|| bot_lit(bot_ext(class, since - from, state.vel), args.lights)),
                             ..Default::default()
                         }));
                     }
@@ -1449,6 +1509,10 @@ fn main() -> ExitCode {
             if t >= next_wanted && (my_wanted > 0 || next_wanted == 0) {
                 next_wanted = t + 10_000_000;
                 link.send_event(Event::Wanted { id: 0, level: my_wanted });
+            }
+            if !args.back_weapons.is_empty() && !back_sent {
+                back_sent = true;
+                link.send_event(Event::BackWeapons { id: 0, weapons: args.back_weapons.clone() });
             }
             if !args.outfit.is_empty() && t >= next_outfit {
                 next_outfit = t + 10_000_000;
@@ -1744,19 +1808,25 @@ mod tests {
 
     #[test]
     fn vehicle_class_flag_and_states() {
-        use revived_net::proto::{gear, veh_class};
+        use revived_net::proto::{gear, light_bits, veh_class};
         let a = |v: &[&str]| parse_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(a(&["--vehicle-class", "plane"]).unwrap().veh_class, Some(veh_class::PLANE));
         assert_eq!(a(&["--wanted", "3"]).unwrap().wanted, 3);
         assert!(a(&["--wanted", "7"]).is_err());
         assert!(a(&["--vehicle-class", "zeppelin"]).is_err());
-        assert_eq!(bot_ext(veh_class::PLANE, 1.0, [50.0, 0.0, 0.0]).unwrap().gear, gear::DEPLOYED);
-        assert_eq!(bot_ext(veh_class::PLANE, 9.0, [50.0, 0.0, 0.0]).unwrap().gear, gear::RETRACTED);
-        assert_eq!(bot_ext(veh_class::HELI, 2.0, [0.0; 3]).unwrap().rotor, 128);
-        assert!(bot_ext(veh_class::BOAT, 2.0, [0.0; 3]).unwrap().has(revived_net::proto::ext_bits::ANCHORED));
-        assert_eq!(bot_ext(veh_class::TRAIN, 2.0, [12.0, 0.0, 0.0]).unwrap().cruise, 12.0);
-        assert_eq!(bot_ext(veh_class::CAR, 2.0, [12.0, 0.0, 0.0]), None);
-        assert_eq!(describe_ext(veh_class::PLANE, &bot_ext(veh_class::PLANE, 9.0, [1.0; 3]).unwrap()), "plane: gear 3 rotor 1.00 engine on");
+        assert_eq!(bot_ext(veh_class::PLANE, 1.0, [50.0, 0.0, 0.0]).gear, gear::DEPLOYED);
+        assert_eq!(bot_ext(veh_class::PLANE, 9.0, [50.0, 0.0, 0.0]).gear, gear::RETRACTED);
+        assert_eq!(bot_ext(veh_class::HELI, 2.0, [0.0; 3]).rotor, 128);
+        assert!(bot_ext(veh_class::BOAT, 2.0, [0.0; 3]).has(revived_net::proto::ext_bits::ANCHORED));
+        assert_eq!(bot_ext(veh_class::TRAIN, 2.0, [12.0, 0.0, 0.0]).cruise, 12.0);
+        let car = a(&["--siren", "silent", "--lights", "high", "--indicators", "hazard", "--engine", "off", "--back-weapons", "0xA,B"]).unwrap();
+        assert_eq!(car.lights, Some((true, light_bits::SIREN | light_bits::SIREN_MUTED | light_bits::ON | light_bits::FULLBEAM | light_bits::LEFT | light_bits::RIGHT)));
+        assert_eq!(car.back_weapons, [0xA, 0xB]);
+        assert!(a(&["--siren", "loud"]).is_err() && a(&["--back-weapons", "A,B,C"]).is_err());
+        let ext = bot_lit(bot_ext(veh_class::CAR, 2.0, [12.0, 0.0, 0.0]), car.lights);
+        assert_eq!(describe_ext(veh_class::CAR, &ext), "automobile: gear - rotor 0.00 engine off lights on high beams left indicator right indicator siren (muted)");
+        assert!(a(&[]).unwrap().lights.is_none() && bot_lit(bot_ext(veh_class::CAR, 2.0, [0.0; 3]), None).has(revived_net::proto::ext_bits::ENGINE_ON));
+        assert_eq!(describe_ext(veh_class::PLANE, &bot_ext(veh_class::PLANE, 9.0, [1.0; 3])), "plane: gear 3 rotor 1.00 engine on");
     }
 
     #[test]

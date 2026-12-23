@@ -38,10 +38,12 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"RVV0");
 /// were left out of its roster (they follow as reliable `Join` events, ahead of anything else on the session).
 /// 23 (SixM v0.4): the bulk lane (`Bulk`, `BulkAck`; messages 19-20). `Latent` and `ResourceData` travel there, in
 /// chunks of up to [`crate::bulk::BULK_CHUNK`] bytes.
+/// 24 (SixM v0.2): engine, lights and siren of every vehicle (`VehicleExt::lights`, 13 bytes, road vehicles too) and
+/// long guns carried on the back (`BackWeapons`; event 57).
 /// The header, Hello (kind 1) and Refuse (kind 4) keep their v0 layout in every version, so a
 /// server can read a Hello of any version and answer it with a Refuse the sender can read
 /// ([`Packet::decode_mismatched`], [`Packet::encode_as`]).
-pub const PROTO: u16 = 23;
+pub const PROTO: u16 = 24;
 /// Largest UDP payload we send or accept.
 pub const MAX_PACKET: usize = 1200;
 /// Header bytes before the reliable part and the body.
@@ -698,6 +700,11 @@ pub enum Event {
     /// the owner itself when a script set it. `class` is one of [`crate::veh_class`]; `engine` names the engine
     /// of the train a carriage belongs to (`NetId::NONE` for the engine itself and for anything else).
     NetVehicle { net: NetId, epoch: u16, class: u8, ext: VehicleExt, engine: NetId },
+    /// SixM v0.2 (protocol 24), both ways: the long guns player `id` carries on its back, at most
+    /// [`MAX_BACK_WEAPONS`], none twice and none 0 (empty: nothing). c→s (`id` ignored) on every change, the gun in
+    /// hand included; s→c to everyone else in the routing bucket and to late joiners. A receiver doesn't show the
+    /// one that is `PlayerState::weapon` now: it is in the hands.
+    BackWeapons { id: u8, weapons: Vec<u32> },
     /// SixM v0.2 (protocol 12), s→c: IPL (map variant) `name` is now `state` in the receiver's routing bucket
     /// ([`crate::map::map_state`]: active, removed, or clear to put back what the receiver's game had before the
     /// server's first state for it). Sent to everyone in the bucket on a change and to joiners for every IPL held.
@@ -775,6 +782,9 @@ pub mod dispatch {
         off & (1 << POLICE_AUTOMOBILE) != 0
     }
 }
+
+/// SixM v0.2 (protocol 24): most long guns one player shows on its back ([`Event::BackWeapons`]).
+pub const MAX_BACK_WEAPONS: usize = 2;
 
 /// SixM v0.2 (protocol 7): most weapons in one [`Event::Loadout`].
 pub const MAX_LOADOUT: usize = 64;
@@ -906,6 +916,7 @@ impl Event {
             Event::Attach { .. } => 76,
             Event::Detach { .. } => 77,
             Event::NetVehicle { .. } => 56,
+            Event::BackWeapons { .. } => 57,
             Event::MapIpl { .. } => 64,
             Event::MapEntitySet { .. } => 65,
             Event::MapDoor { .. } => 66,
@@ -1132,6 +1143,14 @@ impl Event {
                 // NONE is allowed here (written raw, 0:0).
                 w.u16(engine.index);
                 w.u16(engine.gen);
+            }
+            Event::BackWeapons { id, weapons } => {
+                w.u8(*id);
+                let n = weapons.len().min(MAX_BACK_WEAPONS);
+                w.u8(n as u8);
+                for hash in &weapons[..n] {
+                    w.u32(*hash);
+                }
             }
             Event::SoundPlay { id, sound, at, name, set, range } => {
                 w.u8(*id);
@@ -1446,6 +1465,22 @@ impl Event {
                     return Err(Error::BadValue("train engine"));
                 }
                 Event::NetVehicle { net, epoch, class, ext, engine }
+            }
+            57 => {
+                let id = r.u8()?;
+                let n = r.u8()? as usize;
+                if n > MAX_BACK_WEAPONS {
+                    return Err(Error::BadValue("back weapon count"));
+                }
+                let mut weapons = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let hash = r.u32()?;
+                    if hash == 0 || weapons.contains(&hash) {
+                        return Err(Error::BadValue("back weapon"));
+                    }
+                    weapons.push(hash);
+                }
+                Event::BackWeapons { id, weapons }
             }
             64 => {
                 let name = r.str(crate::map::MAX_MAP_NAME)?;
@@ -1956,6 +1991,8 @@ mod tests {
                 engine: NetId { index: 11, gen: 4 },
             },
             Event::NetVehicle { net: NetId { index: 1, gen: 1 }, epoch: 1, class: crate::veh_class::HELI, ext: VehicleExt { rotor: 255, gear: crate::gear::DEPLOYED, ..Default::default() }, engine: NetId::NONE },
+            Event::BackWeapons { id: 4, weapons: vec![] },
+            Event::BackWeapons { id: 4, weapons: vec![0xDEAD_BEEF, 7] },
             Event::WantedSet { level: 0 },
             Event::WantedSet { level: MAX_WANTED_LEVEL },
             Event::WantedRules { max: 2, dispatch_off: dispatch::LAW },
@@ -2179,6 +2216,15 @@ mod tests {
         let p = Packet { header: Header::default(), events: vec![], msg: snap };
         let n = p.encode().unwrap().len();
         assert_eq!(n, 1117, "docs/protocol.md quotes this size (8 cars with colours)");
+    }
+
+    #[test]
+    fn bad_back_weapons_are_refused() {
+        let decode = |bytes: &[u8]| Event::decode(&mut Reader::new(bytes));
+        assert_eq!(decode(&[57, 1, 3, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0]), Err(Error::BadValue("back weapon count")));
+        assert_eq!(decode(&[57, 1, 1, 0, 0, 0, 0]), Err(Error::BadValue("back weapon")));
+        assert_eq!(decode(&[57, 1, 2, 9, 0, 0, 0, 9, 0, 0, 0]), Err(Error::BadValue("back weapon")));
+        assert_eq!(decode(&[57, 1, 1, 9, 0, 0, 0]), Ok(Event::BackWeapons { id: 1, weapons: vec![9] }));
     }
 
     #[test]

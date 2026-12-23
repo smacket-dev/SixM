@@ -181,6 +181,8 @@ pub struct CombatInfo {
     /// The last death: killer's player id (0 = none) and weapon.
     pub killer: u8,
     pub cause: u32,
+    /// SixM v0.2 (protocol 24): the long guns it shows on its back.
+    pub back: Vec<u32>,
 }
 
 /// What the server holds for an entity handle, as the host reports it.
@@ -635,7 +637,7 @@ pub(crate) fn install(n: &Table, lua: &Lua, sh: Weak<Shared>, handle: &ResHandle
     // cruise, engine (the engine's handle, 0 when none or not a script entity).
     let c = ctx.clone();
     n.set("vehicle", lua.create_function(move |lua, e: Value| {
-        use revived_proto::{ext_bits, gear, veh_class, VehicleExt};
+        use revived_proto::{ext_bits, gear, light_bits, veh_class, VehicleExt};
         let (sh, _) = c()?;
         let Some(h) = int(&e).and_then(|i| u32::try_from(i).ok()) else { return Ok(Value::Nil) };
         let w = sh.world.borrow();
@@ -652,6 +654,12 @@ pub(crate) fn install(n: &Table, lua: &Lua, sh: Weak<Shared>, handle: &ResHandle
         t.set("nozzle", f64::from(x.nozzle_position()))?;
         t.set("engineOn", x.has(ext_bits::ENGINE_ON))?;
         t.set("anchored", x.has(ext_bits::ANCHORED))?;
+        t.set("headlights", x.headlights())?;
+        t.set("fullbeam", x.lit(light_bits::FULLBEAM))?;
+        t.set("left", x.lit(light_bits::LEFT))?;
+        t.set("right", x.lit(light_bits::RIGHT))?;
+        t.set("siren", x.lit(light_bits::SIREN))?;
+        t.set("sirenMuted", x.lit(light_bits::SIREN_MUTED))?;
         t.set("forward", x.has(ext_bits::TRAIN_FORWARD))?;
         t.set("stops", x.has(ext_bits::TRAIN_STOPS))?;
         t.set("tailBoomBroken", x.has(ext_bits::TAIL_BOOM_BROKEN))?;
@@ -757,6 +765,15 @@ pub(crate) fn install(n: &Table, lua: &Lua, sh: Weak<Shared>, handle: &ResHandle
         let i = w.combat.get(&id).cloned().unwrap_or_default();
         let killer_ped = if i.killer == 0 { 0 } else { w.peds.get(&i.killer).copied().unwrap_or(0) };
         (i64::from(i.health), i64::from(i.max_health), i64::from(i.armor), i.dead, signed(i.weapon), killer_ped, signed(i.cause)).into_lua_multi(lua)
+    })?)?;
+
+    // SixM v0.2 (protocol 24): the weapon hashes a player shows on its back (empty for nobody).
+    let c = ctx.clone();
+    n.set("back_weapons", lua.create_function(move |_, p: Value| {
+        let (sh, _) = c()?;
+        let w = sh.world.borrow();
+        let id = int(&p).or_else(|| p.as_string().and_then(|s| s.to_string_lossy().parse().ok())).and_then(|i| u8::try_from(i).ok());
+        Ok(id.and_then(|id| w.combat.get(&id)).map_or_else(Vec::new, |i| i.back.iter().map(|h| signed(*h)).collect::<Vec<_>>()))
     })?)?;
 
     // SixM v0.2 (protocol 7): weapon and armor changes on a player's ped. `kind`: give, remove, remove_all, ammo,
