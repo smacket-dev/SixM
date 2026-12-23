@@ -74,8 +74,8 @@
     </div>
 
     <div class="tab" id="tab-resources">
-      <table><thead><tr><th>Resource</th><th>State</th><th>Runtime</th><th></th></tr></thead><tbody id="resources"></tbody></table>
-      <p class="muted">Runtime shows script VM memory, pending work and time-budget overruns for this start. See Console for script errors.</p>
+      <table><thead><tr><th>Resource</th><th>State</th><th>Time per tick</th><th>Memory</th><th>Waiting</th><th>Cut off</th><th></th></tr></thead><tbody id="resources"></tbody></table>
+      <p class="muted">Time and memory are each resource's use over the last second, against its limits. A resource that stays over them is warned about in the Console and then stopped. Waiting counts its threads and timers; Cut off counts calls ended for running too long. Change limits with <code>resource_limit</code> in the Console.</p>
       <p class="muted" id="resources-empty">No resources found.</p>
     </div>
 

@@ -287,3 +287,23 @@ fn the_managed_heap_is_capped_at_the_memory_limit() {
     assert_eq!(log(&mut m), ["hog: freed"]);
     assert!(m.runtime().stats("hog").unwrap().memory < 48 * 1024 * 1024);
 }
+
+#[test]
+fn csharp_counts_towards_its_resource_budget() {
+    let Some((_, fixture)) = built() else { return };
+    let dir = folder(fixture, &[("hog", "", &[("Fixture.net.dll", "@fixture")])]);
+    let mut m = manager(&dir, limits());
+    m.runtime_mut().resource_limit(&["*".into(), "memory=48".into(), "after=10".into(), "tick=1000".into()]).unwrap();
+    ensure(&mut m, "hog");
+    // Its process got the operator's limit: filling the heap fails, every second, and that is reported.
+    let mut notices = Vec::new();
+    for s in 0..15 {
+        m.runtime_mut().tick(s * 1000);
+        notices.extend(m.runtime_mut().take_limit_notices());
+        m.runtime_mut().run_command(0, "hog", &[], "hog").unwrap();
+    }
+    let u = m.runtime().runtime_usage("hog").unwrap();
+    assert!(u.tick_us > 0 && u.total_us > u.tick_us, "{u:?}");
+    assert_eq!(notices.iter().map(|n| n.stop).collect::<Vec<_>>(), [false, true], "{notices:?} {:?}", log(&mut m));
+    assert!(notices[0].to_string().contains("scripts ran out of memory"), "{}", notices[0]);
+}

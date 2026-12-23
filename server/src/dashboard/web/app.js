@@ -153,11 +153,27 @@ const views = {
 
   async resources() {
     const { resources } = await get("/api/resources");
+    const mib = (b) => b / 1048576;
+    const meter = (used, limit, text, title) => {
+      const td = el("td", undefined, "usage");
+      td.title = title;
+      td.appendChild(el("span", text));
+      const share = used / limit;
+      const m = el("i", undefined, share > 1 ? "bad" : share >= 0.75 ? "warn" : "");
+      m.style.setProperty("--share", Math.min(1, share));
+      td.appendChild(m);
+      return td;
+    };
+    const usage = (u) => u == null ? [el("td", "–", "muted"), el("td", "–", "muted"), el("td", "–", "muted"), el("td", "–", "muted")] : [
+      meter(u.tick_us, u.tick_limit_us, `${(u.tick_us / 1000).toFixed(2)} of ${u.tick_limit_us / 1000} ms`, `Longest tick: ${(u.tick_max_us / 1000).toFixed(2)} ms`),
+      meter(u.memory_bytes, u.memory_limit_bytes, `${mib(u.memory_bytes).toFixed(1)} of ${mib(u.memory_limit_bytes)} MiB`, `${u.memory_bytes} bytes`),
+      String(u.pending), String(u.budget_overruns),
+    ];
     $("resources").replaceChildren(...resources.map((r) => row([
       r.name,
-      el("td", r.blocked ? "blocked: " + r.blocked : r.running ? "running" : "stopped", r.blocked ? "failed" : r.running ? "ok" : "muted"),
-      r.runtime == null ? "Unavailable" :
-        `${r.runtime.memory_bytes} B · ${r.runtime.pending} pending · ${r.runtime.budget_overruns} budget overruns`,
+      el("td", r.blocked ? "blocked: " + r.blocked : !r.running ? "stopped" : r.runtime?.over ? "over its limits" : "running",
+        r.blocked || r.runtime?.over ? "failed" : r.running ? "ok" : "muted"),
+      ...usage(r.runtime),
       actions(
         ...(r.running
           ? [button("Restart", "", () => act("/api/resource", { action: "restart", name: r.name })),

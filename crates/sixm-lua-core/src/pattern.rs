@@ -567,7 +567,7 @@ fn gmatch(lua: &Lua, deadline: &Deadline, args: (mlua::LuaString, mlua::LuaStrin
 }
 
 /// Replaces `string.find`, `string.match`, `string.gmatch` and `string.gsub` in `string`.
-pub(crate) fn install(lua: &Lua, string: &Table, deadline: Deadline, max_memory: usize) -> mlua::Result<()> {
+pub(crate) fn install(lua: &Lua, string: &Table, deadline: Deadline, max_memory: Rc<Cell<usize>>) -> mlua::Result<()> {
     let d = deadline.clone();
     string.raw_set("find", lua.create_function(move |lua, a| find_aux(lua, &d, a, true))?)?;
     let d = deadline.clone();
@@ -580,7 +580,7 @@ pub(crate) fn install(lua: &Lua, string: &Table, deadline: Deadline, max_memory:
     let d = deadline.clone();
     string.raw_set("gmatch", lua.create_function(move |lua, a| gmatch(lua, &d, a))?)?;
     let d = deadline;
-    string.raw_set("gsub", lua.create_function(move |lua, a| gsub(lua, &d, max_memory, a))?)?;
+    string.raw_set("gsub", lua.create_function(move |lua, a| gsub(lua, &d, max_memory.get(), a))?)?;
     Ok(())
 }
 
@@ -655,7 +655,7 @@ mod tests {
             orig.set(f, string.get::<Value>(f).unwrap()).unwrap();
         }
         let mine = lua.create_table().unwrap();
-        install(&lua, &mine, Rc::new(Cell::new(None)), usize::MAX).unwrap();
+        install(&lua, &mine, Rc::new(Cell::new(None)), Rc::new(Cell::new(usize::MAX))).unwrap();
         lua.globals().set("orig", orig).unwrap();
         lua.globals().set("mine", mine).unwrap();
         let (cases, bad): (i64, String) = lua.load(DIFF).eval().unwrap();
@@ -669,7 +669,7 @@ mod tests {
         let lua = Lua::new();
         let mine = lua.create_table().unwrap();
         let cap = lua.used_memory() + 64 * 1024;
-        install(&lua, &mine, Rc::new(Cell::new(None)), cap).unwrap();
+        install(&lua, &mine, Rc::new(Cell::new(None)), Rc::new(Cell::new(cap))).unwrap();
         lua.globals().set("mine", mine).unwrap();
         let e = lua.load("mine.gsub(string.rep('a', 1000), '.', string.rep('x', 1000))").exec().unwrap_err();
         assert!(e.to_string().contains("not enough memory"), "{e}");
@@ -681,7 +681,7 @@ mod tests {
     fn errors_read_like_lua() {
         let lua = Lua::new();
         let mine = lua.create_table().unwrap();
-        install(&lua, &mine, Rc::new(Cell::new(None)), usize::MAX).unwrap();
+        install(&lua, &mine, Rc::new(Cell::new(None)), Rc::new(Cell::new(usize::MAX))).unwrap();
         lua.globals().set("mine", mine).unwrap();
         for (code, want) in [
             ("mine.find('a', '%')", "malformed pattern (ends with '%')"),

@@ -37,10 +37,11 @@ pub enum Source<'a> {
 
 const RESOURCE: &[&str] = &["start", "stop", "restart", "ensure", "refresh"];
 const CONVAR: &[&str] = &["set", "setr", "sets"];
+const RESOURCES_OFF: &str = "Error: resources are off; set resources = \"FOLDER\" in sixm-server.toml";
 /// Never run for a player.
 const CONSOLE_ONLY: &[&str] =
-    &["exec", "quit", "add_ace", "remove_ace", "add_principal", "remove_principal", "test_ace", "list_aces", "list_principals"];
-const OTHER: &[&str] = &["cmdlist"];
+    &["exec", "quit", "resource_limit", "add_ace", "remove_ace", "add_principal", "remove_principal", "test_ace", "list_aces", "list_principals"];
+const OTHER: &[&str] = &["cmdlist", "resmon"];
 /// SixM v0.5: player management (docs/sixm/admin.md). Players need `command.<name>` like any command.
 /// SixM v0.6: `screenshot` (docs/sixm/screenshots.md).
 const ADMIN: &[&str] = &["status", "clientkick", "kick", "ban", "unban", "banlist", "allowlist", "screenshot"];
@@ -322,6 +323,17 @@ impl<R: Runtime> Console<R> {
                 v.dedup();
                 vec![format!("commands: {}; type a convar's name to read it", v.join(", "))]
             }
+            // SixM: per-resource time and memory (docs/sixm/resource-limits.md).
+            "resmon" | "resource_limit" => {
+                let Some(m) = &mut self.resources else { return vec![RESOURCES_OFF.into()] };
+                let result = match (word.as_str(), args) {
+                    ("resource_limit", _) => m.runtime_mut().resource_limit(args),
+                    (_, []) => m.runtime().usage_report(None),
+                    (_, [name]) => m.runtime().usage_report(Some(name)),
+                    _ => Err("usage: resmon [resource]".into()),
+                };
+                result.unwrap_or_else(|e| vec![format!("Error: {e}")])
+            }
             w if CONSOLE_ONLY.contains(&w) => self.perms.console(line).into_iter().collect(),
             w if ADMIN.contains(&w) => self.admin(src, w, args),
             "restart_server" => match parse_restart(args) {
@@ -536,7 +548,7 @@ impl<R: Runtime> Console<R> {
 
     fn resource(&mut self, line: &str) -> Vec<String> {
         let Some(m) = &mut self.resources else {
-            return vec!["Error: resources are off; set resources = \"FOLDER\" in sixm-server.toml".into()]; // SixM: name
+            return vec![RESOURCES_OFF.into()];
         };
         match m.run_line(line) {
             Ok(None) => Vec::new(),

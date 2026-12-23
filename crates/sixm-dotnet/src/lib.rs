@@ -18,7 +18,7 @@
 //! - Each entry may run for [`Limits::call`] ([`Limits::start`] for loading an assembly), counted on
 //!   the wall clock like Lua's budget. Past that the server ends the process: the resource's C# stops
 //!   with a logged error (Lua and JavaScript in the same resource keep running) until it restarts.
-//! - The process's managed heap is capped at [`Limits::memory`] (`DOTNET_GCHeapHardLimit`).
+//! - The process's managed heap is capped at the resource's memory limit (`DOTNET_GCHeapHardLimit`).
 //! - Stopping the resource ends its process with every handler, timer and export it made.
 //! - Values crossing to other resources, Lua or natives are copied ([`ScriptValue`]).
 //!
@@ -47,6 +47,8 @@ pub const HOST_DLL: &str = "SixM.DotNetHost.dll";
 /// The .NET major version SixM's managed side targets.
 pub const DOTNET_MAJOR: u32 = 10;
 const BUDGET_ERROR: &str = "C# ran past its time budget; SixM ended this resource's .NET process (restart the resource; await Delay in long loops)";
+/// How the managed host reports a full heap (`Describe` in `Runtime.cs`).
+const OUT_OF_MEMORY: &str = "out of memory";
 /// Smallest managed heap a process gets, whatever the engine's memory limit (the runtime needs some).
 const MIN_HEAP: usize = 16 * 1024 * 1024;
 /// A process is ticked at least this often, so work it was handed from other threads runs.
@@ -172,7 +174,7 @@ struct Proc {
 }
 
 impl Proc {
-    fn spawn(cfg: &Config, limits: &Limits) -> Result<Proc, String> {
+    fn spawn(cfg: &Config, memory: usize) -> Result<Proc, String> {
         let dll = cfg.host_dll()?;
         let dotnet = cfg.dotnet();
         let mut cmd = Command::new(&dotnet);
@@ -180,7 +182,7 @@ impl Proc {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .env("DOTNET_GCHeapHardLimit", format!("{:x}", limits.memory.max(MIN_HEAP)))
+            .env("DOTNET_GCHeapHardLimit", format!("{:x}", memory.max(MIN_HEAP)))
             .env("DOTNET_gcServer", "0")
             .env("DOTNET_GCHeapAffinitizeMask", "1")
             // No diagnostics IPC endpoint: nothing else on the machine attaches to the process.
@@ -465,6 +467,9 @@ impl DnRes {
                 }
                 Ok(Ok(Msg::Fail { stats, message })) => {
                     p.stats(stats);
+                    if message.starts_with(OUT_OF_MEMORY) {
+                        self.host.memory_refused(&self.name);
+                    }
                     return Err(message);
                 }
             }
@@ -627,7 +632,8 @@ impl Foreign for DotNetRuntime {
     }
 
     fn create(&self, host: Host, res: &str) -> Result<(), String> {
-        let proc = Proc::spawn(&self.inner.cfg, &self.inner.limits)?;
+        let memory = host.memory_limit(res).unwrap_or(self.inner.limits.memory);
+        let proc = Proc::spawn(&self.inner.cfg, memory)?;
         let r = Rc::new(DnRes { name: res.to_string(), host, proc });
         let mut init = Out::new(to::INIT);
         init.u32(wire::VERSION)
@@ -637,7 +643,7 @@ impl Foreign for DotNetRuntime {
                 Side::Client => "client",
             })
             .u64(r.host.now())
-            .u64(self.inner.limits.memory as u64)
+            .u64(memory.max(MIN_HEAP) as u64)
             .u32(self.inner.limits.threads.min(u32::MAX as usize) as u32);
         match r.exchange(init, self.inner.cfg.startup) {
             Ok(_) => {

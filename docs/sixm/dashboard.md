@@ -152,11 +152,11 @@ The [anticheat](anticheat.md) writes its judgements here too, as operator `antic
 
 ### Inspect a running resource
 
-On the host-only Resources page, start a resource and inspect its Runtime column.
-The existing dashboard snapshot updates about once a second. Memory is the
-current Lua and QuickJS VM allocation in bytes, not process memory. Pending work
-counts waiting Lua threads/timeouts and QuickJS timers. Budget overruns are
-calls stopped by the current resource instance's time budget, not CPU usage.
-A stop (or unavailable runtime) displays **Unavailable**, not zero. A restart
+The host-only Resources page shows each running resource's average time per tick and its memory over the last
+second as bars against its limits ([resource-limits.md](resource-limits.md)); hover over the time for the longest tick.
+A resource the server has warned about says **over its limits**. Memory is what its Lua, QuickJS and .NET heaps
+hold, not process memory. Waiting counts its threads and timers, and Cut off counts calls ended by the time
+budget of a single call since it started.
+A stop (or unavailable runtime) displays a dash, not zero. A restart
 starts a new instance and resets those counters. Ordinary script errors remain
 tagged by resource in the existing host Console; Runtime adds no log content.

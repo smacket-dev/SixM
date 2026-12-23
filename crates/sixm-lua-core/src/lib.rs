@@ -14,15 +14,18 @@
 //! - The state only has the `coroutine`, `table`, `string`, `utf8`, `math` and a reduced `os`
 //!   library (time, clock, date, difftime). There is no `io`, `debug`, `package`/`require`,
 //!   `dofile`, `loadfile` or `string.dump`, and `load` only takes text.
-//! - A resource's state may hold at most [`Limits::memory`] bytes. Running past the limit is a Lua
+//! - A resource's state may hold at most [`Limits::memory`] bytes, or what [`Engine::change_budget`] set. Running past the limit is a Lua
 //!   memory error in that resource only.
 //! - Each entry into a resource (a script file, a thread resuming, a handler, an export call)
 //!   may run for [`Limits::call`] ([`Limits::start`] for script files). Past that, the running
 //!   code gets a Lua error, so a runaway loop ends without stopping the host.
+//! - A resource's time in each tick and its memory are measured, and one that stays over its budget is
+//!   reported to the host, which stops it ([`budget`]).
 //! - Script errors are logged with the resource's name and never reach other resources: a
 //!   failing event handler does not stop the other handlers of that event.
 //! - Values passed to another resource are copied ([`ScriptValue`]); functions cannot cross.
 
+pub mod budget; // SixM: per-resource time and memory budgets
 pub mod json; // SixM v0.5: shared by server and client scripts
 pub mod kvp;
 pub mod latent; // SixM v0.4: latent events' ids, progress and cancelling
@@ -64,6 +67,8 @@ pub struct Limits {
     pub call: Duration,
     /// Longest one script file may run while the resource starts.
     pub start: Duration,
+    /// Once a resource's threads and timers took this long in one tick, the rest of them wait for the next.
+    pub tick: Duration,
     /// Most threads and timeouts one resource may have waiting.
     pub threads: usize,
     /// What one resource may keep in its key-value store.
@@ -72,7 +77,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { memory: 64 * 1024 * 1024, call: Duration::from_millis(250), start: Duration::from_secs(2), threads: 10_000, kvp: KvpLimits::default() }
+        Self { memory: 64 * 1024 * 1024, call: Duration::from_millis(250), start: Duration::from_secs(2), tick: Duration::from_millis(250), threads: 10_000, kvp: KvpLimits::default() }
     }
 }
 
@@ -175,6 +180,14 @@ pub struct RuntimeUsage {
     pub memory_bytes: usize,
     pub pending: usize,
     pub budget_overruns: u64,
+    /// Microseconds per tick over the last window ([`budget::WINDOW_MS`]): average and longest.
+    pub tick_us: u64,
+    pub tick_max_us: u64,
+    /// Microseconds since the resource started, loading included.
+    pub total_us: u64,
+    pub budget: budget::Budget,
+    /// It stayed over its budget long enough to be warned about, and still is.
+    pub over: bool,
 }
 
 /// Numeric, inclusive wall-time measurements for one explicitly selected resource.
@@ -186,9 +199,13 @@ pub struct RuntimeMeasurement {
     pub error_lines: u64,
 }
 
+fn us(d: Duration) -> u64 {
+    u64::try_from(d.as_micros()).unwrap_or(u64::MAX)
+}
+
 impl RuntimeMeasurement {
     fn record(&mut self, duration: Duration) {
-        let us = duration.as_micros().min(u128::from(u64::MAX)) as u64;
+        let us = us(duration);
         self.slices = self.slices.saturating_add(1);
         self.total_us = self.total_us.saturating_add(us);
         self.max_us = self.max_us.max(us);
@@ -317,6 +334,10 @@ struct Res {
     /// Hook checks past the deadline since the outermost entry (0: within budget).
     tripped: Rc<Cell<u32>>,
     overruns: Rc<Cell<u64>>,
+    /// SixM: its time per tick and how long it has been over its budget.
+    meter: Rc<budget::Meter>,
+    /// SixM: the most bytes each of its runtimes may hold.
+    memory: Rc<Cell<usize>>,
     phase: Cell<Phase>,
     metadata: Option<std::sync::Arc<[sixm_resources::MetadataEntry]>>,
     /// Open `StartFindKvp` handles: handle to (prefix, last key returned).
@@ -489,6 +510,9 @@ struct Shared {
     cancel: Cancellation,
     log: RefCell<Vec<LogLine>>,
     capture: RefCell<Option<Capture>>,
+    stopwatch: budget::Stopwatch,
+    budgets: RefCell<budget::Budgets>,
+    limit_notices: RefCell<Vec<budget::LimitNotice>>,
     convars: RefCell<BTreeMap<String, String>>,
     state: RefCell<BTreeMap<(Bag, String), ScriptValue>>,
     state_writes: RefCell<Vec<QueuedStateWrite>>,
@@ -548,6 +572,15 @@ fn describe(e: &mlua::Error) -> String {
     }
 }
 
+/// Whether a script ended because its memory limit was reached.
+fn out_of_memory(e: &mlua::Error) -> bool {
+    match e {
+        mlua::Error::MemoryError(_) => true,
+        mlua::Error::CallbackError { cause, .. } => out_of_memory(cause),
+        _ => false,
+    }
+}
+
 /// Leaves a resource when dropped.
 struct Entered<'a> {
     sh: &'a Shared,
@@ -559,6 +592,7 @@ struct Entered<'a> {
 impl Drop for Entered<'_> {
     fn drop(&mut self) {
         self.sh.stack.borrow_mut().pop();
+        self.sh.stopwatch.leave();
         if self.set_deadline {
             self.res.deadline.set(None);
             if let Some(at) = self.measured_at {
@@ -629,8 +663,8 @@ impl Shared {
             return Err(lua_err(format!("calls between resources nest more than {MAX_NESTING} deep")));
         }
         let set_deadline = res.deadline.get().is_none();
+        let now = Instant::now();
         let measured_at = if set_deadline {
-            let now = Instant::now();
             res.deadline.set(Some(now + budget));
             res.tripped.set(0);
             self.measured_at(res, now)
@@ -638,6 +672,7 @@ impl Shared {
             None
         };
         self.stack.borrow_mut().push(res.name.clone());
+        self.stopwatch.enter(&res.meter, now);
         Ok(Entered { sh: self, res: res.clone(), set_deadline, measured_at })
     }
 
@@ -690,7 +725,12 @@ impl Shared {
                 }
             }
             Ok(_) => {}
-            Err(e) => self.say(&res.name, true, format!("{what}: {}", describe(&e))),
+            Err(e) => {
+                if out_of_memory(&e) {
+                    res.meter.memory_refused();
+                }
+                self.say(&res.name, true, format!("{what}: {}", describe(&e)));
+            }
         }
     }
 
@@ -864,7 +904,12 @@ impl Shared {
         let thread = res.lua.create_thread(f).map_err(|e| describe(&e))?;
         let out: MultiValue = thread
             .resume(MultiValue::from_iter(vals))
-            .map_err(|e| format!("{label} failed: {}", describe(&e)))?;
+            .map_err(|e| {
+                if out_of_memory(&e) {
+                    res.meter.memory_refused();
+                }
+                format!("{label} failed: {}", describe(&e))
+            })?;
         if thread.status() == ThreadStatus::Resumable {
             return Err(if res.tripped.get() > 0 {
                 format!("{label} failed: {BUDGET_ERROR}")
@@ -1568,6 +1613,10 @@ pub trait Foreign {
     fn stop(&self, res: &str);
     /// `(memory in bytes, timers waiting, overruns)` of `res`.
     fn stats(&self, res: &str) -> Option<(usize, usize, u64)>;
+    /// SixM: frees what `res`'s code no longer uses, before its memory is judged. Default: nothing to do.
+    fn collect(&self, _res: &str) {}
+    /// SixM: the operator changed `res`'s memory limit while it runs. Default: it applies on the next start.
+    fn set_memory_limit(&self, _res: &str, _bytes: usize) {}
     /// The language, for messages ("JavaScript", "C#").
     fn language(&self) -> &'static str {
         "JavaScript"
@@ -1635,6 +1684,7 @@ pub struct HostEntered {
 impl Drop for HostEntered {
     fn drop(&mut self) {
         self.sh.stack.borrow_mut().pop();
+        self.sh.stopwatch.leave();
         if self.set_deadline {
             self.res.deadline.set(None);
             if let Some(at) = self.measured_at {
@@ -1674,8 +1724,8 @@ impl Host {
             return Err(format!("calls between resources nest more than {MAX_NESTING} deep"));
         }
         let set_deadline = r.deadline.get().is_none();
+        let now = Instant::now();
         let measured_at = if set_deadline {
-            let now = Instant::now();
             r.deadline.set(Some(now + budget));
             r.tripped.set(0);
             sh.measured_at(&r, now)
@@ -1683,6 +1733,7 @@ impl Host {
             None
         };
         sh.stack.borrow_mut().push(r.name.clone());
+        sh.stopwatch.enter(&r.meter, now);
         Ok(HostEntered { sh, res: r, set_deadline, measured_at })
     }
 
@@ -1694,6 +1745,23 @@ impl Host {
     /// The engine's limits (each runtime of a resource gets them on its own).
     pub fn limits(&self) -> Option<Limits> {
         self.sh.upgrade().map(|sh| sh.limits)
+    }
+
+    /// SixM: the most bytes each runtime of `res` may hold.
+    pub fn memory_limit(&self, res: &str) -> Option<usize> {
+        self.res(res).ok().map(|(_, r)| r.memory.get())
+    }
+
+    /// SixM: `res` used up [`Limits::tick`] in this tick: its other due timers should wait for the next.
+    pub fn tick_spent(&self, res: &str) -> bool {
+        self.res(res).is_ok_and(|(sh, r)| r.meter.this_tick() >= sh.limits.tick)
+    }
+
+    /// SixM: code of `res` ran out of memory.
+    pub fn memory_refused(&self, res: &str) {
+        if let Ok((_, r)) = self.res(res) {
+            r.meter.memory_refused();
+        }
     }
 
     /// The engine's clock in milliseconds.
@@ -1913,19 +1981,18 @@ fn me_name(ctx: &impl Fn() -> mlua::Result<(Rc<Shared>, Rc<Res>)>) -> mlua::Resu
     Ok(ctx()?.1.name.clone())
 }
 
-/// Builds a resource's sandboxed Lua state with the SixM API. The resource must already be in
-/// `sh.resources` (its natives look it up there).
+/// Builds a resource's sandboxed Lua state, without the SixM API.
 fn build_state(
-    sh: &Rc<Shared>,
     deadline: Rc<Cell<Option<Instant>>>,
     tripped: Rc<Cell<u32>>,
     overruns: Rc<Cell<u64>>,
+    memory: Rc<Cell<usize>>,
 ) -> mlua::Result<Lua> {
     let lua = Lua::new_with(
         StdLib::COROUTINE | StdLib::TABLE | StdLib::STRING | StdLib::UTF8 | StdLib::MATH | StdLib::OS,
         LuaOptions::new(),
     )?;
-    lua.set_memory_limit(sh.limits.memory)?;
+    lua.set_memory_limit(memory.get())?;
     // The time budget: every HOOK_EVERY instructions, in every coroutine of this state.
     // The first check past the deadline raises an error, so the code can see why. After that,
     // checks alternate between raising it and suspending the thread: pcall can catch an error
@@ -1962,7 +2029,7 @@ fn build_state(
     let string: Table = g.get("string")?;
     string.raw_set("dump", Value::Nil)?;
     // Lua's pattern functions run in C, out of the hook's reach; these check the deadline.
-    pattern::install(&lua, &string, deadline_for_patterns, sh.limits.memory)?;
+    pattern::install(&lua, &string, deadline_for_patterns, memory)?;
     Ok(lua)
 }
 
@@ -2012,6 +2079,13 @@ impl Engine {
                 cancel: Cancellation::default(),
                 log: RefCell::default(),
                 capture: RefCell::default(),
+                stopwatch: Default::default(),
+                budgets: RefCell::new(budget::Budgets {
+                    // A client only measures: what runs there is the server operator's choice.
+                    default: budget::Budget::new(limits.memory, if side == Side::Server { budget::Action::Stop } else { budget::Action::Off }),
+                    named: BTreeMap::new(),
+                }),
+                limit_notices: RefCell::default(),
                 convars: RefCell::default(),
                 state: RefCell::default(),
                 state_writes: RefCell::default(),
@@ -2084,6 +2158,9 @@ impl Engine {
         self.sh.clock.set(now_ms.max(self.sh.clock.get()));
         let now = self.sh.now();
         let all: Vec<Rc<Res>> = self.sh.resources.borrow().values().cloned().collect();
+        for res in &all {
+            self.judge(res, now);
+        }
         for res in all {
             let mut due: Vec<Sleeper> = {
                 let mut s = res.sleepers.borrow_mut();
@@ -2092,8 +2169,16 @@ impl Engine {
                 due
             };
             due.sort_by_key(|x| (x.wake, x.seq));
-            for s in due {
+            let mut due = due.into_iter();
+            while let Some(s) = due.next() {
                 if !self.sh.is_live(&res) {
+                    break;
+                }
+                if res.meter.this_tick() >= self.sh.limits.tick {
+                    // SixM: the rest wait for the next tick, still ahead of what is scheduled later.
+                    let mut waiting = res.sleepers.borrow_mut();
+                    waiting.push(s);
+                    waiting.extend(due);
                     break;
                 }
                 self.sh.resume(&res, s.thread, MultiValue::new(), None, self.sh.limits.call, "thread");
@@ -2106,6 +2191,88 @@ impl Engine {
         if now.saturating_sub(self.sh.last_kvp_flush.get()) >= KVP_FLUSH_MS {
             self.sh.last_kvp_flush.set(now);
             self.sh.flush_kvp();
+        }
+    }
+
+    /// SixM: ends `res`'s tick on its meter and, once a second, compares its usage with its budget.
+    fn judge(&self, res: &Rc<Res>, now: u64) {
+        let Some(window) = res.meter.roll(now) else { return };
+        let budget = self.sh.budgets.borrow().of(&res.name);
+        let notices = res.meter.judge(&res.name, window, budget, |collect| {
+            if collect {
+                self.collect(res);
+            }
+            self.memory_of(res)
+        });
+        self.sh.limit_notices.borrow_mut().extend(notices);
+    }
+
+    /// Frees what `res`'s scripts no longer use, on the resource's own time.
+    fn collect(&self, res: &Rc<Res>) {
+        let Ok(_entered) = self.sh.enter(res, self.sh.limits.call) else { return };
+        let _ = res.lua.gc_collect();
+        for slot in res.foreign_slots.borrow().iter() {
+            if let Some(rt) = self.sh.foreign(*slot) {
+                rt.collect(&res.name);
+            }
+        }
+    }
+
+    fn memory_of(&self, res: &Res) -> usize {
+        let foreign = res.foreign_slots.borrow().iter().filter_map(|slot| self.sh.foreign(*slot)?.stats(&res.name)).map(|(m, ..)| m).sum::<usize>();
+        res.lua.used_memory().saturating_add(foreign)
+    }
+
+    /// SixM: resources that stayed over their budget since the last call. The host logs each and stops
+    /// the ones marked [`stop`](budget::LimitNotice::stop).
+    pub fn take_limit_notices(&mut self) -> Vec<budget::LimitNotice> {
+        std::mem::take(&mut self.sh.limit_notices.borrow_mut())
+    }
+
+    /// SixM: the budget of `resource`, running or not.
+    pub fn budget(&self, resource: &str) -> budget::Budget {
+        self.sh.budgets.borrow().of(resource)
+    }
+
+    /// SixM: the default budget, and the resources with settings of their own.
+    pub fn budgets(&self) -> (budget::Budget, Vec<(String, budget::Budget)>) {
+        let b = self.sh.budgets.borrow();
+        (b.default, b.named.keys().map(|n| (n.clone(), b.of(n))).collect())
+    }
+
+    /// SixM: changes the default budget (`None`) or one resource's, now and for later starts. A running C#
+    /// process keeps its memory limit until it restarts.
+    pub fn change_budget(&mut self, resource: Option<&str>, change: budget::BudgetChange) {
+        {
+            let mut b = self.sh.budgets.borrow_mut();
+            match resource {
+                Some(name) => b.named.entry(name.to_string()).or_default().merge(change),
+                None => b.default = change.over(b.default),
+            }
+        }
+        self.apply_memory_limits();
+    }
+
+    /// SixM: gives `resource` the default budget again. Returns false if it had no settings of its own.
+    pub fn reset_budget(&mut self, resource: &str) -> bool {
+        let had = self.sh.budgets.borrow_mut().named.remove(resource).is_some();
+        self.apply_memory_limits();
+        had
+    }
+
+    fn apply_memory_limits(&self) {
+        let all: Vec<Rc<Res>> = self.sh.resources.borrow().values().cloned().collect();
+        for res in all {
+            let bytes = self.budget(&res.name).memory;
+            if res.memory.replace(bytes) == bytes {
+                continue;
+            }
+            let _ = res.lua.set_memory_limit(bytes);
+            for slot in res.foreign_slots.borrow().iter() {
+                if let Some(rt) = self.sh.foreign(*slot) {
+                    rt.set_memory_limit(&res.name, bytes);
+                }
+            }
         }
     }
 
@@ -2359,6 +2526,11 @@ impl Engine {
             memory_bytes: res.lua.used_memory().saturating_add(memory),
             pending: res.sleepers.borrow().len().saturating_add(pending),
             budget_overruns: res.overruns.get().saturating_add(overruns),
+            tick_us: us(res.meter.last().mean),
+            tick_max_us: us(res.meter.last().max),
+            total_us: us(res.meter.total()),
+            budget: self.budget(&res.name),
+            over: res.meter.is_over(),
         }
     }
 
@@ -2414,7 +2586,8 @@ impl Engine {
         let deadline = Rc::new(Cell::new(None));
         let tripped = Rc::new(Cell::new(0));
         let overruns = Rc::new(Cell::new(0));
-        let lua = build_state(&self.sh, deadline.clone(), tripped.clone(), overruns.clone()).map_err(|e| describe(&e))?;
+        let memory = Rc::new(Cell::new(self.budget(name).memory));
+        let lua = build_state(deadline.clone(), tripped.clone(), overruns.clone(), memory.clone()).map_err(|e| describe(&e))?;
         let incarnation = self.sh.resource_incarnation.get().checked_add(1)
             .ok_or("resource incarnations are exhausted")?;
         self.sh.resource_incarnation.set(incarnation);
@@ -2427,6 +2600,8 @@ impl Engine {
             deadline,
             tripped,
             overruns,
+            meter: Rc::default(),
+            memory,
             phase: Cell::new(Phase::Starting),
             metadata,
             finds: RefCell::default(),
@@ -2481,6 +2656,7 @@ impl Engine {
         for event in ["onResourceStart", self.sh.side.start_event()] {
             let _ = self.sh.trigger(event, Args::Copied(vec![ScriptValue::str(name)]), From::Server, false);
         }
+        res.meter.started();
         Ok(())
     }
 

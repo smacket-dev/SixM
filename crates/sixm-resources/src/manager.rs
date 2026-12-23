@@ -150,6 +150,16 @@ pub trait Runtime {
     fn run_command(&mut self, _source: u32, name: &str, _args: &[String], _raw: &str) -> Result<(), String> {
         Err(format!("no script command `{name}`"))
     }
+
+    /// The `resmon` command: what each running resource uses, or only `name`. Default: unsupported.
+    fn usage_report(&self, _name: Option<&str>) -> Result<Vec<String>, String> {
+        Err("this runtime doesn't measure resources".into())
+    }
+
+    /// The `resource_limit` command: shows or changes what resources may use. Default: unsupported.
+    fn resource_limit(&mut self, _args: &[String]) -> Result<Vec<String>, String> {
+        Err("this runtime has no resource limits".into())
+    }
 }
 
 /// A runtime with nothing to load (for tools and tests that only check order).
@@ -673,6 +683,21 @@ impl<R: Runtime> Manager<R> {
         }
         self.stop_planned(name, dependents, &mut Vec::new());
         Ok(())
+    }
+
+    /// Stops `name` and its dependents because it used too much, unless that would stop one of `required`:
+    /// then nothing stops and the error names it.
+    pub fn stop_over_limit(&mut self, name: &str, required: &[&str]) -> Result<Outcome, String> {
+        if !self.is_running(name) {
+            return Err(format!("{name} is not running"));
+        }
+        let dependents = self.running_dependents(name);
+        if let Some(r) = required.iter().find(|r| **r == name || dependents.iter().any(|d| d == *r)) {
+            return Err(if *r == name { format!("{name} is a required resource") } else { format!("the required resource {r} depends on it") });
+        }
+        let mut events = Vec::new();
+        self.stop_planned(name, dependents, &mut events);
+        Ok(Outcome { events })
     }
 
     /// Shares the restart guard, but does not run scripts, stop resources, or retain entries.

@@ -118,7 +118,7 @@ namespace CitizenFX.Core.Host
                             ResourceName = r.Text();
                             IsServer = r.Text() == "server";
                             Now = (long)r.U64();
-                            r.U64(); // memory limit: the process's GC heap limit enforces it
+                            _memoryLimit = (long)r.U64(); // the process's GC heap limit enforces it
                             MaxTimers = (int)Math.Min(r.U32(), int.MaxValue);
                             r.End();
                             break;
@@ -195,9 +195,29 @@ namespace CitizenFX.Core.Host
             w.Send(_out);
         }
 
+        private static long _memoryLimit = long.MaxValue;
+        private static long _lastCollect = long.MinValue;
+        private static long _heldThen;
+
+        /// <summary>
+        /// The managed heap's size, which the server judges against the resource's limit. When it looks nearly
+        /// full, garbage is freed first. A full collection is slow, so for the next five seconds a nearly full
+        /// heap counts as what that one left.
+        /// </summary>
+        private static long HeldMemory()
+        {
+            long held = GC.GetTotalMemory(false);
+            if (held < _memoryLimit / 100 * 90) return held;
+            long now = Environment.TickCount64;
+            if (_lastCollect != long.MinValue && now - _lastCollect < 5000) return _heldThen;
+            GC.Collect();
+            _lastCollect = now;
+            return _heldThen = GC.GetTotalMemory(false);
+        }
+
         private static void Stats(FrameWriter w)
         {
-            w.U64((ulong)Math.Max(0, GC.GetTotalMemory(false)));
+            w.U64((ulong)Math.Max(0, HeldMemory()));
             w.U32((uint)(Timers.Count + Ticks.Count + Posted.Count));
             long wake = -1;
             if (Ticks.Count > 0 || !Posted.IsEmpty) wake = Now;
