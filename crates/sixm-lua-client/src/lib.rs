@@ -41,6 +41,7 @@ const CLIENT_PRELUDE: &str = include_str!("client.lua");
 
 pub mod captures; // SixM v0.6: screenshots and crash reports
 mod voice; // SixM v0.3: voice natives (protocol 9)
+mod orders; // SixM v0.4: what server scripts have this game do (protocol 31)
 mod fighter; // SixM v0.2: the server's health and weapons in this game
 mod effects; // SixM v0.2: explosions, fires and particle effects (protocol 18)
 mod game;
@@ -145,6 +146,8 @@ pub(crate) struct ClientSide {
     pickups: RefCell<game::pickup::Props>,
     /// SixM v0.2: the server's health and weapons for the local player (fighter.rs).
     fighter: RefCell<fighter::Fighter>,
+    /// SixM v0.4 (protocol 31): what the server's scripts have this game do (orders.rs).
+    orders: RefCell<orders::Orders>,
     /// SixM v0.2 (protocol 17): other players' wanted levels as the server relays them, the wanted rules of this
     /// player's routing bucket (max, services off), and the limits client scripts set on top of them.
     wanted_seen: RefCell<BTreeMap<u8, u8>>,
@@ -376,6 +379,7 @@ impl ClientScripts {
             anims: RefCell::default(),
             pickups: RefCell::default(),
             fighter: RefCell::default(),
+            orders: RefCell::default(),
             wanted_seen: RefCell::new(BTreeMap::new()),
             wanted_server: Cell::new((revived_net::proto::MAX_WANTED_LEVEL, 0)),
             wanted_script: Cell::new((revived_net::proto::MAX_WANTED_LEVEL, 0)),
@@ -628,6 +632,12 @@ impl ClientScripts {
             _ => {}
         }
         match ev {
+            LinkEvent::Joined { .. } => self.side.orders.borrow_mut().reset(true),
+            LinkEvent::Closed(_) => self.side.orders.borrow_mut().reset(false),
+            LinkEvent::Event(e) => self.side.orders.borrow_mut().on_event(e),
+            _ => {}
+        }
+        match ev {
             LinkEvent::Joined { player_id, players } => {
                 self.side.me.set(Some(*player_id));
                 let mut p = self.side.players.borrow_mut();
@@ -819,6 +829,12 @@ impl ClientScripts {
         self.side.fighter.borrow().vitals()
     }
 
+    /// SixM v0.4 (protocol 31): the newest of the server's orders this game has behind it, as of the state scripts
+    /// were last ticked with. Goes to [`revived_net::ClientLink::orders_done`] before that state is sent.
+    pub fn orders_done(&self) -> u16 {
+        self.side.orders.borrow().done()
+    }
+
     /// SixM v0.2: the server's health is written into this game: a `Hit` must not take any off as well.
     pub fn holds_health(&self) -> bool {
         self.side.fighter.borrow().holds_health(&**self.side.host.borrow())
@@ -831,6 +847,7 @@ impl ClientScripts {
         // Before scripts, so a script's own change in the same frame comes last.
         self.side.fighter.borrow_mut().tick(&mut **self.side.host.borrow_mut(), now_ms, &mut self.outbox);
         self.log.append(&mut self.side.fighter.borrow_mut().log);
+        self.side.orders.borrow_mut().tick(&mut **self.side.host.borrow_mut(), now_ms, &mut self.outbox);
         game::anim::tick(&self.side, now_ms);
         game::pickup::tick(&self.side, now_ms);
         self.log.append(&mut self.side.pickups.borrow_mut().log);

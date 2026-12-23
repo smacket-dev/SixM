@@ -283,6 +283,14 @@ impl World {
         }
         self.trainer_keep(local);
         self.spawn_step(local);
+        // SixM v0.4 (protocol 31): a server script's SetPlayerModel.
+        let asked = crate::game::SCRIPT_MODEL.lock().ok().and_then(|mut m| {
+            crate::game::SCRIPT_MODEL_BUSY.store(m.is_some() || self.trainer.model_wait.is_some(), std::sync::atomic::Ordering::Relaxed);
+            m.take()
+        });
+        if let Some(hash) = asked {
+            self.model_start(local, hash);
+        }
         self.model_step(local);
         self.pvp_view(peers);
         self.body_pvp();

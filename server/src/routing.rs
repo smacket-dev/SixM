@@ -598,6 +598,7 @@ impl Server {
         self.net_changes(&changes);
         p.backlog.clear(); // about this world, and not sent yet
         p.pvp_known.clear();
+        p.orders_leave(); // SixM v0.4 (protocol 31): before the NetDeletes, and the next world's NetSpawns
         p.flying = None; // SixM v0.2 (protocol 25): its aircraft stayed behind
         // SixM v0.2 (protocol 12): it undoes this bucket's IPLs, entity sets and doors before the next bucket's.
         p.conn.send_event(Event::MapReset);

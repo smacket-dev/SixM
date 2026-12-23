@@ -50,10 +50,12 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"RVV0");
 /// 29 (SixM v0.1): what the player's game runs on (`AuthProof::game_host`).
 /// 30 (SixM v0.3): up to 128 players, up to 32 reliable events in flight and in one packet (8 before), and a smaller
 /// [`AmbientEntity`] (38 bytes; 60 before).
+/// 31 (SixM v0.4): server scripts act on a player's own game ([`crate::order`]: `PlayerOrder`, `PlayerOrderRefused`;
+/// events 120-121). `State` carries the newest order behind it.
 /// The header, Hello (kind 1) and Refuse (kind 4) keep their v0 layout in every version, so a
 /// server can read a Hello of any version and answer it with a Refuse the sender can read
 /// ([`Packet::decode_mismatched`], [`Packet::encode_as`]).
-pub const PROTO: u16 = 30;
+pub const PROTO: u16 = 31;
 /// Largest UDP payload we send or accept.
 pub const MAX_PACKET: usize = 1200;
 /// Header bytes before the reliable part and the body.
@@ -217,7 +219,9 @@ pub enum Message {
     Refuse { reason: RefuseReason, text: String },
     /// SixM v0.2 (protocol 7): `health_rev` is the newest [`Event::Health`] revision the sender's game has
     /// applied to itself (0 before any); the server ignores the health and armor of a state about an older one.
-    State { client_time_us: u64, state: PlayerState, health_rev: Option<u8> },
+    /// SixM v0.4 (protocol 31): `order_rev` is the newest [`Event::PlayerOrder`] the game had carried out or refused
+    /// when it read `state` (0 before any).
+    State { client_time_us: u64, state: PlayerState, health_rev: Option<u8>, order_rev: u16 },
     Snapshot { server_time_us: u64, players: Vec<SnapshotUpdate> },
     /// Clock sync request: `t0` = client send time.
     Ping { t0: u64 },
@@ -345,13 +349,14 @@ impl Message {
                 w.u8(*reason as u8);
                 w.str(text, MAX_REFUSE_TEXT);
             }
-            Message::State { client_time_us, state, health_rev } => {
+            Message::State { client_time_us, state, health_rev, order_rev } => {
                 w.u64(*client_time_us);
                 state.encode(w);
                 match health_rev {
                     None => w.u8(0),
                     Some(rev) => { w.u8(1); w.u8(*rev); }
                 }
+                w.u16(*order_rev);
             }
             Message::Snapshot { server_time_us, players } => {
                 w.u64(*server_time_us);
@@ -456,7 +461,7 @@ impl Message {
                     1 => Some(r.u8()?),
                     _ => return Err(Error::BadValue("health acknowledgement tag")),
                 };
-                Message::State { client_time_us, state, health_rev }
+                Message::State { client_time_us, state, health_rev, order_rev: r.u16()? }
             }
             6 => {
                 let server_time_us = r.u64()?;
@@ -796,6 +801,12 @@ pub enum Event {
     /// SixM v0.4 (protocol 28), s→c: convars clients may read (`setr`), in parts ([`crate::convar`]). All of them on a
     /// new session, ahead of its `ResourceStart`s; then each one that changes or is no longer replicated.
     Convars { parts: Vec<crate::convar::ConvarPart> },
+    /// SixM v0.4 (protocol 31), s→c to the player itself: carry `order` out, after every order before it. `rev` rises
+    /// with each ([`crate::order::next_rev`]; some numbers may be left out) and starts over with a session.
+    PlayerOrder { rev: u16, order: crate::order::PlayerOrder },
+    /// SixM v0.4 (protocol 31), c→s: the game didn't carry order `rev` out: `why` ([`crate::order::refuse`]) and a
+    /// reason for the server's log.
+    PlayerOrderRefused { rev: u16, why: u8, text: String },
 }
 
 /// SixM v0.2 (protocol 17): the highest wanted level (the game's own free-roam maximum is 6 in this build).
@@ -992,6 +1003,8 @@ impl Event {
             Event::Pickup { .. } => 112,
             Event::PickupOut { .. } => 113,
             Event::Convars { .. } => 114,
+            Event::PlayerOrder { .. } => 120,
+            Event::PlayerOrderRefused { .. } => 121,
         }
     }
 
@@ -1122,6 +1135,15 @@ impl Event {
             }
             Event::PickupOut { id } => w.u32(*id),
             Event::Convars { parts } => crate::convar::encode(w, parts),
+            Event::PlayerOrder { rev, order } => {
+                w.u16(*rev);
+                order.encode(w);
+            }
+            Event::PlayerOrderRefused { rev, why, text } => {
+                w.u16(*rev);
+                w.u8(*why);
+                w.str(text, crate::order::MAX_ORDER_WHY);
+            }
             Event::VoiceMuted { id, muted } => {
                 w.u8(*id);
                 w.u8(*muted);
@@ -1620,6 +1642,8 @@ impl Event {
             }
             113 => Event::PickupOut { id: r.u32()? },
             114 => Event::Convars { parts: crate::convar::decode(r)? },
+            120 => Event::PlayerOrder { rev: r.u16()?, order: crate::order::PlayerOrder::decode(r)? },
+            121 => Event::PlayerOrderRefused { rev: r.u16()?, why: r.u8()?, text: r.str(crate::order::MAX_ORDER_WHY)? },
             80 => {
                 let (id, sound, at) = (r.u8()?, r.u16()?, crate::sound::SoundAt::decode(r)?);
                 let (name, set) = (r.str(crate::sound::MAX_SOUND_NAME)?, r.str(crate::sound::MAX_SOUND_NAME)?);
@@ -1816,7 +1840,7 @@ impl Packet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{flags, MoveMode, VehicleState};
+    use crate::{flags, MoveMode, PlayerOrder, VehicleState};
 
     fn vehicle_state(i: u8) -> PlayerState {
         let mut s = PlayerState {
@@ -1833,10 +1857,11 @@ mod tests {
     #[test]
     fn invalid_health_acknowledgement_tag_is_rejected() {
         let packet = Packet { header: Header::default(), events: vec![], msg: Message::State {
-            client_time_us: 0, state: PlayerState::default(), health_rev: None,
+            client_time_us: 0, state: PlayerState::default(), health_rev: None, order_rev: 0,
         }};
         let mut bytes = packet.encode().unwrap();
-        *bytes.last_mut().unwrap() = 2;
+        let tag = bytes.len() - 3; // the order revision follows
+        bytes[tag] = 2;
         assert_eq!(Packet::decode(&bytes), Err(Error::BadValue("health acknowledgement tag")));
     }
 
@@ -1867,9 +1892,9 @@ mod tests {
             Message::Challenge { salt: [3; 16] },
             Message::Welcome { player_id: 2, tick_rate: 20, server_time_us: 123_456_789, players: vec![(1, "bot".into())], max_players: 48, more: 3 },
             Message::Refuse { reason: RefuseReason::WrongBuild, text: "exe hash differs".into() },
-            Message::State { client_time_us: 42, state: vehicle_state(1), health_rev: Some(200) },
-            Message::State { client_time_us: 43, state: vehicle_state(1), health_rev: None },
-            Message::State { client_time_us: 44, state: vehicle_state(1), health_rev: Some(0) },
+            Message::State { client_time_us: 42, state: vehicle_state(1), health_rev: Some(200), order_rev: 0xFFFE },
+            Message::State { client_time_us: 43, state: vehicle_state(1), health_rev: None, order_rev: 0 },
+            Message::State { client_time_us: 44, state: vehicle_state(1), health_rev: Some(0), order_rev: 0 },
             Message::Snapshot {
                 server_time_us: 99,
                 players: (0..8).map(|i| SnapshotEntry { id: i, age_ms: 30, state: vehicle_state(i) }.into()).collect(),
@@ -2122,6 +2147,16 @@ mod tests {
             Event::MapReset,
             Event::Pickup { id: 70_000, model: 0xDEAD_BEEF, pos: [-1266.8, -3014.8, -48.5], heading: 359.5 },
             Event::PickupOut { id: 70_000 },
+            Event::PlayerOrder { rev: 1, order: PlayerOrder::Coords { pos: [-1266.8, 3014.8, 48.5] } },
+            Event::PlayerOrder { rev: 2, order: PlayerOrder::Heading { degrees: 359.5 } },
+            Event::PlayerOrder { rev: 3, order: PlayerOrder::Freeze { on: true } },
+            Event::PlayerOrder { rev: 4, order: PlayerOrder::Velocity { vel: [0.0, -3.5, 40.0] } },
+            Event::PlayerOrder { rev: 5, order: PlayerOrder::Model { model: 0xDEAD_BEEF } },
+            Event::PlayerOrder { rev: 6, order: PlayerOrder::Warp { net: NetId { index: 12, gen: 4 }, seat: -1 } },
+            Event::PlayerOrder { rev: 7, order: PlayerOrder::Leave { flags: 16 } },
+            Event::PlayerOrder { rev: 8, order: PlayerOrder::Control { on: false, flags: 256 } },
+            Event::PlayerOrder { rev: u16::MAX, order: PlayerOrder::ForgetWarps },
+            Event::PlayerOrderRefused { rev: 8, why: crate::order::refuse::OFF, text: "it isn't in this game".into() },
             crate::convar::convar_events([("game_mode", Some("race")), ("old", None), ("empty", Some(""))]).remove(0),
             Event::SoundPlay { id: 0, sound: 7, at: crate::sound::SoundAt::Coord([1.0, -2.5, 30.0]), name: "Beep".into(), set: "HUD_SOUNDS".into(), range: 0.0 },
             Event::SoundPlay { id: 3, sound: 65535, at: crate::sound::SoundAt::Player { id: 3, pos: [4.0, 5.0, 6.0] }, name: "Horn".into(), set: String::new(), range: 500.0 },
@@ -2287,7 +2322,7 @@ mod tests {
         let p = Packet {
             header: Header::default(),
             events: evs[..8].iter().cloned().enumerate().map(|(i, e)| (1000 + i as u16, e)).collect(),
-            msg: Message::State { client_time_us: 5, state: PlayerState::default(), health_rev: Some(0) },
+            msg: Message::State { client_time_us: 5, state: PlayerState::default(), health_rev: Some(0), order_rev: 0 },
         };
         assert_eq!(Packet::decode(&p.encode().unwrap()).unwrap(), p);
         let p2 = Packet { events: vec![(7, evs[8].clone())], msg: Message::Events, ..p };

@@ -37,6 +37,7 @@
 - [Explosions, fire and particle effects](sixm/effects.md)
 - [Interiors and map state](sixm/map-state.md)
 - [Pickups](sixm/pickups.md)
+- [Server scripts that act on players](sixm/player-control.md)
 - [Population and traffic](sixm/population.md)
 - [Wanted levels and police](sixm/wanted.md)
 - [Sounds](sixm/sounds.md) and [voice](sixm/voice.md)

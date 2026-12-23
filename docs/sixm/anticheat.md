@@ -23,9 +23,10 @@ Implementation: [`server/src/anticheat.rs`](../../server/src/anticheat.rs). Test
 | `explosions` | SixM v0.2 (protocol 18): explosions more than 1000 m away or over 10 a second, fires more than 300 m away, over 2 a second or past 16 burning, particle effects more than 500 m away, over 10 a second or past 32 looping, and explosion types listed in `ac_blocked_explosions` (decimal, always refused while `anticheat` is on). See [effects.md](effects.md). | `log` |
 
 None of these checks applies while a player is dead. They start over after a respawn, after a script moves
-the player to another routing bucket, and when the player's game restarts. A server-side teleport can call
-`Server::allow_teleport(id)` first. A server script can't move a player's ped yet, but one that has a player's
-game move on purpose calls `SixM.ExemptPlayerMovement(player, seconds)`: the speed and teleport checks ignore
+the player to another routing bucket, and when the player's game restarts. When a server script moves a player
+(`SetEntityCoords`, `TaskWarpPedIntoVehicle`), exactly that jump to that place passes, and `SetEntityVelocity`
+allows its speed for a while ([player control](player-control.md#cheat-detection)). A script that has a player's
+game move in some other way calls `SixM.ExemptPlayerMovement(player, seconds)`: the speed and teleport checks ignore
 that player for up to 60 s. The [in-game admin menu](admin-menu.md#cheat-detection) uses it for go to, bring and
 noclip only.
 A client script that moves the player's own ped (`SetEntityCoords(PlayerPedId(), ...)`, or spawnmanager's

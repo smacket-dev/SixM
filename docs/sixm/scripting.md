@@ -82,6 +82,7 @@ the server log as `[hello] ...`.
 | Convars | `GetConvar(name, default)`, `GetConvarInt`, `GetConvarFloat`, `GetConvarBool`, `AddConvarChangeListener(filter, fn(name, reserved))`, `RemoveConvarChangeListener(cookie)`, and on the server `SetConvar(name, value)`, `SetConvarReplicated`, `SetConvarServerInfo` |
 | State bags | `GlobalState.key`, `GlobalState:set(key, value, replicated)`, `Player(id).state` and server Lua `Entity(handle).state` (same), server JavaScript `Entity(handle).state` (reads only), `AddStateBagChangeHandler(key, bagName, fn(bagName, key, value, reserved, replicated))`, `RemoveStateBagChangeHandler` |
 | Players and resources | `GetPlayers` (IDs as strings), `GetPlayerName`, `GetPlayerIdentifiers`, `GetNumPlayerIdentifiers`, `GetPlayerIdentifier`, `GetPlayerIdentifierByType`, `DropPlayer(source, reason)` ([admin.md](admin.md)), `IsPlayerAceAllowed(source, object)` ([admin-menu.md](admin-menu.md#new-script-functions)), `SixM.AuditLog`, `GetCurrentResourceName`, `GetInvokingResource`, `GetResourceState` |
+| [Players' peds](player-control.md) | `SetEntityCoords`, `SetEntityHeading`, `FreezeEntityPosition`, `IsEntityPositionFrozen`, `SetEntityVelocity`, `SetPlayerModel`, `SetPlayerControl`, `TaskWarpPedIntoVehicle`, `SetPedIntoVehicle`, `TaskLeaveVehicle`, `GetVehiclePedIsIn` |
 | Entities | `CreateVehicle`, `CreateVehicleServerSetter`, `CreatePed`, `CreateObject`/`CreateObjectNoOffset`, `DeleteEntity`, `DoesEntityExist`, `GetEntityCoords`, `SetEntityCoords`, `GetEntityHeading`, `SetEntityHeading`, `GetEntityModel`, `GetEntityType`, `GetPlayerPed`, `NetworkGetNetworkIdFromEntity`, `NetworkGetEntityFromNetworkId`, `NetworkGetEntityOwner`, `GetHashKey`, `vector3` |
 | Boats, aircraft and trains ([vehicles.md](vehicles.md)) | `CreateVehicleServerSetter`'s type, `GetVehicleType`, `GetLandingGearState`, `GetIsVehicleEngineRunning`, `GetHeliMainRotorHealth`, `GetHeliTailRotorHealth`, `GetHeliRearRotorHealth`, `IsHeliTailBoomBroken`, `GetTrainCarriageEngine`, `GetTrainCarriageIndex`, `GetTrainTrackIndex`, `GetTrainDirection`, `GetTrainCruiseSpeed`, `DoesTrainStopAtStations`, `GetTrainForwardCarriage`, `GetTrainBackwardCarriage`, `IsTrainCaboose`; SixM's `GetHeliBladesSpeed`, `GetVehicleFlightNozzlePosition`, `IsBoatAnchored` |
 | Lights and sirens ([vehicles.md](vehicles.md#engine-lights-and-siren)) | `IsVehicleSirenOn`, `IsVehicleSirenAudioOn`, `GetVehicleLightsState`, `GetVehicleIndicatorLights` |
@@ -529,9 +530,9 @@ end, false)
   never names the slot's next entity.
 - **Players' peds.** `GetPlayerPed(id)` gives a handle for the player while connected. Its
   coordinates and heading are where the player's game last said it was, its owner is the player
-  and its bucket the player's. It has no network ID (0). Moving or deleting it from the server
-  needs the game client's entity sync, so `SetEntityCoords`, `SetEntityHeading` and `DeleteEntity`
-  on a ped log an error and change nothing.
+  and its bucket the player's. Its network ID is the player's ID. `SetEntityCoords`, `SetEntityHeading` and the
+  other functions for players have the player's own game do it ([player control](player-control.md)).
+  `DeleteEntity` on a ped logs an error and changes nothing.
 - **Routing buckets** are 0 to 255 (FiveM allows any integer; another number is an error). A
   bucket no configuration names is made the first time a script uses it.
   `SetPlayerRoutingBucket` moves the player on its connection: the players it leaves see it leave,

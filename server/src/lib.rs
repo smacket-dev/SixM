@@ -8,6 +8,7 @@ pub mod admin; // SixM v0.5: bans and the allowlist
 pub mod anticheat; // SixM v0.8: cheat detection (no wire change)
 pub mod ambient;
 pub mod carry; // SixM v0.2: long guns on the back (protocol 25)
+pub mod orders; // SixM v0.4: what server scripts have a player's game do (protocol 31)
 pub mod pilots; // SixM v0.2: network aircraft belong to their pilot (protocol 25)
 pub mod anims; // SixM v0.2: scripted animations and attachments (protocol 13)
 pub mod combat;
@@ -226,6 +227,8 @@ struct Player {
     anims_carry: Vec<Event>,
     /// SixM v0.2 (protocol 24): how it sits and what is on its weapon (stance.rs).
     stance: stance::Stance,
+    /// SixM v0.4 (protocol 31): what scripts have its game do (orders.rs).
+    orders: orders::Orders,
 }
 
 /// A137: the first version that decodes [`Event::PvpState`].
@@ -322,6 +325,8 @@ pub enum LogLine {
     Population { bucket: u8, enabled: bool },
     /// SixM v0.4: a script moved player `id` between routing buckets.
     Moved { id: u8, from: u8, to: u8 },
+    /// SixM v0.4 (protocol 31): a script's order a player's game didn't carry out, and why (orders.rs).
+    Order { text: String },
     /// SixM v0.2 (protocol 7): player `id` died; `killer` 0 = no player. `weapon` 0 = unknown.
     Died { id: u8, killer: u8, weapon: u32 },
     /// SixM v0.2 (protocol 7): player `id` came back to life at `pos`.
@@ -446,6 +451,7 @@ pub struct Server {
     anims: anims::Anims,
     /// SixM v0.2 (protocol 25): when pilots are next looked at (pilots.rs).
     next_pilots_us: u64,
+    next_seats_us: u64, // SixM v0.4 (orders.rs)
     /// SixM v0.8: what this world's cheat checks found, drained by [`Server::take_cheats`].
     cheats: Vec<anticheat::Finding>,
 }
@@ -582,6 +588,7 @@ impl Server {
             sound_stats: Default::default(),
             anims: Default::default(),
             next_pilots_us: 0,
+            next_seats_us: 0,
             cheats: Vec::new(),
             effects: Default::default(),
         }
@@ -848,17 +855,21 @@ impl Server {
         };
         pl.last_heard_us = now_us;
         match r.msg {
-            Message::State { state, health_rev, .. } if r.newest => {
+            Message::State { state, health_rev, order_rev, .. } if r.newest => {
                 pl.state = Some((now_us, state));
                 pl.position_receipts = pl.position_receipts.saturating_add(1);
                 if let Some(rev) = health_rev {
                     self.health_report(id, &state, rev, now_us); // SixM v0.2 (protocol 7)
                 }
+                self.orders_state(id, order_rev, &state, now_us); // SixM v0.4 (protocol 31)
                 // SixM v0.8: speed, teleports and the weapon in hand (anticheat.rs).
                 self.watch_motion(id, now_us);
                 self.watch_weapon(id, state.weapon, "held", now_us);
                 self.stance_state(id, &state); // SixM v0.2 (protocol 24)
-                self.pickup_claims(id, &state, now_us); // SixM v0.2 (protocol 26)
+                // SixM v0.4 (protocol 31): a report from before a teleport doesn't count for the player's place.
+                if !self.orders_hold(id) {
+                    self.pickup_claims(id, &state, now_us); // SixM v0.2 (protocol 26)
+                }
             }
             Message::Ping { t0 } => {
                 let pong = pl.conn.build(Message::Pong { t0, t1: now_us });
@@ -953,6 +964,8 @@ impl Server {
                     let flags = flags & (revived_net::proto::explosion_flags::AUDIBLE | revived_net::proto::explosion_flags::INVISIBLE);
                     self.explosion(id, weapons::GameEvent::Explosion { bucket: self.bucket_id, sender: id, kind, pos, scale, shake, flags, owner }, now_us)
                 }
+                // SixM v0.4 (protocol 31): orders.rs.
+                Event::PlayerOrderRefused { rev, why, text } => self.order_refused(id, rev, why, &text, now_us),
                 // SixM v0.2 (protocol 24): stance.rs.
                 Event::Sit { scenario, .. } => self.sit_report(id, scenario, now_us),
                 Event::WeaponLook { weapon, items, .. } => self.weapon_look_report(id, weapon, items, now_us),
@@ -1616,6 +1629,7 @@ impl Server {
                     pl.script_in.reset(); // SixM v0.4: a half-sent script event died with the old session
                     // SixM v0.2 (protocol 7): the new session's game starts its health revisions over; give it ours.
                     pl.fighter.rev = 0;
+                    pl.orders.restart(); // SixM v0.4 (protocol 31)
                     pl.delivery.reset();
                     pl.latent_out.clear();
                     pl.settling = Settling::Sending;
@@ -1725,7 +1739,7 @@ impl Server {
         self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), movement: Default::default(), ambient_budget: Default::default(), far_entities: Default::default(), // SixM: fresh scope
             id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, game_host: game_host.clone(), pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), settling: Settling::Sending, latent_turn: false, bulk_broken: 0,
             key, auth_nonce, identifiers: identifiers.clone(), placed: false, chat_muted: false,
-            fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), stance: Default::default(), sounds: combat::Bucket::new(sound::SOUND_BURST), carried: Vec::new(), confiscated: Vec::new(), back: Vec::new(), loadout_reported: false, backs: combat::Bucket::new(carry::BACK_BURST), flying: None, controls: None, took_off_us: None });
+            fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), stance: Default::default(), sounds: combat::Bucket::new(sound::SOUND_BURST), carried: Vec::new(), confiscated: Vec::new(), back: Vec::new(), loadout_reported: false, backs: combat::Bucket::new(carry::BACK_BURST), flying: None, controls: None, took_off_us: None, orders: Default::default() });
         self.by_addr.insert(from, id);
         if let Some(p) = self.players.get(&id) {
             self.voice_channels.lock().unwrap_or_else(|e| e.into_inner()).joined(id, p.occupation); // SixM v0.3
@@ -2037,6 +2051,7 @@ impl Server {
         }
         self.expire_fires(now_us); // SixM v0.2 (protocol 18)
         self.pickups_tick(now_us); // SixM v0.2 (protocol 26)
+        self.orders_tick(now_us); // SixM v0.4 (protocol 31)
         // SixM v0.4 (protocol 23): once a tick, however many packets were broken.
         let broken: Vec<u8> = self
             .players

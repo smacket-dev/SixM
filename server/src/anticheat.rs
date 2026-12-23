@@ -227,6 +227,9 @@ impl Settings {
 }
 
 /// Where a player last was, for the speed and teleport checks.
+/// SixM v0.4 (protocol 31): movement up to this far past the speed limit is jitter, not a teleport.
+const JUMP_SLACK_M: f64 = 5.0;
+
 #[derive(Clone, Copy, Debug)]
 struct Fix {
     xy: [f64; 2],
@@ -250,11 +253,13 @@ pub struct Watch {
     /// SixM v0.6: a server script moves the player on purpose until then (an admin menu's noclip or teleport,
     /// `SixM.ExemptPlayerMovement`): no speed or teleport findings, and movement starts afresh after it.
     free_until_us: u64,
+    /// SixM v0.4 (protocol 31): a script gave the player this speed (`SetEntityVelocity`), allowed until then.
+    thrown: (f64, u64),
 }
 
 impl Default for Watch {
     fn default() -> Self {
-        Self { fix: None, excess_m: 0.0, vehicle_until_us: 0, aircraft_until_us: 0, last_report: [None; 7], held_back: [0; 7], creates: Bucket::new(f64::MAX), free_until_us: 0 }
+        Self { fix: None, excess_m: 0.0, vehicle_until_us: 0, aircraft_until_us: 0, last_report: [None; 7], held_back: [0; 7], creates: Bucket::new(f64::MAX), free_until_us: 0, thrown: (0.0, 0) }
     }
 }
 
@@ -269,6 +274,31 @@ impl Watch {
     pub fn exempt_movement(&mut self, until_us: u64) {
         self.free_until_us = until_us;
         self.excess_m = 0.0;
+    }
+
+    /// SixM v0.4 (protocol 31): a server script gave the player `speed` m/s; it may go that fast until `until_us`.
+    pub fn thrown(&mut self, speed: f64, until_us: u64) {
+        self.thrown = (speed, until_us);
+    }
+
+    fn speed_limit(&self, s: &Settings, now_us: u64) -> f64 {
+        let limit = if now_us < self.aircraft_until_us {
+            s.aircraft_speed.max(s.vehicle_speed)
+        } else if now_us < self.vehicle_until_us {
+            s.vehicle_speed
+        } else {
+            s.foot_speed
+        };
+        if now_us < self.thrown.1 { limit.max(self.thrown.0) } else { limit }
+    }
+
+    /// SixM v0.4 (protocol 31): when a report at `pos` is farther from the last one than the player could have gone:
+    /// how near a script's teleport target it must be to pass for that teleport (it may have moved on since).
+    pub fn jump(&self, s: &Settings, pos: [f64; 3], now_us: u64) -> Option<f64> {
+        let last = self.fix?;
+        let allowed = self.speed_limit(s, now_us) * now_us.saturating_sub(last.at_us) as f64 / 1e6;
+        let d = (pos[0] - last.xy[0]).hypot(pos[1] - last.xy[1]);
+        (d > allowed + JUMP_SLACK_M).then_some(s.teleport_m + allowed)
     }
 
     /// The next movement starts afresh (a respawn, a server move, a new session or world).
@@ -305,7 +335,7 @@ impl Watch {
         let d = ((here.xy[0] - last.xy[0]).powi(2) + (here.xy[1] - last.xy[1]).powi(2)).sqrt();
         let driving = now_us < self.vehicle_until_us;
         let flying = now_us < self.aircraft_until_us;
-        let limit = if flying { s.aircraft_speed.max(s.vehicle_speed) } else if driving { s.vehicle_speed } else { s.foot_speed };
+        let limit = self.speed_limit(s, now_us);
         let allowed = limit * dt;
         let how = if flying { "in an aircraft" } else if driving { "in a vehicle" } else { "on foot" };
         if s.action(Check::Teleport) != Action::Off && d > allowed + s.teleport_m {

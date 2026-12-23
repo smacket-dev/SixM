@@ -384,6 +384,53 @@ impl GameHost for TickHost {
         }
         Ok(())
     }
+    fn travelling(&self) -> bool {
+        let s = self.0.borrow();
+        if s.teleport.is_some() || s.pending.iter().chain(&s.out).any(|(_, o)| matches!(o, Op::SetCoords(LOCAL_PED, _))) {
+            return true;
+        }
+        crate::game::SCRIPT_TELEPORT.lock().is_ok_and(|t| t.is_some() || crate::game::SCRIPT_TRAVELLING.load(Relaxed))
+    }
+    fn set_velocity(&mut self, e: Entity, vel: [f64; 3]) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Velocity)?;
+        if e != LOCAL_PED {
+            return Err(HostError::unsupported("only the local player's ped can be given a velocity"));
+        }
+        s.send(Op::Velocity(vel));
+        Ok(())
+    }
+    fn set_player_model(&mut self, model: Option<u64>) -> HostResult<()> {
+        // The game side does it with or without scripts running, as the F8 menu's.
+        let full = match model {
+            Some(m) => {
+                let s = self.0.borrow();
+                s.on(Feature::PlayerModel)?;
+                let info = s.model(m)?.filter(|i| i.kind == EntityKind::Ped);
+                Some(info.ok_or_else(|| HostError::failed(format!("{m:#x} is not a ped model")))?.hash)
+            }
+            None => None,
+        };
+        let mut ask = crate::game::SCRIPT_MODEL.lock().map_err(|_| HostError::failed("the game side stopped"))?;
+        *ask = Some(full);
+        Ok(())
+    }
+    fn changing_model(&self) -> bool {
+        crate::game::SCRIPT_MODEL.lock().is_ok_and(|m| m.is_some() || crate::game::SCRIPT_MODEL_BUSY.load(Relaxed))
+    }
+    fn leave_vehicle(&mut self, ped: Entity, flags: u32) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::LeaveVehicle)?;
+        if ped != LOCAL_PED {
+            return Err(HostError::unsupported("only the local player's ped can be told to leave a vehicle"));
+        }
+        s.send(Op::LeaveVehicle(flags));
+        Ok(())
+    }
+    fn set_player_control(&mut self, _on: bool, _flags: u32) -> HostResult<()> {
+        self.0.borrow().on(Feature::PlayerControl)?;
+        Err(HostError::unsupported("SET_PLAYER_CONTROL isn't named for GTA VI yet"))
+    }
     fn frozen(&self, e: Entity) -> bool {
         self.0.borrow().frozen.contains(&e)
     }
@@ -1040,7 +1087,7 @@ impl Scripts {
     /// One link event the net thread passed on.
     pub fn on_link_event(&mut self, ev: &LinkEvent) {
         match ev {
-            LinkEvent::Event(Event::Health { .. } | Event::Explosion { .. } | Event::Fire { .. } | Event::FireClear { .. } | Event::Ptfx { .. } | Event::Pickup { .. }) => self.fx_seen = true,
+            LinkEvent::Event(Event::Health { .. } | Event::Explosion { .. } | Event::Fire { .. } | Event::FireClear { .. } | Event::Ptfx { .. } | Event::Pickup { .. } | Event::PlayerOrder { .. }) => self.fx_seen = true,
             LinkEvent::Closed(_) => {
                 self.fx_seen = false;
                 // The next session must not take this one's last reading for the game as it is then.
@@ -1057,6 +1104,11 @@ impl Scripts {
     /// SixM v0.2: what the states sent must say about our health and life (`None`: nothing yet).
     pub fn vitals(&self) -> Option<Vitals> {
         self.rt.vitals()
+    }
+
+    /// SixM v0.4 (protocol 31): the newest of the server's orders the states sent from now on were read after.
+    pub fn orders_done(&self) -> u16 {
+        self.rt.orders_done()
     }
 
     /// SixM v0.2: the server's health is written into the game, so a `Hit` must not take any off too.
@@ -1408,6 +1460,69 @@ pub(crate) mod tests {
     }
 
     /// SixM v0.2: map, fire and effect natives become ops; what they read comes from the game side a frame later.
+    /// SixM v0.4 (protocol 31): a server script's orders reach the game side without any client script running.
+    #[test]
+    fn the_servers_orders_cross_to_the_game_side() {
+        use revived_net::proto::{flags, PlayerOrder as O};
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        bridge::OPS.lock().unwrap().clear();
+        crate::game::SCRIPT_TELEPORT.lock().unwrap().take();
+        let mut models = bridge::ModelIndex::default();
+        models.insert(0xAAAA_0000_0000_0C09, EntityKind::Ped);
+        let models = Some(Arc::new(models));
+        let show = |applied: u64| {
+            let body = LocalBody { health: 200.0, max_health: 200.0, seen: applied, ..Default::default() };
+            let off = [Feature::NetVehicles, Feature::PlayerControl].map(|f| (f, "not yet".to_string())).into();
+            *bridge::SNAPSHOT.lock().unwrap() = Some(Arc::new(Snapshot { applied, body: Some(body), off, models: models.clone(), ..Default::default() }));
+        };
+        let mut s = Scripts::new(None);
+        s.on_link_event(&LinkEvent::Joined { player_id: 1, players: vec![] });
+        let order = |s: &mut Scripts, rev, order| s.on_link_event(&LinkEvent::Event(Event::PlayerOrder { rev, order }));
+        let mut me = PlayerState { health: 200, ..Default::default() };
+        show(0);
+        order(&mut s, 1, O::Coords { pos: [900.0, 0.0, 5.0] });
+        order(&mut s, 2, O::Velocity { vel: [0.0, 0.0, 4.0] });
+        s.tick(Some(me), None, 50_000);
+        assert!(bridge::ACTIVE.load(Relaxed), "the game side runs for it");
+        // The menu takes it, travels, lands.
+        assert_eq!(crate::game::SCRIPT_TELEPORT.lock().unwrap().take(), Some([900.0, 0.0, 5.0]));
+        crate::game::SCRIPT_TRAVELLING.store(true, Relaxed);
+        for i in 2..100 {
+            s.tick(Some(me), None, i * 50_000);
+        }
+        assert_eq!(s.orders_done(), 0);
+        me.pos = [900.0, 0.0, 6.0];
+        crate::game::SCRIPT_TRAVELLING.store(false, Relaxed);
+        s.tick(Some(me), None, 5_050_000);
+        assert_eq!(s.orders_done(), 1);
+        let ops: Vec<(u64, Op)> = std::mem::take(&mut *bridge::OPS.lock().unwrap());
+        assert_eq!(ops.iter().map(|(_, o)| o.clone()).collect::<Vec<_>>(), [Op::Velocity([0.0, 0.0, 4.0])]);
+        show(ops[0].0);
+        s.tick(Some(me), None, 5_100_000);
+        assert_eq!(s.orders_done(), 2);
+        // The model goes to the trainer by its full hash, and is done once the player has it.
+        order(&mut s, 3, O::Model { model: 0xC09 });
+        order(&mut s, 4, O::Control { on: false, flags: 0 });
+        s.tick(Some(me), None, 5_150_000);
+        assert_eq!(crate::game::SCRIPT_MODEL.lock().unwrap().take(), Some(Some(0xAAAA_0000_0000_0C09)));
+        assert_eq!(s.orders_done(), 2);
+        me.model = 0xC09;
+        let out = s.tick(Some(me), None, 5_200_000);
+        assert!(out.iter().any(|e| matches!(e, Event::PlayerOrderRefused { rev: 4, text, .. } if text == "not yet")), "{out:?}");
+        // Leaving a vehicle.
+        me.set_vehicle(Some(Default::default()));
+        me.set(flags::IN_VEHICLE, true);
+        order(&mut s, 5, O::Leave { flags: 16 });
+        s.tick(Some(me), None, 5_250_000);
+        assert_eq!(bridge::OPS.lock().unwrap().last().unwrap().1, Op::LeaveVehicle(16));
+        // The end of the session gives the player its own character back.
+        s.on_link_event(&LinkEvent::Closed(revived_net::CloseReason::Silent));
+        s.tick(Some(me), None, 5_300_000);
+        assert_eq!(crate::game::SCRIPT_MODEL.lock().unwrap().take(), Some(None));
+        bridge::OPS.lock().unwrap().clear();
+        *bridge::SNAPSHOT.lock().unwrap() = None;
+    }
+
     #[test]
     fn map_fire_and_effect_natives_cross_to_the_game_side() {
         let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

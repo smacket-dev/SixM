@@ -145,6 +145,8 @@ pub struct ClientLink {
     /// SixM v0.2 (protocol 7): the newest `Event::Health` revision the game applied ([`ClientLink::health_applied`]),
     /// sent with every state.
     health_rev: Option<u8>,
+    /// SixM v0.4 (protocol 31): the newest order behind our game.
+    order_rev: u16,
     /// SixM v0.3 (protocol 9): per speaker, the oldest voice generation still current (from `VoiceEnd`), and our
     /// own receiver epoch. Frames older than either are dropped and counted in `voice_stale`.
     voice_gen: [Option<u8>; 256],
@@ -187,6 +189,7 @@ impl ClientLink {
             mods: None,
             mods_asked: None,
             health_rev: None,
+            order_rev: 0,
             voice_gen: [None; 256],
             voice_epoch: 0,
             voice_stale: 0,
@@ -213,6 +216,12 @@ impl ClientLink {
     /// them while they may still predate its newest value). Call only after the game applied it.
     pub fn health_applied(&mut self, rev: u8) {
         self.health_rev = Some(rev);
+    }
+
+    /// SixM v0.4 (protocol 31): the game has every `Event::PlayerOrder` up to `rev` behind it, carried out or refused,
+    /// and the states sent from now on were read after that.
+    pub fn orders_done(&mut self, rev: u16) {
+        self.order_rev = rev;
     }
 
     /// SixM v0.5 (protocol 19): the mods loaded in our game, for servers that ask. They are sent only when a server
@@ -314,7 +323,7 @@ impl ClientLink {
     /// Until Health is applied, the State carries movement without a health acknowledgement.
     pub fn send_state(&mut self, state: PlayerState, now_us: u64) -> Option<Packet> {
         self.player_id()?;
-        Some(self.conn.build(Message::State { client_time_us: now_us, state, health_rev: self.health_rev }))
+        Some(self.conn.build(Message::State { client_time_us: now_us, state, health_rev: self.health_rev, order_rev: self.order_rev }))
     }
 
     /// B99: our ambient entities as host, split into messages of [`MAX_AMBIENT_PER_MSG`]. Empty until
@@ -452,6 +461,7 @@ impl ClientLink {
                 self.clock = ClockSync::new();
                 self.ambient_time = None;
                 self.health_rev = None; // A new session has not applied its initial Health yet.
+                self.order_rev = 0;
                 self.peers = [PeerSample::Unseen; 256];
                 self.voice_gen = [None; 256];
                 self.voice_epoch = 0;

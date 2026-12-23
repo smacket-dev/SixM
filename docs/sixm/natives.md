@@ -14,7 +14,7 @@ A named native is a lead, not a feature. SixM scripts can call only the function
 | What | Count |
 | --- | --- |
 | Functions in SixM's client scripts | 423 |
-| Functions in SixM's server scripts | 201 |
+| Functions in SixM's server scripts | 210 |
 | Natives common FiveM resources call, in SixM's client scripts | 133 of 273 (11 of them do nothing in the game yet) |
 | FiveM's own functions, each counted once per side it runs on | 144 of 386 |
 | GTA VI natives with a name (build 1.0.2.1) | 2234 of 6829 |
@@ -82,7 +82,7 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `EndTextCommandDisplayText` | Yes | No | Not named |
 | `EndTextCommandSetBlipName` | Yes | No | Not named |
 | `EndTextCommandThefeedPostTicker` | Yes | No | Not named |
-| `FreezeEntityPosition` | Yes | No | `0x294E68AB82610485` (fits the code layout) |
+| `FreezeEntityPosition` | Yes | Yes | `0x294E68AB82610485` (fits the code layout) |
 | `GetAmmoInPedWeapon` | No | No | Not named |
 | `GetClockHours` | Yes | No | `0x3D4E6E6637D30DF7` (tested) |
 | `GetClockMinutes` | Yes | No | `0x47DC2440B1E9DDCE` (tested) |
@@ -133,7 +133,7 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `GetVehicleMaxNumberOfPassengers` | No | No | `0xEA19D1F9563AA0E3` (fits the code layout) |
 | `GetVehicleMod` | No | No | Not named |
 | `GetVehicleNumberPlateText` | No | No | Not named |
-| `GetVehiclePedIsIn` | Yes | No | Not named |
+| `GetVehiclePedIsIn` | Yes | Yes | Not named |
 | `GetVehiclePedIsUsing` | No | No | `0xE5D157829F6B52FE` (fits the code layout) |
 | `GetWorldPositionOfEntityBone` | No | No | `0xCB97E35A7D305AF1` (fits the code layout) |
 | `GiveWeaponToPed` | Yes | Yes | Not named |
@@ -222,7 +222,7 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `SetEntityHealth` | Yes | Yes | `0x742054EA53D89812` (tested) |
 | `SetEntityInvincible` | No | No | `0x3BD903475A3C78C9` (tested) |
 | `SetEntityRotation` | No | No | `0x0121BBE16337CEB2` (fits the code layout) |
-| `SetEntityVelocity` | No | No | `0x91692E90E3664484` (fits the code layout) |
+| `SetEntityVelocity` | No | Yes | `0x91692E90E3664484` (fits the code layout) |
 | `SetEntityVisible` | No | No | `0x37B27ED0E86B4B03` (fits the code layout) |
 | `SetEveryoneIgnorePlayer` | No | No | `0x76DA47ADCB9CF589` (fits the code layout) |
 | `SetFocusPosAndVel` | No | No | `0x99BABF1DDA091077` (fits the code layout) |
@@ -239,14 +239,14 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `SetPedComponentVariation` | No | No | Not named |
 | `SetPedDefaultComponentVariation` | No | No | Not named |
 | `SetPedDensityMultiplierThisFrame` | Yes | No | `0x20E10293D13ADD21` (inferred) |
-| `SetPedIntoVehicle` | Yes | No | `0x61E3F9C208A4F29D` (fits the code layout) |
+| `SetPedIntoVehicle` | Yes | Yes | `0x61E3F9C208A4F29D` (fits the code layout) |
 | `SetPedMaxHealth` | No | No | `0xB0CBE62C0A09C873` (fits the code layout) |
 | `SetPedPropIndex` | No | No | Not named |
 | `SetPedRelationshipGroupHash` | No | No | `0x7D62226D37F58B53` (fits the code layout) |
 | `SetPedToRagdoll` | No | No | Not named |
-| `SetPlayerControl` | No | No | Not named |
+| `SetPlayerControl` | No | Yes | Not named |
 | `SetPlayerInvincible` | No | No | Not named |
-| `SetPlayerModel` | No | No | `0x895CEAF912BFC7FF` (fits the code layout) |
+| `SetPlayerModel` | No | Yes | `0x895CEAF912BFC7FF` (fits the code layout) |
 | `SetPlayerWantedLevel` | Yes | Yes | Not named |
 | `SetPoliceIgnorePlayer` | No | No | `0x3CDC5451252F7504` (inferred) |
 | `SetRandomVehicleDensityMultiplierThisFrame` | Yes | No | `0x6F1E15F3E06E2BBB` (fits the code layout) |
@@ -293,12 +293,12 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `TaskEnterVehicle` | Yes | No | `0xB92F63573DF1AF55` (fits the code layout) |
 | `TaskGoStraightToCoord` | No | No | `0xB0E190742894A84B` (fits the code layout) |
 | `TaskGoToCoordAnyMeans` | No | No | `0x8705C177A43BB734` (fits the code layout) |
-| `TaskLeaveVehicle` | No | No | `0x5B6F41FD2C24319E` (fits the code layout) |
+| `TaskLeaveVehicle` | No | Yes | `0x5B6F41FD2C24319E` (fits the code layout) |
 | `TaskPlayAnim` | Off | Yes | Not named |
 | `TaskStandStill` | No | No | `0x126CE6A66E641EC1` (fits the code layout) |
 | `TaskStartScenarioInPlace` | Yes | Yes | Not named |
 | `TaskTurnPedToFaceEntity` | No | No | `0xEEACAC53A52DC2BF` (fits the code layout) |
-| `TaskWarpPedIntoVehicle` | Yes | No | `0xEE3A097B6582F6EB` (fits the code layout) |
+| `TaskWarpPedIntoVehicle` | Yes | Yes | `0xEE3A097B6582F6EB` (fits the code layout) |
 | `UseParticleFxAsset` | Yes | No | `0x3DCB22ED5EF24F80` (fits the code layout) |
 | `World3dToScreen2d` | Yes | No | Not named |
 

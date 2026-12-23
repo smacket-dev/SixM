@@ -605,9 +605,10 @@ fn world_calls_queue_for_the_host_and_stop_releases_the_resources_entities() {
     rt.run_command(0, "check", &[], "check").unwrap();
     let l = log(&mut m);
     assert_eq!(&l[..2], ["cars: car\ttrue\t65537\t3\t4", "cars: ped\ttrue\t6.0\t90.0\t4"]);
-    // A player's ped can't be moved or deleted from the server yet: logged, nothing queued.
-    assert!(l[2].contains("ERROR") && l[2].contains("entity sync") && l[3].contains("can't be deleted"), "{l:?}");
-    assert!(m.runtime_mut().take_world_ops().is_empty());
+    // A player's ped moves in its player's own game, and can't be deleted: logged, nothing queued.
+    assert!(l.len() == 3 && l[2].contains("ERROR") && l[2].contains("can't be deleted"), "{l:?}");
+    let order = revived_proto::PlayerOrder::Coords { pos: [0.0; 3] };
+    assert_eq!(m.runtime_mut().take_world_ops(), [WorldOp::PlayerOrder { player: 3, resource: "cars".into(), order, vehicle: 0 }]);
     // Stopping the resource deletes its entity.
     assert!(m.run_line("stop cars").unwrap().unwrap().ok());
     assert_eq!(m.runtime_mut().take_world_ops(), [WorldOp::Delete { handle }]);

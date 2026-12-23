@@ -16,6 +16,7 @@ pub mod host; // SixM: what a player's game runs on (protocol 29)
 pub mod map; // SixM v0.2: interiors and map state per routing bucket (protocol 12)
 pub mod mods; // SixM v0.5: client mod reports (protocol 19)
 pub mod netevent; // SixM v0.4: script network events (protocol 5)
+pub mod order; // SixM v0.4: what server scripts have a player's game do (protocol 31)
 mod packet;
 pub mod pickup; // SixM v0.2: pickups the server holds (protocol 26)
 pub mod resource; // SixM v0.4: client scripts sent to players (protocol 6)
@@ -35,6 +36,7 @@ pub use auth::{
 pub use codec::{Error, Reader, Result, Writer};
 pub use delta::StateDelta;
 pub use entity::{net_kind, net_refuse, EntityWrite, NetId, ENTITY_WRITE_LEN, MAX_NET_ENTITIES, MAX_WRITES_PER_MSG};
+pub use order::PlayerOrder;
 pub use packet::*;
 pub use statebag::{state_refuse, valid_key, BagId, Value, MAX_STATE_KEY, MAX_STATE_VALUE};
 pub use sound::SoundAt;

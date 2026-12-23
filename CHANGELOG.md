@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Server scripts can act on players (docs/sixm/player-control.md), **protocol 31** (events 120-121, and State names the newest
+  order done; protocols 0-30 are refused). `SetEntityCoords`, `SetEntityHeading`, `FreezeEntityPosition`,
+  `SetEntityVelocity`, `SetPlayerModel` and `TaskLeaveVehicle` work on a player's ped in Lua, JavaScript and C#, and
+  `GetVehiclePedIsIn`, `IsEntityPositionFrozen` and `GetEntityModel` read back. The player's own game does each in order.
+  Late reports don't pull a teleported player back, and the cheat checks let only that jump through. If a game
+  can't do something, the server logs why. `SetPlayerControl` and `TaskWarpPedIntoVehicle` are there but off
+  in GTA VI for now. Not verified in game.
 - Client scripts can ask the player for text and read the player's language (docs/sixm/scripting.md "Text input and
   language"), in Lua and JavaScript. No protocol change. `DisplayOnscreenKeyboard`, `UpdateOnscreenKeyboard`,
   `GetOnscreenKeyboardResult` and `CancelOnscreenKeyboard` show SixM's own text box, with Unicode, paste and Windows input

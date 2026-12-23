@@ -55,6 +55,8 @@ pub enum ToNet {
     State(PlayerState),
     /// SixM v0.2: the game shows the health the server sent under this revision; states after this one say so.
     HealthApplied(u8),
+    /// SixM v0.4 (protocol 31): the newest order of the server's the next state was read after.
+    OrdersDone(u16),
     Chat(String),
     /// The local outfit (A77).
     Outfit(Vec<[u32; 2]>),
@@ -847,6 +849,10 @@ impl Session {
                     if let Some(v) = self.scripts.as_ref().and_then(|x| x.vitals()) {
                         v.fill(&mut s);
                         out.push(ToNet::HealthApplied(v.rev));
+                    }
+                    // SixM v0.4 (protocol 31): 0 before any, as the link has it.
+                    if let Some(rev) = self.scripts.as_ref().map(|x| x.orders_done()).filter(|r| *r != 0) {
+                        out.push(ToNet::OrdersDone(rev));
                     }
                     out.push(ToNet::State(s));
                 }

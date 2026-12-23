@@ -6695,12 +6695,20 @@ pub(super) unsafe fn outfit_dump(h: u32) -> String {
 /// # Safety
 /// `ped` and `veh` must be live; inside the hook.
 unsafe fn leave_vehicle(ped: usize, veh: usize, warp: bool) {
+    leave_vehicle_with(ped, veh, if warp { 0x8 } else { 0 });
+}
+
+/// SixM v0.4: as [`leave_vehicle`], with the task's own flags (taken to be GTA V's; 0 and 8 are the ones seen to work).
+///
+/// # Safety
+/// As [`leave_vehicle`].
+unsafe fn leave_vehicle_with(ped: usize, veh: usize, flags: u32) {
     cmd::call(
         &g::TASK_LEAVE_VEHICLE,
         Args::new()
             .handle(Handle(engine::script_handle(ped)))
             .handle(Handle(engine::script_handle(veh)))
-            .u32(if warp { 0x8 } else { 0 })
+            .u32(flags)
             .handle(Handle::NONE)
             .f32(0.0)
             .i32(0),

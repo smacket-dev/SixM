@@ -250,6 +250,7 @@ pub fn run(
                 Ok(ToNet::BackWeapons(weapons)) => link.send_event(Event::BackWeapons { id: 0, weapons }),
                 Ok(ToNet::Shot { origin, dir, weapon }) => link.send_event(Event::Shot { id: 0, origin, dir, weapon }),
                 Ok(ToNet::HealthApplied(rev)) => link.health_applied(rev),
+                Ok(ToNet::OrdersDone(rev)) => link.orders_done(rev), // SixM v0.4
                 Ok(ToNet::Hit { target, damage, weapon }) => link.send_event(Event::Hit { id: 0, target, damage, weapon, component: 0, flags: 0, time_ms: 0 }),
                 Ok(ToNet::AmbientOffer(on)) => link.send_event(Event::AmbientOffer { on }),
                 Ok(ToNet::AmbientOutfit { key, items }) => link.send_event(Event::AmbientOutfit { key, items }),

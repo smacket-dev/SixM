@@ -194,6 +194,54 @@ function GetEntityType(entity) end
 ---@param heading number
 function SetEntityHeading(entity, heading) end
 
+---Holds a player's ped where it is.
+---@param entity number
+---@param toggle boolean
+function FreezeEntityPosition(entity, toggle) end
+
+---@param entity number
+---@return boolean
+function IsEntityPositionFrozen(entity) end
+
+---Metres a second, at most 500.
+---@param entity number
+---@param x number
+---@param y number
+---@param z number
+function SetEntityVelocity(entity, x, y, z) end
+
+---@param player number|string
+---@param model number|string
+function SetPlayerModel(player, model) end
+
+---@param player number|string
+---@param bHasControl boolean
+---@param flags number
+function SetPlayerControl(player, bHasControl, flags) end
+
+---Seat -1 is the driver's, 0 the front passenger's.
+---@param ped number
+---@param vehicle number
+---@param seatIndex number
+function TaskWarpPedIntoVehicle(ped, vehicle, seatIndex) end
+
+---@param ped number
+---@param vehicle number
+---@param seatIndex number
+function SetPedIntoVehicle(ped, vehicle, seatIndex) end
+
+---Vehicle 0: whatever the player sits in.
+---@param ped number
+---@param vehicle number
+---@param flags number
+function TaskLeaveVehicle(ped, vehicle, flags) end
+
+---The script-made vehicle a player sits in (0: none), or with lastVehicle the last one.
+---@param ped number
+---@param lastVehicle boolean
+---@return number
+function GetVehiclePedIsIn(ped, lastVehicle) end
+
 ---@param entity number
 ---@return number
 function NetworkGetEntityOwner(entity) end

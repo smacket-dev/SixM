@@ -80,11 +80,36 @@ end
 
 -- Writes. The alive, dead, ragdoll and clear-area flags have no SixM meaning yet.
 function SetEntityCoords(e, x, y, z, _alive, _deadFlag, _ragdollFlag, _clearArea)
+    if type(x) == 'table' or type(x) == 'vector3' then x, y, z = x.x, x.y, x.z end
     N.move(e, x, y, z, nil)
 end
 
 function SetEntityHeading(e, heading)
     N.move(e, nil, nil, nil, heading)
+end
+
+-- SixM v0.4 (protocol 31): what a player's own game does for the server (docs/sixm/player-control.md). These and
+-- SetEntityCoords and SetEntityHeading on a player's ped go to that player's game; when it can't, the server's log
+-- says why.
+function FreezeEntityPosition(ped, toggle) N.ped_order('FreezeEntityPosition', ped, toggle) end
+function SetEntityVelocity(ped, x, y, z)
+    if type(x) == 'table' or type(x) == 'vector3' then x, y, z = x.x, x.y, x.z end
+    N.ped_order('SetEntityVelocity', ped, x, y, z)
+end
+function IsEntityPositionFrozen(ped)
+    local frozen = N.ped_control(ped)
+    return frozen
+end
+SetPlayerModel = N.player_model
+SetPlayerControl = N.player_control
+function TaskWarpPedIntoVehicle(ped, vehicle, seat) N.ped_warp('TaskWarpPedIntoVehicle', ped, vehicle, seat) end
+function SetPedIntoVehicle(ped, vehicle, seat) N.ped_warp('SetPedIntoVehicle', ped, vehicle, seat) end
+function TaskLeaveVehicle(ped, vehicle, flags) N.ped_order('TaskLeaveVehicle', ped, vehicle, flags) end
+-- The script-made vehicle a player sits in, or with lastVehicle the last one it sat in. 0: none.
+function GetVehiclePedIsIn(ped, lastVehicle)
+    local _, now, last = N.ped_control(ped)
+    if now == 0 and lastVehicle and lastVehicle ~= 0 then return last end
+    return now
 end
 
 GetPlayerPed = N.player_ped
