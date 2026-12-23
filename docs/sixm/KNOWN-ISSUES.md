@@ -60,9 +60,12 @@
   passenger seats, animation, NPC consistency, appearance after handoff and duplicate body
   cleanup need visual checks in game. How a second game draws the local player is not
   verified until separate-PC testers run the v1.0 ledger check.
-- The server allows up to 16 players. Up to 16 concurrent loopback bots exercised real UDP.
-  Bot and simulated runs up to 16 clients ([capacity](CAPACITY.md)) do not establish
-  supported real-player capacity.
+- The server allows up to 128 players, 16 by default. Bots on one PC filled it over loopback
+  ([capacity](CAPACITY.md)), which does not establish what real players, games and home lines manage.
+- In a crowd of more than about 30, distant players are sent less often and shown up to half a second late.
+  How that looks in game is not checked.
+- Players behind one public address share per-address limits (16 waiting to join, 4 asset downloads), so many
+  players on one line may join in turns.
 - Streaming is opt-in. Distant movement at 5 Hz could freeze under packet loss: one lost
   snapshot left a 400 ms gap, beyond the 250 ms extrapolation limit. Fixed on main (protocol 4):
   streamed-out players are drawn further behind with longer extrapolation. Before the unreleased

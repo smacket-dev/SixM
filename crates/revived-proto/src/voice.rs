@@ -11,7 +11,7 @@ pub const MAX_VOICE_FRAME: usize = 400;
 /// Highest voice target id (FiveM's targets are 1 to 30; 0 is normal talking).
 pub const MAX_VOICE_TARGET: u8 = 30;
 /// Most players one voice target names.
-pub const MAX_TARGET_PLAYERS: usize = 64;
+pub const MAX_TARGET_PLAYERS: usize = crate::MAX_PLAYERS as usize;
 /// Most channels one voice target names, and most channels a player listens to.
 pub const MAX_VOICE_CHANNELS: usize = 16;
 /// Longest proximity range a client may ask for, in metres.

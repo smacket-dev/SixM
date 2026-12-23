@@ -16,6 +16,7 @@ use revived_net::proto::{ambient_flags, AmbientEntity, AmbientKind, AMBIENT_RADI
 
 /// Relay rate to the other players (10 Hz since 0.0.52; 5 Hz before).
 pub const RELAY_EVERY_US: u64 = 100_000;
+pub(crate) const RELAY_EVERY_TICKS: u16 = (RELAY_EVERY_US / crate::TICK_US) as u16;
 /// An entity not reported for this long is gone (the receivers drop it when it stops arriving).
 pub const ENTITY_TTL_US: u64 = 1_000_000;
 /// Most entities a player gets per relay (5 messages of 12, ~36 KB/s at 10 Hz; 36 before 0.0.52).

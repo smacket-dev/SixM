@@ -25,14 +25,35 @@ type Key = (AmbientKind, u16);
 
 #[derive(Default)]
 pub(super) struct Scope {
-    peers: HashMap<u8, Peer>,
+    /// By player id, up to the highest one seen.
+    peers: Vec<Peer>,
     // Version queued reliably for each currently visible entity.
     revisions: HashMap<Key, u64>,
 }
 
 impl Scope {
     pub fn forget(&mut self, id: u8) {
-        self.peers.remove(&id);
+        if let Some(p) = self.peers.get_mut(usize::from(id)) {
+            *p = Peer::default();
+        }
+    }
+
+    fn peer(&mut self, id: u8) -> &mut Peer {
+        let i = usize::from(id);
+        if i >= self.peers.len() {
+            self.peers.resize_with(i + 1, Peer::default);
+        }
+        &mut self.peers[i]
+    }
+
+    /// How long ago a sample of peer `id` was last sent; `None`: never.
+    pub fn waited_us(&mut self, id: u8, now_us: u64) -> Option<u64> {
+        self.peer(id).sent_us.map(|t| now_us.saturating_sub(t))
+    }
+
+    /// A sample of peer `id` went out. One that was due but had no room stays due.
+    pub fn sent(&mut self, id: u8, now_us: u64) {
+        self.peer(id).sent_us = Some(now_us);
     }
 
     /// Whether a sample of peer `id` at `pos` is due for this receiver (at `focus`, `None` while it has no
@@ -45,7 +66,7 @@ impl Scope {
         now_us: u64,
         streaming: &Streaming,
     ) -> (bool, Option<Event>) {
-        let peer = self.peers.entry(id).or_default();
+        let peer = self.peer(id);
         let mut change = None;
         // A receiver still loading has no focus: its peers keep their state and get the full rate.
         if let Some(a) = focus {
@@ -66,7 +87,6 @@ impl Scope {
                 return (false, change);
             }
         }
-        peer.sent_us = Some(now_us);
         (true, change)
     }
 
@@ -125,35 +145,59 @@ mod tests {
 
     const DISTANT_INTERVAL_US: u64 = 200_000;
 
+    impl Scope {
+        /// [`Scope::due`] with room for everyone who is.
+        fn sample(&mut self, id: u8, focus: Option<[f64; 3]>, pos: [f64; 3], now_us: u64, st: &Streaming) -> (bool, Option<Event>) {
+            let r = self.due(id, focus, pos, now_us, st);
+            if r.0 {
+                self.sent(id, now_us);
+            }
+            r
+        }
+    }
+
+    #[test]
+    fn a_distant_peer_without_room_stays_due() {
+        let mut scope = Scope::default();
+        let st = Streaming::default();
+        let due = |scope: &mut Scope, tick: u64| scope.due(2, Some([0.0; 3]), [0.0, 0.0, 1500.0], tick * TICK_US, &st).0;
+        assert!(due(&mut scope, 1) && due(&mut scope, 2), "never sent");
+        scope.sent(2, 2 * TICK_US);
+        assert!(!due(&mut scope, 3) && due(&mut scope, 6) && due(&mut scope, 7));
+        assert_eq!(scope.waited_us(2, 7 * TICK_US), Some(5 * TICK_US));
+        scope.forget(2);
+        assert_eq!(scope.waited_us(2, 7 * TICK_US), None);
+    }
+
     #[test]
     fn boundary_hysteresis_immediate_reentry_and_id_reuse() {
         let mut scope = Scope::default();
         let st = Streaming::default();
         let mut tick = 0;
-        let mut sample = |scope: &mut Scope, z| {
+        let mut at = |scope: &mut Scope, z| {
             tick += 1;
-            scope.due(2, Some([0.0; 3]), [0.0, 0.0, z], tick * TICK_US, &st)
+            scope.sample(2, Some([0.0; 3]), [0.0, 0.0, z], tick * TICK_US, &st)
         };
         let out = Some(Event::StreamOut { id: 2 });
         let into = Some(Event::StreamIn { id: 2 });
-        assert_eq!(sample(&mut scope, 1500.0), (true, out.clone()));
-        assert_eq!(sample(&mut scope, 1050.0), (false, None));
-        assert_eq!(sample(&mut scope, ENTER_M), (true, into.clone()));
-        assert_eq!(sample(&mut scope, EXIT_M), (true, None));
-        assert_eq!(sample(&mut scope, EXIT_M + 1.0), (false, out.clone()));
-        assert_eq!(sample(&mut scope, 1050.0), (false, None));
+        assert_eq!(at(&mut scope, 1500.0), (true, out.clone()));
+        assert_eq!(at(&mut scope, 1050.0), (false, None));
+        assert_eq!(at(&mut scope, ENTER_M), (true, into.clone()));
+        assert_eq!(at(&mut scope, EXIT_M), (true, None));
+        assert_eq!(at(&mut scope, EXIT_M + 1.0), (false, out.clone()));
+        assert_eq!(at(&mut scope, 1050.0), (false, None));
         scope.forget(2);
-        assert_eq!(sample(&mut scope, 1500.0), (true, out));
+        assert_eq!(at(&mut scope, 1500.0), (true, out));
         // No receiver position: full rate, and the peer's state is left alone.
-        assert_eq!(scope.due(2, None, [0.0; 3], 8 * TICK_US, &st), (true, None));
-        assert_eq!(sample(&mut scope, 10.0), (true, into));
+        assert_eq!(scope.sample(2, None, [0.0; 3], 8 * TICK_US, &st), (true, None));
+        assert_eq!(at(&mut scope, 10.0), (true, into));
     }
 
     #[test]
     fn radii_and_interval_come_from_the_world_settings() {
         let st = Streaming { radius_m: 300, hysteresis_m: 30, distant_interval_ms: 0 };
         let mut scope = Scope::default();
-        let at = |scope: &mut Scope, x, k: u64| scope.due(5, Some([0.0; 3]), [x, 0.0, 0.0], k * TICK_US, &st);
+        let at = |scope: &mut Scope, x, k: u64| scope.sample(5, Some([0.0; 3]), [x, 0.0, 0.0], k * TICK_US, &st);
         assert_eq!(at(&mut scope, 320.0, 1), (true, None), "starts streamed in, inside the exit radius");
         assert_eq!(at(&mut scope, 331.0, 2), (false, Some(Event::StreamOut { id: 5 })), "interval 0: no samples");
         for k in 3..40 {
@@ -169,7 +213,7 @@ mod tests {
         let late = [3_000, 0, 1_000, 2_000, 0, 3_000, 0];
         let sent: Vec<u64> = (0..40u64)
             .map(|k| k * TICK_US + late[k as usize % late.len()])
-            .filter(|&t| scope.due(2, Some([0.0; 3]), [0.0, 0.0, 1500.0], t, &Streaming::default()).0)
+            .filter(|&t| scope.sample(2, Some([0.0; 3]), [0.0, 0.0, 1500.0], t, &Streaming::default()).0)
             .collect();
         assert_eq!(sent.len(), 10, "{sent:?}");
         assert!(sent.windows(2).all(|w| w[1] - w[0] < DISTANT_INTERVAL_US + TICK_US / 2), "{sent:?}");

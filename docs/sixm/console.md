@@ -105,7 +105,7 @@ Three convars change the server:
 
 - `sv_hostname` is the name in the launcher's server list. It replaces `name` from
   `sixm-server.toml` at boot and renames the server at once when set later.
-- `sv_maxClients` is the player limit. SixM accepts 1 to 48, its own limit (protocol 22). It can only be set
+- `sv_maxClients` is the player limit. SixM accepts 1 to 128, its own limit (protocol 30). It can only be set
   at startup: in `server.cfg` it replaces `max_players`, and later changes are refused.
 - `sixm_allowedHosts` lists the [game hosts](hosts.md#for-server-owners) players may join with, such as
   `"vodka, larp@1.0.2.1"`. It applies at once to new joins. Empty, the default, lets everyone in.

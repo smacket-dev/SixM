@@ -32,7 +32,7 @@ foreach ($exe in $serverExe, $botExe) {
         throw "Missing $exe. Run cargo build --release -p revived-server -p revived-bot first."
     }
 }
-foreach ($n in $Clients) { if ($n -lt 2 -or $n -gt 16) { throw 'Each client count must be 2 to 16.' } }
+foreach ($n in $Clients) { if ($n -lt 2 -or $n -gt 128) { throw 'Each client count must be 2 to 128.' } }
 
 # Seconds after the bots start. The steady window ends before the last bot goes silent.
 $steadyFrom, $vanishAt, $returnAfter, $runFor = 4, 14, 3, 24
@@ -47,7 +47,7 @@ function Measure-Count([int]$Count, [string]$Dir) {
     @"
 bind = "127.0.0.1"
 port = 0
-max_players = 16
+max_players = 128
 scoped_sync = $(if ($Scoped) { 'true' } else { 'false' })
 perf_every = 1
 "@ | Set-Content -LiteralPath $config -Encoding ASCII

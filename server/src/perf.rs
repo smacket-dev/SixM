@@ -3,6 +3,7 @@
 //! A tick is `Server::tick` plus sending what it returns. A tick is late when it starts more than
 //! one tick period after its scheduled time. Bytes are UDP payloads, without IP and UDP headers.
 
+use revived_net::proto::{Message, Packet};
 use revived_net::Traffic;
 
 #[derive(Default)]
@@ -75,6 +76,45 @@ impl PerfWindow {
     }
 }
 
+/// SixM v0.3: what the bytes sent since the last report were for, on a line of its own after `perf:`. Reliable events count
+/// apart from the packets they ride in; headers and the encryption's bytes count with the packet.
+#[derive(Default)]
+pub struct Kinds {
+    started_us: u64,
+    bytes: [u64; Self::NAMES.len()],
+}
+
+impl Kinds {
+    const NAMES: [&str; 7] = ["movement", "ambient", "entities", "events", "voice", "bulk", "other"];
+
+    pub fn new(now_us: u64) -> Self {
+        Self { started_us: now_us, ..Default::default() }
+    }
+
+    /// `p` went out as a datagram of `len` bytes.
+    pub fn sent(&mut self, p: &Packet, len: usize) {
+        let events: usize = p.events.iter().map(|(_, e)| e.wire_len()).sum();
+        self.bytes[3] += events as u64;
+        let kind = match p.msg {
+            Message::Snapshot { .. } => 0,
+            Message::Ambient { .. } => 1,
+            Message::Entities { .. } => 2,
+            Message::Events => 3,
+            Message::Voice { .. } => 4,
+            Message::Bulk { .. } | Message::BulkAck { .. } => 5,
+            _ => 6,
+        };
+        self.bytes[kind] += len.saturating_sub(events) as u64;
+    }
+
+    pub fn report(&mut self, now_us: u64) -> String {
+        let secs = (now_us.saturating_sub(self.started_us) as f64 / 1e6).max(1e-6);
+        let rates: Vec<_> = Self::NAMES.iter().zip(self.bytes).map(|(name, b)| format!("{name} {:.0}", b as f64 / secs)).collect();
+        *self = Self::new(now_us);
+        format!("perf sent: B/s by kind: {}", rates.join(", "))
+    }
+}
+
 /// Tick-observed counts across worlds. A replay entry leaves its staging queue
 /// before entering the connection's reliable queue.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -120,6 +160,17 @@ impl QueueWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bytes_are_split_between_a_packet_and_the_events_in_it() {
+        let mut k = Kinds::new(0);
+        let ev = revived_net::proto::Event::Leave { id: 1 };
+        let n = ev.wire_len();
+        k.sent(&Packet { header: Default::default(), events: vec![(0, ev)], msg: Message::Snapshot { server_time_us: 0, players: vec![] } }, 100 + n);
+        k.sent(&Packet { header: Default::default(), events: vec![], msg: Message::Ping { t0: 0 } }, 30);
+        assert_eq!(k.report(1_000_000), format!("perf sent: B/s by kind: movement 100, ambient 0, entities 0, events {n}, voice 0, bulk 0, other 30"));
+        assert!(k.report(2_000_000).ends_with("movement 0, ambient 0, entities 0, events 0, voice 0, bulk 0, other 0"));
+    }
 
     #[test]
     fn queue_windows_report_latest_independent_peaks_and_reset() {

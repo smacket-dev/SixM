@@ -866,7 +866,7 @@ mod tests {
 
     #[test]
     fn startup_only_convars_seal_after_boot() {
-        let mut c = console(&[("server.cfg", "set sv_maxClients 99\nset sv_maxClients 12\n")], &[]);
+        let mut c = console(&[("server.cfg", "set sv_maxClients 129\nset sv_maxClients 12\n")], &[]);
         let out = c.exec("server.cfg");
         assert_eq!(out.len(), 1);
         assert!(out[0].starts_with("server.cfg:1: Error: sv_maxClients must be"), "{out:?}");
