@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use sixm_lua_client::{AnimPlay, AttachTo, ScenarioPlay, Blip, BlipInfo, ClearArea, Density, Device, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, KeyMapping, Rebind, VehicleControl, Weather};
+use sixm_lua_client::{AnimPlay, AttachTo, ScenarioPlay, Blip, BlipInfo, ClearArea, Density, Device, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, KeyMapping, Ptfx, Rebind, VehicleControl, Weather};
 
 /// One thing a script asked the game to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -62,9 +62,36 @@ pub enum Op {
     Scenario(Entity, ScenarioPlay),
     Attach(Entity, AttachTo),
     Detach(Entity, u8),
+    /// SixM v0.2: a script fire under the number the script side chose, burning until [`Op::FireOut`] or a clear.
+    Fire(u32, [f64; 3]),
+    FireOut(u32),
+    /// SixM v0.2: a particle asset scripts hold (true) or let go.
+    PtfxAsset(u32, bool),
+    /// SixM v0.2: a particle effect; a looped one under the number the script side chose (0: a one-shot).
+    Ptfx(u32, Ptfx),
+    PtfxStop(u32),
+    /// SixM v0.2: load or unload an IPL, and tell scripts from now on whether it is loaded.
+    Ipl(String, bool),
+    WatchIpl(String),
+    /// SixM v0.2: find the interior at a place, for the handle ([`FIRST_INTERIOR`] and up) scripts got for it.
+    WatchInterior(i64, [f64; 3]),
+    /// SixM v0.2: an entity set of an interior (the game's number, or a handle not resolved yet).
+    EntitySet(i64, String, bool),
+    WatchEntitySet(i64, String),
+    /// SixM v0.2: doors a script put in the door system: (hash, model, place), its state, its ratio, taken out.
+    AddDoor(u32, u32, [f64; 3]),
+    DoorState(u32, u8),
+    DoorRatio(u32, f32),
+    RemoveDoor(u32),
     /// SixM v0.2 (protocol 11): landing gear, rotors, anchor, engine or train speed of a vehicle a script made.
     Vehicle(Entity, VehicleControl),
 }
+
+/// `GetInteriorAtCoords` is answered before the game thread has looked: a place gets a handle from here up (past
+/// every number the game gives), which stands for the interior there once it is found.
+pub const FIRST_INTERIOR: i64 = 1 << 40;
+/// Most IPLs, places and entity sets scripts may ask about; the oldest is dropped for a new one.
+pub const MAX_WATCHED: usize = 256;
 
 /// Every model the game defines, read once by the game side.
 #[derive(Debug, Default)]
@@ -115,6 +142,14 @@ pub struct Snapshot {
     pub weather: Option<Weather>,
     /// SixM v0.2: animation dictionaries scripts asked for that are in memory.
     pub anim_dicts: BTreeSet<String>,
+    /// SixM v0.2: particle assets scripts hold that are in memory.
+    pub ptfx_assets: BTreeSet<u32>,
+    /// SixM v0.2: what scripts asked about: IPLs loaded or not, the interior at each place they hold a handle for (0:
+    /// none), entity sets on or not. And the interior the player is in (0: outside; `None`: not read).
+    pub ipls: BTreeMap<String, bool>,
+    pub interiors: BTreeMap<i64, i64>,
+    pub entity_sets: BTreeMap<(i64, String), bool>,
+    pub player_interior: Option<i64>,
     /// SixM v0.2 (protocol 11): the class and boat, aircraft or train state of every vehicle scripts made.
     pub vehicles: BTreeMap<Entity, (u8, revived_proto::VehicleExt)>,
 }

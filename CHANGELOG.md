@@ -8,6 +8,10 @@
   mod loader, which SixM doesn't include. The server signs its file list, and the launcher asks again if its key changes. The server log reports files that clash or can't load, and compiled game
   scripts are never delivered. `this_is_a_map` is accepted. New vehicle names and custom audio don't work yet.
   `revived-bot --addons` tests it without the game. Not verified in game.
+- The game client now applies what the server already syncs: IPLs, interior entity sets and doors (docs/sixm/map-state.md),
+  script fires and named particle effects (docs/sixm/effects.md). Each is on only if its build check passes, and says why
+  when it isn't. Client scripts' natives for them work too. A locked door is held shut every frame, since GTA VI's
+  lock flag isn't known. No protocol change. Not verified in game.
 - Editor typings for Lua scripts (docs/sixm/scripting.md#editor-typings), generated from the JavaScript typings, and release
   archives now carry both in `server/types/`. A natives parity list (docs/sixm/natives.md) shows which FiveM functions
   SixM has and which GTA VI natives have public names. No protocol change.

@@ -10,6 +10,7 @@ pub mod profile;
 pub mod game_bridge; // v0.4: client scripts <-> game thread
 pub mod scripts; // v0.4: the server's client scripts
 pub mod input; // v0.4: keys and pads for script key mappings
+pub mod map_rules; // v0.2: what the game side of map state, doors and script fires decides
 pub mod mods; // v0.5: the mod list for servers with a client mod policy (protocol 19)
 pub mod names;
 pub mod nui; // v0.5: browser UI (WebView2)

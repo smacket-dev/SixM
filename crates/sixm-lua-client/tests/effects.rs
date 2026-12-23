@@ -184,6 +184,28 @@ fn others_effects_play_on_their_ped_and_stop() {
 }
 
 #[test]
+fn an_asset_stays_until_the_last_resource_that_asked_for_it_lets_go() {
+    let (mut c, host) = setup();
+    for r in ["one", "two"] {
+        deliver(&mut c, r, "c.lua", "RequestNamedPtfxAsset('shared')");
+    }
+    let _ = c.tick(10);
+    let _ = c.tick(20);
+    assert!(host.borrow().ptfx_loaded.contains(&h("shared")));
+    c.on_link_event(&LinkEvent::Event(Event::ResourceStop { name: "one".into() }));
+    assert!(host.borrow().ptfx_loaded.contains(&h("shared")), "two still uses it");
+    c.on_link_event(&LinkEvent::Event(Event::ResourceStop { name: "two".into() }));
+    assert!(!host.borrow().ptfx_loaded.contains(&h("shared")));
+}
+
+#[test]
+fn others_effects_do_not_hold_their_asset_for_scripts() {
+    let (mut c, host) = setup();
+    c.on_link_event(&LinkEvent::Event(Event::Ptfx { id: 2, handle: 8, asset: 9, effect: 2, pos: [5.0; 3], rot: [0.0; 3], scale: 1.0, entity: 0, axis: 0, flags: 0 }));
+    assert!(host.borrow().ptfx_requested.is_empty(), "the host loads (and lets go of) what a remote effect needs itself");
+}
+
+#[test]
 fn a_stopped_resource_puts_out_its_fires_and_stops_its_effects() {
     let (mut c, host) = setup();
     host.borrow_mut().ptfx_loaded.insert(h(DEFAULT_PTFX_ASSET));
@@ -235,4 +257,29 @@ fn the_same_natives_work_from_javascript() {
     let out = effects(c.tick(10));
     assert!(matches!(out.as_slice(), [Event::Fire { handle: 1, .. }, Event::Explosion { kind: 4, .. }, Event::FireOut { handle: 1, .. }]), "{out:?}");
     assert_eq!(host.borrow().explosions.len(), 1);
+}
+
+#[test]
+fn a_looped_effect_sent_again_under_its_number_replaces_the_first() {
+    let (mut c, host) = setup();
+    host.borrow_mut().ptfx_loaded.insert(1);
+    let fx = |handle| LinkEvent::Event(Event::Ptfx { id: 2, handle, asset: 1, effect: 2, pos: [100.0, 200.0, 30.0], rot: [0.0; 3], scale: 1.0, entity: 0, axis: 0, flags: ptfx_flags::LOOPED });
+    for _ in 0..5 {
+        c.on_link_event(&fx(9));
+    }
+    assert_eq!(host.borrow().ptfx_loops.len(), 1);
+    for n in 10..1000 {
+        c.on_link_event(&fx(n));
+    }
+    assert!(host.borrow().ptfx_loops.len() <= 256);
+    c.on_link_event(&LinkEvent::Closed(revived_net::CloseReason::Shutdown));
+    assert_eq!(host.borrow().ptfx_loops.len(), 0);
+}
+
+#[test]
+fn fires_past_the_limit_are_not_lit() {
+    let (mut c, host) = setup();
+    deliver(&mut c, "f", "c.lua", "local last for i = 1, 300 do last = StartScriptFire(100.0, 200.0, 30.0, 0, false) end print(last)");
+    assert_eq!(host.borrow().fires.len(), 256);
+    assert!(c.take_log().iter().any(|l| l == "[f] 0"));
 }

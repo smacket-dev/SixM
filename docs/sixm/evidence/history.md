@@ -266,3 +266,19 @@ Pull request numbers and commits from here on refer to this repository.
 - SHA-256: `a8fcf0c7d4cebbe022dd996934498d2926e00a5cc45b7d210d266effabab8fa9` (Windows),
   `fedc40c2fe9546ed67c888df5c3e5eae850005afe8d5c6f311567830dbfa4f71` (Linux).
 - Not verified: an update from inside the launcher window, a clean Windows machine, two PCs or anything in game.
+
+## 2026-12-23 — Map state, script fires and particle effects in the game client
+
+- The Windows client applies IPLs, interior entity sets, doors, script fires and particle effects. **Not verified in
+  game:** there was no PC with the game to run it on. The Windows code was type-checked with
+  `cargo check -p revived --target x86_64-pc-windows-gnu`; the parts that don't touch the game have tests.
+- Still **not verified**, and left as they were: three native hashes the public databases disagree with.
+
+  | SixM calls | Hash | What the databases say |
+  | --- | --- | --- |
+  | `GET_PED_ARMOUR` | `0x6FC6758E4241EB7C` | A weapon damage modifier (a float), inferred |
+  | `SET_PED_ARMOUR_IN_SLOT(ped, slot, amount)` | `0xC3357AF4A6E5DEC9` | A setter of ped vitals, `(ped, float value, int slot)`, described as tested |
+  | `CLEAR_PED_TASKS_IMMEDIATELY` | `0x8A0947B3918CD635` | `0x834CDF67555CB075` is the one of that name |
+
+  To check in game: set armor from the F8 menu and from a script and watch the armor bar, then call
+  `ClearPedTasksImmediately` on a ped in a scenario.
