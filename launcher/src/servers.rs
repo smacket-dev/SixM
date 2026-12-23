@@ -461,6 +461,12 @@ mod tests {
         let mut round = vec![listed(9, 1, 10, false, [0, 0, 79])];
         fill_from_directory(&mut round, &e, true);
         assert_eq!((round[0].source, round[0].code.as_deref()), (Source::Recent, Some("ABCD-EFGH")));
+        // Two listings of one address: their key counts only if they agree on it.
+        let with = |k: u8| DirEntry { server_key: revived_proto::hex32(&[k; 32]), ..e[0].clone() };
+        for (second, want) in [(1, Some([1; 32])), (2, None)] {
+            fill_from_directory(&mut round, &[with(1), with(second)], true);
+            assert_eq!(round[0].key, want);
+        }
     }
 
     /// The whole launcher side against a real directory: the list round, a code, the directory going away.
