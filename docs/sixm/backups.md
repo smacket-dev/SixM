@@ -76,7 +76,8 @@ An archive may be damaged, or made by somebody else. The server refuses the whol
 - a path could leave its folder or isn't part of a backup (`..`, absolute paths, backslashes, drive letters, device names);
 - it holds a link, a file twice, a file that isn't on its list, or misses one that is;
 - a file's size or SHA-256 doesn't match, or it unpacks to more than `backup_max_mib` or 100,000 files;
-- its config has a mistake, its ban list, stores or key can't be read, or its config sends resources outside the folder.
+- its config has a mistake, the ban list, stores or key you chose can't be read, its config sends resources outside the
+  folder, or the server could not start afterwards (its startup file would be missing).
 
 The checksums find damage. They don't prove who made the archive. **Resources are programs**: restore only backups that
 you made.

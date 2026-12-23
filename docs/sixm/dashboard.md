@@ -62,7 +62,8 @@ The **Settings** page edits `sixm-server.toml` and the startup file that `server
 - **Undo the last save** goes back to the version before it, kept beside the file as `<file>.undo`. Undoing twice
   brings the change back.
 - If the file changed since you opened it, the save is refused, so nobody's edit is lost.
-- Passwords, tokens, keys and web hooks never leave the server. They show as `"<hidden 1>"`: leave that to keep
+- Values that look like a secret (by a name such as password, token, secret, webhook or `..._key`, or by how they are
+  written) never leave the server, with any comment on a password's line in the config. They show as `"<hidden 1>"`: leave that to keep
   the value, or type a new one over it. The undo copy holds them, like the file itself.
 
 Setup and Settings change the files. The running server uses them **after a restart**, and a note says so until then.

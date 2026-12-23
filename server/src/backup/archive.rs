@@ -162,17 +162,21 @@ pub fn list(dir: &Path) -> Vec<Listed> {
     v
 }
 
-pub fn newest(dir: &Path, kind: Kind) -> Option<u64> {
-    list(dir).into_iter().find(|l| l.kind == kind).map(|l| l.at)
+/// When the newest of `kind` was made. One from after `now` (made while the clock was wrong) doesn't count.
+pub fn newest(dir: &Path, kind: Kind, now: u64) -> Option<u64> {
+    list(dir).into_iter().find(|l| l.kind == kind && l.at <= now).map(|l| l.at)
 }
 
 pub fn delete(dir: &Path, file: &str) -> Result<(), String> {
     fs::remove_file(find(dir, file)?).map_err(|e| format!("can't delete {file}: {e}"))
 }
 
-/// Deletes all but the newest `keep` of `kind`. Returns what could not be deleted.
-fn prune(dir: &Path, kind: Kind, keep: usize) -> Vec<String> {
-    list(dir).into_iter().filter(|l| l.kind == kind).skip(keep).filter_map(|l| delete(dir, &l.file).err()).collect()
+/// Deletes all but the newest `keep` of `kind`. Returns what could not be deleted. Ones from after `now` go first, so
+/// a clock that was wrong once doesn't push out the good ones.
+fn prune(dir: &Path, kind: Kind, keep: usize, now: u64) -> Vec<String> {
+    let mut all: Vec<Listed> = list(dir).into_iter().filter(|l| l.kind == kind).collect();
+    all.sort_by_key(|l| l.at > now);
+    all.into_iter().skip(keep).filter_map(|l| delete(dir, &l.file).err()).collect()
 }
 
 /// Which part a file in an archive belongs to, or why it can't be there.
@@ -210,7 +214,7 @@ fn plain_name(p: &str) -> bool {
 /// The resources folder `value` names, when it is a folder of its own inside the server's folder. Links are refused:
 /// a restore replaces the folder by renaming it.
 pub fn resources_folder(dir: &Path, value: &str) -> Result<PathBuf, String> {
-    let clean = sixm_resources::files::clean_path(value.trim_end_matches(['/', '\\'])).map_err(|_| "the resources folder is outside the server's folder".to_string())?;
+    let clean = sixm_resources::files::clean_path(super::tidy(value)).map_err(|_| "the resources folder is outside the server's folder".to_string())?;
     let first = clean.split('/').next().unwrap_or_default().to_ascii_lowercase();
     if first.starts_with("sixm-") || [crate::crash::DIR, crate::captures::SCREENSHOT_DIR].contains(&first.as_str()) || !clean.split('/').all(plain_name) {
         return Err("the resources folder has a name SixM uses itself".into());
@@ -330,7 +334,7 @@ pub fn create(src: &Sources, set: &Settings, kind: Kind, now: u64) -> Result<Mad
         let _ = fs::remove_file(&part);
     }
     let mut made = made?;
-    made.notes.extend(prune(&src.dir, kind, set.keep));
+    made.notes.extend(prune(&src.dir, kind, set.keep, now));
     Ok(made)
 }
 
@@ -367,7 +371,7 @@ fn write(src: &Sources, set: &Settings, to: &Path, now: u64) -> Result<(usize, V
         }
     }
     if let Some(c) = config.as_ref().filter(|c| !c.server_cfg.is_empty()) {
-        match sixm_resources::files::clean_path(&c.server_cfg) {
+        match sixm_resources::files::clean_path(super::tidy(&c.server_cfg)) {
             Ok(p) if part_of(&format!("cfg/{p}")).is_ok() && is_file(&src.dir.join(&p)) => cfgs.push(p),
             _ => w.note("left out: server_cfg isn't a .cfg file in the server's folder".into()),
         }
@@ -402,6 +406,9 @@ fn write(src: &Sources, set: &Settings, to: &Path, now: u64) -> Result<(usize, V
     for s in stores {
         // An append-only log: a copy taken during a write ends in an unfinished record, which the server cuts off
         // when it opens the store.
+        if !store_ok(&src.dir.join(KVP_DIR).join(&s)) {
+            w.note(format!("{KVP_DIR}/{s} is damaged: stored data can't be restored from this backup"));
+        }
         w.file(&format!("kvp/{s}"), &src.dir.join(KVP_DIR).join(&s))?;
     }
     if is_file(&src.dir.join(KEY_FILE)) {
@@ -584,10 +591,24 @@ fn new_file(path: &Path, private: bool) -> io::Result<File> {
     open.open(path)
 }
 
-/// Checks what the server would check at its start, on the unpacked files in `at`: the config, bans, stores and key.
-pub fn check_unpacked(at: &Path, c: &Contents) -> Result<Option<Config>, String> {
+/// The server can open this key-value store.
+fn store_ok(path: &Path) -> bool {
+    use sixm_lua::kvp::{check_cold_backup, BackupCheckError};
+    match check_cold_backup(path) {
+        // The server cuts an unfinished last record off when it opens the store.
+        Ok(()) | Err(BackupCheckError::IncompleteRecord) => true,
+        // Made, but nothing was written to it yet.
+        Err(BackupCheckError::InvalidHeader) => fs::read(path).is_ok_and(|b| b.len() < 8 && b"SIXMKVP1".starts_with(&b)),
+        Err(_) => false,
+    }
+}
+
+/// Checks what the server would check at its start, on the unpacked files in `at` of the chosen `parts`: the config,
+/// bans, stores and key.
+pub fn check_unpacked(at: &Path, c: &Contents, parts: &[Part]) -> Result<Option<Config>, String> {
     let mut config = None;
-    if c.parts.contains(&Part::Config) {
+    let wanted = |p: Part| parts.contains(&p) && c.parts.contains(&p);
+    if wanted(Part::Config) {
         if c.files["config.toml"].size > MAX_CONFIG {
             return Err("its config is too large".into());
         }
@@ -595,19 +616,21 @@ pub fn check_unpacked(at: &Path, c: &Contents) -> Result<Option<Config>, String>
         // Only the line: the message may quote a value.
         config = Some(Config::parse(&text).map_err(|e| format!("its config has a mistake in line {}", e.line))?);
     }
-    crate::admin::Access::load(at.join("bans").join(BANS_FILE), at.join("bans").join(ALLOWLIST_FILE)).map_err(|_| "its ban list or allowlist is damaged".to_string())?;
-    for p in c.files.keys().filter(|p| p.starts_with("kvp/")) {
-        use sixm_lua::kvp::{check_cold_backup, BackupCheckError};
-        match check_cold_backup(&at.join(p)) {
-            // The server cuts an unfinished last record off when it opens the store.
-            Ok(()) | Err(BackupCheckError::IncompleteRecord) => {}
-            Err(_) => return Err(format!("{p} is not a key-value store")),
+    if wanted(Part::Bans) {
+        crate::admin::Access::load(at.join("bans").join(BANS_FILE), at.join("bans").join(ALLOWLIST_FILE)).map_err(|_| "its ban list or allowlist is damaged".to_string())?;
+    }
+    if wanted(Part::Kvp) {
+        if let Some(p) = c.files.keys().filter(|p| p.starts_with("kvp/")).find(|p| !store_ok(&at.join(p))) {
+            return Err(format!("{p} is not a key-value store"));
         }
+    }
+    if !wanted(Part::Key) {
+        return Ok(config);
     }
     let key = at.join("key").join(KEY_FILE);
     if key.exists() {
         revived_net::identity::Identity::load_or_create(&key).map_err(|_| "its server key can't be read".to_string())?;
-    } else if c.parts.contains(&Part::Key) {
+    } else {
         return Err("its server key is missing".into());
     }
     let scope = at.join("key").join(SCOPE_FILE);

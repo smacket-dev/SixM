@@ -396,8 +396,10 @@ impl App {
         let theme = std::env::var("REVIVED_LAUNCHER_THEME").unwrap_or_else(|_| app.s.theme.clone());
         revived_launcher::theme::set(&theme);
         apply_style(ctx);
-        // SixM v0.6: the password is only in the server's file.
-        if let Some(p) = app.server_exe.as_deref().and_then(host::read_config).and_then(|t| sixm_config::get(&t, "password")) {
+        // SixM v0.6: the password is only in the server's file. The rest too, if the form didn't write it.
+        if let Some(t) = app.changed_server_file() {
+            app.adopt_server_file(&t);
+        } else if let Some(p) = app.server_exe.as_deref().and_then(host::read_config).and_then(|t| sixm_config::get(&t, "password")) {
             app.s.hosting.password = p;
         }
         app.take_addons_out(); // SixM v0.5: the launcher was closed before the game was
@@ -440,6 +442,12 @@ impl App {
         if let Some(d) = host::adopt(&mut self.s.hosting, text) {
             self.s.directory = d;
         }
+        self.s.host_file = host::fingerprint(text);
+    }
+
+    /// The server's file, if somebody else changed it since the form took it in.
+    fn changed_server_file(&self) -> Option<String> {
+        self.server_exe.as_deref().and_then(host::read_config).filter(|t| host::fingerprint(t) != self.s.host_file)
     }
 
     /// The same after `server` stopped: its dashboard may have changed the file.

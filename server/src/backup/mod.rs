@@ -19,7 +19,7 @@ pub mod restore;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::dashboard::audit::{Outcome, SharedAudit};
 
@@ -128,6 +128,14 @@ pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
+}
+
+/// A path from the config without `./` in front and `/` behind, which mean nothing.
+pub(crate) fn tidy(mut path: &str) -> &str {
+    while let Some(rest) = path.strip_prefix("./").or_else(|| path.strip_prefix(".\\")) {
+        path = rest;
+    }
+    path.trim_end_matches(['/', '\\'])
 }
 
 /// How the last job ended, for the dashboard.
@@ -287,7 +295,8 @@ impl Service {
     }
 
     /// Makes scheduled backups for as long as the server runs. Counts from the newest scheduled archive, so a
-    /// restart doesn't start the interval again. After a failure it waits an hour.
+    /// restart doesn't start the interval again, and from its own last one, so a clock that is changed doesn't
+    /// either. After a failure it waits an hour.
     pub fn schedule(&self) {
         let hours = self.0.settings.hours;
         if hours == 0 {
@@ -295,14 +304,16 @@ impl Service {
         }
         let me = self.clone();
         let spawned = std::thread::Builder::new().name("backup-schedule".into()).spawn(move || {
-            let mut not_before = 0;
+            // When it ran last, and how long to wait from then.
+            let mut ran: Option<(Instant, Duration)> = None;
             loop {
-                let last = archive::newest(&me.0.sources.dir, Kind::Scheduled);
                 let now = now_unix();
-                if due(last, hours, now) && now >= not_before {
+                if ran.is_none_or(|(at, wait)| at.elapsed() >= wait) && due(archive::newest(&me.0.sources.dir, Kind::Scheduled, now), hours, now) {
                     let job = Job::Make(Kind::Scheduled);
-                    if me.claim(&job).is_ok() && !me.run(job, "schedule") {
-                        not_before = now + 3600;
+                    if me.claim(&job).is_ok() {
+                        let made = me.run(job, "schedule");
+                        // A little less than the interval: `due` decides on the exact time.
+                        ran = Some((Instant::now(), Duration::from_secs(if made { u64::from(hours) * 3600 - 60 } else { 3600 })));
                     }
                 }
                 std::thread::sleep(Duration::from_secs(20));
@@ -314,10 +325,9 @@ impl Service {
     }
 }
 
-/// A scheduled backup is due: none was made in the last `hours`. A clock set back doesn't stop them for long.
+/// A scheduled backup is due: none was made in the last `hours`.
 fn due(last: Option<u64>, hours: u32, now: u64) -> bool {
-    let every = u64::from(hours) * 3600;
-    last.is_none_or(|at| now.saturating_sub(at) >= every || at > now + every)
+    last.is_none_or(|at| now.saturating_sub(at) >= u64::from(hours) * 3600)
 }
 
 #[cfg(test)]

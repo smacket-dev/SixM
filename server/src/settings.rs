@@ -56,7 +56,8 @@ pub fn fingerprint(text: &str) -> String {
 /// A setting with this name holds a secret.
 fn secret_name(name: &str) -> bool {
     let n: String = name.to_ascii_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    ["password", "passwd", "secret", "token", "licensekey", "apikey", "webhook", "connectionstring", "credential", "privatekey"].iter().any(|w| n.contains(w))
+    // `update_key` is a public key, to check updates with.
+    (n.ends_with("key") && n != "updatekey") || ["password", "passwd", "secret", "token", "licensekey", "apikey", "webhook", "connectionstring", "credential", "privatekey"].iter().any(|w| n.contains(w))
 }
 
 /// A value that looks like a secret whatever its name is: an address with a password in it, or a long random word.
@@ -67,7 +68,11 @@ fn secret_value(v: &str) -> bool {
         && v.bytes().any(|b| b.is_ascii_digit())
         && v.bytes().any(|b| b.is_ascii_uppercase())
         && v.bytes().any(|b| b.is_ascii_lowercase());
-    login || random || v.to_ascii_lowercase().contains("/webhooks/")
+    // `server=...;password=...`, and long hexadecimal keys.
+    let l = v.to_ascii_lowercase();
+    let inside = ["password=", "passwd=", "pwd=", "secret=", "token="].iter().any(|w| l.contains(w));
+    let hexadecimal = v.len() >= 32 && v.bytes().all(|b| b.is_ascii_hexdigit());
+    login || random || inside || hexadecimal || v.to_ascii_lowercase().contains("/webhooks/")
 }
 
 /// Where a line's secret is, and the setting it belongs to (`password`, `set rcon_password`). Settings that are
@@ -80,13 +85,14 @@ fn secret_in(which: Which, line: &str) -> Option<(String, std::ops::Range<usize>
             let eq = body.find('=')?;
             let key = body[..eq].trim();
             if !secret_name(key) {
-                return None;
+                // An old password may be in the comment.
+                let comment = sixm_config::strip_comment(body).len();
+                return secret_in(which, body.get(comment..).filter(|c| !c.is_empty())?).map(|(k, r)| (k, lead + comment + r.start..lead + comment + r.end));
             }
             let start = eq + 1 + (body[eq + 1..].len() - body[eq + 1..].trim_start().len());
-            // An unclosed quote has no end to trust: hide the rest of the line.
-            let value = sixm_config::strip_comment(&body[start..]).trim_end();
-            let end = start + value.len();
-            (!value.is_empty() && value != "\"\"").then(|| (key.to_ascii_lowercase(), lead + start..lead + end))
+            // To the end of the line: its comment may hold the password before this one.
+            let end = body.trim_end().len().max(start);
+            (!["", "\"\""].contains(&sixm_config::strip_comment(&body[start..end]).trim_end())).then(|| (key.to_ascii_lowercase(), lead + start..lead + end))
         }
         Which::Startup => {
             let mut words = body.split_whitespace();
@@ -145,8 +151,10 @@ impl Hidden {
                 continue;
             }
             let found = secret_in(which, line).and_then(|(setting, at)| {
-                let n = self.0.iter().enumerate().position(|(n, (s, _))| *s == setting && line[at.clone()] == mark(n + 1))?;
-                Some((at, &self.0[n].1))
+                // A comment may be added behind the mark.
+                let ours = |n: usize| line[at.clone()].strip_prefix(mark(n + 1).as_str()).is_some_and(|rest| rest.is_empty() || rest.trim_start().starts_with('#'));
+                let n = self.0.iter().enumerate().position(|(n, (s, _))| *s == setting && ours(n))?;
+                Some((at.start..at.start + mark(n + 1).len(), &self.0[n].1))
             });
             let Some((at, value)) = found else {
                 return Err((i + 1, "a hidden value can only stay on the line of its own setting. Type the value instead.".into()));
@@ -373,7 +381,7 @@ impl Files {
                 if name.is_empty() {
                     return Err("no server_cfg is set in the config: the Setup page makes one".into());
                 }
-                let clean = sixm_resources::files::clean_path(&name).ok().filter(|p| p.ends_with(".cfg"));
+                let clean = sixm_resources::files::clean_path(crate::backup::tidy(&name)).ok().filter(|p| p.ends_with(".cfg"));
                 clean.map(|p| self.dir.join(p)).ok_or_else(|| "server_cfg isn't a .cfg file inside the server's folder: edit it there".into())
             }
         }
@@ -456,8 +464,9 @@ impl Files {
         if let (_, Some(e)) = Perms::new_checked(c.roles.clone()) {
             f.error(line_of("ace"), format!("permissions: {e}"));
         }
-        if c.bind.parse::<std::net::IpAddr>().is_err() {
-            f.error(line_of("bind"), format!("bind: {:?} is not an IP address (\"0.0.0.0\" listens on every network)", c.bind));
+        // As the server opens its socket. A name asks the system, an address doesn't.
+        if std::net::ToSocketAddrs::to_socket_addrs(&format!("{}:{}", c.bind, c.port)).map_or(true, |mut a| a.next().is_none()) {
+            f.error(line_of("bind"), format!("bind: {:?} is not an address of this computer (\"0.0.0.0\" listens on every network)", c.bind));
         }
         if !c.server_cfg.is_empty() && !self.dir.join(&c.server_cfg).is_file() {
             f.error(line_of("server_cfg"), format!("server_cfg: there is no file {:?} in the server's folder, so the server would not start", c.server_cfg));

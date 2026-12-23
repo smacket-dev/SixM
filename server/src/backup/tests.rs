@@ -144,7 +144,7 @@ fn each_kind_keeps_its_newest() {
     let have: Vec<_> = archive::list(&src.dir).into_iter().filter(|l| l.kind != Kind::Other).map(|l| (l.kind, l.at)).collect();
     assert_eq!(have, [(Kind::Scheduled, NOW + 180), (Kind::Scheduled, NOW + 120), (Kind::Manual, NOW - 9_000)]);
     assert!(src.dir.join("sixm-backups/from-a-friend.zip").exists());
-    assert_eq!(archive::newest(&src.dir, Kind::Scheduled), Some(NOW + 180));
+    assert_eq!(archive::newest(&src.dir, Kind::Scheduled, NOW + 200), Some(NOW + 180));
     for bad in ["notes.txt", "../server.cfg", "..", "", "a/b.zip", ".hidden.zip"] {
         assert!(archive::delete(&src.dir, bad).is_err(), "{bad}");
     }
@@ -157,9 +157,20 @@ fn the_schedule_counts_from_the_last_one() {
     assert!(due(None, 24, NOW));
     assert!(!due(Some(NOW - 23 * 3600), 24, NOW));
     assert!(due(Some(NOW - 24 * 3600), 24, NOW));
-    // The clock was set back: a backup from "tomorrow" counts, one from next week doesn't.
-    assert!(!due(Some(NOW + 3600), 24, NOW));
-    assert!(due(Some(NOW + 7 * 86_400), 24, NOW));
+}
+
+#[test]
+fn a_backup_from_a_wrong_clock_neither_stops_the_schedule_nor_pushes_out_good_ones() {
+    let src = server("clock");
+    let set = Settings { keep: 2, ..Default::default() };
+    archive::create(&src, &set, Kind::Scheduled, NOW - 86_400).unwrap();
+    archive::create(&src, &set, Kind::Scheduled, NOW + 30 * 86_400).unwrap();
+    assert_eq!(archive::newest(&src.dir, Kind::Scheduled, NOW), Some(NOW - 86_400));
+    archive::create(&src, &set, Kind::Scheduled, NOW).unwrap();
+    assert!(!due(archive::newest(&src.dir, Kind::Scheduled, NOW), 24, NOW));
+    let have: Vec<_> = archive::list(&src.dir).iter().map(|l| l.at).collect();
+    assert_eq!(have, [NOW, NOW - 86_400], "the one from the future went");
+    fs::remove_dir_all(&src.dir).unwrap();
 }
 
 // ---------- hostile archives ----------
@@ -322,6 +333,70 @@ fn refused_stage(src: &Sources, file: &str) {
 }
 
 // ---------- restoring ----------
+
+#[test]
+fn a_restore_the_server_could_not_start_with_is_refused() {
+    let src = server("nostart");
+    let set = Settings::default();
+    // A startup file that can't be in a backup, as the backup said.
+    put(&src.dir, "sixm-server.toml", "resources = \"./resources/\"\nserver_cfg = \"sixm-start.cfg\"\n");
+    put(&src.dir, "sixm-start.cfg", "ensure chat\n");
+    let made = archive::create(&src, &set, Kind::Manual, NOW).unwrap();
+    assert!(made.notes.iter().any(|n| n.contains("server_cfg")), "{made:?}");
+    assert!(made.files > 5, "./resources/ is the resources folder: {made:?}");
+    // Here it is still there. On a new computer it isn't.
+    let (_, notes) = restore::stage(&src, &set, &made.file, &Part::ALL, "alex").unwrap();
+    assert_eq!(notes, made.notes, "a restore says what the backup left out");
+    restore::cancel(&src.dir).unwrap();
+    fs::remove_file(src.dir.join("sixm-start.cfg")).unwrap();
+    let e = restore::stage(&src, &set, &made.file, &Part::ALL, "alex").unwrap_err();
+    assert!(e.contains("startup file \"sixm-start.cfg\" would be missing"), "{e}");
+    assert!(restore::check(&src, &set, &made.file).unwrap().1.iter().any(|n| n.contains("would be refused")));
+    // The startup file may be in the resources folder, which is replaced.
+    put(&src.dir, "sixm-server.toml", "resources = \"resources\"\nserver_cfg = \"resources/start.cfg\"\n");
+    let without = make(&src);
+    put(&src.dir, "resources/start.cfg", "");
+    let with = make(&src);
+    assert!(restore::stage(&src, &set, &without, &[Part::Resources], "alex").unwrap_err().contains("would be missing"));
+    restore::stage(&src, &set, &with, &[Part::Resources], "alex").unwrap();
+    let bad = forged(&src, &[("config.toml", b"required_resource = \"chat\"\n")], |l| l);
+    assert!(restore::stage(&src, &set, &bad, &[Part::Config], "alex").unwrap_err().contains("would not start with its config (line 1)"));
+    fs::remove_dir_all(&src.dir).unwrap();
+}
+
+#[test]
+fn a_store_with_nothing_in_it_yet_or_a_damaged_one_does_not_spoil_a_backup() {
+    let src = server("stores");
+    let set = Settings::default();
+    put(&src.dir, "sixm-kvp/new.kvp", "");
+    let made = archive::create(&src, &set, Kind::Manual, NOW).unwrap();
+    assert!(made.notes.is_empty(), "{made:?}");
+    restore::stage(&src, &set, &made.file, &Part::ALL, "alex").unwrap();
+    put(&src.dir, "sixm-kvp/bad.kvp", "what is this");
+    let made = archive::create(&src, &set, Kind::Manual, NOW).unwrap();
+    assert!(made.notes.iter().any(|n| n.contains("sixm-kvp/bad.kvp is damaged")), "{made:?}");
+    assert!(restore::stage(&src, &set, &made.file, &Part::ALL, "alex").is_err());
+    restore::stage(&src, &set, &made.file, &[Part::Config, Part::Bans], "alex").unwrap();
+    fs::remove_dir_all(&src.dir).unwrap();
+}
+
+#[test]
+fn a_finished_restore_that_could_not_be_cleaned_up_never_runs_again() {
+    for ended in ["done", "undone"] {
+        let src = server("ended");
+        let set = Settings::default();
+        let file = make(&src);
+        change(&src);
+        restore::stage(&src, &set, &file, &Part::ALL, "alex").unwrap();
+        let before: BTreeMap<_, _> = state(&src).into_iter().filter(|(k, _)| !k.starts_with("sixm-restore/")).collect();
+        put(&src.dir, "sixm-restore/begun.txt", "drop");
+        put(&src.dir, "sixm-restore/ended.txt", ended);
+        assert!(restore::pending(&src.dir).is_none());
+        assert_eq!(restore::apply_pending(&src, &set, NOW), None);
+        assert_eq!(state(&src), before);
+        fs::remove_dir_all(&src.dir).unwrap();
+    }
+}
 
 #[test]
 fn a_restore_waits_for_the_start_and_can_be_undone() {

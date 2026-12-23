@@ -30,6 +30,8 @@ pub const LOCK_FILE: &str = "sixm-server.lock";
 const PLAN: &str = "plan.txt";
 /// The state from before is saved, and moving has begun.
 const BEGUN: &str = "begun.txt";
+/// The swap is done, or undone. What is left of the folder only waits to be deleted.
+const ENDED: &str = "ended.txt";
 const FORMAT: &str = "sixm-restore 1";
 
 /// One thing to swap: `new/<n>` goes to `target`.
@@ -89,6 +91,9 @@ impl Pending {
 
 /// The restore that waits for the next start, if any.
 pub fn pending(dir: &Path) -> Option<Pending> {
+    if exists(&dir.join(STAGE).join(ENDED)) {
+        return None;
+    }
     fs::read_to_string(dir.join(STAGE).join(PLAN)).ok().and_then(|t| Pending::parse(&t))
 }
 
@@ -127,7 +132,7 @@ pub fn cancel(dir: &Path) -> Result<bool, String> {
 }
 
 /// Unpacks `file` into a new folder and checks everything a start would. Returns what it holds.
-fn unpack(src: &Sources, set: &Settings, file: &str) -> Result<(Contents, Option<Config>, PathBuf), String> {
+fn unpack(src: &Sources, set: &Settings, file: &str, parts: &[Part]) -> Result<(Contents, Option<Config>, PathBuf), String> {
     let path = archive::find(&src.dir, file)?;
     let part = part_dir(&src.dir);
     clear(&part).and_then(|()| private_dir(&part)).map_err(|e| format!("can't make {}: {e}", part.display()))?;
@@ -135,7 +140,12 @@ fn unpack(src: &Sources, set: &Settings, file: &str) -> Result<(Contents, Option
     let checked = private_dir(&at)
         .map_err(|e| format!("can't make {}: {e}", at.display()))
         .and_then(|()| archive::read(&path, set, Some(&at)))
-        .and_then(|c| archive::check_unpacked(&at, &c).map(|config| (c, config)));
+        .and_then(|c| archive::check_unpacked(&at, &c, parts).map(|config| (c, config)));
+    #[cfg(windows)]
+    for f in ["config.toml", "key/sixm-server.key"] {
+        // On other systems they were made private. A failure is no worse than the server's own files.
+        let _ = revived_net::identity::restrict(&at.join(f));
+    }
     match checked {
         Ok((c, config)) => Ok((c, config, part)),
         Err(e) => {
@@ -156,8 +166,11 @@ const KEY_NOTE: &str = "It holds another server key than this server's: after re
 
 /// Checks an archive as a restore would, and says what is in it.
 pub fn check(src: &Sources, set: &Settings, file: &str) -> Result<(String, Vec<String>), String> {
-    let (c, _, part) = unpack(src, set, file)?;
+    let (c, config, part) = unpack(src, set, file, &Part::ALL)?;
     let mut notes = c.notes.clone();
+    if let Some(e) = config.as_ref().and_then(|new| would_not_start(src, &c, new, &c.parts, &part.join("unpacked")).err()) {
+        notes.push(format!("Restoring its settings here would be refused: {e}."));
+    }
     if other_key(src, &part.join("unpacked")) {
         notes.push(KEY_NOTE.into());
     }
@@ -190,7 +203,7 @@ fn resolve(dir: &Path, config: &Path, target: &str) -> Result<PathBuf, String> {
 
 /// Checks `file` and lays `parts` of it out for the next start. Replaces a restore that already waited.
 pub fn stage(src: &Sources, set: &Settings, file: &str, parts: &[Part], by: &str) -> Result<(String, Vec<String>), String> {
-    let (c, config, part) = unpack(src, set, file)?;
+    let (c, config, part) = unpack(src, set, file, parts)?;
     let laid = lay_out(src, &c, config, &part, parts, file, by);
     if laid.is_err() {
         let _ = clear(&part);
@@ -198,8 +211,35 @@ pub fn stage(src: &Sources, set: &Settings, file: &str, parts: &[Part], by: &str
     laid
 }
 
+/// Refuses a restore after which the server would stop at its start, and its dashboard with it. `config` is the one it
+/// would start with.
+fn would_not_start(src: &Sources, c: &Contents, config: &Config, parts: &[Part], unpacked: &Path) -> Result<(), String> {
+    if parts.contains(&Part::Config) {
+        let text = fs::read_to_string(unpacked.join("config.toml")).map_err(|_| "its config is not text")?;
+        let files = crate::settings::Files::new(&src.dir, &src.config, Vec::new(), false);
+        // Whether the startup file will be there is looked at below. A message may quote a value, so only the line.
+        if let Some((line, _)) = files.check_config("", &text).errors.iter().find(|(_, e)| !e.starts_with("server_cfg: there is no file")) {
+            return Err(format!("the server would not start with its config (line {line})"));
+        }
+    }
+    if config.server_cfg.is_empty() {
+        return Ok(());
+    }
+    let there = src.dir.join(&config.server_cfg).is_file();
+    let ok = match sixm_resources::files::clean_path(super::tidy(&config.server_cfg)) {
+        Err(_) => there, // somewhere else on this machine
+        Ok(rel) => {
+            let folder = super::tidy(&config.resources).replace('\\', "/");
+            let replaced = parts.contains(&Part::Resources).then(|| rel.strip_prefix(&format!("{folder}/"))).flatten();
+            (parts.contains(&Part::Config) && c.files.contains_key(&format!("cfg/{rel}")))
+                || replaced.map_or(there, |r| c.files.contains_key(&format!("resources/{r}")))
+        }
+    };
+    if ok { Ok(()) } else { Err(format!("the server would not start: its startup file {:?} would be missing. Put it in the server's folder first", config.server_cfg)) }
+}
+
 fn lay_out(src: &Sources, c: &Contents, config: Option<Config>, part: &Path, parts: &[Part], file: &str, by: &str) -> Result<(String, Vec<String>), String> {
-    let mut notes = Vec::new();
+    let mut notes = c.notes.clone();
     let mut parts: Vec<Part> = Part::ALL.into_iter().filter(|p| parts.contains(p)).collect();
     if let Some(p) = parts.iter().find(|p| !c.parts.contains(p)) {
         return Err(format!("{file} holds no {}", p.name()));
@@ -215,6 +255,9 @@ fn lay_out(src: &Sources, c: &Contents, config: Option<Config>, part: &Path, par
         }
     }
     let unpacked = part.join("unpacked");
+    if let Some(after) = config.as_ref().or(current.as_ref()) {
+        would_not_start(src, c, after, &parts, &unpacked)?;
+    }
     // (where it was unpacked, where it goes)
     let mut moves: Vec<(Option<PathBuf>, String)> = Vec::new();
     let mut flat = |folder: &str, files: &[&str], missing_goes: bool| {
@@ -304,6 +347,11 @@ fn sync_tree(dir: &Path) {
     sync_dir(dir);
 }
 
+/// Something of a restore is in the folder: one that waits, or what is left of an earlier one.
+pub fn any_left(dir: &Path) -> bool {
+    [dir.join(STAGE), part_dir(dir), done_dir(dir)].iter().any(|p| exists(p))
+}
+
 /// Takes the folder for this server until the file is dropped. `None`: another server that runs has it.
 pub fn lock(dir: &Path) -> Option<Option<File>> {
     // A file system without locks can't tell, so the server runs as it always did.
@@ -330,6 +378,15 @@ pub fn apply_pending(src: &Sources, set: &Settings, now: u64) -> Option<Applied>
     finish(src, set, now);
     let stage = src.dir.join(STAGE);
     if fs::symlink_metadata(&stage).is_err() {
+        return None;
+    }
+    if exists(&stage.join(ENDED)) {
+        // It could not be moved away then (something had it open).
+        if fs::read_to_string(stage.join(ENDED)).is_ok_and(|t| t == "undone") {
+            let _ = cancel(&src.dir);
+        } else if fs::rename(&stage, done_dir(&src.dir)).is_ok() {
+            finish(src, set, now);
+        }
         return None;
     }
     let done = |by: &str, ok, text: String, notes| Some(Applied { by: by.into(), last: Last { at: now, ok, text, notes }, stuck: false });
@@ -374,10 +431,12 @@ pub fn apply_pending(src: &Sources, set: &Settings, now: u64) -> Option<Applied>
     let mut steps = usize::MAX;
     match swap(src, &stage, &p, &mut steps) {
         Ok(()) => {
+            let _ = write_synced(&stage.join(ENDED), "done");
+            sync_dir(&stage);
             let failed = fs::rename(&stage, done_dir(&src.dir)).err();
             sync_dir(&src.dir);
             if let Some(e) = failed {
-                notes.push(format!("{STAGE} can't be renamed ({e}); the next start tries again."));
+                notes.push(format!("{STAGE} can't be moved away ({e}); the next start tries again."));
             }
             notes.extend(finish(src, set, now));
             let parts: Vec<_> = p.parts.iter().map(|x| x.name()).collect();
@@ -385,6 +444,7 @@ pub fn apply_pending(src: &Sources, set: &Settings, now: u64) -> Option<Applied>
         }
         Err(e) => match undo(src, &stage, &p) {
             Ok(()) => {
+                let _ = write_synced(&stage.join(ENDED), "undone");
                 let _ = cancel(&src.dir);
                 done(&p.by, false, format!("{} was not restored: {e}. The server has what it had before.", p.archive), notes)
             }

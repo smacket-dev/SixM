@@ -20,8 +20,9 @@ fn errors(r: &Review) -> Vec<usize> {
 #[test]
 fn secrets_are_hidden_and_come_back_only_to_their_own_line() {
     let (shown, h) = hide(Which::Config, CONFIG);
-    assert_eq!(shown, CONFIG.replace("\"hunter2 # x\"", "\"<hidden 1>\""));
+    assert_eq!(shown, CONFIG.replace("\"hunter2 # x\"  # friends only", "\"<hidden 1>\""));
     assert_eq!(h.fill(Which::Config, &shown).unwrap(), CONFIG);
+    assert_eq!(h.fill(Which::Config, "password = \"<hidden 1>\" # new\n").unwrap(), "password = \"hunter2 # x\"  # friends only # new\n");
     // Moved to a setting everybody sees, renumbered, or copied into a comment: refused.
     for bad in ["motd = \"<hidden 1>\"\n", "password = \"<hidden 2>\"\n", "# <hidden 1>\n", "password = \"x<hidden 1>\"\n"] {
         assert!(h.fill(Which::Config, bad).is_err(), "{bad}");
@@ -30,11 +31,15 @@ fn secrets_are_hidden_and_come_back_only_to_their_own_line() {
     assert!(!shown.contains("hunter2") && !shown.contains("pa55"), "{shown}");
     assert!(shown.contains("set motd2 \"hello there\""));
     assert_eq!(h.fill(Which::Startup, &shown).unwrap(), CFG);
-    for line in ["  SET  Rcon_Password hunter2", "# set sv_licenseKey \"hunter2\"", "sets steam_webApiKey hunter2", "rcon_password hunter2", "//set my_token hunter2 # old"] {
+    for line in ["  SET  Rcon_Password hunter2", "# set sv_licenseKey \"hunter2\"", "sets steam_webApiKey hunter2", "rcon_password hunter2", "//set my_token hunter2 # old", "set sv_tebexKey hunter2", "set db \"server=127.0.0.1;uid=root;password=hunter2\""] {
         assert!(!hide(Which::Startup, line).0.contains("hunter2"), "{line}");
     }
-    for line in ["#password = \"hunter2\"", "password=\"hunter2", "PASSWORD = hunter2"] {
+    for line in ["#password = \"hunter2\"", "password=\"hunter2", "PASSWORD = hunter2", "password = \"new\" # was hunter2", "port = 1 # password = hunter2"] {
         assert!(!hide(Which::Config, line).0.contains("hunter2"), "{line}");
+    }
+    assert!(!hide(Which::Startup, "set x 0123456789abcdef0123456789abcdef01234567").0.contains("0123"));
+    for line in ["update_key = \"ab\"", "name = \"Key West\"  # port = 1"] {
+        assert_eq!(hide(Which::Config, line).0, line);
     }
 }
 
@@ -97,7 +102,7 @@ fn a_config_that_would_not_start_is_refused() {
         "port = 99999\n",
         "just words\n",
         "from_the_future = 1\n",
-        "bind = \"my-pc\"\n",
+        "bind = \"not an address\"\n",
         "server_cfg = \"gone.cfg\"\n",
         "backup_keep = 0\n",
         "dashboard_port = 5\nhealth_port = 5\n",
@@ -110,6 +115,9 @@ fn a_config_that_would_not_start_is_refused() {
     // A mistake on the password's line doesn't show the password.
     let r = f.review(Which::Config, &base, &CONFIG.replace("\"hunter2 # x\"", "hunter3 \"x")).unwrap();
     assert!(!format!("{:?}{:?}", r.findings, r.diff).contains("hunter3"), "{:?} {:?}", r.findings, r.diff);
+    for good in ["bind = \"localhost\"\n", "bind = \"[::]\"\n", "server_cfg = \"./server.cfg\"\n"] {
+        assert!(try_(good).findings.ok(), "{good}: {:?}", try_(good).findings);
+    }
     // Things to know, not mistakes.
     for (odd, says) in [("lobby = \"public\"\n", "listed nowhere"), ("resources = \"gone\"\n", "no folder")] {
         let r = try_(odd);

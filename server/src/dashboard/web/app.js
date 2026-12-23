@@ -275,6 +275,7 @@ async function settingsLoad(file) {
   settingsLoaded = s;
   $("settings-name").textContent = s.name;
   $("settings-text").value = s.text;
+  s.text = $("settings-text").value; // with the line ends a text area has
   $("settings-undo").disabled = !s.can_undo;
   settingsReviewed(null);
   restartNote(s);

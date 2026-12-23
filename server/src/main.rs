@@ -398,13 +398,16 @@ fn main() -> ExitCode {
     // SixM v0.6: a restore from the dashboard goes in before anything is read. Held until the server stops, so a
     // second server started here by mistake doesn't swap files under this one.
     let config_file = config_path(&args);
-    let folder_lock = revived_server::backup::restore::lock(std::path::Path::new("."));
+    let here = std::path::Path::new(".");
+    use revived_server::backup::restore;
+    let mut folder_lock = restore::any_left(here).then(|| restore::lock(here));
     let restored = match &folder_lock {
-        Some(_) => match finish_restore(&config_file) {
+        None => None,
+        Some(Some(_)) => match finish_restore(&config_file) {
             Ok(r) => r,
             Err(_) => return ExitCode::from(2),
         },
-        None => {
+        Some(None) => {
             eprintln!("another server already runs in this folder; a waiting restore is left to that one");
             None
         }
@@ -416,6 +419,8 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Only once the config is good, so a start that fails leaves no new file.
+    folder_lock.get_or_insert_with(|| restore::lock(here));
     // SixM v0.6: the config and server.cfg as this start read them, for the dashboard's Settings page.
     let files = revived_server::settings::Files::new(
         ".",

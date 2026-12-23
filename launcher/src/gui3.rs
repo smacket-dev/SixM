@@ -1149,7 +1149,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.label(strong("Max players", 14.5, INK()));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(text("2 to 16", 12.5, MUTED())));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(text(format!("2 to {}", revived_proto::MAX_PLAYERS), 12.5, MUTED())));
                 });
                 ui.horizontal(|ui| {
                     if sized_button_h(ui, "−", 40.0, 40.0, self.s.hosting.max_players > 2, false).clicked() {
@@ -1162,7 +1162,7 @@ impl App {
                     ui.spacing_mut().slider_width = ui.available_width() - 8.0;
                     ui.add(egui::Slider::new(&mut self.s.hosting.max_players, 2..=revived_proto::MAX_PLAYERS).show_value(false));
                 });
-                ui.label(text("Up to 16 players for now; up to 64 once bigger sessions are measured (P2.12).", 12.5, MUTED()));
+                ui.label(text("More than 16 players need a fast upload (docs/sixm/CAPACITY.md).", 12.5, MUTED()));
                 ui.add_space(8.0);
                 ui.label(strong("Welcome message", 14.5, INK()));
                 field(ui, &mut self.s.hosting.motd, ui.available_width(), "SixM session", false); // SixM
@@ -1472,9 +1472,17 @@ impl App {
     }
 
     fn start_server(&mut self) {
+        if let Some(t) = self.changed_server_file() {
+            // Starting would write the form over it.
+            self.adopt_server_file(&t);
+            self.open_setup = false;
+            self.server_note = Some((WARN(), "The server's file was changed outside the launcher. The form shows it now: check it and start again.".into()));
+            return;
+        }
         if let Some(exe) = self.server_exe.clone() {
             match host::Server::start(&exe, &self.s.hosting, &self.s.directory) {
                 Ok(s) => {
+                    self.s.host_file = std::fs::read_to_string(&s.config).map(|t| host::fingerprint(&t)).unwrap_or_default();
                     self.server_bind = self.s.hosting.bind.clone();
                     self.split_server = false;
                     self.server_note = Some((

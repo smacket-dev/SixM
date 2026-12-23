@@ -65,7 +65,7 @@ pub fn quote(s: &str) -> String {
 
 /// The key of a `key = value` line and where its value is. `None`: a blank line, a comment or something else.
 pub fn setting(line: &str) -> Option<(&str, Range<usize>)> {
-    let body = strip_comment(line);
+    let body = strip_comment(line).trim_end_matches(['\r', '\n']);
     let eq = body.find('=')?;
     let key = body[..eq].trim();
     if key.is_empty() {

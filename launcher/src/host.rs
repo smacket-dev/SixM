@@ -175,6 +175,12 @@ pub fn read_config(exe: &Path) -> Option<String> {
     std::fs::read_to_string(exe.parent()?.join(crate::brand::SERVER_CONFIG)).ok()
 }
 
+/// SixM v0.6: names a version of the server's file.
+pub fn fingerprint(text: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// SixM v0.6: the newest setup PIN in a server's log lines, until the host account is made with it.
 pub fn setup_pin(lines: &[String]) -> Option<String> {
     let rest = lines.iter().rev().find_map(|l| l.split_once("dashboard: setup PIN ").map(|x| x.1))?;
