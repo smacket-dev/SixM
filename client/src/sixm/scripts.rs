@@ -1012,6 +1012,9 @@ pub struct Scripts {
     ui: Option<Arc<sixm_assets::UiIndex>>,
     nui: Option<crate::sixm::nui::Link>,
     nui_tried: bool,
+    /// A page is waiting for the browser, which waits for the game (`start_browser`), and what to tell it then.
+    nui_wanted: bool,
+    nui_held: Vec<sixm_lua_client::sixm_nui::Command>,
     nui_log: Arc<Mutex<Vec<String>>>,
     /// SixM v0.2 (protocol 18): the server sent health, an explosion, fire, effect or pickup this session: the game side
     /// runs even without client resources, so the game shows it.
@@ -1046,6 +1049,8 @@ impl Scripts {
             ui: None,
             nui: None,
             nui_tried: false,
+            nui_wanted: false,
+            nui_held: Vec::new(),
             fx_seen: false,
             nui_log: Arc::default(),
             upload_log: Arc::default(),
@@ -1215,15 +1220,16 @@ impl Scripts {
             };
             let wants_browser = !snap.ui.entries.is_empty();
             self.rt.nui_snapshot(snap);
-            if wants_browser {
-                self.start_browser();
-            }
+            self.nui_wanted |= wants_browser;
         }
     }
 
-    /// Starts the browser, once a session.
+    /// Starts the browser, once a session, when a page wants it and the game runs its frames. Any sooner and
+    /// WebView2 takes address space that GTA VI reserves while it starts, and the game stops on a failed
+    /// allocation (seen with VODKA 0.9.1).
     fn start_browser(&mut self) {
-        if std::mem::replace(&mut self.nui_tried, true) {
+        let game_runs = crate::sixm::nui::game_runs() || self.host.0.borrow().local.is_some();
+        if !self.nui_wanted || !game_runs || std::mem::replace(&mut self.nui_tried, true) {
             return;
         }
         let log = self.nui_log.clone();
@@ -1257,14 +1263,27 @@ impl Scripts {
     fn nui_after_tick(&mut self) {
         let cmds = self.rt.nui_commands();
         // SixM v0.5: a server without pages of its own may still have in-world ones.
-        if self.nui.is_none() && cmds.iter().any(|c| matches!(c, sixm_lua_client::sixm_nui::Command::Open { .. })) {
+        self.nui_wanted |= cmds.iter().any(|c| matches!(c, sixm_lua_client::sixm_nui::Command::Open { .. }));
+        if self.nui.is_none() && !self.nui_tried {
+            // Kept in order for the browser. The page's messages wait elsewhere, until it has loaded.
+            self.nui_held.extend(cmds);
             self.start_browser();
-            // The files went by before there was a browser to tell.
-            if let Some(link) = &self.nui {
-                link.send(vec![self.rt.with_nui(|n| n.snapshot_command())]);
+            if self.nui_tried {
+                let held = std::mem::take(&mut self.nui_held);
+                if let Some(link) = &self.nui {
+                    // The files may have gone by before a page wanted them.
+                    link.send(vec![self.rt.with_nui(|n| n.snapshot_command())]);
+                    link.send(held);
+                }
+            } else {
+                if self.nui_held.contains(&sixm_lua_client::sixm_nui::Command::Shutdown) {
+                    self.nui_wanted = false; // the session ended before the browser could start
+                }
+                if !self.nui_wanted {
+                    self.nui_held.clear();
+                }
             }
-        }
-        if let Some(link) = &self.nui {
+        } else if let Some(link) = &self.nui {
             link.send(cmds);
         }
         crate::sixm::nui::set_blocks_input(self.rt.nui_focus().blocks_game_input());
@@ -1317,6 +1336,44 @@ pub(crate) mod tests {
 
     /// These tests share the bridge statics (SNAPSHOT, OPS, SCRIPT_TELEPORT): one at a time.
     pub(crate) static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// WebView2 must not start before the game has reserved its memory; what pages asked for until then is kept.
+    #[test]
+    fn the_browser_waits_until_the_game_runs() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let page = || {
+            let mut snap = sixm_lua_client::sixm_nui::Snapshot::default();
+            snap.files.entry("load".into()).or_default().insert("ui/index.html".into(), "/cache/load".into());
+            snap.ui.entries.push(sixm_assets::UiEntry {
+                resource: "load".into(),
+                source: sixm_assets::PageSource::File("ui/index.html".into()),
+                loadscreen: true,
+                manual_shutdown: true,
+            });
+            snap
+        };
+        let opens = |s: &Scripts| s.nui_held.iter().filter(|c| matches!(c, sixm_lua_client::sixm_nui::Command::Open { .. })).count();
+        let mut s = Scripts::new(None);
+        s.nui_wanted = true;
+        s.rt.nui_snapshot(page());
+        s.tick(None, None, 1_000);
+        s.tick(None, None, 2_000);
+        assert!(!s.nui_tried);
+        let held = s.nui_held.len();
+        assert_eq!((held > 0, opens(&s)), (true, 1));
+        // The session ends first: nothing is left to open.
+        s.close_ui();
+        assert_eq!((s.nui_wanted, s.nui_held.len(), s.nui_tried), (false, 0, false));
+
+        // The player is in the world: it starts, once.
+        let mut s = Scripts::new(None);
+        s.nui_wanted = true;
+        s.rt.nui_snapshot(page());
+        s.tick(None, None, 1_000);
+        assert!(!s.nui_tried);
+        s.tick(Some(PlayerState::default()), None, 2_000);
+        assert_eq!((s.nui_tried, s.nui_held.len()), (true, 0));
+    }
 
     #[test]
     fn scripts_read_the_tick_snapshot_and_hand_teleports_and_chat_to_the_game() {

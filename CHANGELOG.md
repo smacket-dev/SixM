@@ -2,6 +2,9 @@
 
 ## 0.0.92-sixm.7 (experimental) · Launcher 3.0.9
 
+- Fixed: with VODKA 0.9.1 the game could stop while starting on any server that has browser pages, the admin menu
+  included. SixM's browser (WebView2) took address space the game reserves at its start. It now waits until the game runs, so
+  a loading screen appears a few seconds later than before.
 - Server scripts can act on players (docs/sixm/player-control.md), **protocol 31** (events 120-121, and State names the newest
   order done; protocols 0-30 are refused). `SetEntityCoords`, `SetEntityHeading`, `FreezeEntityPosition`,
   `SetEntityVelocity`, `SetPlayerModel` and `TaskLeaveVehicle` work on a player's ped in Lua, JavaScript and C#, and
