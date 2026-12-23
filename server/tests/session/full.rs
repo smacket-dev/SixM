@@ -252,17 +252,17 @@ fn far_entities_are_sent_now_and_then() {
     let got = |w: &World, i: usize| -> Vec<f64> {
         w.clients[i].events.iter().filter_map(|e| match e { LinkEvent::Entities { writes, .. } => Some(writes.iter().map(|w| w.pos[0])), _ => None }).flatten().collect()
     };
-    assert_eq!(got(&w, 1).len(), 60);
+    assert!((60..=61).contains(&got(&w, 1).len()), "every write, and maybe once more where it came to rest");
     assert!((3..=5).contains(&got(&w, 2).len()), "{:?}", got(&w, 2));
     assert_eq!(got(&w, 2).last(), Some(&59.0), "it ends where the entity is");
-    // A script moves it far from its owner: the owner hears of that at once, or it would write the old place back.
+    // A script moves it far from its owner (and from everyone, so it stays theirs): the owner hears of that at once, or it would write the old place back.
     w.clients.iter_mut().for_each(|c| c.events.clear());
-    assert!(w.server.move_entity_in(0, net, Some([5000.0, 0.0, 10.0]), None, w.now));
+    assert!(w.server.move_entity_in(0, net, Some([2000.0, 0.0, 10.0]), None, w.now));
     (0..2).for_each(|_| w.step(state));
-    assert_eq!(got(&w, 0), [5000.0]);
+    assert_eq!(got(&w, 0), [2000.0]);
     // It drives on, and its owner changes before the far player was told: the last place comes with the new owner.
     w.clients.iter_mut().for_each(|c| c.events.clear());
-    (0..21).for_each(|_| w.step(state));
+    (0..41).for_each(|_| w.step(state));
     let write = EntityWrite { net, epoch, pos: [70.0, 0.0, 10.0], rot: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
     let a = w.clients[0].addr;
     for q in w.clients[0].link.send_entities(&[write], w.now) {

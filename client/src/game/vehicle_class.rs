@@ -264,6 +264,19 @@ impl World {
         self.class.applied.insert(veh, (engine::Pool::Vehicles.slot_of(veh), *want));
     }
 
+    /// As [`World::class_apply`], for a vehicle this game may have changed on its own since (a network vehicle whose
+    /// driver here switched the engine off, say).
+    ///
+    /// # Safety
+    /// As `class_apply`.
+    pub(super) unsafe fn class_renew(&mut self, veh: usize, class: u8, want: &VehicleExt, speed: f32) {
+        let on = self.class_read(veh).1.has(ext_bits::ENGINE_ON);
+        if self.reads_engine() && current(&self.class.applied, veh).is_some_and(|h| h.has(ext_bits::ENGINE_ON) != on) {
+            self.class.applied.remove(&veh);
+        }
+        self.class_apply(veh, class, want, speed);
+    }
+
     /// A client script's change to vehicle `veh` (class checked against the game's own type).
     ///
     /// # Safety

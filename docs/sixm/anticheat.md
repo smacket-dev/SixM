@@ -107,4 +107,4 @@ The thresholds were set so legitimate play gives no finding:
   8 m/s sprinter beside them gave nothing.
 
 The game client sends health revisions, loadouts and the weapon in hand, so the health and weapon checks see real games
-too. It doesn't send network entities yet. None of it is verified in game.
+too. It reports the [network entities](entity-sync.md) its player owns, and never creates any. None of it is verified in game.

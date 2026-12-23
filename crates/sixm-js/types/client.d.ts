@@ -500,3 +500,35 @@ declare function PlaySound(soundId: number, audioName: string, audioRef: string 
 declare function PlaySoundFrontend(soundId: number, audioName: string, audioRef: string | number, p3?: boolean): void;
 declare function PlaySoundFromCoord(soundId: number, audioName: string, x: number, y: number, z: number, audioRef: string | number, isNetwork: boolean, range: number, p8?: boolean): void;
 declare function PlaySoundFromEntity(soundId: number, audioName: string, entity: number, audioRef: string | number, isNetwork: boolean, p5?: number): void;
+
+// Network entities: what server scripts create, in this player's game while the player is near it.
+/** This game's handle for a network ID; 0 while the entity isn't here (too far away, still loading, or gone). */
+declare function NetworkGetEntityFromNetworkId(netId: number): number;
+/** The network ID of an entity; 0 for one that only this game has. */
+declare function NetworkGetNetworkIdFromEntity(entity: number): number;
+declare function NetToVeh(netId: number): number;
+declare function NetToPed(netId: number): number;
+declare function NetToObj(netId: number): number;
+declare function NetToEnt(netId: number): number;
+declare function VehToNet(vehicle: number): number;
+declare function PedToNet(ped: number): number;
+declare function ObjToNet(object: number): number;
+/** Whether the server has an entity with this network ID, here or far away. */
+declare function NetworkDoesNetworkIdExist(netId: number): boolean;
+/** Whether the entity with this network ID is in this game now. */
+declare function NetworkDoesEntityExistWithNetworkId(netId: number): boolean;
+declare function NetworkGetEntityIsNetworked(entity: number): boolean;
+declare function NetworkGetEntityIsLocal(entity: number): boolean;
+/** The player whose game decides where the entity is (-1: no such entity). */
+declare function NetworkGetEntityOwner(entity: number): number;
+declare function NetworkHasControlOfEntity(entity: number): boolean;
+declare function NetworkHasControlOfNetworkId(netId: number): boolean;
+/** The server gives control on its own (to who drives a vehicle, or is near it); this answers whether you have it now. */
+declare function NetworkRequestControlOfEntity(entity: number): boolean;
+declare function NetworkRequestControlOfNetworkId(netId: number): boolean;
+/** A network entity's state bag. Its owner's writes reach everyone; `set(key, value, false)` stays in this game. */
+declare function Entity(handle: number): { state: StateBag };
+/** The entity of a bag named `entity:<network ID>`; 0 if it isn't here. */
+declare function GetEntityFromStateBagName(bagName: string): number;
+/** The player of a bag named `player:<server ID>`; 0 if there is none. */
+declare function GetPlayerFromStateBagName(bagName: string): number;

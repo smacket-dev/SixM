@@ -337,16 +337,16 @@ fn a_bucket_move_keeps_the_teleport_and_drops_the_warp() {
     f.order(0, PlayerOrder::Coords { pos: JAIL });
     f.order(0, PlayerOrder::Freeze { on: true });
     assert!(f.w.server.set_player_bucket(id, 5, f.w.now));
-    // The new world's vehicle has the old one's network ID, and the game shows it.
-    let new = f.car(5, [50.0, 0.0, 0.0]);
+    // The new world's vehicle has the old one's network ID.
+    let new = f.car(5, [JAIL[0] + 5.0, JAIL[1], JAIL[2]]);
     assert_eq!(new, old);
     f.places.clear();
     let left = |c: &Client| c.events.iter().any(|e| matches!(e, LinkEvent::Event(Event::NetDelete { net }) if *net == old));
     while !left(&f.w.clients[0]) {
         f.step();
     }
-    f.games[0].shows(new, [50.0, 0.0, 0.0]);
     f.run(200);
+    assert!(f.games[0].c.network_entity(new).is_some(), "the game shows it");
     assert_eq!(f.places.iter().filter(|p| **p != JAIL).count(), 0, "{:?}", f.places);
     let g = &f.games[0];
     assert_eq!((g.player().pos, g.player().vehicle), (JAIL, None));

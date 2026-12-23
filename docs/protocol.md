@@ -291,7 +291,7 @@ Behaviour follows FiveM's public documentation of OneSync network ids, ownership
   for 5 s, so packets about the last occupant drain first.
 - **kind**: 1 vehicle, 2 ped, 3 object; anything else is refused on decode.
 - **EntityWrite** (60 bytes): NetId, epoch u16, place f64×3, rotation quaternion f32×4, velocity f32×3,
-  health u16.
+  health u16 (65535: not known, such as before any game has the entity; receivers leave the health alone).
 - **Owner and epoch.** Each entity has one owner (a player id, or 0: the server holds it and nobody writes) and
   an epoch that starts at 1 and rises on every owner change. The server applies a write only if the slot is
   live, the generation matches, the sender is the owner and the epoch is the current one; it counts each kind of
@@ -299,7 +299,13 @@ Behaviour follows FiveM's public documentation of OneSync network ids, ownership
   since), and a write naming a freed or reused slot, change nothing. Receivers apply the same test with
   `NetView` and also drop a relay older than the newest applied.
 - **Relay.** Accepted writes go out once per tick, the newest per entity, in `Entities` messages to everyone
-  in the world except the owner.
+  in the world except the owner. So that a lost last write doesn't leave a resting entity in the wrong place, every place is
+  sent again now and then: 32 entities every quarter of a second in a joiner's first 10 seconds, then 16 a second in turn.
+- **The server's moves.** A place set by the server is sent to everyone, the owner included, and repeated until
+  the owner's writes show it, for up to 2 s. The owner's writes from before that are refused.
+- **Hand-over.** The driver of a network vehicle becomes its owner (within 6 m, 15 m for an aircraft, by model and seat; not
+  trains). A server-made entity whose owner is more than 350 m away goes to the nearest player within 300 m
+  ([who owns an entity](sixm/entity-sync.md#who-owns-an-entity)).
 - **Owner leaves** (Bye, timeout or a restarted session): each of its entities goes to the nearest remaining
   player with a known place (else the lowest id). With nobody left, client-created entities are deleted;
   server-created ones (`Server::create_entity`) stay unowned and go to the next player that joins. A restarted
@@ -307,8 +313,8 @@ Behaviour follows FiveM's public documentation of OneSync network ids, ownership
 - **Joiners** get a NetSpawn for every live entity through the paced backlog. An owner change or delete that
   happens while a spawn is still waiting there updates or removes it, so the joiner never learns a stale owner.
 - **Server API** (for the scripting runtime): `create_entity`, `delete_entity`, `set_entity_owner`.
-- **Not yet:** clients asking for ownership, entity lockdown per world, scope-based stream-in and out (v0.2
-  item 2), state bags (item 4) and the game client using any of this (it ignores Entities for now).
+- **In the game:** [entity-sync.md](sixm/entity-sync.md).
+- **Not yet:** clients asking for ownership, and spawns by distance (every player of a world knows all its entities).
 
 ## State bags (SixM v0.2, protocol 2; `server/src/statebag.rs`, `revived_net::statebag`)
 Behaviour follows FiveM's public state bag documentation (GlobalState, `Player(id).state`, `Entity(e).state`,
@@ -347,8 +353,7 @@ replicated or not, `sv_stateBagStrictMode`), not its source.
 - **Server API** (for the scripting runtime): `set_state(bucket, bag, key, value, replicated)`, `state(...)`,
   `add_state_handler`, `remove_state_handler`.
 - **Not yet:** persistence across restarts (v0.2 item 4's second half), per-key client write permissions beyond
-  ownership, interest-based culling inside a world, nested keys (FiveM's `x:y` convention works as a plain key),
-  and the game client and scripts using any of this.
+  ownership, interest-based culling inside a world, nested keys (FiveM's `x:y` convention works as a plain key).
 
 ## Network events (SixM v0.4, protocol 5; `revived_proto::netevent`, `revived_net::netevent`, `server/src/netevent.rs`)
 Behaviour follows FiveM's public documentation of network events (`TriggerClientEvent` to a player or `-1`,

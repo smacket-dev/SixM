@@ -63,6 +63,9 @@ impl std::fmt::Display for NetId {
 pub const MAX_NET_ENTITIES: usize = 4096;
 /// Most writes in one [`crate::Message::Entities`] (16 x 60 bytes + 9 fits beside the 20-byte header).
 pub const MAX_WRITES_PER_MSG: usize = 16;
+/// [`EntityWrite::health`] of a write that doesn't know it: the server placed an entity no owner has written yet.
+/// Receivers leave the health as it is.
+pub const HEALTH_UNKNOWN: u16 = u16::MAX;
 /// Bytes one [`EntityWrite`] takes on the wire.
 pub const ENTITY_WRITE_LEN: usize = 60;
 
@@ -99,13 +102,29 @@ pub struct EntityWrite {
     pub rot: [f32; 4],
     /// m/s.
     pub vel: [f32; 3],
-    /// The title's health value, clamped to 0..=65535.
+    /// The title's health value, clamped to 0..=65534, or [`HEALTH_UNKNOWN`].
     pub health: u16,
+}
+
+/// The furthest an entity may be from the origin on any axis (m), and the fastest it may go (m/s; twice the limit for
+/// aircraft).
+const MAX_COORDINATE: f64 = 50_000.0;
+const MAX_SPEED: f64 = 500.0;
+
+/// Whether a place is a number inside any map.
+pub fn in_world(pos: [f64; 3]) -> bool {
+    pos.iter().all(|c| c.abs() <= MAX_COORDINATE) // false for NaN
 }
 
 impl EntityWrite {
     pub fn is_finite(&self) -> bool {
         self.pos.iter().all(|c| c.is_finite()) && self.rot.iter().all(|c| c.is_finite()) && self.vel.iter().all(|c| c.is_finite())
+    }
+
+    /// Finite, inside any map and no faster than anything goes: what a game can be given. Players' writes are
+    /// other games' input.
+    pub fn is_sane(&self) -> bool {
+        self.is_finite() && in_world(self.pos) && self.vel.iter().map(|c| f64::from(*c).powi(2)).sum::<f64>() <= MAX_SPEED * MAX_SPEED
     }
 
     pub(crate) fn encode(&self, w: &mut Writer) {

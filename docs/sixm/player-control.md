@@ -28,7 +28,7 @@ end, true)
 | `SetEntityVelocity(ped, x, y, z)` | Gives the player a speed, at most 500 m/s |
 | `SetPlayerModel(player, model)` | The player becomes another ped model (hash or name). On foot only |
 | `SetPlayerControl(player, bHasControl, flags)` | Takes the controls away or gives them back. **Off in GTA VI for now** |
-| `TaskWarpPedIntoVehicle(ped, vehicle, seat)`, `SetPedIntoVehicle(ped, vehicle, seat)` | Into a seat of a vehicle a server script made: -1 is the driver's, 0 to 15 the others. **Off in GTA VI for now** |
+| `TaskWarpPedIntoVehicle(ped, vehicle, seat)`, `SetPedIntoVehicle(ped, vehicle, seat)` | Into a seat of a vehicle a server script made: -1 is the driver's, 0 to 15 the others |
 | `TaskLeaveVehicle(ped, vehicle, flags)` | Out of the vehicle. Vehicle 0 is whatever the player sits in |
 | `GetVehiclePedIsIn(ped, lastVehicle)` | The script-made vehicle the player sits in, or 0. With `lastVehicle`, the last one if it sits in none |
 | `GetEntityModel(ped)` | The player's model |
@@ -70,8 +70,7 @@ until 10 seconds after its game took it. `SixM.ExemptPlayerMovement` isn't neede
 
 - **`SetPlayerControl`**: public databases have no name for GTA VI's native, so every game refuses it with that reason.
   `FreezeEntityPosition` holds a player in place meanwhile.
-- **Warps**: SixM doesn't show vehicles that server scripts made in the game yet, so every game refuses. Even then the
-  vehicle must be near enough to be loaded: move the player there first.
+- **Warps**: the vehicle must be near enough to [be in the player's game](entity-sync.md): move the player there first.
 - **No clothing.** `SetPedComponentVariation` isn't provided. GTA VI clothing is a list of item hashes without FiveM's
   component and drawable numbers, and no native for it is named.
 - **Teleports need ground.** The place must have ground within 6 m of the given height, or the game gives up after 10

@@ -12,8 +12,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
-use sixm_lua_client::{AnimPlay, AttachTo, ScenarioPlay, Blip, BlipInfo, ClearArea, Density, Device, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, KeyMapping, LocalBody, Ptfx, Rebind, VehicleControl, Weather};
+use sixm_lua_client::{AnimPlay, AttachTo, ScenarioPlay, Blip, BlipInfo, ClearArea, Density, Device, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, KeyMapping, LocalBody, Motion, Ptfx, Rebind, VehicleControl, Weather};
 
 /// One thing a script asked the game to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -93,6 +94,14 @@ pub enum Op {
     RemoveDoor(u32),
     /// SixM v0.2 (protocol 11): landing gear, rotors, anchor, engine or train speed of a vehicle a script made.
     Vehicle(Entity, VehicleControl),
+    /// SixM v0.2: this entity is the game's copy of a network entity (it is never another player's own car).
+    Networked(Entity),
+    /// SixM v0.2: put an entity at a place, rotation and speed at once.
+    Place(Entity, Motion),
+    /// SixM v0.2: a ped out of a vehicle at once, onto the ground beside it.
+    GetOut(Entity, Entity),
+    /// SixM v0.2: a network vehicle's class and engine, lights, siren and the rest, as its owner reported them.
+    VehicleState(Entity, u8, revived_proto::VehicleExt),
 }
 
 /// `GetInteriorAtCoords` is answered before the game thread has looked: a place gets a handle from here up (past
@@ -164,12 +173,19 @@ pub struct Snapshot {
     pub player_interior: Option<i64>,
     /// SixM v0.2 (protocol 11): the class and boat, aircraft or train state of every vehicle scripts made.
     pub vehicles: BTreeMap<Entity, (u8, revived_proto::VehicleExt)>,
+    /// SixM v0.2: place, rotation and speed of every live entity scripts or the server made.
+    pub motions: BTreeMap<Entity, Motion>,
 }
 
 /// SixM v0.5: the game's pause menu is open (`game/real.rs`): the scripts' text box closes.
 pub static PAUSE_MENU: AtomicBool = AtomicBool::new(false);
 /// Script ops for the game side: (sequence number, op).
 pub static OPS: Mutex<Vec<(u64, Op)>> = Mutex::new(Vec::new());
+/// SixM v0.2: the network entities other players' games move, where each was when the list was made. Replaced whole;
+/// an entity not in it is this game's own to move.
+pub static FOLLOW: Mutex<Option<(Instant, Vec<(Entity, Motion)>)>> = Mutex::new(None);
+/// SixM v0.2: the network vehicle each other player drives.
+pub static NET_DRIVERS: Mutex<BTreeMap<u8, Entity>> = Mutex::new(BTreeMap::new());
 /// The game side's latest snapshot.
 pub static SNAPSHOT: Mutex<Option<Arc<Snapshot>>> = Mutex::new(None);
 /// Set by the session while client scripts run: only then does the game side read and publish anything.

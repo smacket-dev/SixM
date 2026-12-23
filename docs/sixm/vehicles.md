@@ -42,6 +42,8 @@ Players use them through the stock [`vehiclecontrols`](stock-resources.md#vehicl
 
 ## Who owns an aircraft
 
+The driver of any [network vehicle](entity-sync.md#who-owns-an-entity) becomes its owner. For aircraft the server looks further.
+
 A networked aircraft belongs to whoever flies it, as an aircraft moves too fast for anyone else's game to simulate. When
 a player takes the pilot's seat, the server gives them the nearest network aircraft of that model within 15 m. It looks for
 5 seconds, so flying past a parked one takes nothing. The server must know that the vehicle is an aircraft, from its
