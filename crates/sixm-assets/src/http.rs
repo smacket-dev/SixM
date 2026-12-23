@@ -89,6 +89,22 @@ pub struct Response {
     pub start: u64,
     pub etag: Option<String>,
     pub retry_after: Option<u64>,
+    /// SixM v0.5: the server's key and signature on a manifest. Not checked here.
+    pub signed: Option<crate::Signed>,
+}
+
+/// The request header with the client's nonce for a signed manifest, and the answer's key and signature (hex).
+pub const NONCE_HEADER: &str = "X-SixM-Nonce";
+pub const KEY_HEADER: &str = "X-SixM-Key";
+pub const SIGNATURE_HEADER: &str = "X-SixM-Signature";
+
+fn parse_signed(head: &Head) -> Option<crate::Signed> {
+    let key = crate::from_hex(head.header("x-sixm-key")?)?;
+    let (a, b) = head.header("x-sixm-signature")?.split_at_checked(64)?;
+    let mut sig = [0; 64];
+    sig[..32].copy_from_slice(&crate::from_hex(a)?);
+    sig[32..].copy_from_slice(&crate::from_hex(b)?);
+    Some((key, sig))
 }
 
 /// Sends `GET path` to `addr`, starting at byte `from` if it isn't 0, and passes the body to `sink` as it
@@ -102,7 +118,7 @@ pub fn get(
     timeout: Duration,
     sink: &mut dyn FnMut(&[u8]) -> io::Result<()>,
 ) -> io::Result<Response> {
-    get_observed(addr, path, from, max_body, timeout, sink, &mut true)
+    get_observed(addr, path, from, max_body, timeout, None, sink, &mut true)
 }
 
 /// Longest wait for a whole response head, and for a whole body up to the manifest's size. The socket's timeout only
@@ -125,13 +141,15 @@ impl<R: Read> Read for Until<'_, R> {
     }
 }
 
-/// Marks failures retryable by phase only during the exchange before the first response byte.
+/// `nonce` asks for a signature. Marks failures retryable by phase only during the exchange before the first response byte.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn get_observed(
     addr: SocketAddr,
     path: &str,
     from: u64,
     max_body: u64,
     timeout: Duration,
+    nonce: Option<&[u8; 32]>,
     sink: &mut dyn FnMut(&[u8]) -> io::Result<()>,
     outside_pre_response: &mut bool,
 ) -> io::Result<Response> {
@@ -145,8 +163,9 @@ pub(crate) fn get_observed(
         SocketAddr::V6(a) => format!("[{}]:{}", a.ip(), a.port()),
     };
     let range = if from > 0 { format!("Range: bytes={from}-\r\n") } else { String::new() };
+    let nonce = nonce.map(|n| format!("{NONCE_HEADER}: {}\r\n", crate::hex(n))).unwrap_or_default();
     *outside_pre_response = false;
-    let sent = write!(s, "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: SixM\r\n{range}Connection: close\r\n\r\n");
+    let sent = write!(s, "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: SixM\r\n{range}{nonce}Connection: close\r\n\r\n");
     // A busy server answers 503 and closes without reading: the write may fail, but its answer is there.
     let now = std::time::Instant::now();
     let end = std::cell::Cell::new(Some(now + HEAD_TIME));
@@ -195,7 +214,7 @@ fn read_response(
             .and_then(|(a, _)| a.parse().ok())
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "a 206 without Content-Range"))?;
     }
-    let resp = Response { status, length, start, etag, retry_after };
+    let resp = Response { status, length, start, etag, retry_after, signed: parse_signed(&head) };
     if status != 200 && status != 206 {
         return Ok(resp);
     }

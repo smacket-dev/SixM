@@ -293,7 +293,7 @@ struct App {
 enum Live {
     /// SixM v0.5: getting the server's add-ons, then LAUNCH.
     /// `ask`: what the server has, while the player is asked whether to load it.
-    Addons { job: revived_launcher::addons::Job, ask: Option<String>, req: Box<join::JoinRequest>, plan: Box<join::Plan> },
+    Addons { job: revived_launcher::addons::Job, ask: Option<revived_launcher::addons::Question>, req: Box<join::JoinRequest>, plan: Box<join::Plan> },
     /// LAUNCH through larp's series-s.cmd: watched with tasklist; ends the session when larp is gone.
     Join { dir: PathBuf, seen: bool, since: Instant },
     /// Split screen: both games are our children.
@@ -824,8 +824,13 @@ impl App {
         let mut answer = None; // SixM v0.5: Some(load the add-ons)
         if let Some(Live::Addons { job, ask, plan, .. }) = &self.live {
             match ask {
-                Some(what) => {
-                    status_line(ui, WARN(), &format!("{}:{} has add-ons: {what}. The game reads them directly, so only load them if you trust this server and your network.", plan.host, plan.port));
+                Some(q) => {
+                    let (at, what) = (format!("{}:{}", plan.host, plan.port), &q.what);
+                    if q.changed {
+                        status_line(ui, BAD(), &format!("{at} isn't using the key it had when you allowed its add-ons. The host may have reinstalled it, or someone may be posing as it. Ask the host before you load anything."));
+                    }
+                    status_line(ui, WARN(), &format!("{at} has add-ons: {what}. The game reads them directly, so only load them if you trust this server."));
+                    status_line(ui, MUTED(), &format!("Server key {}. The host can read the same one in the server's log.", sixm_assets::fingerprint(&q.key)));
                     ui.horizontal(|ui| {
                         if button(ui, "Load them").on_hover_text("Remembered for this server.").clicked() {
                             answer = Some(true);
@@ -1010,7 +1015,7 @@ impl App {
             host: plan.host.clone(),
             port: plan.port,
             cache_mib: plan.env.iter().find(|(k, _)| k == "REVIVED_ASSET_CACHE_MIB").and_then(|(_, v)| v.parse().ok()).filter(|m| (1..1 << 24).contains(m)),
-            allowed: self.s.addon_servers.contains(&addons::server_name(&plan.host, plan.port)),
+            allowed: self.s.addon_keys.get(&addons::server_name(&plan.host, plan.port)).and_then(|k| sixm_assets::from_hex(k)),
         };
         match addons::Job::start(source) {
             Ok(job) => self.live = Some(Live::Addons { job, ask: None, req: Box::new(req.clone()), plan: Box::new(plan.clone()) }),
@@ -1023,13 +1028,10 @@ impl App {
 
     /// The player said whether to load this server's add-ons, or stopped waiting for them.
     fn answer_addons(&mut self, load: bool) {
-        let Some(Live::Addons { job, req, plan, .. }) = self.live.take() else { return };
+        let Some(Live::Addons { job, ask, req, plan }) = self.live.take() else { return };
         drop(job); // it puts nothing in place from here on
-        if load {
-            let name = revived_launcher::addons::server_name(&plan.host, plan.port);
-            if !self.s.addon_servers.contains(&name) {
-                self.s.addon_servers.push(name);
-            }
+        if let (true, Some(q)) = (load, ask) {
+            self.s.addon_keys.insert(revived_launcher::addons::server_name(&plan.host, plan.port), sixm_assets::hex(&q.key));
             self.start_addons(&req, &plan);
         } else {
             self.launch_now(&req, &plan);
@@ -1161,8 +1163,8 @@ impl App {
         if let Some(Live::Addons { job, ask, .. }) = &mut self.live { // SixM v0.5
             use revived_launcher::addons::Outcome;
             let outcome = if ask.is_none() { job.poll() } else { None };
-            if let Some(Outcome::Ask(what)) = outcome {
-                *ask = Some(what);
+            if let Some(Outcome::Ask(q)) = outcome {
+                *ask = Some(q);
             } else if let Some(o) = outcome {
                 if let Some(Live::Addons { mut req, plan, .. }) = self.live.take() {
                     match o {
@@ -1743,9 +1745,9 @@ impl App {
                 if c != GOOD() && button(ui, "Get the mod loader").clicked() {
                     open_url(addons::LOADER_URL);
                 }
-                let n = self.s.addon_servers.len();
+                let n = self.s.addon_keys.len();
                 if n > 0 && button(ui, &format!("Forget {n} allowed server{}", if n == 1 { "" } else { "s" })).clicked() {
-                    self.s.addon_servers.clear();
+                    self.s.addon_keys.clear();
                 }
             }
         });

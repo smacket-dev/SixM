@@ -79,6 +79,17 @@ pub fn from_hex(s: &str) -> Option<Digest> {
     Some(d)
 }
 
+/// SixM v0.5: a server's public key and its signature of a manifest.
+pub type Signed = ([u8; 32], [u8; 64]);
+/// SixM v0.5: signs (the client's nonce, the manifest's SHA-256) with the server's key.
+pub type Signer = Box<dyn Fn(&[u8; 32], &Digest) -> Signed + Send + Sync>;
+
+/// SixM v0.5: a server's key as people compare it: the first 20 hex digits of its SHA-256, in fours.
+pub fn fingerprint(key: &[u8; 32]) -> String {
+    let h = hex(&digest(key));
+    (0..5).map(|i| &h[i * 4..i * 4 + 4]).collect::<Vec<_>>().join(" ")
+}
+
 /// Size limits, the same on both sides (the client refuses a manifest past them too).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {

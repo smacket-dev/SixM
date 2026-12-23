@@ -57,7 +57,7 @@ protocol is unchanged: clients find the server by its game address.
 
 | Request | Answer |
 | --- | --- |
-| `GET /sixm/assets/v1/manifest` | The manifest (plain text), `ETag` = its SHA-256 |
+| `GET /sixm/assets/v1/manifest` | The manifest (plain text), `ETag` = its SHA-256; with `X-SixM-Nonce`, also its [signature](#signature) |
 | `GET /sixm/assets/v1/blob/<sha256>` | One listed file; `Range: bytes=N-` gives 206 from byte N |
 
 Anything else is 404 (unknown or unlisted file), 405 (not `GET`), 416 (bad range) or 400. A
@@ -78,6 +78,20 @@ players never get bytes that don't match the manifest.
 Every read and write has a 10 second timeout and a request head is at most 8 KiB. There is no
 TLS: integrity comes from the SHA-256 pins, and nothing private is served (only files that
 resources declare for players).
+
+### Signature
+
+A client that sends `X-SixM-Nonce` (64 hex digits, fresh each time) gets `X-SixM-Key` (the server's public key) and
+`X-SixM-Signature` (Ed25519, 128 hex digits) over:
+
+```
+"SixM asset manifest v1\0" ‖ nonce ‖ SHA-256 of the manifest
+```
+
+The key is derived from the secret seed in `sixm-server.key`, apart from the
+[directory](directory.md) key. Checks are strict, as for directory requests. The launcher uses this for
+[add-ons](addons.md) and remembers each server's key. The game client doesn't ask for it yet: for ordinary `files`, a
+checksum shows damage, not a swap by someone on the network.
 
 ## The client cache
 

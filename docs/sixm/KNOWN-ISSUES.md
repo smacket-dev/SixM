@@ -3,8 +3,8 @@
 ## Unreleased
 
 - **Add-ons.** [Server vehicles, maps and clothing](addons.md) need a separate mod loader and a launcher setting, and
-  haven't been seen in game. New vehicle and clothing names and custom audio don't work yet. Downloads aren't signed or
-  encrypted, so only load add-ons on a network you trust.
+  haven't been seen in game. New vehicle and clothing names and custom audio don't work yet. The launcher remembers a server's
+  key from the first yes, so that first time is only as safe as the network, unless you compare the key with the host.
 - **Bulk lane.** Script downloads and latent events have been measured only with bots and simulated links. A line whose
   queue is shorter than a server tick (50 ms) carries them at 40 to 60% of its speed ([measurements](CAPACITY.md)).
 - **Event order.** Latent and ordinary events keep no order between them ([scripting](scripting.md)).

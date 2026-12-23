@@ -52,8 +52,8 @@ pub struct Settings {
     pub directory: String,
     /// SixM v0.5: load servers' add-on vehicles, maps and clothing (docs/sixm/addons.md).
     pub addons: bool,
-    /// The servers (`host:port`) the player said yes to.
-    pub addon_servers: Vec<String>,
+    /// The servers (`host:port`) the player said yes to, with the key each had then (64 hex digits).
+    pub addon_keys: std::collections::BTreeMap<String, String>,
     /// The VODKA folder add-ons were last put in, until they are taken out.
     pub addons_in: Option<PathBuf>,
 }
@@ -83,7 +83,7 @@ impl Default for Settings {
             update_test: false,
             directory: String::new(),
             addons: false,
-            addon_servers: Vec::new(),
+            addon_keys: Default::default(),
             addons_in: None,
         }
     }

@@ -62,6 +62,13 @@ impl Assets {
         Ok(Self { server, jobs, log, sig: Vec::new() })
     }
 
+    /// SixM v0.5: signs what players' launchers ask for with the server's own key. Returns that key's fingerprint.
+    pub fn sign_with(&self, id: revived_net::identity::Identity) -> String {
+        let key = id.sign_assets(&[0; 32], &[0; 32]).0;
+        self.server.sign_with(Box::new(move |nonce, digest| id.sign_assets(nonce, digest)));
+        sixm_assets::fingerprint(&key)
+    }
+
     pub fn addr(&self) -> SocketAddr {
         self.server.addr
     }

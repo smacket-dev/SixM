@@ -1,8 +1,9 @@
 //! SixM v0.5: a server's add-on vehicles, maps and clothing, put in place before the game starts and taken out after
 //! (docs/sixm/addons.md). The game takes added files only while it starts, so the launcher does this, not the client.
 //!
-//! Off unless the player turns it on, and asked once per server: the files come from whoever runs the server, and the game reads them without
-//! SixM's sandbox. They also need vicerpf's mod loader, which the player installs; SixM never delivers programs.
+//! Off unless the player turns it on, and asked once per server: the files come from whoever runs the server, and the
+//! game reads them without SixM's sandbox. The server signs its file list; the key it had when the player said yes is
+//! remembered, and another key asks again, so someone on the network can't swap the files later. They also need vicerpf's mod loader, which the player installs; SixM never delivers programs.
 //! Nothing here stops a join: without its add-ons the game still connects.
 
 use std::io;
@@ -63,6 +64,8 @@ impl Stop {
 
 struct Stoppable<'a> {
     inner: HttpFetch,
+    /// The file list whose signature was checked: exactly this is downloaded.
+    manifest: Vec<u8>,
     stop: &'a Stop,
 }
 
@@ -78,7 +81,7 @@ impl Stoppable<'_> {
 impl Fetch for Stoppable<'_> {
     fn manifest(&self) -> Result<Vec<u8>, SyncError> {
         self.check()?;
-        self.inner.manifest()
+        Ok(self.manifest.clone())
     }
 
     fn blob(&self, digest: &Digest, size: u64, from: u64, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> Result<u64, SyncError> {
@@ -111,8 +114,19 @@ pub enum Outcome {
     Ready(Vec<String>),
     /// None were put in place, and why. What an earlier server left is taken out by `join::prepare`.
     Without(String),
-    /// The player hasn't said yes to this server. What it has; nothing was downloaded.
-    Ask(String),
+    /// The player hasn't said yes to this server. Nothing was downloaded.
+    Ask(Question),
+}
+
+/// What to tell the player before they say yes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    /// What the server has.
+    pub what: String,
+    /// The key to remember with a yes.
+    pub key: [u8; 32],
+    /// The player said yes to this address before, when it had another key.
+    pub changed: bool,
 }
 
 /// Text from a server, quoted and shortened, without characters that could pass it off as the launcher's own.
@@ -132,8 +146,8 @@ pub struct Source {
     pub host: String,
     pub port: u16,
     pub cache_mib: Option<u64>,
-    /// The player said yes to this server's add-ons.
-    pub allowed: bool,
+    /// The key this server had when the player said yes to its add-ons. None: they haven't.
+    pub allowed: Option<[u8; 32]>,
 }
 
 /// Downloads what the server streams and puts its add-ons in place.
@@ -145,6 +159,10 @@ pub fn prepare(src: &Source, stop: &Stop, progress: &mut dyn FnMut(&Progress)) -
     }
 }
 
+fn offered(manifest: &[u8]) -> Result<Plan, String> {
+    Ok(Plan::of(&AssetManifest::parse(manifest, &Limits::default()).map_err(|e| e.to_string())?))
+}
+
 fn try_prepare(src: &Source, stop: &Stop, progress: &mut dyn FnMut(&Progress)) -> Result<Outcome, String> {
     const NONE: &str = "This server has no add-ons.";
     let st = staging(&src.root);
@@ -154,29 +172,28 @@ fn try_prepare(src: &Source, stop: &Stop, progress: &mut dyn FnMut(&Progress)) -
         Loader::TooOld => return Err(format!("{LOADER_DLL} is older than 0.2.5 (Settings > Game)")),
     }
     let addr = resolve(&src.host, src.port).map_err(|e| format!("can't find {}: {e}", src.host))?;
-    let fetch = Stoppable { inner: HttpFetch { busy_retries: 3, ..HttpFetch::new(addr) }, stop };
-    let failed = |e: SyncError| match e {
-        SyncError::NoAssets => Ok(Outcome::Without(NONE.into())),
-        e => Err(e.to_string()),
+    let http = HttpFetch { busy_retries: 3, ..HttpFetch::new(addr) };
+    let (manifest, key) = match http.signed_manifest() {
+        Ok(x) => x,
+        Err(SyncError::NoAssets) => return Ok(Outcome::Without(NONE.into())),
+        // Said only when it matters: an older server without add-ons isn't a problem.
+        Err(SyncError::Unsigned) if http.manifest().is_ok_and(|m| offered(&m).is_ok_and(|p| p.addons.is_empty())) => return Ok(Outcome::Without(NONE.into())),
+        Err(e) => return Err(e.to_string()),
     };
-    if !src.allowed {
-        let bytes = match fetch.manifest() {
-            Ok(b) => b,
-            Err(e) => return failed(e),
-        };
-        let plan = Plan::of(&AssetManifest::parse(&bytes, &Limits::default()).map_err(|e| e.to_string())?);
+    if src.allowed != Some(key) {
+        let plan = offered(&manifest)?;
         if plan.addons.is_empty() {
             return Ok(Outcome::Without(NONE.into()));
         }
         let mib = plan.addons.iter().map(|a| a.size).sum::<u64>() as f64 / 1048576.0;
-        return Ok(Outcome::Ask(format!("{}, {mib:.1} MiB", plan.summary())));
+        return Ok(Outcome::Ask(Question { what: format!("{}, {mib:.1} MiB", plan.summary()), key, changed: src.allowed.is_some() }));
     }
+    let id = sixm_assets::digest(&manifest);
+    let fetch = Stoppable { inner: http, manifest, stop };
     let cache = Cache::open(&st.cache_dir(), src.cache_mib.unwrap_or(CACHE_MIB) << 20).map_err(|e| e.to_string())?;
-    let key = server_key(&addr);
-    if let Err(e) = cache.sync(&fetch, &key, &SyncOptions::default(), progress) {
-        return failed(e);
-    }
-    let set = cache.active(&key).ok_or("the downloaded files can't be read")?;
+    let folder = server_key(&addr);
+    cache.sync(&fetch, &folder, &SyncOptions::default(), progress).map_err(|e| e.to_string())?;
+    let set = cache.active(&folder).filter(|s| s.id == id).ok_or("the downloaded files can't be read")?;
     let _placing = stop.placing.lock().unwrap_or_else(|e| e.into_inner());
     if stop.stopped() {
         return Err("stopped".into());
@@ -184,7 +201,7 @@ fn try_prepare(src: &Source, stop: &Stop, progress: &mut dyn FnMut(&Progress)) -
     if crate::larp::is_running() {
         return Err("the game was started meanwhile".into());
     }
-    let done = st.stage(&set, &key).map_err(|e| e.to_string())?;
+    let done = st.stage(&set, &folder).map_err(|e| e.to_string())?;
     if done.plan.addons.is_empty() && done.plan.skipped.is_empty() {
         return Ok(Outcome::Without(NONE.into()));
     }
@@ -278,6 +295,10 @@ mod tests {
         s
     }
 
+    fn sign(s: &sixm_assets::AssetServer, seed: u8) {
+        s.sign_with(Box::new(move |n, d| revived_proto::sign_assets(&[seed; 32], n, d)));
+    }
+
     #[test]
     fn add_ons_go_in_before_a_join_and_come_out_after() {
         let t = tempfile::tempdir().unwrap();
@@ -286,7 +307,7 @@ mod tests {
         std::fs::write(root.join("mods/loose/mine/stream/Banshee.zft"), "mine").unwrap();
         let car = sample_resource(1, 4096);
         let s = server(t.path(), &[("stream/banshee.zft", car.clone()), ("stream/x/banshee.zft", sample_resource(2, 64)), ("stream/cut.zdr", b"RSC8".to_vec())]);
-        let src = Source { root: root.clone(), host: "127.0.0.1".into(), port: s.addr.port(), cache_mib: None, allowed: true };
+        let src = Source { root: root.clone(), host: "127.0.0.1".into(), port: s.addr.port(), cache_mib: None, allowed: None };
         let run = || prepare(&src, &Stop::default(), &mut |_| {});
         let why = |o: Outcome| match o {
             Outcome::Without(w) => w,
@@ -297,10 +318,16 @@ mod tests {
         std::fs::write(root.join("mods").join(LOADER_DLL), "MZ vicerpf_stream_files").unwrap();
         assert!(why(run()).contains("older than 0.2.5"));
         loader_file(&root);
-        let asked = prepare(&Source { allowed: false, ..src.clone() }, &Stop::default(), &mut |_| {});
-        assert_eq!(asked, Outcome::Ask("2 models, 0.0 MiB".into()));
+        assert!(why(run()).contains("doesn't sign its file list"));
+        sign(&s, 1);
+        let Outcome::Ask(q) = run() else { panic!() };
+        assert_eq!((q.what.as_str(), q.changed), ("2 models, 0.0 MiB", false));
+        let other = Source { allowed: Some([9; 32]), ..src.clone() };
+        assert_eq!(prepare(&other, &Stop::default(), &mut |_| {}), Outcome::Ask(Question { changed: true, ..q.clone() }));
         assert!(!root.join("mods/sixm-cache").exists(), "nothing is downloaded before the player says yes");
 
+        let src = Source { allowed: Some(q.key), ..src };
+        let run = || prepare(&src, &Stop::default(), &mut |_| {});
         let Outcome::Ready(said) = run() else { panic!() };
         assert_eq!(said[0], "Add-ons ready: 1 model.");
         assert_eq!(said[1], "Conflicting add-ons left out: \"cars/stream/x/banshee.zft\"");

@@ -134,6 +134,12 @@ fn players_get_add_ons_clashes_are_reported_and_leaving_unloads_them() {
     let line = server.until("assets: serving resources' files on tcp ").pop().unwrap();
     let addr: SocketAddr = line.split("on tcp ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
 
+    // The server signs its file list with a key it keeps.
+    let signed = server.until("assets: signed; server key ").pop().unwrap();
+    let (_, key) = HttpFetch::new(addr).signed_manifest().unwrap();
+    assert!(signed.contains(&sixm_assets::fingerprint(&key)), "{signed}");
+    assert!(base.join("sixm-server.key").is_file());
+
     // The host reads what clashes and what can't be used.
     let log = server.until("add-ons: ").join("\n");
     for part in [

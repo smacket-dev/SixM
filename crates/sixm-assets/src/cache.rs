@@ -49,12 +49,12 @@ impl HttpFetch {
         Self { addr, timeout: Duration::from_secs(10), busy_retries: 10 }
     }
 
-    fn get(&self, path: &str, from: u64, max: u64, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> Result<crate::http::Response, SyncError> {
+    fn get(&self, path: &str, from: u64, max: u64, nonce: Option<&[u8; 32]>, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> Result<crate::http::Response, SyncError> {
         get_with_busy_retry(
             path,
             from,
             self.busy_retries,
-            |outside_pre_response| crate::http::get_observed(self.addr, path, from, max, self.timeout, sink, outside_pre_response),
+            |outside_pre_response| crate::http::get_observed(self.addr, path, from, max, self.timeout, nonce, sink, outside_pre_response),
             std::thread::sleep,
         )
     }
@@ -87,11 +87,38 @@ pub(crate) fn get_with_busy_retry(
 }
 
 impl HttpFetch {
+    fn manifest_with(&self, nonce: Option<&[u8; 32]>) -> Result<(Vec<u8>, Option<crate::Signed>), SyncError> {
+        let mut out = Vec::new();
+        let r = self.get(MANIFEST_PATH, 0, MAX_MANIFEST_BYTES, nonce, &mut |b| {
+            out.extend_from_slice(b);
+            Ok(())
+        })?;
+        match r.status {
+            200 => Ok((out, r.signed)),
+            404 => Err(SyncError::NoAssets),
+            s => Err(SyncError::Status(s)),
+        }
+    }
+
+    /// SixM v0.5: the manifest, and the public key of the server that signed it for this request. An unsigned
+    /// manifest or a wrong signature is refused. Whose key it is, the caller must know: compare it with the one
+    /// the player accepted for this server.
+    pub fn signed_manifest(&self) -> Result<(Vec<u8>, [u8; 32]), SyncError> {
+        let mut nonce = [0u8; 32];
+        getrandom::getrandom(&mut nonce).map_err(|e| SyncError::Disk(io::Error::other(format!("no OS randomness: {e}"))))?;
+        let (text, signed) = self.manifest_with(Some(&nonce))?;
+        let (key, signature) = signed.ok_or(SyncError::Unsigned)?;
+        if !revived_proto::verify_assets(&key, &signature, &nonce, &digest(&text)) {
+            return Err(SyncError::BadSignature);
+        }
+        Ok((text, key))
+    }
+
     /// SixM v0.5: the server's UI index (`ui_page`s and loading screens). `Ok(None)` from a server that has
     /// none to serve (404: older than v0.5).
     pub fn ui(&self) -> Result<Option<crate::ui::UiIndex>, SyncError> {
         let mut out = Vec::new();
-        let r = self.get(crate::ui::UI_PATH, 0, crate::ui::MAX_UI_BYTES as u64, &mut |b| {
+        let r = self.get(crate::ui::UI_PATH, 0, crate::ui::MAX_UI_BYTES as u64, None, &mut |b| {
             out.extend_from_slice(b);
             Ok(())
         })?;
@@ -105,20 +132,11 @@ impl HttpFetch {
 
 impl Fetch for HttpFetch {
     fn manifest(&self) -> Result<Vec<u8>, SyncError> {
-        let mut out = Vec::new();
-        let r = self.get(MANIFEST_PATH, 0, MAX_MANIFEST_BYTES, &mut |b| {
-            out.extend_from_slice(b);
-            Ok(())
-        })?;
-        match r.status {
-            200 => Ok(out),
-            404 => Err(SyncError::NoAssets),
-            s => Err(SyncError::Status(s)),
-        }
+        self.manifest_with(None).map(|(m, _)| m)
     }
 
     fn blob(&self, d: &Digest, size: u64, from: u64, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> Result<u64, SyncError> {
-        let r = self.get(&format!("{BLOB_PREFIX}{}", hex(d)), from, size, sink)?;
+        let r = self.get(&format!("{BLOB_PREFIX}{}", hex(d)), from, size, None, sink)?;
         match r.status {
             200 => Ok(0),
             206 => Ok(r.start),
@@ -135,6 +153,9 @@ pub enum SyncError {
     Network(io::Error),
     Status(u16),
     Manifest(ManifestError),
+    /// SixM v0.5: a signature was asked for and the server sent none, or a wrong one.
+    Unsigned,
+    BadSignature,
     /// The files need more room than the whole cache.
     Oversized { need: u64, limit: u64 },
     /// A blob's bytes didn't match its SHA-256 (it was deleted; the next sync downloads it again).
@@ -157,6 +178,8 @@ impl std::fmt::Display for SyncError {
             SyncError::Network(e) => write!(f, "network: {e}"),
             SyncError::Status(s) => write!(f, "the server answered HTTP {s}"),
             SyncError::Manifest(e) => write!(f, "refused the manifest: {e}"),
+            SyncError::Unsigned => write!(f, "the server doesn't sign its file list (an older SixM, or it has no key)"),
+            SyncError::BadSignature => write!(f, "the signature of the server's file list is wrong"),
             SyncError::Oversized { need, limit } => write!(f, "the files need {need} bytes but the cache may hold {limit}"),
             SyncError::Corrupt(what) => write!(f, "{what} didn't match its SHA-256 and was deleted"),
             SyncError::TooLong(what) => write!(f, "the server sent more of {what} than the manifest says"),

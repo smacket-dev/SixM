@@ -122,6 +122,11 @@ impl Identity {
         revived_proto::sign_directory(&self.seed, path, body)
     }
 
+    /// SixM v0.5: (public key, signature) of a server holding this identity for its asset manifest (docs/sixm/assets.md).
+    pub fn sign_assets(&self, nonce: &[u8; 32], digest: &[u8; 32]) -> ([u8; 32], [u8; 64]) {
+        revived_proto::sign_assets(&self.seed, nonce, digest)
+    }
+
     /// The `sixm:` identifier the server whose scope is `scope` knows this player by.
     pub fn identifier(&self, scope: &[u8; 32]) -> String {
         sixm_identifier(scope, &self.public_key(scope))

@@ -29,6 +29,10 @@ impl Addons {
         let mut out = Vec::new();
         let key = server_key(&server);
         let r = a.cache.sync(&HttpFetch::new(server), &key, &SyncOptions::default(), &mut |_| {}).map_err(|e| e.to_string())?;
+        match HttpFetch::new(server).signed_manifest() {
+            Ok((_, k)) => out.push(format!("add-ons: signed by server key {}", sixm_assets::fingerprint(&k))),
+            Err(e) => out.push(format!("add-ons: a launcher would not load these: {e}")),
+        }
         let set = a.cache.active(&key).ok_or("no active set")?;
         let done = a.staging.stage(&set, &key).map_err(|e| e.to_string())?;
         out.push(format!("add-ons: placed {} files ({}), {} bytes downloaded", done.plan.addons.len(), done.plan.summary(), r.downloaded_bytes));
