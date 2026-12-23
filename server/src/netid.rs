@@ -14,12 +14,24 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use revived_net::proto::{net_kind, net_refuse, veh_class, EntityWrite, NetId, VehicleExt, MAX_NET_ENTITIES, MAX_TRAIN_CARRIAGES};
+use revived_net::proto::{in_world, net_kind, net_refuse, veh_class, EntityWrite, NetId, VehicleExt, HEALTH_UNKNOWN, MAX_NET_ENTITIES, MAX_TRAIN_CARRIAGES};
 
 /// Most entities one player may own at once (creations past this are refused; migrations still land).
 pub const MAX_PER_OWNER: usize = 256;
 /// A freed slot is not handed out again for this long, so late packets about its last entity drain first.
 pub const REUSE_DELAY_US: u64 = 5_000_000;
+
+/// SixM v0.2: a move by the server is repeated to the entity's owner this often until the owner's writes show it,
+/// for at most [`MOVE_FOR_US`]: entity writes can get lost, and an owner that missed it would write the old place back.
+const MOVE_EVERY_US: u64 = 300_000;
+const MOVE_FOR_US: u64 = 2_000_000;
+/// An owner's write shows a move when it is this near to it (plus what it may have covered since) and turned
+/// about the same way.
+const MOVE_NEAR_M: f64 = 5.0;
+const MOVE_TURN: f32 = 0.5;
+
+/// An entity not written for this long is at rest, for [`Registry::refresh`].
+const REFRESH_AFTER_US: u64 = 1_000_000;
 
 /// What happens to an entity when its owner leaves (FiveM's documented orphan modes, adapted).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,6 +66,24 @@ pub struct NetEntity {
     pub vehicle: Option<VehicleInfo>,
     /// SixM v0.2 (protocol 25): its owner got it by flying it ([`Registry::set_pilot`]).
     pub(crate) flown: bool,
+    /// SixM v0.2: `state` is the server's own ([`Registry::server_move`]): its owner hasn't written since.
+    pub(crate) placed: bool,
+}
+
+/// SixM v0.2: a move by the server its owner hasn't shown yet.
+struct PendingMove {
+    to: EntityWrite,
+    since_us: u64,
+    next_us: u64,
+}
+
+impl PendingMove {
+    fn shown_by(&self, w: &EntityWrite, now_us: u64) -> bool {
+        let v = w.vel.iter().map(|c| f64::from(*c).powi(2)).sum::<f64>().sqrt();
+        let reach = MOVE_NEAR_M + v * now_us.saturating_sub(self.since_us) as f64 / 1e6;
+        let turned = (quat_yaw(w.rot) - quat_yaw(self.to.rot) + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        dist2(w.pos, self.to.pos) <= reach * reach && turned.abs() <= MOVE_TURN
+    }
 }
 
 /// SixM v0.2 (protocol 11): what [`revived_net::proto::Event::NetVehicle`] carries for one vehicle.
@@ -83,8 +113,10 @@ pub enum WriteReject {
     NotOwner,
     /// The sender owns it, but the write carries an earlier epoch (sent before a migration away and back).
     StaleEpoch,
-    /// Not finite.
+    /// Not finite, or far past any map or speed.
     BadValue,
+    /// SixM v0.2: the server moved the entity, and this was sent before its owner heard.
+    BeforeMove,
 }
 
 /// A change every player in the world must hear about.
@@ -106,6 +138,7 @@ pub struct NetStats {
     pub writes_not_owner: u64,
     pub writes_stale_epoch: u64,
     pub writes_bad: u64,
+    pub writes_before_move: u64,
     /// SixM v0.2 (protocol 11): vehicle state accepted, refused, and train links dropped as invalid.
     pub vehicle_accepted: u64,
     pub vehicle_refused: u64,
@@ -124,6 +157,8 @@ pub struct Registry {
     dirty: BTreeSet<NetId>,
     /// SixM v0.4: of those, the ones the server itself moved (relayed to their owner too).
     moved: BTreeSet<NetId>,
+    /// SixM v0.2: moves by the server to repeat until their owners' writes show them.
+    moves: BTreeMap<NetId, PendingMove>,
     /// SixM v0.2 (protocol 11): vehicles whose class state changed since the last relay, and who not to send it
     /// to (its owner; 0 when a script set it, so the owner hears it too).
     vehicle_dirty: BTreeMap<NetId, u8>,
@@ -182,8 +217,9 @@ impl Registry {
         self.live.values()
     }
 
-    pub fn owned_by(&self, owner: u8) -> usize {
-        self.live.values().filter(|e| e.owner == owner).count()
+    /// How many entities `owner` has that a player's game networked, not the server.
+    fn networked_by(&self, owner: u8) -> usize {
+        self.live.values().filter(|e| e.owner == owner && e.orphan != Orphan::Keep).count()
     }
 
     fn alloc(&mut self, now_us: u64) -> Option<u16> {
@@ -206,10 +242,11 @@ impl Registry {
             s.stats.create_refused += 1;
             Err(why)
         };
-        if !(1..=net_kind::MAX).contains(&kind) || !pos.iter().all(|c| c.is_finite()) {
+        if !(1..=net_kind::MAX).contains(&kind) || !in_world(pos) {
             return refused(self, net_refuse::BAD_VALUE);
         }
-        if owner != 0 && self.owned_by(owner) >= MAX_PER_OWNER {
+        // What the server makes has its owner chosen for it: only what players network counts.
+        if owner != 0 && orphan != Orphan::Keep && self.networked_by(owner) >= MAX_PER_OWNER {
             return refused(self, net_refuse::OWNER_LIMIT);
         }
         // Shared across routing registries; never wrap back to a stale server-side binding.
@@ -226,14 +263,17 @@ impl Registry {
         }
         let Some(index) = self.alloc(now_us) else { return refused(self, net_refuse::WORLD_FULL) };
         let id = NetId { index, gen: self.gens[index as usize - 1] };
-        self.live.insert(index, NetEntity { id, identity, kind, model, owner, epoch: 1, orphan, state: None, pos, vehicle: None, flown: false });
+        self.live.insert(index, NetEntity { id, identity, kind, model, owner, epoch: 1, orphan, state: None, pos, vehicle: None, flown: false, placed: false });
         self.stats.created += 1;
         Ok(id)
     }
 
     /// Checks and applies an owner write from player `from`.
     pub fn write(&mut self, from: u8, w: &EntityWrite, now_us: u64) -> Result<(), WriteReject> {
-        let r = self.check_write(from, w);
+        let r = self.check_write(from, w).and_then(|()| match self.moves.get(&w.net) {
+            Some(m) if now_us.saturating_sub(m.since_us) < MOVE_FOR_US && !m.shown_by(w, now_us) => Err(WriteReject::BeforeMove),
+            _ => Ok(()),
+        });
         let s = &mut self.stats;
         match r {
             Ok(()) => s.writes_accepted += 1,
@@ -242,10 +282,13 @@ impl Registry {
             Err(WriteReject::NotOwner) => s.writes_not_owner += 1,
             Err(WriteReject::StaleEpoch) => s.writes_stale_epoch += 1,
             Err(WriteReject::BadValue) => s.writes_bad += 1,
+            Err(WriteReject::BeforeMove) => s.writes_before_move += 1,
         }
         r?;
+        self.moves.remove(&w.net);
         let e = self.live.get_mut(&w.net.index).expect("checked");
         e.pos = w.pos;
+        e.placed = false;
         if e.state.is_none_or(|(t, _)| now_us >= t) {
             e.state = Some((now_us, *w));
         }
@@ -264,7 +307,7 @@ impl Registry {
         if w.epoch != e.epoch {
             return Err(WriteReject::StaleEpoch);
         }
-        if !w.is_finite() {
+        if !w.is_sane() {
             return Err(WriteReject::BadValue);
         }
         Ok(())
@@ -288,6 +331,7 @@ impl Registry {
         self.free.push_back((net.index, now_us));
         self.dirty.remove(&net);
         self.moved.remove(&net);
+        self.moves.remove(&net);
         self.vehicle_dirty.remove(&net);
         // SixM v0.2 (protocol 11): carriages of a deleted engine are no longer part of a train.
         for e in self.live.values_mut() {
@@ -308,6 +352,13 @@ impl Registry {
         e.owner = owner;
         e.flown = false;
         e.epoch = next_nonzero(e.epoch);
+        // The next owner may not have heard the server's last move: it does now, and until it shows it.
+        if owner == 0 {
+            self.moves.remove(&net);
+        } else if let Some(m) = self.moves.get_mut(&net) {
+            m.to.epoch = e.epoch;
+            m.next_us = 0;
+        }
         self.stats.migrations += 1;
         Some(Change::Owner { net, owner, epoch: e.epoch })
     }
@@ -315,7 +366,10 @@ impl Registry {
     /// SixM v0.2 (protocol 25): [`Registry::set_owner`] for a player who took the pilot's seat of `net`.
     pub fn set_pilot(&mut self, net: NetId, pilot: u8) -> Option<Change> {
         let change = self.set_owner(net, pilot)?;
-        self.live.get_mut(&net.index).expect("changed above").flown = true;
+        // They sit in it, so it is where the server put it.
+        self.moves.remove(&net);
+        let e = self.live.get_mut(&net.index).expect("changed above");
+        e.flown = e.vehicle.is_some_and(|v| veh_class::is_aircraft(v.class));
         Some(change)
     }
 
@@ -364,20 +418,58 @@ impl Registry {
     /// counter-clockwise). False for a stale id or a value that isn't finite.
     pub fn server_move(&mut self, net: NetId, pos: Option<[f64; 3]>, heading: Option<f32>, now_us: u64) -> bool {
         let Some(e) = self.live.get_mut(&net.index).filter(|e| e.id == net) else { return false };
-        let mut w = e.state.map_or(EntityWrite { net, rot: [0.0, 0.0, 0.0, 1.0], ..Default::default() }, |(_, w)| w);
+        let mut w = e.state.map_or(EntityWrite { net, rot: [0.0, 0.0, 0.0, 1.0], health: HEALTH_UNKNOWN, ..Default::default() }, |(_, w)| w);
         w.epoch = e.epoch;
         w.pos = pos.unwrap_or(e.pos);
         if let Some(h) = heading {
             w.rot = yaw_quat(h);
         }
-        if !w.is_finite() {
+        if !w.is_sane() {
             return false;
         }
         e.pos = w.pos;
+        w.vel = [0.0; 3];
         e.state = Some((now_us, w));
+        e.placed = true;
+        if e.owner != 0 {
+            self.moves.insert(net, PendingMove { to: w, since_us: now_us, next_us: now_us + MOVE_EVERY_US });
+        }
         self.dirty.insert(net);
         self.moved.insert(net);
         true
+    }
+
+    /// SixM v0.2: moves due to be repeated, by owner, at most `most` for each; the rest are due next time.
+    pub fn repeat_moves(&mut self, now_us: u64, most: usize) -> BTreeMap<u8, Vec<EntityWrite>> {
+        self.moves.retain(|_, m| now_us.saturating_sub(m.since_us) < MOVE_FOR_US);
+        let mut out: BTreeMap<u8, Vec<EntityWrite>> = BTreeMap::new();
+        for (net, m) in self.moves.iter_mut().filter(|(_, m)| now_us >= m.next_us) {
+            let Some(e) = self.live.get(&net.index).filter(|e| e.id == *net) else { continue };
+            let theirs = out.entry(e.owner).or_default();
+            if theirs.len() < most {
+                m.next_us = now_us + MOVE_EVERY_US;
+                theirs.push(m.to);
+            }
+        }
+        out
+    }
+
+    /// SixM v0.2: up to `most` entities at rest after slot `after`, for `player` to hear of again: a write can get
+    /// lost, and a joiner never got the last one (its spawn names no heading). Returns the writes and the slot to go on after.
+    pub fn refresh(&self, player: u8, after: u16, most: usize, now_us: u64, near: impl Fn([f64; 3]) -> bool) -> (Vec<EntityWrite>, u16) {
+        let mut out = Vec::new();
+        for (index, e) in self.live.range(after.saturating_add(1)..) {
+            let Some((at, w)) = e.state else { continue };
+            // Its owner knows better, unless it has never written.
+            let tell = e.owner != player || e.placed || w.epoch != e.epoch;
+            if tell && now_us.saturating_sub(at) >= REFRESH_AFTER_US && near(e.pos) {
+                out.push(EntityWrite { epoch: e.epoch, vel: [0.0; 3], ..w });
+                if out.len() >= most {
+                    return (out, *index);
+                }
+            }
+        }
+        (out, 0)
     }
 
     /// SixM v0.2 (protocol 11): vehicle `net`'s class and boat, aircraft or train state, from its owner `from`
@@ -551,6 +643,58 @@ mod tests {
         assert_eq!(r.adopt_orphans(9), vec![Change::Owner { net: kept, owner: 9, epoch: 4 }]);
     }
 
+    /// SixM v0.2: writes the owner sent before it heard of a move don't undo it, and it hears again until it shows.
+    #[test]
+    fn a_move_stands_until_the_owner_shows_it_or_goes_on_without() {
+        let mut r = Registry::default();
+        let a = r.create(1, VEHICLE, 7, [0.0; 3], Orphan::Keep, 0).unwrap();
+        assert!(r.server_move(a, None, Some(1.0), 0), "CreateVehicle's heading");
+        assert_eq!(r.get(a).unwrap().state.unwrap().1.health, HEALTH_UNKNOWN);
+        assert_eq!(r.write(1, &w(a, 1, 0.0), 100_000), Err(WriteReject::BeforeMove), "the right place, facing north");
+        assert!(r.repeat_moves(200_000, 8).is_empty());
+        let again = r.repeat_moves(300_000, 8);
+        assert_eq!((again.len(), again[&1].len(), again[&1][0].rot), (1, 1, yaw_quat(1.0)));
+        assert!(r.repeat_moves(400_000, 8).is_empty());
+        let turned = EntityWrite { rot: yaw_quat(1.1), ..w(a, 1, 1.0) };
+        assert_eq!(r.write(1, &turned, 500_000), Ok(()));
+        assert!(r.repeat_moves(900_000, 8).is_empty());
+        // An owner that can't put it there (or won't) has the last word after a while.
+        assert!(r.server_move(a, Some([900.0, 0.0, 0.0]), None, 1_000_000));
+        assert_eq!(r.write(1, &turned, 2_900_000), Err(WriteReject::BeforeMove));
+        assert_eq!(r.write(1, &turned, 3_000_000), Ok(()));
+        assert_eq!(r.stats.writes_before_move, 2);
+        // A move nobody has shown yet passes to the new owner, under its epoch.
+        assert!(r.server_move(a, Some([900.0, 0.0, 0.0]), None, 4_000_000));
+        r.set_owner(a, 2);
+        assert_eq!(r.write(2, &w(a, 2, 1.0), 4_100_000), Err(WriteReject::BeforeMove));
+        let again = r.repeat_moves(4_500_000, 8);
+        assert_eq!((again[&2][0].epoch, again[&2][0].pos), (2, [900.0, 0.0, 0.0]));
+        assert_eq!(r.write(2, &EntityWrite { rot: again[&2][0].rot, ..w(a, 2, 900.0) }, 4_600_000), Ok(()));
+        assert!(r.repeat_moves(5_000_000, 8).is_empty());
+    }
+
+    #[test]
+    fn entities_at_rest_are_told_again_a_few_at_a_time() {
+        let mut r = Registry::default();
+        let all: Vec<NetId> = (0..5).map(|_| r.create(1, VEHICLE, 7, [0.0; 3], Orphan::Keep, 0).unwrap()).collect();
+        for (i, n) in all.iter().enumerate().take(4) {
+            r.write(1, &EntityWrite { vel: [3.0; 3], ..w(*n, 1, i as f64) }, 0).unwrap();
+        }
+        r.write(1, &w(all[1], 1, 50.0), 1_900_000).unwrap();
+        let everywhere = |_: [f64; 3]| true;
+        let (first, next) = r.refresh(2, 0, 2, 2_000_000, everywhere);
+        assert_eq!(first.iter().map(|w| (w.pos[0], w.vel)).collect::<Vec<_>>(), [(0.0, [0.0; 3]), (2.0, [0.0; 3])], "not the one on the move");
+        let (rest, next) = r.refresh(2, next, 2, 2_000_000, everywhere);
+        assert_eq!((rest.len(), rest[0].pos[0], next), (1, 3.0, 0), "nor the one nobody has placed; then from the start");
+        assert!(r.refresh(1, 0, 9, 2_000_000, everywhere).0.is_empty(), "its owner knows");
+        assert_eq!(r.refresh(2, 0, 9, 2_000_000, |p| p[0] > 2.5).0.len(), 1);
+        // What another player, or a script, last wrote is news to a new owner.
+        r.set_owner(all[0], 2);
+        assert_eq!(r.refresh(2, 0, 1, 2_000_000, everywhere).0[0].epoch, 2);
+        r.server_move(all[4], Some([4.0, 0.0, 0.0]), None, 2_000_000);
+        assert_eq!(r.refresh(1, 4, 9, 4_000_000, everywhere).0[0].pos[0], 4.0);
+    }
+
     #[test]
     fn server_moves_reach_the_owner_too_and_keep_the_epoch() {
         let mut r = Registry::default();
@@ -562,7 +706,8 @@ mod tests {
         assert_eq!(sent[0].0, 0, "nobody is left out of a server move");
         assert_eq!((sent[0].1.epoch, sent[0].1.pos), (1, [5.0, 6.0, 7.0]));
         // The owner's next write is relayed as usual, without the owner.
-        assert_eq!(r.write(1, &w(a, 1, 1.0), 20), Ok(()));
+        let there = EntityWrite { pos: [5.0, 6.0, 7.0], rot: yaw_quat(1.5), ..w(a, 1, 5.0) };
+        assert_eq!(r.write(1, &there, 20), Ok(()));
         assert_eq!(r.take_dirty()[0].0, 1);
         assert!(!r.server_move(a, Some([f64::NAN, 0.0, 0.0]), None, 30));
         assert!(r.delete(0, a, 40).is_some());

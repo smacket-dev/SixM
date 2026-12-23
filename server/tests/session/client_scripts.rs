@@ -87,6 +87,16 @@ pub(super) fn setup_as(files: &[(&str, &str)], config: Config) -> Setup {
     Setup { w, console, s, res }
 }
 
+impl Setup {
+    /// The server's scripts, after a step of the world.
+    pub(super) fn pump(&mut self) -> Vec<String> {
+        for l in std::mem::take(&mut self.w.server.log) {
+            self.s.player_event(&mut self.console, &l);
+        }
+        self.s.pump(&mut self.console, &mut self.w.server, Some(self.w.now / 1000))
+    }
+}
+
 fn here() -> PlayerState {
     PlayerState { pos: [100.0, 200.0, 5.0], health: 200, ..Default::default() }
 }

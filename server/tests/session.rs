@@ -1459,3 +1459,6 @@ mod mods;
 // SixM v0.3 (protocol 30): a full 128-player server.
 #[path = "session/full.rs"]
 mod full;
+// SixM v0.2: server-made vehicles, peds and props in players' games.
+#[path = "session/entity_sync.rs"]
+mod entity_sync;

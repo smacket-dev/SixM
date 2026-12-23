@@ -193,8 +193,9 @@ fn javascript_client_scripts_use_the_same_natives_events_and_state() {
     deliver(&mut c, "jsdemo", &[
         ("shared.lua", "SharedValue = 'from lua'\nexports('lua_side', function(n) return n + 1 end)"),
         ("client.js", r#"
-            if (typeof Entity !== 'undefined') throw new Error('server entity state leaked into client scripts');
+            if (typeof SetEntityRoutingBucket !== 'undefined') throw new Error('server natives leaked into client scripts');
             const ped = PlayerPedId();
+            try { Entity(ped); throw new Error('a player has no entity bag'); } catch (e) { if (!(e instanceof TypeError)) throw e; }
             const p = GetEntityCoords(ped);
             console.log(ped, JSON.stringify(p), Math.round(GetEntityHeading(ped)), PlayerId(), GetPlayerName(2));
             console.log(exports.jsdemo.lua_side(41), JSON.stringify(GetActivePlayers()));
@@ -248,7 +249,8 @@ fn the_typescript_typings_declare_every_client_native() {
 fn the_lua_typings_match_the_client_natives() {
     let (mut c, _) = setup(Limits::default());
     deliver(&mut c, "d", &[("c.lua", "")]);
-    let natives = c.engine().host().natives("d");
+    let mut natives = c.engine().host().natives("d");
+    natives.push("Entity".into()); // Lua's own: not forwarded to other languages.
     let types = concat!(include_str!("../../sixm-lua-core/types/shared.lua"), include_str!("../../sixm-lua-core/types/client.lua"));
     assert_eq!(sixm_natives::lua::gaps(&natives, types), (vec![], vec![]), "(untyped, typed but missing): see crates/sixm-natives/src/lua.rs");
 }

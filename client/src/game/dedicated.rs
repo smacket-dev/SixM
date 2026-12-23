@@ -23,6 +23,8 @@ mod objects;
 mod trainer;
 #[path = "script_game.rs"]
 mod script_game; // SixM v0.4: client scripts' game control natives
+#[path = "net_game.rs"]
+mod net_game; // SixM v0.2: network entities
 #[path = "map_fx.rs"]
 mod map_fx; // SixM v0.2: IPLs, entity sets, doors, script fires and particle effects
 #[path = "posture.rs"]
@@ -1108,6 +1110,11 @@ impl World {
         // got a car of its own (after 1.5 s), and kept it. A passenger (seat != 0) now rides in the nearest
         // other player's car, or in ours, within 4 m plus 0.6 s of travel; a car of its own made before
         // that car arrived is given up once the body sits in the shared one.
+        // SixM v0.2: the vehicle they drive is one the server made.
+        // SAFETY: a live body, on the game thread.
+        if !unsafe { self.net_car(id, v.model, body) } {
+            return;
+        }
         if v.seat != 0 && v.seat != 0xff {
             let speed = v.vel[0].hypot(v.vel[1]).min(70.0);
             let reach = 4.0 + speed * 0.6;
@@ -1118,6 +1125,7 @@ impl World {
                 .filter(|(k, c)| **k != id && c.live())
                 .map(|(_, c)| c.ptr)
                 .chain(mine)
+                .chain(self.net_cars().into_iter().filter(|c| unsafe { engine::model_of(*c) } as u32 == v.model)) // SixM v0.2
                 .map(|c| (unsafe { engine::position(c) }.distance(at), c))
                 .filter(|(d, _)| *d < reach)
                 .min_by(|a, b| a.0.total_cmp(&b.0));
@@ -1171,7 +1179,7 @@ impl World {
             // use it rather than spawning a second one under them. Same model, within 3.5 m, not ours.
             if v.model != 0 {
                 let mine = unsafe { engine::ped_vehicle(engine::local_ped()) };
-                let ours: Vec<usize> = self.cars.values().chain(self.parked.iter()).map(|c| c.ptr).collect();
+                let ours: Vec<usize> = self.cars.values().chain(self.parked.iter()).map(|c| c.ptr).chain(self.net_vehicles()).collect();
                 let found = engine::Pool::Vehicles
                     .live()
                     .into_iter()
@@ -1219,7 +1227,7 @@ impl World {
             // tipped over by the copy made inside it). Empty, still cars within 3 m of the spot go first.
             {
                 let mine = unsafe { engine::ped_vehicle(engine::local_ped()) };
-                let keep: Vec<usize> = self.cars.values().chain(self.parked.iter()).map(|c| c.ptr).chain(self.local_cars.iter().copied()).chain(mine).collect();
+                let keep: Vec<usize> = self.cars.values().chain(self.parked.iter()).map(|c| c.ptr).chain(self.local_cars.iter().copied()).chain(mine).chain(self.net_vehicles()).collect();
                 let peds = engine::Pool::Peds.live();
                 for c in engine::Pool::Vehicles.live() {
                     if keep.contains(&c) || unsafe { engine::position(c) }.distance(at) > 3.0 {
@@ -2338,8 +2346,10 @@ impl World {
                         unsafe { leave_vehicle(actor.ptr, car.ptr, false) };
                     }
                     self.leaving.insert(p.id, (car.ptr, Instant::now()));
-                    self.parked_of.insert(p.id, car.ptr);
-                    self.parked.push(car);
+                    if !self.script.net_vehicle(car.ptr) {
+                        self.parked_of.insert(p.id, car.ptr);
+                        self.parked.push(car);
+                    }
                 }
                 if let Some((veh, since)) = self.leaving.get(&p.id).copied() {
                     let inside = unsafe { engine::ped_vehicle(actor.ptr) } == Some(veh);
@@ -2825,6 +2835,7 @@ impl World {
             .chain(std::iter::once(local))
             .chain(mine_car)
             .chain(self.trainer.own_peds())
+            .chain(self.script.ent_ptrs()) // SixM v0.2: the other players' games have theirs
             .collect();
         let radius = AMBIENT_RADIUS_M as f32;
         let yaw_quat = |h: f32| [0.0, 0.0, (h * 0.5).sin(), (h * 0.5).cos()];
@@ -5154,7 +5165,7 @@ let full = ped_has_health(ped);
     /// marked dressed (the title dressed it).
     fn claim_ped(&mut self, model: u32, at: Vec3, in_car: bool, now: Instant) -> Option<Actor> {
         let local = engine::local_ped();
-        let taken: Vec<usize> = self.actors.values().map(|a| a.ptr).chain(self.amb_peds.values().map(|(a, _, _, _)| a.ptr)).chain(self.amb_swap.values().map(|s| s.0)).chain(std::iter::once(local)).collect();
+        let taken: Vec<usize> = self.actors.values().map(|a| a.ptr).chain(self.amb_peds.values().map(|(a, _, _, _)| a.ptr)).chain(self.amb_swap.values().map(|s| s.0)).chain(std::iter::once(local)).chain(self.script.ent_ptrs()).collect();
         self.swap_candidate = None;
         // SAFETY: live pool peds; positions and models are plain reads.
         let ptr = unsafe {
@@ -5240,6 +5251,7 @@ let full = ped_has_health(ped);
             .chain(self.local_cars.iter().copied())
             .chain(self.amb_cars.values().map(|(c, _, _)| c.ptr))
             .chain(self.amb_parked.values().map(|(c, _, _)| c.ptr))
+            .chain(self.script.ent_ptrs())
             .collect();
         // SAFETY: live pool vehicles; positions and models are plain reads.
         let ptr = unsafe {
@@ -5465,7 +5477,7 @@ let full = ped_has_health(ped);
 
     fn clear_local_walkers(&mut self, local: usize, max: usize) {
         let me = unsafe { engine::position(local) };
-        let keep: Vec<usize> = self.actors.values().map(|a| a.ptr).chain(self.amb_peds.values().map(|(a, _, _, _)| a.ptr)).chain(self.amb_swap.values().map(|s| s.0)).collect();
+        let keep: Vec<usize> = self.actors.values().map(|a| a.ptr).chain(self.amb_peds.values().map(|(a, _, _, _)| a.ptr)).chain(self.amb_swap.values().map(|s| s.0)).chain(self.script.ent_ptrs()).collect();
         let live = engine::Pool::Peds.live();
         // Forget peds that are gone or whose pool slot is someone else now.
         self.delete_tried.retain(|p, (g, _)| engine::Pool::Peds.slot_of(*p) == Some(*g));

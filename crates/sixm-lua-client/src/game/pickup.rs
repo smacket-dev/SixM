@@ -57,11 +57,16 @@ fn remove(side: &ClientSide, which: impl Fn(&u32, &Prop) -> bool) {
     }
 }
 
+/// Whether a prop waits for this model (full hash).
+pub(crate) fn wants(side: &ClientSide, model: u64) -> bool {
+    side.pickups.borrow().requested.contains(&model)
+}
+
 fn release(side: &ClientSide, keep: &BTreeSet<u64>) {
     let done: Vec<u64> = side.pickups.borrow().requested.difference(keep).copied().collect();
     for m in done {
         // The game holds a model once however often it was asked for: a script's request keeps it.
-        if !side.models.borrow().values().any(|held| held.contains(&m)) {
+        if !side.models.borrow().values().any(|held| held.contains(&m)) && !crate::entities::wants(side, m) {
             side.host.borrow_mut().release_model(m);
         }
         side.pickups.borrow_mut().requested.remove(&m);

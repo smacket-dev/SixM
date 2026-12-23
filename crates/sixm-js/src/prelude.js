@@ -181,6 +181,14 @@
             }) };
         };
     }
+    if (side === 'client') {
+        // SixM v0.2: a network entity's state, by this game's handle (docs/sixm/entity-sync.md).
+        g.Entity = (handle) => {
+            const id = g.NetworkGetNetworkIdFromEntity(handle);
+            if (id < 256) throw new TypeError(id === 0 ? 'Entity: only a network entity has a state bag' : 'Entity: use Player(serverId).state for a player');
+            return { state: bag(`entity:${id}`) };
+        };
+    }
     g.AddStateBagChangeHandler = (key, bagName, fn) => {
         needFn(fn, 'AddStateBagChangeHandler');
         return N.add_state_handler(key == null ? null : String(key), bagName == null ? null : String(bagName), fn);

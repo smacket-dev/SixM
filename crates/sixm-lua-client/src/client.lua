@@ -221,6 +221,29 @@ function DeleteObject(object) N.delete('DeleteObject', object) end
 function DeleteVehicle(vehicle) N.delete('DeleteVehicle', vehicle) end
 function DeletePed(ped) N.delete('DeletePed', ped) end
 
+-- SixM v0.2: network entities (docs/sixm/entity-sync.md). What server scripts create appears here near the player;
+-- these translate between a network ID and this game's handle. 0: not here (too far away, still loading, or gone).
+NetworkGetEntityFromNetworkId = N.net_entity
+NetworkGetNetworkIdFromEntity = N.net_id
+NetToVeh, NetToPed, NetToObj, NetToEnt = N.net_entity, N.net_entity, N.net_entity, N.net_entity
+VehToNet, PedToNet, ObjToNet = N.net_id, N.net_id, N.net_id
+NetworkDoesNetworkIdExist = N.net_known
+function NetworkDoesEntityExistWithNetworkId(netId) return N.net_entity(netId) ~= 0 end
+function NetworkGetEntityIsNetworked(entity) return N.net_id(entity) ~= 0 end
+function NetworkGetEntityIsLocal(entity) return N.net_id(entity) == 0 end
+-- The owner's player (its server ID). An entity only this game has is this player's; -1 for no entity.
+function NetworkGetEntityOwner(entity)
+    local id = N.net_id(entity)
+    if id ~= 0 then return N.net_owner(id) end
+    return N.exists(entity) and N.me() or -1
+end
+function NetworkHasControlOfEntity(entity) return NetworkGetEntityOwner(entity) == N.me() and N.me() >= 0 end
+function NetworkHasControlOfNetworkId(netId) return N.net_owner(netId) == N.me() and N.me() >= 0 end
+-- The server alone gives control: to who drives a vehicle, and to a player near it when its owner is far away or
+-- gone. Asking answers whether this player has it now.
+NetworkRequestControlOfEntity = NetworkHasControlOfEntity
+NetworkRequestControlOfNetworkId = NetworkHasControlOfNetworkId
+
 -- Getting into vehicles. Seats: -1 driver, 0 front passenger, 1 and up the rest.
 function SetPedIntoVehicle(ped, vehicle, seat) N.enter_vehicle('SetPedIntoVehicle', ped, vehicle, seat or -1, true) end
 function TaskWarpPedIntoVehicle(ped, vehicle, seat) N.enter_vehicle('TaskWarpPedIntoVehicle', ped, vehicle, seat or -1, true) end
@@ -527,6 +550,24 @@ function NetworkIsInSpectatorMode() return N.spectating() ~= 0 end
 LocalPlayer = { state = H.bag('player:' .. tostring(N.me())) }
 function Player(id)
     return { state = H.bag('player:' .. tostring(id)) }
+end
+
+-- SixM v0.2: Entity(handle).state of a network entity. Its owner may write it for everyone;
+-- state:set(key, value, false) keeps a value in this game. Bags are named 'entity:<network ID>'.
+function Entity(entity)
+    local id = N.net_id(entity)
+    if id < 256 then
+        error(id == 0 and 'Entity: only a network entity has a state bag' or 'Entity: use Player(serverId).state for a player', 2)
+    end
+    return { state = H.bag('entity:' .. id) }
+end
+function GetEntityFromStateBagName(name)
+    local id = tostring(name):match('^entity:(%d+)$')
+    return id and N.net_entity(math.tointeger(id)) or 0
+end
+function GetPlayerFromStateBagName(name)
+    local id = tostring(name):match('^player:(%d+)$')
+    return id and N.net_known(math.tointeger(id)) and math.tointeger(id) or 0
 end
 
 -- SixM v0.3 (protocol 9): voice. Names follow FiveM's native reference; players are server IDs. The server

@@ -125,6 +125,10 @@ fn to_ref(side: &ClientSide, e: Entity, attach_subject: bool) -> Option<EntityRe
     if let Some(id) = remote_player(e) {
         return Some(EntityRef::Player(id));
     }
+    // SixM v0.2: a network entity has a name of its own.
+    if let Some(net) = side.net.borrow().net_id(e) {
+        return Some(EntityRef::Net(net));
+    }
     let mut b = side.anims.borrow_mut();
     if let Some(key) = b.prop_keys.get(&e).copied() {
         let model = side.host.borrow().entity(e).map(|i| i.model)?;
@@ -151,7 +155,7 @@ fn from_ref(side: &ClientSide, r: EntityRef) -> Option<Entity> {
         EntityRef::Player(id) => Some(remote_ped(id)),
         EntityRef::Prop { owner, key, .. } if Some(owner) == me => side.anims.borrow().prop_keys.iter().find(|(_, k)| **k == key).map(|(e, _)| *e),
         EntityRef::Prop { .. } => side.anims.borrow().copies.get(&r.key()).copied(),
-        EntityRef::Net(_) => None,
+        EntityRef::Net(net) => side.net.borrow().entity(net),
     }
 }
 

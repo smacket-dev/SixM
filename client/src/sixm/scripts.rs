@@ -18,7 +18,7 @@ use revived_net::LinkEvent;
 use sixm_lua_client::{
     remote_player, AnimPlay, AttachTo, ScenarioPlay,
     Blip, BlipAt, BlipInfo, ClearArea, ClientScripts, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, FxAt, GameHost, HostError, HostResult, Key, KeyMapping, LocalBody,
-    Limits, Mapper, ModelInfo, Ptfx, SoundHandle, SoundSpec, TextBoxEnd, TextBoxSpec, Vitals, Weather, LOCAL_PED,
+    Limits, Mapper, ModelInfo, Motion, Ptfx, RemoteVehicle, SoundHandle, SoundSpec, TextBoxEnd, TextBoxSpec, Vitals, Weather, LOCAL_PED,
 };
 
 use crate::game::Camera;
@@ -42,6 +42,8 @@ struct HostState {
     snap: Arc<Snapshot>,
     /// The snapshot with the expected effect of every op the game hasn't applied yet.
     entities: BTreeMap<Entity, EntityInfo>,
+    /// SixM v0.2: the same for the rotation and speed of entities scripts and the server made.
+    motions: BTreeMap<Entity, Motion>,
     weapons: BTreeMap<Entity, std::collections::BTreeSet<u32>>,
     clock: Option<[u8; 3]>,
     weather: Option<Weather>,
@@ -52,6 +54,8 @@ struct HostState {
     next_handle: Entity,
     /// Entities scripts made that are still theirs (until deleted), by kind.
     made: BTreeMap<Entity, EntityKind>,
+    /// SixM v0.2: those of them that are network entities.
+    nets: BTreeMap<revived_net::proto::NetId, Entity>,
     teleport: Option<[f64; 3]>,
     /// SixM v0.6: entities scripts asked `FreezeEntityPosition` to hold.
     frozen: std::collections::BTreeSet<Entity>,
@@ -80,6 +84,7 @@ impl HostState {
         let s = self.snap.clone();
         self.pending.retain(|(n, _)| *n > s.applied);
         self.entities = s.entities.clone();
+        self.motions = s.motions.clone();
         self.weapons = s.weapons.clone();
         self.clock = s.clock;
         self.weather = s.weather;
@@ -96,10 +101,27 @@ impl HostState {
                 if let Some(i) = self.entities.get_mut(e) {
                     i.pos = *p;
                 }
+                if let Some(m) = self.motions.get_mut(e) {
+                    m.pos = *p;
+                }
             }
             Op::SetHeading(e, h) => {
                 if let Some(i) = self.entities.get_mut(e) {
                     i.heading = *h;
+                }
+                if let Some(m) = self.motions.get_mut(e) {
+                    m.rot = Motion::still(m.pos, *h).rot;
+                }
+            }
+            Op::Place(e, m) => {
+                if let Some(i) = self.entities.get_mut(e) {
+                    (i.pos, i.heading) = (m.pos, m.heading());
+                    self.motions.insert(*e, *m);
+                }
+            }
+            Op::GetOut(ped, _) => {
+                if let Some(i) = self.entities.get_mut(ped) {
+                    i.vehicle = 0;
                 }
             }
             Op::SetHealth(e, h) => {
@@ -139,6 +161,7 @@ impl HostState {
             }
             Op::Delete(e) => {
                 self.entities.remove(e);
+                self.motions.remove(e);
                 for i in self.entities.values_mut() {
                     if i.vehicle == *e {
                         i.vehicle = 0;
@@ -629,6 +652,63 @@ impl GameHost for TickHost {
         s.send(Op::Vehicle(veh, c));
         Ok(())
     }
+    // SixM v0.2: network entities (`docs/sixm/entity-sync.md`). What moves every frame goes through statics of which
+    // only the newest counts, not through OPS.
+    fn networked(&mut self, all: &BTreeMap<revived_net::proto::NetId, Entity>) {
+        let mut s = self.0.borrow_mut();
+        for (net, e) in all {
+            if s.nets.get(net) != Some(e) {
+                s.send(Op::Networked(*e));
+            }
+        }
+        s.nets.clone_from(all);
+    }
+    fn net_entity(&self, net: revived_net::proto::NetId) -> Option<Entity> {
+        let s = self.0.borrow();
+        s.nets.get(&net).copied().filter(|e| s.entities.contains_key(e))
+    }
+    fn motion(&self, e: Entity) -> Option<Motion> {
+        self.0.borrow().motions.get(&e).copied()
+    }
+    fn place(&mut self, e: Entity, m: &Motion) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Entities)?;
+        if !s.made.contains_key(&e) {
+            return Err(HostError::failed(format!("entity {e} wasn't made by a script or the server")));
+        }
+        if !m.pos.iter().all(|c| c.is_finite()) || !m.rot.iter().chain(&m.vel).all(|c| c.is_finite()) {
+            return Err(HostError::failed("the place isn't a number"));
+        }
+        s.send(Op::Place(e, *m));
+        Ok(())
+    }
+    fn follow(&mut self, all: &[(Entity, Motion)]) {
+        if let Ok(mut f) = bridge::FOLLOW.lock() {
+            *f = (!all.is_empty()).then(|| (std::time::Instant::now(), all.to_vec()));
+        }
+    }
+    fn net_drivers(&mut self, all: &[(u8, Entity)]) {
+        if let Ok(mut d) = bridge::NET_DRIVERS.lock() {
+            if !(d.is_empty() && all.is_empty()) {
+                *d = all.iter().copied().collect();
+            }
+        }
+    }
+    fn eject(&mut self, ped: Entity, vehicle: Entity) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::EnterVehicle)?;
+        s.send(Op::GetOut(ped, vehicle));
+        Ok(())
+    }
+    fn set_vehicle_state(&mut self, veh: Entity, class: u8, ext: &revived_proto::VehicleExt) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Entities)?;
+        if s.made.get(&veh) != Some(&EntityKind::Vehicle) {
+            return Err(HostError::failed(format!("{veh} is not a vehicle a script or the server made")));
+        }
+        s.send(Op::VehicleState(veh, class, *ext));
+        Ok(())
+    }
     fn show_back_weapons(&mut self, on: bool) {
         crate::game::BACK_HIDDEN.store(!on, std::sync::atomic::Ordering::Relaxed);
     }
@@ -1016,7 +1096,7 @@ pub struct Scripts {
     nui_wanted: bool,
     nui_held: Vec<sixm_lua_client::sixm_nui::Command>,
     nui_log: Arc<Mutex<Vec<String>>>,
-    /// SixM v0.2 (protocol 18): the server sent health, an explosion, fire, effect or pickup this session: the game side
+    /// SixM v0.2 (protocol 18): the server sent health, an explosion, fire, effect, pickup or network entity this session: the game side
     /// runs even without client resources, so the game shows it.
     fx_seen: bool,
     /// SixM v0.6: what the upload threads said.
@@ -1092,7 +1172,7 @@ impl Scripts {
     /// One link event the net thread passed on.
     pub fn on_link_event(&mut self, ev: &LinkEvent) {
         match ev {
-            LinkEvent::Event(Event::Health { .. } | Event::Explosion { .. } | Event::Fire { .. } | Event::FireClear { .. } | Event::Ptfx { .. } | Event::Pickup { .. } | Event::PlayerOrder { .. }) => self.fx_seen = true,
+            LinkEvent::Event(Event::Health { .. } | Event::Explosion { .. } | Event::Fire { .. } | Event::FireClear { .. } | Event::Ptfx { .. } | Event::Pickup { .. } | Event::PlayerOrder { .. } | Event::NetSpawn { .. }) => self.fx_seen = true,
             LinkEvent::Closed(_) => {
                 self.fx_seen = false;
                 // The next session must not take this one's last reading for the game as it is then.
@@ -1120,6 +1200,16 @@ impl Scripts {
     /// SixM v0.2: the server's health is written into the game, so a `Hit` must not take any off too.
     pub fn holds_health(&self) -> bool {
         self.rt.holds_health()
+    }
+
+    /// SixM v0.2: the vehicles other players sit in, before every [`Scripts::tick`].
+    pub fn set_remote_vehicles(&mut self, all: Vec<RemoteVehicle>) {
+        self.rt.set_remote_vehicles(all);
+    }
+
+    /// SixM v0.2: where the network entities this player owns are, after every [`Scripts::tick`].
+    pub fn take_entity_writes(&mut self) -> Vec<revived_net::proto::EntityWrite> {
+        self.rt.take_entity_writes()
     }
 
     /// Runs due script threads with the local player as the game last read it. Returns events for the server.
@@ -1654,6 +1744,74 @@ pub(crate) mod tests {
             "scripts: [m] true\t1234\ttrue\ttrue",
         ]);
         bridge::ACTIVE.store(false, Relaxed);
+        *bridge::SNAPSHOT.lock().unwrap() = None;
+    }
+
+    /// SixM v0.2: a vehicle a server script made reaches the game side without any resource, follows its owner, and is
+    /// reported once it is ours.
+    #[test]
+    fn a_network_vehicle_crosses_to_the_game_side_and_back() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        use revived_net::proto::{net_kind, EntityWrite, NetId, VehicleExt};
+        const FULL: u64 = 0xAAAA_0000_1234_5678;
+        let ops = || bridge::OPS.lock().unwrap().drain(..).map(|(_, o)| o).collect::<Vec<_>>();
+        let publish = |s: &bridge::Snapshot| *bridge::SNAPSHOT.lock().unwrap() = Some(Arc::new(s.clone()));
+        ops();
+        let mut index = bridge::ModelIndex::default();
+        index.insert(FULL, EntityKind::Vehicle);
+        let mut snap = bridge::Snapshot { models: Some(Arc::new(index)), ..Default::default() };
+        publish(&snap);
+        let mut s = Scripts::new(None);
+        let local = Some(PlayerState { health: 100, ..Default::default() });
+        let net = NetId { index: 4, gen: 1 };
+        let spot = |x: f64| EntityWrite { net, epoch: 1, pos: [x, 5.0, 0.0], rot: [0.0, 0.0, 0.0, 1.0], vel: [0.0; 3], health: 900 };
+        s.on_link_event(&LinkEvent::Joined { player_id: 3, players: vec![(8, "Bea".into())] });
+        s.on_link_event(&LinkEvent::Event(Event::NetSpawn { net, epoch: 1, owner: 8, kind: net_kind::VEHICLE, model: FULL as u32, pos: [5.0, 5.0, 0.0], req: 0 }));
+        s.on_link_event(&LinkEvent::Entities { server_time_us: 1_000_000, writes: vec![spot(6.0)] });
+        s.tick(local, None, 50_000);
+        assert!(bridge::ACTIVE.load(Relaxed), "the game side runs for it");
+        assert_eq!(ops(), [Op::RequestModel(FULL)]);
+        (snap.applied, snap.loaded) = (1, [FULL].into());
+        publish(&snap);
+        s.tick(local, None, 100_000);
+        let made = ops();
+        assert!(matches!(made[0], Op::Create { handle: 0x100, kind: EntityKind::Vehicle, model: FULL, .. }), "{made:?}");
+        assert!(made.contains(&Op::Networked(0x100)), "{made:?}");
+        assert!(matches!(made[1], Op::Place(0x100, m) if m.pos == [6.0, 5.0, 0.0]), "{made:?}");
+        // The game has it; its owner moves it.
+        let at = |x: f64| Motion { pos: [x, 5.0, 0.0], ..Motion::still([0.0; 3], 0.0) };
+        let info = |x: f64| EntityInfo { kind: EntityKind::Vehicle, model: FULL, pos: [x, 5.0, 0.0], heading: 0.0, health: 900, max_health: 1000, armour: 0, vehicle: 0, weapon: 0, upright: 1.0 };
+        snap.applied = 100;
+        snap.entities.insert(0x100, info(6.0));
+        snap.motions.insert(0x100, at(6.0));
+        snap.vehicles.insert(0x100, (0, VehicleExt::default()));
+        publish(&snap);
+        s.on_link_event(&LinkEvent::Entities { server_time_us: 1_100_000, writes: vec![spot(7.0)] });
+        for t in 3..20 {
+            s.tick(local, None, t * 50_000);
+        }
+        let follow = bridge::FOLLOW.lock().unwrap().clone().expect("a list").1;
+        assert!(matches!(follow.as_slice(), [(0x100, m)] if (m.pos[0] - 7.0).abs() < 0.1), "{follow:?}");
+        assert!(s.take_entity_writes().is_empty(), "not ours");
+        // Bea drives it: her own state moves it.
+        s.set_remote_vehicles(vec![RemoteVehicle { player: 8, model: FULL as u32, seat: 0, pos: [7.0, 5.0, 0.0], vel: [0.0; 3] }]);
+        s.tick(local, None, 1_050_000);
+        assert_eq!(*bridge::NET_DRIVERS.lock().unwrap(), BTreeMap::from([(8, 0x100)]));
+        // Ours now: this game says where it is.
+        s.set_remote_vehicles(vec![]);
+        s.on_link_event(&LinkEvent::Event(Event::NetOwner { net, epoch: 2, owner: 3 }));
+        snap.motions.insert(0x100, at(9.0));
+        snap.entities.insert(0x100, info(9.0));
+        publish(&snap);
+        s.tick(local, None, 1_100_000);
+        let writes = s.take_entity_writes();
+        assert!(matches!(writes.as_slice(), [w] if w.net == net && w.epoch == 2 && w.pos[0] == 9.0 && w.health == 900), "{writes:?}");
+        assert!(bridge::NET_DRIVERS.lock().unwrap().is_empty());
+        // The session ends with it: nothing is left to follow.
+        s.on_link_event(&LinkEvent::Closed(revived_net::CloseReason::Silent));
+        s.tick(None, None, 1_150_000);
+        assert!(!bridge::ACTIVE.load(Relaxed) && bridge::FOLLOW.lock().unwrap().is_none());
+        ops();
         *bridge::SNAPSHOT.lock().unwrap() = None;
     }
 
