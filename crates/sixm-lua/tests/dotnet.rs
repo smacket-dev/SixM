@@ -175,7 +175,6 @@ fn csharp_runs_handlers_exports_commands_ticks_and_natives_beside_lua() {
     m.runtime_mut().convar("other", "1");
     m.runtime_mut().convar("cs:grip", "0.5");
     m.runtime_mut().convar("cs:grip", "0.7"); // the listener took itself away
-    m.runtime_mut().convars_settled();
     assert_eq!(log(&mut m), ["race: changed cs:grip 0.5 True"]);
     m.runtime_mut().run_command(0, "async", &[], "async").unwrap();
     m.runtime_mut().tick(1200);

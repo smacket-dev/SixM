@@ -43,6 +43,13 @@ end, true)
 RegisterCommand('flood', function()
     for i = 1, 200 do SetConvarReplicated('spin', ('%d '):format(i):rep(300)) end
 end, true)
+RegisterCommand('order', function()
+    AddConvarChangeListener('o', function(name) print('heard', GetConvar(name, '-')) end)
+    SetConvar('o', '1')
+    ExecuteCommand('set o 2')
+    SetConvar('o', '3')
+    ExecuteCommand('"SETR" sv_licenseKey hunter2')
+end, true)
 RegisterCommand('endless', function() for i = 1, 2000 do SetConvar('x', i) end end, true)
 "#;
 
@@ -211,6 +218,12 @@ fn limits_and_operator_settings_hold_for_scripts() {
     ]);
     assert_eq!(slog[2..], ["[demo] while asked\ttrue", "[demo] after\tunset"], "a refused write reads as before");
     assert_eq!(st.console.convars.get("sixm_httpAllowPrivate"), None);
+    // A listener reads the value it hears of, and a warning in the log doesn't repeat a secret.
+    set(&mut st, "order");
+    let (slog, _) = run(&mut st, &mut c, 3);
+    assert!(!slog.join("").contains("hunter2") && slog.iter().any(|l| l.contains("sv_licenseKey is not sent")), "{slog:?}");
+    let heard: Vec<_> = slog.iter().filter(|l| l.contains("heard")).collect();
+    assert_eq!(heard, ["[demo] heard\t1", "[demo] heard\t2", "[demo] heard\t3"]);
     set(&mut st, "endless");
     let (slog, _) = run(&mut st, &mut c, 2);
     assert!(slog.iter().any(|l| l.contains("1024 convar writes are already waiting")), "{slog:?}");
@@ -223,6 +236,8 @@ fn the_status_answer_shows_server_info_convars_only() {
     set(&mut st, "info");
     assert!(set(&mut st, "sets sv_licenseKey s3cret")[0].starts_with("Warning: sv_licenseKey is not shown"));
     assert!(set(&mut st, &format!("sets story {}", "z".repeat(200)))[0].contains("too long"));
+    assert!(set(&mut st, "sets story short").is_empty());
+    assert!(set(&mut st, &format!("sets story {}", "z".repeat(200)))[0].contains("too long"), "said again once it no longer fits");
     run(&mut st, &mut [], 2);
     let now = st.w.now;
     let answer = st.w.server.info(now).answer(5);

@@ -485,8 +485,9 @@ impl Scripting {
             for call in calls {
                 match call {
                     ConsoleCall::Line(line) => {
+                        let shown = crate::dashboard::audit::redact_console(&line); // a convar's value may be a secret
                         for l in console.run(Source::Script, &line) {
-                            out.push(format!("ExecuteCommand {line:?}: {l}"));
+                            out.push(format!("ExecuteCommand {shown:?}: {l}"));
                         }
                     }
                     ConsoleCall::SetConvar { resource, kind, name, value } => {
@@ -498,9 +499,6 @@ impl Scripting {
                         out.extend(console.script_convar(kind, &name, &value).iter().map(|l| format!("[{resource}] {what} {name:?}: {l}")));
                     }
                 }
-            }
-            if let Some(m) = &mut console.resources {
-                m.runtime_mut().convars_settled();
             }
             if !busy {
                 break;

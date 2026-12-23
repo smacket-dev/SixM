@@ -240,7 +240,7 @@ impl<R: Runtime> Console<R> {
 
     /// `set`, `setr` or `sets`. Prints nothing when it works and does what its kind says.
     fn set_convar(&mut self, kind: Kind, name: &str, value: &str) -> Vec<String> {
-        let before = self.convars.get(name).map(|c| c.kind);
+        let before = self.convars.get(name).map(|c| (c.kind, info::var_fits(name, &c.value)));
         if let Err(e) = self.convars.set(kind, name, value) {
             return vec![format!("Error: {e}")];
         }
@@ -255,7 +255,7 @@ impl<R: Runtime> Console<R> {
             m.runtime_mut().convar(name, value);
         }
         // Said once, not on every new value.
-        if before == Some(kind) {
+        if before == Some((kind, info::var_fits(name, value))) {
             return Vec::new();
         }
         match kind {
@@ -753,7 +753,11 @@ mod tests {
         assert_eq!(c.convars.get("sv_secret").unwrap().kind, Kind::Server);
         assert_eq!(c.run(Source::Console, "game_mode"), ["game_mode = \"race\" (replicated)"]);
         assert_eq!(c.run(Source::Console, "tags"), ["tags = \"drift, race\" (server info)"]);
-        c.run(Source::Console, "setr sv_secret hunter2");
+        // An sv_ setting takes the kind but isn't sent, and the warning doesn't repeat the value.
+        let out = c.run(Source::Console, "setr sv_secret hunter2");
+        assert!(out[0].starts_with("Warning: sv_secret is not sent to players") && !out[0].contains("hunter2"), "{out:?}");
+        assert_eq!(c.convars.replicated().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["game_mode"]);
+        assert!(c.run(Source::Console, "setr plain 1").is_empty());
         assert_eq!(c.convars.replicated().count(), 2);
         assert_eq!(c.convars.server_info().map(|v| v.value.as_str()).collect::<Vec<_>>(), ["drift, race"]);
     }

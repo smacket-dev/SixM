@@ -53,8 +53,13 @@ impl Convars {
 pub(crate) struct Filter(Option<Vec<String>>);
 
 impl Filter {
-    pub fn new(filter: Option<String>) -> Self {
-        Self(filter.filter(|f| !f.is_empty()).map(|f| f.to_ascii_lowercase().split('*').map(str::to_string).collect()))
+    pub fn new(filter: Option<String>) -> Result<Self, String> {
+        let filter = filter.filter(|f| !f.is_empty());
+        // Kept outside the script's own memory, and no longer one can match a name.
+        if filter.as_ref().is_some_and(|f| f.len() > MAX_CONVAR_NAME) {
+            return Err(format!("AddConvarChangeListener: a filter takes at most {MAX_CONVAR_NAME} bytes"));
+        }
+        Ok(Self(filter.map(|f| f.to_ascii_lowercase().split('*').map(str::to_string).collect())))
     }
 
     /// Whether `key` (lower case) matches.
@@ -80,9 +85,10 @@ pub(crate) fn install(
     let c = ctx.clone();
     n.set("add_convar_handler", lua.create_function(move |_, (filter, f): (Option<String>, Function)| {
         let (sh, res) = c()?;
+        let filter = Filter::new(filter).map_err(lua_err)?;
         let id = sh.next_id();
         res.funcs.borrow_mut().insert(id, f);
-        sh.reg.borrow_mut().convar_handlers.push((id, res.name.clone(), Filter::new(filter)));
+        sh.reg.borrow_mut().convar_handlers.push((id, res.name.clone(), filter));
         Ok(id)
     })?)?;
 
@@ -126,22 +132,13 @@ pub(crate) fn install(
 }
 
 impl Engine {
-    /// The console decided every write taken with [`Engine::take_console_calls`]: scripts read its values again.
-    /// Writes made since stay readable.
-    pub fn convars_settled(&mut self) {
-        let waiting: Vec<String> = self
-            .sh
-            .commands_out
-            .borrow()
-            .iter()
-            .filter_map(|c| match c {
-                ConsoleCall::SetConvar { name, .. } => Some(name.to_ascii_lowercase()),
-                ConsoleCall::Line(_) => None,
-            })
-            .collect();
+    /// What `ExecuteCommand` and `SetConvar` ask of the console since the last call, in order. While the console works
+    /// through them, listeners read what it holds, not what a later call may make of it.
+    pub fn take_console_calls(&mut self) -> Vec<ConsoleCall> {
         let mut vars = self.sh.convars.borrow_mut();
-        vars.writes = waiting.len();
-        vars.pending.retain(|k, _| waiting.contains(k));
+        vars.pending.clear();
+        vars.writes = 0;
+        std::mem::take(&mut self.sh.commands_out.borrow_mut())
     }
 
     /// Forgets every convar without telling listeners (a client's session ended).
@@ -182,14 +179,15 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::Filter;
+    use super::{Filter, MAX_CONVAR_NAME};
 
     #[test]
     fn filters_match_one_name_a_pattern_or_everything() {
-        let m = |f: &str, k: &str| Filter::new(Some(f.into())).matches(k);
+        let m = |f: &str, k: &str| Filter::new(Some(f.into())).unwrap().matches(k);
         assert!(m("Game_Mode", "game_mode") && !m("game_mode", "game_mode2"));
         assert!(m("test:*", "test:a") && m("test:*", "test:") && !m("test:*", "tes"));
         assert!(m("*:max", "hud:max") && m("a*b*c", "a1b2c") && !m("a*b*c", "a1c") && !m("ab*b", "ab"));
-        assert!(m("*", "x") && m("", "x") && Filter::new(None).matches("x"));
+        assert!(m("*", "x") && m("", "x") && Filter::new(None).unwrap().matches("x"));
+        assert!(Filter::new(Some("*".repeat(MAX_CONVAR_NAME + 1))).is_err());
     }
 }

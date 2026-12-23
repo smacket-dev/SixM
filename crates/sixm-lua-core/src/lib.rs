@@ -1928,8 +1928,9 @@ impl Host {
 
     /// `AddConvarChangeListener` for `res`; the engine calls it through [`Foreign::call`] with `(name, nil)`.
     pub fn add_convar_handler(&self, res: &str, filter: Option<String>) -> Result<u64, String> {
+        let filter = convar::Filter::new(filter)?;
         let (sh, r, id) = self.own(res)?;
-        sh.reg.borrow_mut().convar_handlers.push((id, r.name.clone(), convar::Filter::new(filter)));
+        sh.reg.borrow_mut().convar_handlers.push((id, r.name.clone(), filter));
         Ok(id)
     }
 
@@ -2349,11 +2350,6 @@ impl Engine {
             r.incarnation == author && r.phase.get() == Phase::Started
                 && self.sh.ext.can_write_owned_entity_state(&r.name, handle)
         })
-    }
-
-    /// What `ExecuteCommand` and `SetConvar` ask of the console since the last call, in order.
-    pub fn take_console_calls(&mut self) -> Vec<ConsoleCall> {
-        std::mem::take(&mut self.sh.commands_out.borrow_mut())
     }
 
     /// SixM v0.4: whether any running resource called `RegisterNetEvent` for `event`. FiveM drops a network

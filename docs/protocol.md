@@ -617,8 +617,8 @@ others drop), or change bucket (carried to the new bucket); and an entity's when
 - **Changes** go to every player in every routing bucket, at most 8 KiB a second after a burst of 16 KiB. A convar that
   changes again before its turn is sent once, with its newest value. Names ignore case.
 - **Status answer.** After the player names: count u8 (≤ 24), then per `sets` convar its name (≤ 64) and value (≤ 128), both
-  u8 length and UTF-8, at most 512 bytes together. One that doesn't fit is left out, and all are when the answer would
-  pass 1,200 bytes. An answer that ends at the player names has none.
+  u8 length and UTF-8, at most 512 bytes together. One that doesn't fit, also because the
+  answer would pass 1,200 bytes, is left out. An answer that ends at the player names has none.
 
 ## PlayerState (53 bytes on foot, 129 in a vehicle, 133 with vehicle colours; +13 with vehicle ext; +4 with aim)
 ```

@@ -663,15 +663,9 @@ impl LuaRuntime {
         self.engine.take_state_writes()
     }
 
-    /// What `ExecuteCommand` and `SetConvar` ask of the console since the last call, in order. Say
-    /// [`LuaRuntime::convars_settled`] once they are carried out.
+    /// What `ExecuteCommand` and `SetConvar` ask of the console since the last call, in order.
     pub fn take_console_calls(&mut self) -> Vec<ConsoleCall> {
         self.engine.take_console_calls()
-    }
-
-    /// SixM v0.4: the console decided every convar write taken with [`LuaRuntime::take_console_calls`].
-    pub fn convars_settled(&mut self) {
-        self.engine.convars_settled();
     }
 
     /// SixM v0.4: `TriggerClientEvent` calls since the last call, in order, for the host to send.

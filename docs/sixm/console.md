@@ -142,7 +142,7 @@ Two convars change the server:
   at up to 8 KiB a second per player: a convar that changes faster is sent less often, and its last value always arrives.
 - **Status answer.** Up to 24 `sets` convars with values of up to 128 bytes, 512 bytes together, and fewer when the
   description and player names already fill the answer. The launcher doesn't show them yet.
-- **Scripts** read, change and watch convars with the functions in [scripting.md](scripting.md#api). They can't
+- **Scripts** read, change and watch convars with the functions in [scripting.md](scripting.md#functions). They can't
   change `sixm_http*` convars, by `SetConvar` or `ExecuteCommand`.
 
 ## Player commands
