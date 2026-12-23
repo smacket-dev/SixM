@@ -64,7 +64,7 @@ struct HostState {
     last_fx: u32,
     /// SixM v0.2: what the game side was asked to watch, oldest first (IPLs, places with their handle, entity sets).
     ipls: VecDeque<String>,
-    interiors: VecDeque<([u64; 3], i64)>,
+    interiors: VecDeque<([i64; 3], i64)>,
     last_interior: i64,
     sets: VecDeque<(i64, String)>,
     /// SixM v0.2: doors scripts put in the door system: lock state and open ratio.
@@ -673,9 +673,7 @@ impl GameHost for TickHost {
     fn request_ptfx_asset(&mut self, asset: u32) -> HostResult<()> {
         let mut s = self.0.borrow_mut();
         s.on_or_queue(Feature::Particles)?;
-        if !s.snap.ptfx_assets.contains(&asset) {
-            s.send(Op::PtfxAsset(asset, true));
-        }
+        s.send(Op::PtfxAsset(asset, true)); // also when loaded: its release may still be on its way
         Ok(())
     }
     fn ptfx_asset_loaded(&self, asset: u32) -> HostResult<bool> {
@@ -729,7 +727,7 @@ impl GameHost for TickHost {
                 return Ok(i);
             }
         }
-        let key = pos.map(f64::to_bits);
+        let key = pos.map(|c| c.round() as i64); // to the metre, so that a small move isn't a new place
         let known = s.interiors.iter().find(|(k, _)| *k == key).map(|(_, h)| *h);
         let handle = known.unwrap_or_else(|| {
             let h = s.last_interior.max(bridge::FIRST_INTERIOR) + 1;

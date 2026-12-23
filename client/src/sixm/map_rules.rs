@@ -1,10 +1,11 @@
 //! SixM v0.2: the parts of applying the server's map state, script fires and doors that don't touch the game
 //! (`crate::game`'s `map_fx.rs` does), so they build and are tested on every platform.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use revived_proto::map::{door_state, MapView};
+use revived_proto::Event;
 
 /// Script fires the game shows at once. Its fire pool has 32 slots, shared with its own fires.
 pub const MAX_LIT: usize = 24;
@@ -26,15 +27,28 @@ pub struct MapLink {
     pub problems: Vec<String>,
     /// Entity sets waiting for their interior, and doors not standing near the player.
     pub waiting: usize,
+    /// Doors the server gave a "this frame" state, also when it is the one they had: it acts again.
+    pub again: BTreeSet<u32>,
 }
 
 impl MapLink {
-    /// Hands the game side a new state.
-    pub fn set(&mut self, view: &MapView) {
-        if *self.want != *view {
-            self.want = Arc::new(view.clone());
-            self.seq += 1;
+    /// Hands the game side a change from the server.
+    pub fn apply(&mut self, ev: &Event) {
+        if !Arc::make_mut(&mut self.want).apply(ev) {
+            return;
         }
+        self.seq += 1;
+        if let Event::MapDoor { hash, state: door_state::FORCE_UNLOCKED_THIS_FRAME..=door_state::MAX, .. } = ev {
+            if self.want.doors.contains_key(hash) {
+                self.again.insert(*hash);
+            }
+        }
+    }
+
+    /// The session is over: the game goes back to its own state.
+    pub fn clear(&mut self) {
+        self.apply(&Event::MapReset);
+        self.again.clear();
     }
 
     /// Whether the game was given everything the server holds. It says what SixM asked of the game, not what is seen.
@@ -82,9 +96,10 @@ pub fn lit(fires: &BTreeMap<u32, [f64; 3]>, me: [f64; 3]) -> Vec<u32> {
     near.into_iter().take(MAX_LIT).map(|(_, id)| id).collect()
 }
 
-/// Whether a fire of the game at `at` is the script fire asked for at `asked`: the game drops a fire to the ground.
+/// Whether a fire of the game at `at` is the script fire asked for at `asked`: the game drops a fire to the
+/// ground, however far below that is.
 pub fn same_fire(asked: [f64; 3], at: [f64; 3]) -> bool {
-    (asked[0] - at[0]).hypot(asked[1] - at[1]) <= 1.0 && (asked[2] - at[2]).abs() <= 5.0
+    (asked[0] - at[0]).hypot(asked[1] - at[1]) <= 1.0 && at[2] - asked[2] <= 5.0
 }
 
 /// Whether a script command handler's code reads its first argument as 32 bits (a name hash) rather than 64 (a
@@ -117,17 +132,13 @@ pub fn first_arg_is_32_bit(code: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use revived_proto::Event;
 
     #[test]
     fn the_map_link_is_applied_only_once_the_game_side_did_all_of_it() {
         let mut l = MapLink::default();
-        let mut v = MapView::default();
-        l.set(&v);
-        assert_eq!(l.seq, 0, "nothing new");
-        v.apply(&Event::MapIpl { name: "a".into(), state: 1 });
-        l.set(&v);
-        l.set(&v);
+        l.apply(&Event::ExitVehicle);
+        assert_eq!(l.seq, 0, "not about the map");
+        l.apply(&Event::MapIpl { name: "a".into(), state: 1 });
         assert_eq!(l.seq, 1);
         assert!(!l.applied());
         l.taken = 1;
@@ -137,6 +148,20 @@ mod tests {
         l.waiting = 0;
         l.problems.push("ipls: off".into());
         assert!(!l.applied());
+    }
+
+    #[test]
+    fn a_door_forced_open_again_acts_again() {
+        let mut l = MapLink::default();
+        let door = |hash, state| Event::MapDoor { hash, model: 1, pos: [0.0; 3], state, ratio: None };
+        l.apply(&door(1, door_state::LOCKED));
+        assert!(l.again.is_empty());
+        for _ in 0..2 {
+            l.apply(&door(2, door_state::FORCE_OPEN_THIS_FRAME));
+            assert_eq!(std::mem::take(&mut l.again), [2].into());
+        }
+        l.apply(&door(2, door_state::REMOVED));
+        assert!(l.again.is_empty());
     }
 
     #[test]
@@ -167,6 +192,7 @@ mod tests {
     fn a_fire_that_dropped_to_the_ground_is_still_the_same() {
         assert!(same_fire([10.0, 10.0, 30.0], [10.2, 9.9, 28.5]));
         assert!(!same_fire([10.0, 10.0, 30.0], [12.0, 10.0, 30.0]));
+        assert!(same_fire([10.0, 10.0, 30.0], [10.0, 10.0, 2.0]), "asked for in the air, dropped to the ground");
         assert!(!same_fire([10.0, 10.0, 30.0], [10.0, 10.0, 60.0]));
     }
 

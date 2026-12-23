@@ -299,7 +299,7 @@ impl Session {
                     outfits.clear();
                 }
                 self.map = Default::default(); // SixM v0.2 (protocol 12): a new session gets its bucket's state again
-                map_rules::map(|m| m.set(&self.map));
+                map_rules::map(|m| m.clear());
                 self.player_id = Some(player_id);
                 crate::game::LOCAL_ID.store(player_id, std::sync::atomic::Ordering::Relaxed);
                 // A137: a new session: PvP states come again from this server.
@@ -554,7 +554,7 @@ impl Session {
             // SixM v0.2 (protocol 12): our routing bucket's map state, for the game side to apply.
             FromNet::Event(e @ (Event::MapIpl { .. } | Event::MapEntitySet { .. } | Event::MapDoor { .. } | Event::MapReset)) => {
                 self.map.apply(&e);
-                map_rules::map(|m| m.set(&self.map));
+                map_rules::map(|m| m.apply(&e));
                 (!std::mem::replace(&mut self.map_noted, true)).then(|| "server map state received".to_string())
             }
             FromNet::Event(Event::Latent { .. }) => None, // SixM v0.4: for the scripts (above), up to 4 MiB of parts
@@ -573,7 +573,7 @@ impl Session {
                 self.body_scope.clear(); // SixM
                 // SixM v0.2 (protocol 12): the server's map state goes with its session.
                 self.map = Default::default();
-                map_rules::map(|m| m.set(&self.map));
+                map_rules::map(|m| m.clear());
                 crate::game::LOCAL_ID.store(0, std::sync::atomic::Ordering::Relaxed);
                 crate::game::reset_wanted(); // SixM v0.2 (protocol 17)
                 self.set_ambient_host(0);

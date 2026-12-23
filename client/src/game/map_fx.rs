@@ -43,6 +43,10 @@ const AGAIN: Duration = Duration::from_secs(2);
 const ASSET_KEEP: Duration = Duration::from_secs(30);
 /// Looped effects farther than this from the player aren't started.
 const FX_RANGE_M: f32 = 300.0;
+/// Script fires, and looped effects, kept at once (each player's and the server's together).
+const MAX_KEPT: usize = 1024;
+/// No map goes farther out.
+const MAX_COORD: f64 = 1.0e5;
 /// One-shot effects waiting for their asset.
 const MAX_SHOTS: usize = 64;
 
@@ -52,9 +56,9 @@ struct Door {
     pos: [f64; 3],
     state: u8,
     ratio: Option<f32>,
-    /// Who put it in the door system.
+    /// Who put it in the door system, and what the script asked of it.
     server: bool,
-    script: bool,
+    script: Option<(u8, Option<f32>)>,
     /// The game's door object standing there: pointer, pool slot, door id.
     bound: Option<(usize, u32, u32)>,
     /// A state that is set once was.
@@ -74,7 +78,17 @@ struct Asset {
     object: u32,
     /// Scripts asked for it.
     script: bool,
+    /// It wasn't in memory before. The game's own scripts hold assets with the same mark: theirs is left alone.
+    ours: bool,
     used: Instant,
+}
+
+impl Asset {
+    fn release(&self) {
+        if self.ours {
+            engine::release_streaming_object(self.object);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -89,10 +103,13 @@ pub(super) struct MapFx {
     retry: Option<Instant>,
     doors: BTreeMap<u32, Door>,
     fires: BTreeMap<u32, [f64; 3]>,
-    fires_tried: BTreeMap<u32, Instant>,
+    /// When a fire was last lit, and how often since it was last seen burning.
+    fires_tried: BTreeMap<u32, (Instant, u32)>,
     loops: BTreeMap<u32, Loop>,
     shots: VecDeque<(Ptfx, Instant)>,
     assets: BTreeMap<u32, Asset>,
+    /// The effects of the loaded assets, read at most every [`STEP`].
+    effects: Option<(Instant, BTreeSet<u32>)>,
     /// What scripts asked about (oldest first), and the answers.
     ipls: VecDeque<String>,
     places: VecDeque<(i64, [f64; 3])>,
@@ -101,6 +118,8 @@ pub(super) struct MapFx {
     interiors: BTreeMap<i64, i64>,
     set_on: BTreeMap<(i64, String), bool>,
     player_interior: Option<i64>,
+    /// Scripts asked something new: answered before the next snapshot.
+    look: bool,
 }
 
 fn v3(p: [f64; 3]) -> Vec3 {
@@ -214,9 +233,11 @@ impl GameHost for MapHost<'_> {
         self.on(Feature::Doors)?;
         if let Some(d) = self.doors.get_mut(&hash) {
             d.server = false;
-            (d.state, d.ratio, d.done) = (0, None, false);
-            if !d.script {
-                self.doors.remove(&hash);
+            match d.script {
+                Some((state, ratio)) => (d.state, d.ratio, d.done) = (state, ratio, false),
+                None => {
+                    self.doors.remove(&hash);
+                }
             }
         }
         Ok(())
@@ -274,7 +295,7 @@ impl World {
         };
         let ipls = hashed(&[(N_REQUEST_IPL_HASH, "REQUEST_IPL_HASH"), (N_REMOVE_IPL, "REMOVE_IPL"), (N_IS_IPL_ACTIVE_HASH, "IS_IPL_ACTIVE_HASH")], true);
         let interior_at = hashed(&[(N_GET_INTERIOR_AT_COORDS, "GET_INTERIOR_AT_COORDS")], false);
-        let doors = hashed(&[(N_GET_DOOR_FROM_ENTITY, "GET_DOOR_FROM_ENTITY")], false).or_else(|| hashed(&[(N_SET_DOOR_OPEN_RATIO, "SET_DOOR_OPEN_RATIO")], true));
+        let doors = differs(&[g::OBJECT_POOL_READ]).or_else(|| hashed(&[(N_GET_DOOR_FROM_ENTITY, "GET_DOOR_FROM_ENTITY")], false)).or_else(|| hashed(&[(N_SET_DOOR_OPEN_RATIO, "SET_DOOR_OPEN_RATIO")], true));
         let sets = differs(&sites(&[
             g::ACTIVATE_INTERIOR_ENTITY_SET,
             g::DEACTIVATE_INTERIOR_ENTITY_SET,
@@ -324,13 +345,16 @@ impl World {
     pub(super) fn map_fx_tick(&mut self, local: usize) {
         let now = Instant::now();
         let away = self.mapfx.last_tick.replace(now).is_some_and(|t| now - t > RELOADED);
-        let (want, seq) = map_rules::map(|m| (m.want.clone(), m.seq));
+        let (want, seq, again) = map_rules::map(|m| (m.want.clone(), m.seq, std::mem::take(&mut m.again)));
         if away {
             // The game may number doors, interiors and effects anew.
             for d in self.mapfx.doors.values_mut() {
                 (d.bound, d.done) = (None, false);
             }
             self.mapfx.interiors.clear();
+            for l in self.mapfx.loops.values_mut() {
+                l.handle = 0;
+            }
             self.with_map_host(|sync, host| sync.reapply(host));
         }
         if seq != self.mapfx.taken {
@@ -342,12 +366,15 @@ impl World {
             });
             self.mapfx.taken = seq;
         }
+        for hash in again {
+            if let Some(d) = self.mapfx.doors.get_mut(&hash) {
+                d.done = false;
+            }
+        }
         let retry = self.mapfx.retry.is_none_or(|t| now - t >= RETRY);
         if retry {
             self.mapfx.retry = Some(now);
-            if self.mapfx.sync.waiting() > 0 {
-                self.with_map_host(|sync, host| sync.tick(host));
-            }
+            self.with_map_host(|sync, host| sync.tick(host));
         }
         if !self.mapfx.doors.is_empty() {
             // SAFETY: the game thread, inside the tick hook.
@@ -360,7 +387,7 @@ impl World {
                 // SAFETY: as above.
                 unsafe { self.fires_step(local) };
             }
-            self.map_watch_step(local);
+            self.map_watch_step(local, true);
         }
         // SAFETY: as above.
         unsafe { self.ptfx_step(local, step) };
@@ -413,13 +440,16 @@ impl World {
         if look && self.mapfx.doors.values().any(|d| d.bound.is_none() && distance(d.pos, me) <= f64::from(FX_RANGE_M)) {
             let models: BTreeSet<u32> = self.mapfx.doors.values().filter(|d| d.bound.is_none()).map(|d| d.model).collect();
             let near: Vec<(usize, u32, [f64; 3])> = pool.live().into_iter().map(|o| (o, engine::model_of(o) as u32)).filter(|(_, m)| models.contains(m)).map(|(o, m)| (o, m, f64s(engine::position(o)))).collect();
+            // One hash holds an object: two would fight over it.
+            let mut taken: BTreeSet<usize> = self.mapfx.doors.values().filter_map(|d| d.bound.map(|b| b.0)).collect();
             for d in self.mapfx.doors.values_mut().filter(|d| d.bound.is_none()) {
-                let best = near.iter().filter(|(_, m, _)| *m == d.model).map(|(o, _, at)| (distance(*at, d.pos), *o)).filter(|(m, _)| *m <= DOOR_NEAR_M).min_by(|a, b| a.0.total_cmp(&b.0));
+                let best = near.iter().filter(|(o, m, _)| *m == d.model && !taken.contains(o)).map(|(o, _, at)| (distance(*at, d.pos), *o)).filter(|(m, _)| *m <= DOOR_NEAR_M).min_by(|a, b| a.0.total_cmp(&b.0));
                 let Some((_, ptr)) = best else { continue };
                 let Some(slot) = pool.slot_of(ptr) else { continue };
                 let id = cmd::invoke(door_of, Args::new().handle(Handle(engine::script_handle(ptr))), 1).u32();
                 if id != 0 {
                     d.bound = Some((ptr, slot, id));
+                    taken.insert(ptr);
                 }
             }
         }
@@ -444,13 +474,21 @@ impl World {
         let mut burning: Vec<[f64; 3]> = fire::active_slots().iter().filter(|s| s.entity_handle == g::fire_slot::WORLD_ENTITY).map(|s| f64s(s.position)).collect();
         for id in lit(&self.mapfx.fires, me) {
             let at = self.mapfx.fires[&id];
-            let waiting = self.mapfx.fires_tried.get(&id).is_some_and(|t| t.elapsed() < AGAIN);
-            if waiting || burning.iter().any(|b| same_fire(at, *b)) {
+            let tried = self.mapfx.fires_tried.get_mut(&id);
+            if burning.iter().any(|b| same_fire(at, *b)) {
+                if let Some((_, misses)) = tried {
+                    *misses = 0;
+                }
+                continue;
+            }
+            // One that never shows is tried less and less often, so that it can't fill the game's fire pool.
+            let misses = tried.map_or(0, |(_, m)| *m);
+            if self.mapfx.fires_tried.get(&id).is_some_and(|(t, _)| t.elapsed() < AGAIN * (1 << misses.min(5))) {
                 continue;
             }
             fire::start_world(v3(at));
             burning.push(at);
-            self.mapfx.fires_tried.insert(id, Instant::now());
+            self.mapfx.fires_tried.insert(id, (Instant::now(), misses + 1));
         }
     }
 
@@ -476,8 +514,9 @@ impl World {
             Entry::Occupied(e) => e.into_mut(),
             Entry::Vacant(e) => {
                 let object = AssetStore::ParticleAssets.object(u64::from(asset))?;
+                let ours = !engine::streaming_object_loaded(object);
                 engine::request_streaming_object(object);
-                e.insert(Asset { object, script: false, used: Instant::now() })
+                e.insert(Asset { object, script: false, ours, used: Instant::now() })
             }
         };
         a.script |= script;
@@ -486,15 +525,20 @@ impl World {
     }
 
     /// Whether an effect can play now: its asset is in memory and has it. An error: it never will.
-    fn ptfx_ready(&mut self, fx: &Ptfx, since: Instant, lists: &mut Option<BTreeSet<u32>>) -> Result<bool, String> {
+    fn ptfx_ready(&mut self, fx: &Ptfx, since: Instant) -> Result<bool, String> {
         // Asset 0: the script named none, so the effect must be in one that is loaded.
         let loaded = fx.asset == 0
             || match self.ptfx_asset(fx.asset, false) {
                 Some(a) => engine::streaming_object_loaded(a.object),
                 None => return Err(format!("the game has no particle asset {:08x}", fx.asset)),
             };
-        if loaded && lists.get_or_insert_with(|| engine::particle_effects().into_iter().map(|(_, e)| e).collect()).contains(&fx.effect) {
-            return Ok(true);
+        if loaded {
+            if self.mapfx.effects.as_ref().is_none_or(|(t, _)| t.elapsed() >= STEP) {
+                self.mapfx.effects = Some((Instant::now(), engine::particle_effects().into_iter().map(|(_, e)| e).collect()));
+            }
+            if self.mapfx.effects.as_ref().is_some_and(|(_, e)| e.contains(&fx.effect)) {
+                return Ok(true);
+            }
         }
         if since.elapsed() < ASSET_TIMEOUT {
             return Ok(false);
@@ -523,13 +567,12 @@ impl World {
         if (self.mapfx.loops.is_empty() && self.mapfx.shots.is_empty() && self.mapfx.assets.is_empty()) || self.map_fx_off().contains_key(&Feature::Particles) {
             return;
         }
-        let mut lists = None;
         let me = engine::position(local);
         let rad = |r: [f32; 3]| Vec3::new(r[0].to_radians(), r[1].to_radians(), r[2].to_radians());
         for (fx, since) in std::mem::take(&mut self.mapfx.shots) {
-            match self.ptfx_ready(&fx, since, &mut lists) {
+            match self.ptfx_ready(&fx, since) {
                 Ok(true) => {
-                    if let Some((on, _)) = self.ptfx_place(local, &fx) {
+                    if let Some((on, _)) = self.ptfx_place(local, &fx).filter(|(_, at)| at.distance(me) <= FX_RANGE_M) {
                         engine::trigger_particle_effect(fx.effect, on, -1, v3(fx.pos), rad(fx.rot), fx.scale, None);
                     }
                 }
@@ -549,7 +592,7 @@ impl World {
                 (l.handle, l.since) = (0, Instant::now());
             }
             if l.handle == 0 && place.is_some_and(|(_, at)| at.distance(me) <= FX_RANGE_M) && l.tried.is_none_or(|t| t.elapsed() >= AGAIN) {
-                match self.ptfx_ready(&l.fx, l.since, &mut lists) {
+                match self.ptfx_ready(&l.fx, l.since) {
                     Ok(true) => {
                         l.on = on.unwrap_or(0);
                         l.handle = engine::start_looped_particle_effect(l.fx.effect, l.on, -1, v3(l.fx.pos), rad(l.fx.rot), l.fx.scale);
@@ -571,20 +614,29 @@ impl World {
         self.mapfx.assets.retain(|_, a| {
             let keep = a.script || a.used.elapsed() < ASSET_KEEP;
             if !keep {
-                engine::release_streaming_object(a.object);
+                a.release();
             }
             keep
         });
     }
 
-    /// Reads what scripts asked about.
-    fn map_watch_step(&mut self, local: usize) {
+    /// Answers what scripts asked since the last look, before their snapshot is made.
+    pub(super) fn map_fx_look(&mut self, local: usize) {
+        if std::mem::take(&mut self.mapfx.look) {
+            self.map_watch_step(local, false);
+        }
+    }
+
+    /// Reads what scripts asked about: all of it, or only what has no answer yet.
+    fn map_watch_step(&mut self, local: usize, all: bool) {
         let off = self.map_fx_off();
         if !crate::sixm::game_bridge::ACTIVE.load(Relaxed) {
             return;
         }
         let m = &self.mapfx;
-        let (ipls, places, sets) = (m.ipls.clone(), m.places.clone(), m.sets.clone());
+        let ipls: Vec<String> = m.ipls.iter().filter(|n| all || !m.ipl_on.contains_key(*n)).cloned().collect();
+        let places: Vec<(i64, [f64; 3])> = m.places.iter().filter(|(h, _)| all || !m.interiors.contains_key(h)).copied().collect();
+        let sets: Vec<(i64, String)> = m.sets.iter().filter(|k| all || !m.set_on.contains_key(*k)).cloned().collect();
         let mut found = m.interiors.clone();
         let (ipl_on, set_on) = self.with_map_host(|_, host| {
             let ipl_on: BTreeMap<String, bool> = ipls.into_iter().map(|n| (host.ipl_active(&n).unwrap_or(false), n)).map(|(on, n)| (n, on)).collect();
@@ -604,19 +656,29 @@ impl World {
             // SAFETY: the game thread, inside the tick hook; a live ped.
             i64::from(unsafe { cmd::call(&g::GET_INTERIOR_FROM_ENTITY, Args::new().handle(Handle(engine::script_handle(local))), 1) }.i32())
         });
-        (self.mapfx.ipl_on, self.mapfx.set_on, self.mapfx.interiors) = (ipl_on, set_on, found);
+        let m = &mut self.mapfx;
+        if all {
+            // What is no longer watched goes.
+            m.ipl_on.clear();
+            m.set_on.clear();
+        }
+        m.ipl_on.extend(ipl_on);
+        m.set_on.extend(set_on);
+        m.interiors = found;
     }
 
     /// Does a script's map, fire or effect op (its group is on).
     ///
     /// # Safety
     /// The game thread, inside the tick hook, with a live local ped.
-    pub(super) unsafe fn map_fx_op(&mut self, local: usize, op: &Op) -> Result<(), String> {
+    pub(super) unsafe fn map_fx_op(&mut self, op: &Op) -> Result<(), String> {
         let said = |e: HostError| match e {
             HostError::Unsupported(why) | HostError::Failed(why) => format!("{op:?}: {why}"),
         };
-        let mut look = false;
         match op {
+            Op::Fire(_, p) | Op::Ptfx(_, Ptfx { pos: p, .. }) if p.iter().any(|c| c.abs() > MAX_COORD) => return Err(format!("{op:?}: no such place")),
+            Op::Fire(..) if self.mapfx.fires.len() >= MAX_KEPT => return Err("too many script fires".into()),
+            Op::Ptfx(1.., _) if self.mapfx.loops.len() >= MAX_KEPT => return Err("too many looped effects".into()),
             Op::Fire(id, pos) => {
                 self.mapfx.fires.insert(*id, *pos);
                 self.mapfx.step = None;
@@ -627,7 +689,9 @@ impl World {
                 }
             }
             Op::StopFireInRange(p, r) => {
-                self.mapfx.fires.retain(|_, at| distance(*at, *p) > f64::from(*r));
+                let m = &mut self.mapfx;
+                m.fires.retain(|_, at| distance(*at, *p) > f64::from(*r));
+                m.fires_tried.retain(|id, _| m.fires.contains_key(id));
                 if differs(&[g::START_FIRE]).is_none() {
                     fire::extinguish_in_range(v3(*p), *r);
                 } else {
@@ -660,37 +724,48 @@ impl World {
             }
             Op::Ipl(name, on) => {
                 self.with_map_host(|_, h| h.set_ipl(name, *on)).map_err(said)?;
-                look = true;
+                self.mapfx.ipl_on.remove(name);
+                self.mapfx.look = true;
             }
             Op::WatchIpl(name) => {
                 watch(&mut self.mapfx.ipls, name.clone());
-                look = true;
+                self.mapfx.look = true;
             }
             Op::WatchInterior(handle, pos) => {
                 if let Some((old, _)) = watch(&mut self.mapfx.places, (*handle, *pos)) {
                     self.mapfx.interiors.remove(&old);
                 }
-                look = true;
+                self.mapfx.look = true;
             }
             Op::EntitySet(interior, name, on) => {
                 let i = self.interior_number(*interior)?;
                 self.with_map_host(|_, h| h.set_entity_set(i, name, *on)).map_err(said)?;
-                look = true;
+                self.mapfx.set_on.retain(|(_, n), _| n != name);
+                self.mapfx.look = true;
             }
             Op::WatchEntitySet(interior, name) => {
                 watch(&mut self.mapfx.sets, (*interior, name.clone()));
-                look = true;
+                self.mapfx.look = true;
             }
-            Op::AddDoor(hash, model, pos) => put_door(&mut self.mapfx.doors, *hash, *model, *pos).script = true,
-            Op::DoorState(hash, state) => self.with_map_host(|_, h| h.set_door_state(*hash, *state)).map_err(said)?,
-            Op::DoorRatio(hash, ratio) => self.with_map_host(|_, h| h.set_door_ratio(*hash, *ratio)).map_err(said)?,
+            Op::AddDoor(hash, model, pos) => {
+                let d = put_door(&mut self.mapfx.doors, *hash, *model, *pos);
+                d.script = d.script.or(Some((d.state, d.ratio)));
+            }
+            Op::DoorState(hash, _) | Op::DoorRatio(hash, _) => {
+                self.with_map_host(|_, h| match op {
+                    Op::DoorRatio(_, ratio) => h.set_door_ratio(*hash, *ratio),
+                    Op::DoorState(_, state) => h.set_door_state(*hash, *state),
+                    _ => Ok(()),
+                })
+                .map_err(said)?;
+                if let Some(d) = self.mapfx.doors.get_mut(hash) {
+                    d.script = Some((d.state, d.ratio));
+                }
+            }
             Op::RemoveDoor(hash) => {
                 self.script_door_out(*hash);
             }
             _ => return Err(format!("{op:?}: not a map or effect op")),
-        }
-        if look {
-            self.map_watch_step(local);
         }
         Ok(())
     }
@@ -715,7 +790,7 @@ impl World {
     /// Takes a script's door out; one the server also holds goes back to the server's state.
     fn script_door_out(&mut self, hash: u32) {
         let Some(d) = self.mapfx.doors.get_mut(&hash) else { return };
-        d.script = false;
+        d.script = None;
         if !d.server {
             self.mapfx.doors.remove(&hash);
         } else if let Some(want) = self.mapfx.sync.view.doors.get(&hash) {
@@ -748,9 +823,9 @@ impl World {
         }
         self.mapfx.shots.clear();
         for a in std::mem::take(&mut self.mapfx.assets).into_values() {
-            engine::release_streaming_object(a.object);
+            a.release();
         }
-        for hash in self.mapfx.doors.iter().filter(|(_, d)| d.script).map(|(h, _)| *h).collect::<Vec<_>>() {
+        for hash in self.mapfx.doors.iter().filter(|(_, d)| d.script.is_some()).map(|(h, _)| *h).collect::<Vec<_>>() {
             self.script_door_out(hash);
         }
         let m = &mut self.mapfx;

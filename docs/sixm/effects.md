@@ -91,7 +91,7 @@ FiveM's natives: `AddExplosion` (with `noDamage`), `AddOwnedExplosion`, `StartSc
 - Explosions use the game's `ADD_EXPLOSION` and `ADD_OWNED_EXPLOSION`, found by name hash (the SHVI list) with GTA V's
   argument layout. The group is off when its native isn't in the running game.
 - **Script fires** use the game's own world fires. Its fire pool holds 32, so the 24 script fires nearest the player
-  within 150 m burn, and one the game lets go out is lit again 2 s later. Removing a fire or `StopFireInRange` puts out
+  within 150 m burn, and one the game lets go out is lit again 2 s later (one that never shows, less and less often). Removing a fire or `StopFireInRange` puts out
   the pool's fires there. `maxChildren` and `isGasFire` are ignored: what `START_SCRIPT_FIRE` takes isn't clear.
 - **Particle effects** use the game's own routines, by asset and effect name hash. An effect waits up to 10 s for its
   asset. A looped one plays while its place or entity is within 300 m, and starts again if the game ends it or its

@@ -291,6 +291,7 @@ impl World {
             self.script_anim_step(local);
         }
         self.script_blips_step(local);
+        self.map_fx_look(local);
         let snap = self.script_snapshot(local, off);
         if let Ok(mut s) = bridge::SNAPSHOT.lock() {
             *s = Some(Arc::new(snap));
@@ -461,9 +462,9 @@ impl World {
                     }
                 }
             }
-            Op::Fire(..) | Op::FireOut(..) | Op::StopFireInRange(..) | Op::PtfxAsset(..) | Op::Ptfx(..) | Op::PtfxStop(..) => self.map_fx_op(local, &op)?,
-            Op::Ipl(..) | Op::WatchIpl(..) | Op::WatchInterior(..) | Op::EntitySet(..) | Op::WatchEntitySet(..) => self.map_fx_op(local, &op)?,
-            Op::AddDoor(..) | Op::DoorState(..) | Op::DoorRatio(..) | Op::RemoveDoor(..) => self.map_fx_op(local, &op)?,
+            Op::Fire(..) | Op::FireOut(..) | Op::StopFireInRange(..) | Op::PtfxAsset(..) | Op::Ptfx(..) | Op::PtfxStop(..) => self.map_fx_op(&op)?,
+            Op::Ipl(..) | Op::WatchIpl(..) | Op::WatchInterior(..) | Op::EntitySet(..) | Op::WatchEntitySet(..) => self.map_fx_op(&op)?,
+            Op::AddDoor(..) | Op::DoorState(..) | Op::DoorRatio(..) | Op::RemoveDoor(..) => self.map_fx_op(&op)?,
             Op::SetArmour(e, a) => {
                 let (ptr, _) = ent(self, *e)?;
                 let n = self.native(N_SET_PED_ARMOUR_IN_SLOT).ok_or("SET_PED_ARMOUR_IN_SLOT missing")?;
