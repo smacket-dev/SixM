@@ -46,6 +46,7 @@ Left out, with a line in the server log (`[race] not delivered to players: ...`)
 - programs, libraries and system scripts (`.exe`, `.dll`, `.asi`, `.bat`, `.ps1` and the other
   types listed in the [policy](assets-policy.md));
 - files whose real location is outside the resource folder;
+- `stream/` files the game can't load, and all but the first of two with one name ([add-ons](addons.md#conflicts));
 - files over `assets_max_file_mib`, and files past `assets_max_total_mib` in all.
 
 ### The asset server
@@ -140,9 +141,9 @@ servers\<address>\previous the one before it
 `SIXM_ASSETS=0` turns the client side off. Client log lines start with `assets:`: progress
 about once a second, then `assets: ready: N files, H from the cache, X MiB downloaded ...`.
 
-**Streamed game assets are downloaded, checked and kept, but not loaded into the game.** VODKA
-has no way to load added game assets yet; see the [policy](assets-policy.md). Files from
-`files` are usable now through `LoadResourceFile`, and by the UI page once NUI lands.
+**Add-on vehicles, maps and clothing** load only while the game starts. The launcher puts them in place first, for
+players who turned that on: see [add-ons](addons.md). Other `stream/` files and `files` are for
+`LoadResourceFile` and the [UI page](nui.md).
 
 ## Checking it without the game
 

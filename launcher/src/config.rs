@@ -50,6 +50,8 @@ pub struct Settings {
     /// SixM v0.3: the server directory (`host:port`) for the list, join codes and hosting public or private
     /// servers; empty = none (docs/sixm/directory.md).
     pub directory: String,
+    /// SixM v0.5: load servers' add-on vehicles, maps and clothing (docs/sixm/addons.md).
+    pub addons: bool,
 }
 
 impl Default for Settings {
@@ -76,6 +78,7 @@ impl Default for Settings {
             update_auto: false,
             update_test: false,
             directory: String::new(),
+            addons: false,
         }
     }
 }

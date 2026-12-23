@@ -18,6 +18,7 @@
 //!
 //! Written from FiveM's public documentation of resource manifests and streaming only.
 
+pub mod addons; // SixM v0.5: add-on vehicles, maps and clothing
 pub mod build;
 pub mod cache;
 pub mod http;
@@ -111,6 +112,8 @@ pub const BLOB_PREFIX: &str = "/sixm/assets/v1/blob/";
 pub const REFUSED_EXTENSIONS: &[&str] = &[
     "exe", "dll", "asi", "sys", "drv", "ocx", "cpl", "scr", "com", "msi", "msp", "bat", "cmd", "ps1", "psm1", "vbs", "vbe",
     "wsf", "wsh", "hta", "lnk", "url", "reg", "jar", "so", "dylib", "sh", "appx", "msix",
+    // Compiled game scripts run inside the game, outside SixM's sandbox.
+    "zscript", "zsc", "ysc",
 ];
 
 /// Whether a path's extension is refused ([`REFUSED_EXTENSIONS`], ignoring case).

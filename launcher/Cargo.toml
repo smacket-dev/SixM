@@ -30,6 +30,7 @@ sha2 = "0.10"
 tempfile = "3"
 toml = "1.2.3"
 revived-proto = { path = "../crates/revived-proto" }
+sixm-assets = { path = "../crates/sixm-assets" }  # SixM v0.5: servers' add-on vehicles, maps and clothing
 sixm-directory = { path = "../crates/sixm-directory" }  # SixM v0.3: the server directory and join codes
 zip = { version = "9", default-features = false, features = ["deflate"] }
 

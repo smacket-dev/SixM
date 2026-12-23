@@ -59,7 +59,8 @@ file before joining.
   or is refused like anyone else.
 - File names over 80 bytes are reported with their middle cut out (`start...end.asi`).
 - A mod whose file can't be read is reported without a checksum, so only names and the default apply to it.
-- Add-on vehicles, maps and clothing will be delivered by servers and aren't part of this policy.
+- [Add-on vehicles, maps and clothing](addons.md) from servers aren't part of this policy, but the mod loader they need,
+  `vicerpf_mods.dll`, is: a server that sends add-ons must not refuse it.
 - At most 8 players from one address (one /64 network on IPv6) can be in the check at the same time. More are told to
   try again in a minute.
 - Scripts can't read a player's mod list yet.

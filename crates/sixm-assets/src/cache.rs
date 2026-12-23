@@ -254,6 +254,11 @@ impl ActiveSet {
         self.manifest.files.iter().filter(|f| f.resource == resource).map(|f| (f.path.clone(), self.blobs.join(hex(&f.digest)))).collect()
     }
 
+    /// Where a blob of this set is on disk.
+    pub fn blob_path(&self, d: &Digest) -> PathBuf {
+        self.blobs.join(hex(d))
+    }
+
     /// Every resource with delivered files.
     pub fn resources(&self) -> Vec<String> {
         let mut seen = BTreeSet::new();

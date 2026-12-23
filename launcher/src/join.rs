@@ -34,6 +34,8 @@ pub struct JoinRequest {
     /// SixM: a relay (`host:port`) the game tries when the server's own address stays silent (from a join code or
     /// a directory listing; empty: none). docs/sixm/hosting.md.
     pub relay: String,
+    /// SixM v0.5: this server's add-ons were just put in place (`crate::addons`): leave them. Else any are taken out.
+    pub addons_ready: bool,
 }
 
 /// The server's rule for names: 1 to 24 bytes of UTF-8, no control characters.
@@ -336,6 +338,13 @@ pub fn prepare(req: &JoinRequest, plan: &Plan, cache: &Path) -> io::Result<Vec<S
         return Err(io::Error::other("Close the game and VODKA launcher first."));
     }
     let mut notes = Vec::new();
+    if !req.addons_ready { // SixM v0.5: another server's add-ons don't come along
+        match crate::addons::clear(&req.larp_root) {
+            Ok(true) => notes.push("Took out the last server's add-ons".into()),
+            Ok(false) => {}
+            Err(e) => notes.push(format!("Couldn't take the last server's add-ons out: {e}")),
+        }
+    }
     if crate::vodka::is_vodka(&req.larp_root) { // SixM: avoid loading two multiplayer mods
         for n in crate::vodka::park_other_mods(&req.larp_root)? {
             notes.push(format!("Moved {n} to mods-off"));

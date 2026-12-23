@@ -1970,6 +1970,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sixm-assets",
  "sixm-directory",
  "tempfile",
  "toml",
@@ -2206,6 +2207,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
+name = "sixm-assets"
+version = "0.0.92"
+dependencies = [
+ "getrandom 0.2.17",
+ "sha2",
+ "sixm-resources",
+]
+
+[[package]]
 name = "sixm-directory"
 version = "0.0.92"
 dependencies = [
@@ -2214,6 +2224,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "sixm-resources"
+version = "0.0.92"
 
 [[package]]
 name = "skrifa"

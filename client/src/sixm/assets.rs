@@ -3,8 +3,8 @@
 //!
 //! The thread syncs at once and then every [`POLL`], so a resource restarted on the server is fetched again.
 //! Each successful sync is published in [`ACTIVE`]; the script runtime picks it up on its next tick and lets
-//! client scripts' `LoadResourceFile` read the files. Streamed game assets are downloaded, checked and kept,
-//! but not loaded into the game: VODKA has no way to load added game assets yet (docs/sixm/assets-policy.md).
+//! client scripts' `LoadResourceFile` read the files. Add-on vehicles, maps and clothing load only while the game
+//! starts, so the launcher puts them in place; this side says whether they are loaded (`super::addons`).
 //!
 //! `SIXM_ASSETS=0` turns this off. `SIXM_ASSET_CACHE_MIB` sets the cache's size (default 2048).
 
@@ -83,6 +83,7 @@ pub fn start(server: SocketAddr, dir: PathBuf, stop: Arc<AtomicBool>, log: impl 
             }
         };
         let key = sixm_assets::cache::server_key(&server);
+        let mut addons = super::addons::Watch::new(&dir); // SixM v0.5
         // A set kept from an earlier session is usable before the first sync finishes.
         if let Some(set) = cache.active(&key) {
             log(format!("assets: {} kept files from the last session (manifest {})", set.manifest.files.len(), &sixm_assets::hex(&set.id)[..12]));
@@ -91,6 +92,7 @@ pub fn start(server: SocketAddr, dir: PathBuf, stop: Arc<AtomicBool>, log: impl 
         let fetch = HttpFetch::new(server);
         publish_ui(&fetch, &log);
         let mut quiet_until_change = false;
+        let mut addons_known = false; // the server has said what it sends
         while !stop.load(Ordering::Relaxed) {
             let mut last_note = Instant::now();
             let mut progress = |p: &sixm_assets::Progress| {
@@ -128,21 +130,24 @@ pub fn start(server: SocketAddr, dir: PathBuf, stop: Arc<AtomicBool>, log: impl 
                         log(format!("assets: cache trimmed: {} old files ({:.1} MiB) removed", r.evicted.removed, r.evicted.freed as f64 / 1048576.0));
                     }
                     if let Some(set) = cache.active(&key) {
-                        let streamed = set.streamed().len();
-                        if streamed > 0 {
-                            log(format!("assets: {streamed} streamed files kept but not loaded: the game host can't load added game assets yet"));
-                        }
+                        addons.set(&set.manifest);
+                        addons_known = true;
                         publish(set);
                     }
                     READY.store(true, Ordering::Relaxed);
                 }
                 Ok(_) => {
+                    if let (false, Some(set)) = (addons_known, cache.active(&key)) {
+                        addons.set(&set.manifest);
+                    }
+                    addons_known = true;
                     publish_ui(&fetch, &log);
                     READY.store(true, Ordering::Relaxed);
                 }
-                Err(SyncError::NoAssets) | Err(SyncError::Network(_)) if !quiet_until_change => {
+                Err(e @ (SyncError::NoAssets | SyncError::Network(_))) if !quiet_until_change => {
                     READY.store(true, Ordering::Relaxed);
                     quiet_until_change = true;
+                    addons_known |= matches!(e, SyncError::NoAssets);
                     log(format!("assets: none from {server} (an older server or assets off); trying again every {} s", POLL.as_secs()));
                 }
                 Err(SyncError::NoAssets) | Err(SyncError::Network(_)) => {}
@@ -150,6 +155,12 @@ pub fn start(server: SocketAddr, dir: PathBuf, stop: Arc<AtomicBool>, log: impl 
                     quiet_until_change = false;
                     READY.store(true, Ordering::Relaxed);
                     log(format!("assets: sync failed, the files from before stay in use: {e}"));
+                }
+            }
+            if let Some((line, chat)) = addons_known.then(|| addons.check(&super::addons::registered())).flatten() {
+                log(line);
+                if let (Some(line), Ok(mut q)) = (chat, crate::game::CHAT_LINES.lock()) {
+                    q.push_back((0, line));
                 }
             }
             let until = Instant::now() + POLL;
