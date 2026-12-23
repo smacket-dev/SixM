@@ -75,9 +75,11 @@ command('siren', 'Vehicle: siren on or off', '', function(vehicle)
     SetVehicleSiren(vehicle, not IsVehicleSirenOn(vehicle))
 end)
 
--- The siren's lights without its sound, for each vehicle until it is used again.
+-- The siren's lights without its sound. The game tells only while the siren is on, so this remembers it for when it
+-- is off.
 local silent = {}
 command('silentsiren', 'Vehicle: siren sound on or off', '', function(vehicle)
+    if IsVehicleSirenOn(vehicle) then silent[vehicle] = not IsVehicleSirenAudioOn(vehicle) or nil end
     silent[vehicle] = not silent[vehicle] or nil
     SetVehicleHasMutedSirens(vehicle, silent[vehicle] == true)
     say(silent[vehicle] and 'Siren: lights only' or 'Siren: lights and sound')

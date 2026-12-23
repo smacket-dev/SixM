@@ -329,6 +329,18 @@ fn long_guns_on_the_back_follow_the_loadout_and_reach_joiners() {
     assert_eq!(a.w.server.back_weapons(bob), [0x55, 0x66]);
     change(&mut a, C::Remove { weapon: 0x55 });
     assert_eq!(a.w.server.back_weapons(bob), [0x66]);
+    // Taken and given back before its game looked: it sees no change and reports nothing, so the server shows it again.
+    change(&mut a, C::RemoveAll);
+    assert!(a.w.server.back_weapons(bob).is_empty());
+    change(&mut a, C::Give { weapon: 0x66, ammo: 9, in_hand: false });
+    assert_eq!(a.w.server.back_weapons(bob), [0x66]);
+    // Taken for good: a late report of the old list doesn't bring it back, finding one later does.
+    change(&mut a, C::RemoveAll);
+    for (list, shown) in [(vec![0x55, 0x66], vec![]), (vec![], vec![]), (vec![0x66], vec![0x66])] {
+        a.w.clients[1].link.send_event(Event::BackWeapons { id: 0, weapons: list });
+        a.run(20);
+        assert_eq!(a.w.server.back_weapons(bob), shown);
+    }
     let backs = |a: &Arena, ci: usize| -> Vec<Vec<u32>> {
         a.w.clients[ci].events.iter().filter_map(|e| match e {
             LinkEvent::Event(Event::BackWeapons { id, weapons }) if *id == ann => Some(weapons.clone()),

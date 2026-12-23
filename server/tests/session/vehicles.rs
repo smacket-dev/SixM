@@ -4,6 +4,7 @@
 
 use super::*;
 use revived_net::netview::NetView;
+use revived_server::netid::VehicleInfo;
 use revived_net::proto::{ext_bits, gear, light_bits, net_kind, veh_class, Event, NetId, VehicleExt, VehicleState};
 
 fn view(c: &Client) -> NetView {
@@ -225,6 +226,12 @@ fn at(pos: [f64; 3], seat: Option<u8>) -> PlayerState {
     s
 }
 
+fn known_helis(w: &mut World, nets: &[NetId]) {
+    for n in nets {
+        assert!(w.server.set_vehicle_info(*n, VehicleInfo { class: veh_class::HELI, ext: VehicleExt::default(), engine: NetId::NONE }));
+    }
+}
+
 /// SixM v0.2 (protocol 24): who takes a network aircraft's pilot seat becomes its owner; passengers and players on
 /// foot don't, and a script's choice during the flight stands.
 #[test]
@@ -239,6 +246,7 @@ fn a_pilot_owns_the_aircraft_it_flies() {
     }
     steps(&mut w, 30, foot);
     let (heli, far) = (created(&w, a, 1), created(&w, a, 2));
+    known_helis(&mut w, &[heli, far]);
     let id = |w: &World, ci: usize| w.clients[ci].link.player_id().unwrap();
     let (ia, ib, ic) = (id(&w, a), id(&w, b), id(&w, c));
     let owner = |w: &World, n: NetId| w.server.net.get(n).unwrap().owner;
@@ -276,6 +284,7 @@ fn a_claimed_or_forgotten_flight_takes_no_aircraft() {
     }
     steps(&mut w, 30, foot);
     let (near, far) = (created(&w, a, 1), created(&w, a, 2));
+    known_helis(&mut w, &[near, far]);
     let (ia, ib) = (w.clients[a].link.player_id().unwrap(), w.clients[b].link.player_id().unwrap());
     let owner = |w: &World, n: NetId| w.server.net.get(n).unwrap().owner;
     steps(&mut w, 40, |ci, _| {
@@ -297,4 +306,47 @@ fn a_claimed_or_forgotten_flight_takes_no_aircraft() {
     assert_eq!(owner(&w, near), ia);
     steps(&mut w, 60, fly);
     assert_eq!(owner(&w, near), ib);
+}
+
+/// A pilot's claim isn't taken at its word: not for a car, not for one with a player at the wheel, not in passing, and
+/// it doesn't let the pilot delete what the server made.
+#[test]
+fn a_false_claim_takes_nothing_and_a_true_one_deletes_nothing() {
+    let mut w = World::new(Config::default());
+    let (a, b) = (w.add(cfg("alice", "")), w.add(cfg("bob", "")));
+    let foot = |ci: usize, _| Some(at([ci as f64 * 3.0, 0.0, 10.0], None));
+    let fly = |ci: usize, _| Some(at([ci as f64 * 3.0, 0.0, 10.0], (ci == b).then_some(0)));
+    steps(&mut w, 30, foot);
+    let (ia, ib) = (w.clients[a].link.player_id().unwrap(), w.clients[b].link.player_id().unwrap());
+    let owner = |w: &World, n: NetId| w.server.net.get(n).unwrap().owner;
+    let now = w.now;
+    let net = w.server.create_entity(net_kind::VEHICLE, 0x4E11, [0.0, 0.0, 10.0], now).unwrap();
+    assert_eq!(owner(&w, net), ia);
+    // Nobody but bob says it is a helicopter; then its owner says it is a car.
+    steps(&mut w, 40, fly);
+    assert_eq!(owner(&w, net), ia);
+    let car = VehicleInfo { class: veh_class::CAR, ext: VehicleExt::default(), engine: NetId::NONE };
+    assert!(w.server.set_vehicle_info(net, car));
+    steps(&mut w, 20, foot);
+    steps(&mut w, 40, fly);
+    assert_eq!(owner(&w, net), ia);
+    // It is one, but alice sat at its controls before bob did.
+    known_helis(&mut w, &[net]);
+    let both = |ci: usize, _| Some(at([ci as f64 * 3.0, 0.0, 10.0], Some(0)));
+    steps(&mut w, 20, |ci, _| Some(at([ci as f64 * 3.0, 0.0, 10.0], (ci == a).then_some(0))));
+    steps(&mut w, 40, both);
+    assert_eq!(owner(&w, net), ia);
+    // Alice gets out while bob has long been flying his own: passing this one takes nothing.
+    steps(&mut w, 20, foot);
+    let apart = |ci: usize, _| Some(if ci == b { at([500.0, 0.0, 10.0], Some(0)) } else { at([0.0, 0.0, 10.0], None) });
+    steps(&mut w, (7_000_000 / TICK_US) as usize, apart);
+    steps(&mut w, 40, fly);
+    assert_eq!(owner(&w, net), ia);
+    // Boarding does, but it stays the server's to delete.
+    steps(&mut w, 20, foot);
+    steps(&mut w, 40, fly);
+    assert_eq!(owner(&w, net), ib);
+    w.clients[b].link.send_event(Event::NetDelete { net });
+    steps(&mut w, 20, fly);
+    assert!(w.server.net.get(net).is_some());
 }

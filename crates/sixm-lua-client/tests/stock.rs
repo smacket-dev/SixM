@@ -226,6 +226,10 @@ fn vehicle_controls_and_flip() {
     assert_eq!(ext(&host).lights, light_bits::SIREN | light_bits::SIREN_MUTED | light_bits::ON | light_bits::FULLBEAM | light_bits::LEFT);
     c.run_command("hazards");
     assert!(ext(&host).lit(light_bits::LEFT) && ext(&host).lit(light_bits::RIGHT));
+    // Someone else unmuted it meanwhile: the next press mutes it.
+    host.borrow_mut().vehicle_states.get_mut(&CAR).unwrap().1.lights &= !light_bits::SIREN_MUTED;
+    c.run_command("silentsiren");
+    assert!(ext(&host).lit(light_bits::SIREN_MUTED));
     for cmd in ["hazards", "siren", "silentsiren", "headlights", "headlights", "engine"] {
         c.run_command(cmd);
     }

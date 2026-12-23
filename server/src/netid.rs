@@ -52,6 +52,8 @@ pub struct NetEntity {
     /// SixM v0.2 (protocol 11): a vehicle's class and boat, aircraft or train state, once its owner or a
     /// script said.
     pub vehicle: Option<VehicleInfo>,
+    /// SixM v0.2 (protocol 24): its owner got it by flying it ([`Registry::set_pilot`]).
+    pub(crate) flown: bool,
 }
 
 /// SixM v0.2 (protocol 11): what [`revived_net::proto::Event::NetVehicle`] carries for one vehicle.
@@ -224,7 +226,7 @@ impl Registry {
         }
         let Some(index) = self.alloc(now_us) else { return refused(self, net_refuse::WORLD_FULL) };
         let id = NetId { index, gen: self.gens[index as usize - 1] };
-        self.live.insert(index, NetEntity { id, identity, kind, model, owner, epoch: 1, orphan, state: None, pos, vehicle: None });
+        self.live.insert(index, NetEntity { id, identity, kind, model, owner, epoch: 1, orphan, state: None, pos, vehicle: None, flown: false });
         self.stats.created += 1;
         Ok(id)
     }
@@ -268,10 +270,11 @@ impl Registry {
         Ok(())
     }
 
-    /// Deletes `net` for player `from` (its owner) or the server (`from` 0). Frees the slot.
+    /// Deletes `net` for player `from` (its owner) or the server (`from` 0). Frees the slot. Flying the server's own
+    /// aircraft doesn't make it the pilot's to delete.
     pub fn delete(&mut self, from: u8, net: NetId, now_us: u64) -> Option<Change> {
         let e = self.get(net)?;
-        if from != 0 && e.owner != from {
+        if from != 0 && (e.owner != from || e.flown && e.orphan == Orphan::Keep) {
             return None;
         }
         self.free_slot(net, now_us);
@@ -303,9 +306,17 @@ impl Registry {
             return None;
         }
         e.owner = owner;
+        e.flown = false;
         e.epoch = next_nonzero(e.epoch);
         self.stats.migrations += 1;
         Some(Change::Owner { net, owner, epoch: e.epoch })
+    }
+
+    /// SixM v0.2 (protocol 24): [`Registry::set_owner`] for a player who took the pilot's seat of `net`.
+    pub fn set_pilot(&mut self, net: NetId, pilot: u8) -> Option<Change> {
+        let change = self.set_owner(net, pilot)?;
+        self.live.get_mut(&net.index).expect("changed above").flown = true;
+        Some(change)
     }
 
     /// SixM v0.4: changes what happens to `net` when its owner leaves.

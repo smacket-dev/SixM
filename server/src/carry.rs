@@ -2,8 +2,9 @@
 //!
 //! The server has no weapon list, so the player's game says which of its weapons are long guns (at most
 //! [`revived_net::proto::MAX_BACK_WEAPONS`]). The server keeps the newest report, shows of it
-//! what the loadout holds (once the game has reported a loadout), tells everyone else in the routing bucket when it changes, and hands it to players
-//! who come later. A script that takes a weapon away takes it off the back too.
+//! what the loadout holds (once the game has reported a loadout), tells everyone else in the routing bucket when it
+//! changes, and hands it to players who come later. A script that takes a weapon away takes it off the back too. A
+//! report can't be checked for long guns here, so other games put only those on the body.
 
 use revived_net::proto::Event;
 
@@ -29,16 +30,20 @@ impl Server {
             self.dropped_events += 1;
             return;
         }
+        // Its game took these away too; if they turn up again, the player found new ones.
+        p.confiscated.retain(|w| weapons.contains(w));
         p.carried = weapons;
         self.back_show(id);
     }
 
-    /// A script changed player `id`'s weapons: what it took away leaves the back until the game reports it again.
+    /// A script changed player `id`'s weapons: what it took away leaves the back until the game reports
+    /// without it, or a script gives it back. (A game reports changes only: taken and given back at once is none.)
     pub(crate) fn back_changed(&mut self, id: u8, change: WeaponChange) {
         let Some(p) = self.players.get_mut(&id) else { return };
         match change {
-            WeaponChange::Remove { weapon } => p.carried.retain(|w| *w != weapon),
-            WeaponChange::RemoveAll => p.carried.clear(),
+            WeaponChange::Give { weapon, .. } => p.confiscated.retain(|w| *w != weapon),
+            WeaponChange::Remove { weapon } if p.carried.contains(&weapon) && !p.confiscated.contains(&weapon) => p.confiscated.push(weapon),
+            WeaponChange::RemoveAll => p.confiscated = p.carried.clone(),
             _ => {}
         }
         self.back_show(id);
@@ -48,6 +53,7 @@ impl Server {
     pub(crate) fn back_restarted(&mut self, id: u8) {
         if let Some(p) = self.players.get_mut(&id) {
             p.carried.clear();
+            p.confiscated.clear();
             p.loadout_reported = false;
         }
         self.back_show(id);
@@ -57,6 +63,7 @@ impl Server {
     pub(crate) fn back_show(&mut self, id: u8) {
         let Some(p) = self.players.get_mut(&id) else { return };
         let mut weapons = p.carried.clone();
+        weapons.retain(|w| !p.confiscated.contains(w));
         // A loadout only scripts filled doesn't list what the player picked up.
         if let Some(l) = p.fighter.loadout.as_ref().filter(|_| p.loadout_reported) {
             weapons.retain(|w| l.weapons.contains_key(w));

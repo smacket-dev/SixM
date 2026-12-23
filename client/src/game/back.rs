@@ -29,9 +29,9 @@ pub fn pick(owned: &[u32], long: impl Fn(u32) -> bool) -> Vec<u32> {
 }
 
 /// What to add to and take from a body whose inventory holds `has`: `carried` is what its player reported, `hand`
-/// the weapons in its hand or on their way there, which are left alone.
+/// the weapons in its hand or on their way there, which are left alone. Only long guns are added, whatever was reported.
 pub fn plan(has: &[u32], carried: &[u32], hand: &[u32], long: impl Fn(u32) -> bool) -> (Vec<u32>, Vec<u32>) {
-    let add = carried.iter().copied().filter(|w| !has.contains(w) && !hand.contains(w)).collect();
+    let add = carried.iter().copied().filter(|w| long(*w) && !has.contains(w) && !hand.contains(w)).collect();
     let remove = has.iter().copied().filter(|w| long(*w) && !carried.contains(w) && !hand.contains(w)).collect();
     (add, remove)
 }
@@ -63,5 +63,7 @@ mod tests {
         // Just picked up and drawn, not reported yet: left alone.
         assert_eq!(plan(&[15], &[], &[15], long), (vec![], vec![]));
         assert_eq!(plan(&[11], &[11], &[], long), (vec![], vec![]));
+        // A pistol reported as a long gun.
+        assert_eq!(plan(&[], &[2, 11], &[], long), (vec![11], vec![]));
     }
 }

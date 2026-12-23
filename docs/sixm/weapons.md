@@ -80,7 +80,8 @@ end, true)
 SixM v0.2, protocol 24. Players see each other's long guns: rifles, shotguns, sniper rifles, machine guns, launchers. The
 player's game says which of its weapons those are, since the server keeps no weapon list, and sends up to two when they
 change. Once a game has reported its loadout, the server shows only guns in it. It tells the others in the routing bucket, gives
-the list to late joiners, and takes a gun off when a script removes it. Other games put the guns in the player's body's
+the list to late joiners, and takes a gun off when a script removes it, until a script gives
+it back or the player finds another. Other games put the guns in the player's body's
 inventory without drawing them, and GTA VI shows them on the body. The one in the player's hands isn't shown twice.
 
 - Client scripts: `SixM.ShowBackWeapons(false)` takes this player's guns off its back for everyone until it is called

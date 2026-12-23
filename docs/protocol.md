@@ -533,11 +533,12 @@ others drop), or change bucket (carried to the new bucket); and an entity's when
   still lands); carriages of a deleted engine lose their link, and a routing bucket move drops it. Late joiners get
   engines before carriages. Senders send on change; a rotor change under 1/16 is not worth a packet (`VehicleExt::differs`).
 - **Pilots own aircraft** (protocol 24, `server/src/pilots.rs`): four times a second the server looks for players in the
-  pilot's seat (`seat` 0, class 1, 5 or 6, alive) without a network aircraft. The nearest network vehicle of the same
-  model within 15 m that is an aircraft (or whose class isn't known) and that no other player is flying becomes theirs
+  pilot's seat (`seat` 0, class 1, 5 or 6, alive) without a network aircraft, for 5 s after they sat down. The nearest network
+  vehicle of the same model within 15 m whose known class is an aircraft becomes theirs, unless another player is
+  flying it or sat at its controls first
   (NetOwner, new epoch). The player's own `pos` must be within 25 m of `veh_pos`, and a player takes at most one over
   every 2 s. This happens once per flight, so a script's `set owner` during it stands. The aircraft stays
-  with its last pilot after landing.
+  with its last pilot after landing. A pilot can't `NetDelete` an aircraft the server made.
 
 ## Sounds (SixM v0.2, protocol 15; `revived_proto::sound`, `server/src/sound.rs`, docs/sixm/sounds.md)
 - **Anchor**: tag u8, then 1 Coord: place f32×3; 2 Player: id u8, place f32×3; 3 Entity: NetId, place f32×3. Every

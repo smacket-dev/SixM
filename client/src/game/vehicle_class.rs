@@ -80,6 +80,8 @@ pub(super) struct ClassState {
     cruise: BTreeMap<usize, (f32, bool)>,
     /// SixM v0.2 (protocol 24): `light_bits` scripts here set, without the siren itself.
     lights: BTreeMap<usize, (Option<u32>, u8)>,
+    /// SixM v0.2 (protocol 24): vehicles whose last driver left the engine off, with its automatic start off.
+    stalled: BTreeMap<usize, (Option<u32>, ())>,
 }
 
 /// The entry of `veh` in `m`, unless it was for an earlier vehicle at the same address (pool slot and generation).
@@ -187,6 +189,7 @@ impl World {
         }
         let want = &want;
         self.class.lights.remove(&veh); // their driver decides now
+        self.class.stalled.remove(&veh);
         let n = self.class_natives();
         let had = current(&self.class.applied, veh);
         if had.is_some_and(|h| !h.differs(want)) {
@@ -296,6 +299,7 @@ impl World {
                 self.class.anchored.insert(veh, on);
             }
             VehicleControl::Engine { on, instantly } => {
+                self.class.stalled.remove(&veh); // the script decides now
                 cmd::invoke(n.engine_set.ok_or_else(|| missing("SET_VEHICLE_ENGINE_ON"))?, Args::new().handle(h).bool(on).bool(instantly).bool(true), 0);
             }
             VehicleControl::TrainSpeed(v) => {
@@ -358,11 +362,17 @@ impl World {
         if self.cars.values().any(|c| c.ptr == veh) {
             return; // still theirs
         }
-        let Some(had) = current(&self.class.applied, veh) else { return };
-        let lights = self.lights_set(veh);
-        self.class.lights.insert(veh, (engine::Pool::Vehicles.slot_of(veh), lights));
-        self.class.applied.remove(&veh);
-        if drive && !had.has(ext_bits::ENGINE_ON) {
+        if let Some(had) = current(&self.class.applied, veh) {
+            let (slot, lights) = (engine::Pool::Vehicles.slot_of(veh), self.lights_set(veh));
+            self.class.lights.insert(veh, (slot, lights));
+            self.class.applied.remove(&veh);
+            if !had.has(ext_bits::ENGINE_ON) {
+                self.class.stalled.insert(veh, (slot, ()));
+            }
+        }
+        // A script's change (no `drive`) leaves that for whoever drives next.
+        if drive && current(&self.class.stalled, veh).is_some() {
+            self.class.stalled.remove(&veh);
             if let Some(f) = self.native(N_SET_VEHICLE_ENGINE_ON) {
                 cmd::invoke(f, Args::new().handle(Handle(engine::script_handle(veh))).bool(true).bool(false).bool(false), 0);
             }
@@ -385,5 +395,6 @@ impl World {
         self.class.anchored.remove(&veh);
         self.class.cruise.remove(&veh);
         self.class.lights.remove(&veh);
+        self.class.stalled.remove(&veh);
     }
 }
