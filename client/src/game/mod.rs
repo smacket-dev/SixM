@@ -189,6 +189,17 @@ impl Camera {
     /// bottom-right. Points off screen give values outside 0..1 (useful for edge arrows).
     /// `None` if the point is behind the camera.
     pub fn project(&self, world: [f64; 3]) -> Option<[f32; 2]> {
+        let clip = self.clip(world);
+        if clip[3] <= 1e-6 {
+            return None;
+        }
+        let ndc_x = clip[0] / clip[3];
+        let ndc_y = clip[1] / clip[3];
+        Some([(ndc_x + 1.0) * 0.5, (1.0 - ndc_y) * 0.5])
+    }
+
+    /// A world point in clip space (Direct3D's, before the division by the last number).
+    pub fn clip(&self, world: [f64; 3]) -> [f32; 4] {
         let rel = [
             (world[0] - self.pos[0]) as f32,
             (world[1] - self.pos[1]) as f32,
@@ -200,12 +211,7 @@ impl Camera {
         for (col, out) in clip.iter_mut().enumerate() {
             *out = (0..4).map(|row| rel[row] * m[row][col]).sum();
         }
-        if clip[3] <= 1e-6 {
-            return None;
-        }
-        let ndc_x = clip[0] / clip[3];
-        let ndc_y = clip[1] / clip[3];
-        Some([(ndc_x + 1.0) * 0.5, (1.0 - ndc_y) * 0.5])
+        clip
     }
 
     /// Straight-line distance from the camera, metres.

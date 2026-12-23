@@ -236,6 +236,40 @@ declare function IsNuiFocusKeepingInput(): boolean;
 declare function SendLoadingScreenMessage(jsonString: string): boolean;
 /** Closes a `loadscreen_manual_shutdown 'yes'` loading screen. */
 declare function ShutdownLoadingScreenNui(): void;
+// SixM v0.5: in-world pages (FiveM's DUI). A page opens at its own size and shows on a runtime texture; draw it
+// each frame with DrawSpritePoly (in the world) or DrawSprite (on the screen). Pages close when the resource stops.
+/** Opens a page: https://, http://, nui://<this resource>/file.html or https://cfx-nui-<this resource>/file.html, 1 to 2048 pixels a side. 0 if it can't (see the log). */
+declare function CreateDui(url: string, width: number, height: number): number;
+declare function DestroyDui(duiObject: number): void;
+/** The page finished loading. */
+declare function IsDuiAvailable(duiObject: number): boolean;
+/** What CreateRuntimeTextureFromDuiHandle takes. */
+declare function GetDuiHandle(duiObject: number): string;
+/** Opens another address in the page's place; its textures follow. */
+declare function SetDuiUrl(duiObject: number, url: string): void;
+/** A JSON message to the page: a `message` event on its window. Kept until the page loads. */
+declare function SendDuiMessage(duiObject: number, jsonString: string): void;
+/** Mouse input for the page, in its own pixels. */
+declare function SendDuiMouseMove(duiObject: number, x: number, y: number): void;
+declare function SendDuiMouseDown(duiObject: number, button: 'left' | 'middle' | 'right'): void;
+declare function SendDuiMouseUp(duiObject: number, button: 'left' | 'middle' | 'right'): void;
+declare function SendDuiMouseWheel(duiObject: number, deltaY: number, deltaX: number): void;
+/** A texture dictionary for textures made at run time. */
+declare function CreateRuntimeTxd(name: string): number;
+/** Names a page's picture for draws. 0 if it can't (see the log). */
+declare function CreateRuntimeTextureFromDuiHandle(txd: number, txn: string, duiHandle: string): number;
+declare function RequestStreamedTextureDict(textureDict: string, p1?: boolean): void;
+/** True for runtime dictionaries. The game's own textures aren't reachable yet. */
+declare function HasStreamedTextureDictLoaded(textureDict: string): boolean;
+declare function SetStreamedTextureDictAsNoLongerNeeded(textureDict: string): void;
+/** Not possible in GTA VI yet: logs that once. Draw the page with DrawSpritePoly instead. */
+declare function AddReplaceTexture(origTxd: string, origTxn: string, newTxd: string, newTxn: string): void;
+declare function RemoveReplaceTexture(origTxd: string, origTxn: string): void;
+/** An in-world page's texture on the screen, this frame: centre and size (0..1), turned by heading degrees. */
+declare function DrawSprite(textureDict: string, textureName: string, screenX: number, screenY: number, width: number, height: number, heading: number, red: number, green: number, blue: number, alpha: number): void;
+/** An in-world page's texture on a triangle in the world, this frame. It shows from the side its corners go round counter-clockwise; u and v (0..1) say where each corner is on the page. */
+declare function DrawSpritePoly(x1: number, y1: number, z1: number, x2: number, y2: number, z2: number, x3: number, y3: number, z3: number, red: number, green: number, blue: number, alpha: number, textureDict: string, textureName: string, u1: number, v1: number, w1: number, u2: number, v2: number, w2: number, u3: number, v3: number, w3: number): void;
+declare function DrawTexturedPoly(x1: number, y1: number, z1: number, x2: number, y2: number, z2: number, x3: number, y3: number, z3: number, red: number, green: number, blue: number, alpha: number, textureDict: string, textureName: string, u1: number, v1: number, w1: number, u2: number, v2: number, w2: number, u3: number, v3: number, w3: number): void;
 /** Used by RegisterNuiCallback: answers callback request `request` with JSON text. */
 declare function SixMNuiReplyJson(request: number, jsonText: string): boolean;
 

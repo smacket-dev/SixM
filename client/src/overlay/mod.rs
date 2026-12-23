@@ -14,6 +14,7 @@
 pub mod win;
 
 use crate::core::session::GhostView;
+use sixm_nui::raster::Vertex;
 
 /// What the tick hands the overlay each frame.
 #[derive(Clone, Debug, Default)]
@@ -140,10 +141,21 @@ pub enum ScriptItem {
     Text { x: f32, y: f32, text: String, px: f32, rgb: [u8; 3], align: sixm_lua_client::Align, wrap: [f32; 2], outline: bool },
     Rect { x: f32, y: f32, w: f32, h: f32, rgb: [u8; 3] },
     Lines { pts: Vec<(f32, f32)>, rgb: [u8; 3], closed: bool },
+    /// SixM v0.5: half of an in-world page, for `sixm_nui::raster`. `under`: only where nothing is drawn yet.
+    Page { surface: u32, corners: [Vertex; 3], rgb: [u8; 3], under: bool },
 }
 
 /// Alpha below this isn't drawn (GDI has no blending here).
 pub const MIN_ALPHA: u8 = 40;
+
+/// Whether the camera sees a triangle's front: the side its corners go round counter-clockwise, as FiveM's
+/// `DrawSpritePoly` draws it.
+fn faces(c: &[[f64; 3]; 3], eye: [f64; 3]) -> bool {
+    let d = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let (u, v, e) = (d(c[1], c[0]), d(c[2], c[0]), d(eye, c[0]));
+    let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    n[0] * e[0] + n[1] * e[1] + n[2] * e[2] > 0.0
+}
 
 /// Lays out scripts' draws for a client area of `w` × `h`. `t` (seconds) bobs markers that ask for it.
 pub fn script_items(draws: &[sixm_lua_client::Draw], camera: Option<&crate::game::Camera>, w: f32, h: f32, t: f32) -> Vec<ScriptItem> {
@@ -159,8 +171,39 @@ pub fn script_items(draws: &[sixm_lua_client::Draw], camera: Option<&crate::game
         Anchor::Screen(p) => Some(*p),
         Anchor::World(o, off) => project(*o).map(|p| [p[0] + off[0], p[1] + off[1]]),
     };
+    // In-world pages first, the nearest first and each under what's there, so the pixel budget goes to the near
+    // ones; everything else covers them. The overlay can't see the game's depth, so walls don't.
+    let mut pages: Vec<(f64, ScriptItem)> = Vec::new();
+    if let Some(cam) = camera {
+        for d in draws {
+            let Draw::SpritePoly { surface, corners, uv, rgba } = d else { continue };
+            if rgba[3] < MIN_ALPHA || !faces(corners, cam.pos) {
+                continue;
+            }
+            let v = std::array::from_fn(|i| Vertex { clip: cam.clip(corners[i]), uv: uv[i] });
+            let centre = std::array::from_fn(|k| corners.iter().map(|c| c[k]).sum::<f64>() / 3.0);
+            pages.push((cam.distance(centre), ScriptItem::Page { surface: *surface, corners: v, rgb: [rgba[0], rgba[1], rgba[2]], under: true }));
+        }
+    }
+    pages.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out.extend(pages.into_iter().map(|p| p.1));
     for d in draws {
         match d {
+            Draw::Sprite { surface, at, size, heading, rgba } if rgba[3] >= MIN_ALPHA => {
+                let Some(p) = place(at) else { continue };
+                // Turned in pixels, so a turned page keeps its shape.
+                let (sin, cos) = heading.to_radians().sin_cos();
+                let (hw, hh) = (size[0] * pic.w / 2.0, size[1] * pic.h / 2.0);
+                let corner = |u: f32, v: f32| {
+                    let (x, y) = ((u * 2.0 - 1.0) * hw, (v * 2.0 - 1.0) * hh);
+                    let (x, y) = (p[0] * pic.w + x * cos - y * sin, p[1] * pic.h + x * sin + y * cos);
+                    Vertex { clip: [x / pic.w * 2.0 - 1.0, 1.0 - y / pic.h * 2.0, 0.0, 1.0], uv: [u, v] }
+                };
+                let (a, b, c, d) = (corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0));
+                for corners in [[a, b, c], [a, c, d]] {
+                    out.push(ScriptItem::Page { surface: *surface, corners, rgb: [rgba[0], rgba[1], rgba[2]], under: false });
+                }
+            }
             Draw::Text { text, at, style } if style.rgba[3] >= MIN_ALPHA && !text.is_empty() => {
                 let Some(p) = place(at) else { continue };
                 let (x, y) = px(p);
@@ -300,6 +343,32 @@ mod tests {
         // A cylinder: four sides and two rings.
         assert_eq!(items.len(), 3 + 6, "{items:?}");
         assert!(script_items(&draws, None, 1920.0, 1080.0, 0.0).len() == 2, "no camera: only screen items");
+    }
+
+    #[test]
+    fn in_world_pages_face_the_camera_and_sort_by_distance() {
+        use sixm_lua_client::{Anchor, Draw};
+        let cam = crate::game::Camera {
+            pos: [0.0, 0.0, 0.0],
+            view_proj: [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]],
+        };
+        let uv = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
+        // Bottom left, bottom right, top right as the camera sees it.
+        let at = |surface: u32, y: f64| Draw::SpritePoly { surface, corners: [[-1.0, y, -1.0], [1.0, y, -1.0], [1.0, y, 1.0]], uv, rgba: [255; 4] };
+        let back = Draw::SpritePoly { surface: 9, corners: [[1.0, 5.0, 1.0], [1.0, 5.0, -1.0], [-1.0, 5.0, -1.0]], uv, rgba: [255; 4] };
+        let rect = Draw::Rect { at: Anchor::Screen([0.5, 0.5]), size: [0.1, 0.1], rgba: [255; 4] };
+        let sprite = Draw::Sprite { surface: 3, at: Anchor::Screen([0.5, 0.5]), size: [0.5, 0.5], heading: 90.0, rgba: [255; 4] };
+        let items = script_items(&[rect, at(1, 4.0), at(2, 8.0), back, sprite], Some(&cam), 1600.0, 900.0, 0.0);
+        let order: Vec<u32> = items.iter().filter_map(|i| if let ScriptItem::Page { surface, .. } = i { Some(*surface) } else { None }).collect();
+        assert_eq!(order, [1, 2, 3, 3], "near to far, the back side not at all, 2D last");
+        assert!(matches!(items[2], ScriptItem::Rect { .. }), "drawn over the world's pages");
+        let ScriptItem::Page { corners, .. } = &items[0] else { panic!() };
+        assert_eq!((corners[2].clip, corners[2].uv), ([1.0, 1.0, 0.0, 4.0], [1.0, 0.0]));
+        // Turned a quarter clockwise, the page's top left is at the top right: 225 px right, 400 px up of the middle.
+        let ScriptItem::Page { corners, .. } = &items[3] else { panic!() };
+        let [x, y, ..] = corners[0].clip;
+        assert!((x - 225.0 / 800.0).abs() < 1e-5 && (y - 400.0 / 450.0).abs() < 1e-5, "{x} {y}");
+        assert!(script_items(&[at(1, 4.0)], None, 1600.0, 900.0, 0.0).is_empty());
     }
 
     #[test]
