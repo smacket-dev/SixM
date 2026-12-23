@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Other players now take cover, sit on benches and shoot out of vehicles, and their weapons show what is fitted to them
+  (docs/sixm/stance.md), **protocol 24** (events 104-105, two state flags; protocols 0-23 are refused). Crouching
+  shows at once on a standing player instead of within 2 seconds. Players who join later or change routing bucket see it
+  too. The aim pitch no longer travels in the armor field, where the server read it as armor. An area hand-off no longer
+  dresses an NPC of this game's own again, or a copy in the clothes of another model, either of which could crash the game.
+  `revived-bot --stance` and `--weapon-look` test it without the game. Not verified in game.
 - Browser pages on screens in the world (docs/sixm/nui.md#in-world-pages), FiveM's DUI, no protocol change: `CreateDui`,
   `DestroyDui`, `IsDuiAvailable`, `SetDuiUrl`, `GetDuiHandle`, `SendDuiMessage`, `SendDuiMouse*`, runtime textures from
   them, `DrawSpritePoly` and `DrawSprite`, in Lua and JavaScript. Pages render off screen, stop when nobody draws them,

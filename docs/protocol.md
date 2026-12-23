@@ -4,7 +4,12 @@ Implemented in `crates/revived-proto` (encoding) and `crates/revived-net` (acks,
 clock sync, interpolation). Any wire change bumps `PROTO` (`revived_proto::PROTO`) in the same commit
 as this file. Client and server refuse a different `PROTO`.
 
-**SixM protocol 23 (v0.4 bulk lane):** `PROTO` is 23. Adds messages 19 (Bulk) and 20 (BulkAck; below, "Bulk lane"):
+**SixM protocol 24 (v0.2 cover, sitting, drive-bys and attachments):** `PROTO` is 24. Adds PlayerState flag bits 13
+(`in_cover`) and 14 (`drive_by`) and events 104 (Sit) and 105 (WeaponLook; below, "Stance"; docs/sixm/stance.md). The
+game client now sends where it aims as `aim` and no longer puts the pitch in `armor`. Older builds (protocols 0-23)
+are refused with WrongVersion in their own version.
+
+**SixM protocol 23 (v0.4 bulk lane):** `PROTO` was 23. Adds messages 19 (Bulk) and 20 (BulkAck; below, "Bulk lane"):
 client script downloads (ResourceData) and latent events (Latent) leave the reliable part of packets for a lane of
 their own, in chunks of up to 1,120 bytes instead of 480. Older builds (protocols 0-22) are refused with WrongVersion
 in their own version.
@@ -228,6 +233,8 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 88 | WantedSet | level u8 (0..6). s→c to the player itself: the server set its wanted level (a server script, or a report above its bucket's maximum); its game takes it and reports it back with Wanted (protocol 17) |
 | 89 | WantedRules | max u8 (0..6), dispatch_off u32 (bit n = FiveM dispatch service n is off; bits 1-15 only). s→c on join, on a routing bucket move and on every change: the rules of the receiver's bucket (protocol 17) |
 | 96 | Latent | id u32 (the sender's number for the event), part u8 (0 first, 1 more, 2 cancel); first: name str ≤ 128, total u32 (1 to 4 MiB); first and more: len u16 (1-1120) + bytes. Both ways, in the bulk lane: one part of a latent script event (protocol 21; below, "Latent events") |
+| 104 | Sit | id u8, scenario u32 (the game's scenario type hash; 0 = up again). Both ways: a player sits, leans or otherwise uses a scenario of the world (protocol 24; below, "Stance") |
+| 105 | WeaponLook | id u8, weapon u32, count u8 (≤ 16), count × item hash u32. Both ways: what is fitted to the weapon the player holds (protocol 24; below, "Stance") |
 
 Ids in Chat, Outfit, Shot and Hit are the sender's: clients send 0, the server fills them in.
 
@@ -490,6 +497,15 @@ Behaviour follows FiveM's public [voice documentation](https://docs.fivem.net/do
 - **The wanted player hosts the police** of its area (ambient sync, A116); when it leaves, the area goes to the next
   host, the most wanted first. While a bucket's police dispatch is off a wanted level doesn't move hosting.
 
+## Stance (SixM v0.2, protocol 24; `server/src/stance.rs`, docs/sixm/stance.md)
+- **Flags in every state:** crouching (bit 10), `in_cover` (bit 13) and `drive_by` (bit 14, only with `in_vehicle`; `aim`
+  says where). Nothing to keep: a joiner sees them in the first snapshot.
+- **Sit (104) and WeaponLook (105)** are said on change and again every 10 s. The server fills in the id, keeps the
+  newest per player, relays changes only, and tells joiners and the players of a bucket someone moves to. A
+  look's items are sorted, without doubles or zeros.
+- Nobody sits dead or in a vehicle: the server says `scenario` 0 for them itself and refuses such reports. Both kinds
+  together are limited to 5 a second per player (burst 15); getting up is always let through.
+
 ## Animations and attachments (SixM v0.2, protocol 13; `revived_proto::anim`, `server/src/anims.rs`, docs/sixm/animations.md)
 
 An **EntityRef** names what an animation or attachment acts on:
@@ -550,7 +566,8 @@ others drop), or change bucket (carried to the new bucket); and an entity's when
 flags     u16  bit0 in_vehicle, bit1 paused/menu, bit2 aiming, bit3 firing, bit4 dead,
                bit5 jumping, bit6 ragdoll, bit7 in_interior, bit8 veh_colours (wire only, B102),
                bit9 climbing/vaulting, bit10 crouching (B116; older builds pass them through),
-               bit11 aim_dir (wire only, B117), bit12 veh_ext (wire only, protocol 11)
+               bit11 aim_dir (wire only, B117), bit12 veh_ext (wire only, protocol 11),
+               bit13 in_cover, bit14 drive_by (protocol 24)
 pos       f64×3  world metres (x + 32·sx, y + 32·sy, z)
 heading   f32    radians, 0 = facing +y (north), counter-clockwise seen from above (+90° = facing -x,
                  west): heading = atan2(-forward.x, forward.y) of the ped's forward row (A66, B95)
@@ -573,8 +590,9 @@ aim_yaw   u16    where the player aims, same convention as heading, in 2π/65536
 aim_pitch i16    + up, ±32767 = ±90° (clamped)
 ```
 **Aim (B117):** `PlayerState::aim = Some([yaw, pitch])` (radians) replaces A105's stopgap of the camera yaw in
-`heading` and the pitch in `armor` while AIMING. Send it whenever the player aims (AIMING or FIRING), `None`
-otherwise; `heading` stays the body's facing. Receivers interpolate it (yaw the short way) only between two
+`heading` and the pitch in `armor` while AIMING. Send it whenever the player aims (AIMING, FIRING or DRIVE_BY), `None`
+otherwise. `heading` is the body's facing; while aiming on foot the game client sends the aim's yaw there too, since
+a body on foot turns to where it aims. Receivers interpolate it (yaw the short way) only between two
 samples that both have it.
 The `in_vehicle` flag decides whether the vehicle part follows. A whole state is 53 to 149 bytes; the server packs a
 tick's movement by encoded size into 980 bytes per datagram (`server/src/snapshot.rs`), which leaves at least 190 for

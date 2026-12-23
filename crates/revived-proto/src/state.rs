@@ -26,6 +26,10 @@ pub mod flags {
     /// [`crate::VehicleExt`], 12 bytes after `colours`). Set by the encoder from `VehicleState::ext`, cleared by
     /// the decoder, so in memory it is always 0.
     pub const VEH_EXT: u16 = 1 << 12;
+    /// SixM v0.2 (protocol 24): behind cover (docs/sixm/stance.md). With `AIMING`: leaning out to aim.
+    pub const IN_COVER: u16 = 1 << 13;
+    /// SixM v0.2 (protocol 24): a gun out of the vehicle, along `aim`. Only means something with `IN_VEHICLE`.
+    pub const DRIVE_BY: u16 = 1 << 14;
 }
 
 /// `PlayerState.move` (docs/protocol.md).
@@ -395,6 +399,22 @@ mod tests {
         let out = round_trip(&s);
         assert!(out.has(flags::CLIMBING) && out.has(flags::CROUCHING) && !out.has(flags::VEH_COLOURS));
         assert_eq!(out, s);
+    }
+
+    /// SixM v0.2 (protocol 24): in a whole state and in a delta.
+    #[test]
+    fn cover_and_drive_by_reach_the_receiver() {
+        let base = PlayerState::default();
+        let mut s = base;
+        s.set(flags::IN_COVER, true);
+        assert_eq!(round_trip(&s), s);
+        assert_eq!(crate::StateDelta::between(&base, &s).unwrap().apply(&base), Some(s));
+        let mut car = PlayerState { aim: Some([0.0, 0.0]), ..base };
+        car.set_vehicle(Some(VehicleState { model: 3, ..Default::default() }));
+        let mut gun = car;
+        gun.set(flags::DRIVE_BY, true);
+        assert_eq!(round_trip(&gun), gun);
+        assert_eq!(crate::StateDelta::between(&car, &gun).unwrap().apply(&car), Some(gun));
     }
 
     #[test]

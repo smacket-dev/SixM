@@ -258,11 +258,13 @@ impl GameApi for RealGame {
         if w >> 63 != 0 {
             s.weapon = w as u32;
             s.set(revived_proto::flags::AIMING, w >> 32 & 1 != 0);
-            // A105: while aiming, the heading is the camera's yaw and the (otherwise unused) armor byte its pitch.
-            let aim = super::LOCAL_AIM.load(std::sync::atomic::Ordering::Relaxed);
-            if w >> 32 & 1 != 0 && aim >> 63 != 0 {
-                s.heading = f32::from_bits((aim >> 16) as u32);
-                s.armor = (aim & 0xff) as u8;
+            s.set(revived_proto::flags::IN_COVER, w >> 36 & 1 != 0);
+            s.set(revived_proto::flags::DRIVE_BY, w >> 37 & 1 != 0);
+            // A105: while aiming on foot, the heading is the camera's yaw. (Until protocol 24 the pitch went out in
+            // the armor byte, which the server reads as armor.)
+            s.aim = super::local_aim().filter(|_| w >> 32 & 1 != 0 || w >> 37 & 1 != 0);
+            if let Some([yaw, _]) = s.aim.filter(|_| w >> 37 & 1 == 0) {
+                s.heading = yaw;
             }
             s.set(revived_proto::flags::JUMPING, w >> 33 & 1 != 0);
             s.set(super::FLAG_CLIMBING, w >> 34 & 1 != 0);
