@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Browser pages on screens in the world (docs/sixm/nui.md#in-world-pages), FiveM's DUI, no protocol change: `CreateDui`,
+  `DestroyDui`, `IsDuiAvailable`, `SetDuiUrl`, `GetDuiHandle`, `SendDuiMessage`, `SendDuiMouse*`, runtime textures from
+  them, `DrawSpritePoly` and `DrawSprite`, in Lua and JavaScript. Pages render off screen, stop when nobody draws them,
+  share a copy budget and close with their resource. `resources/screen-example` shows one. The overlay draws them, so
+  they show through walls. Browser fixes on the way: pages opened while the browser is still starting no longer
+  fail, a page that fails to load is closed, and a page stopped from leaving its site isn't treated as failed.
+  Not verified in game.
 - Editor typings for Lua scripts (docs/sixm/scripting.md#editor-typings), generated from the JavaScript typings, and release
   archives now carry both in `server/types/`. A natives parity list (docs/sixm/natives.md) shows which FiveM functions
   SixM has and which GTA VI natives have public names. No protocol change.

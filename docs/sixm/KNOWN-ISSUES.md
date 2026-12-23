@@ -4,6 +4,9 @@
 
 - **Bulk lane.** Script downloads and latent events have been measured only with bots and simulated links. A line whose
   queue is shorter than a server tick (50 ms) carries them at 40 to 60% of its speed ([measurements](CAPACITY.md)).
+- **In-world pages.** Pages drawn on screens in the world show through walls and peds, because SixM's overlay draws them
+  and can't see the game's depth. They need the overlay (`SIXM_OVERLAY=1`), and the game's own textures can't be
+  replaced ([browser UI](nui.md#in-world-pages)). Not verified in game.
 - **Event order.** Latent and ordinary events keep no order between them ([scripting](scripting.md)).
 
 ## Experimental 0.0.92-sixm.6
