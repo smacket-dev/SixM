@@ -403,10 +403,10 @@ impl Sim {
 
     fn new_profile(n: usize, opts: Opts, capacity: bool) -> Self {
         let max_players = if capacity {
-            assert!(matches!(n, 16 | 32 | 48));
+            assert!(matches!(n, 16 | 32 | 48 | 128));
             u8::try_from(n).expect("bounded simulation-only cap")
         } else {
-            16
+            u8::try_from(n.max(16)).expect("client count checked in main")
         };
         let cfg = Config { max_players, scoped_sync: opts.scoped, streaming: opts.streaming, ..Config::default() };
         let clients = (0..n).map(|i| {
@@ -1140,7 +1140,7 @@ fn main() {
         match args[i].as_str() {
             "--clients" => {
                 i += 1;
-                counts = args[i].split(',').map(|s| s.trim().parse().expect("--clients: numbers 1..16")).collect();
+                counts = args[i].split(',').map(|s| s.trim().parse().expect("--clients: numbers")).collect();
             }
             "--seconds" => {
                 i += 1;
@@ -1211,7 +1211,7 @@ fn main() {
         }
         i += 1;
     }
-    assert!(counts.iter().all(|&n| (2..=16).contains(&n)), "--clients: 2..16 each");
+    assert!(counts.iter().all(|&n| (2..=usize::from(MAX_PLAYERS)).contains(&n)), "--clients: 2..{MAX_PLAYERS} each");
     let opts = Opts {
         scoped,
         layout,
@@ -1254,15 +1254,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn capacity_probe_checks_the_48_limit_and_exercises_a_split_encoded_roster() {
+    fn capacity_probe_checks_the_128_limit_and_exercises_a_split_encoded_roster() {
         use revived_server::convar::{Convars, Kind};
         assert_eq!(Config::default().max_players, 16);
-        assert_eq!(Config::parse("max_players = 48").unwrap().max_players, 48);
-        assert!(Config::parse("max_players = 49").is_err());
+        assert_eq!(Config::parse("max_players = 128").unwrap().max_players, 128);
+        assert!(Config::parse("max_players = 129").is_err());
         let mut c = Convars::default();
-        assert!(c.set(Kind::Server, "sv_maxclients", "49").is_err());
-        assert!(c.set(Kind::Server, "sv_maxclients", "48").is_ok());
-        assert_eq!(c.value("sv_maxclients"), Some("48"));
+        assert!(c.set(Kind::Server, "sv_maxclients", "129").is_err());
+        assert!(c.set(Kind::Server, "sv_maxclients", "128").is_ok());
+        assert_eq!(c.value("sv_maxclients"), Some("128"));
         capacity_row(48, 1, capacity_opts(Layout::Clustered, false), false);
     }
 

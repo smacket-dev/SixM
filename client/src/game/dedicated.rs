@@ -2022,7 +2022,7 @@ impl World {
         self.retry.retain(|id, _| streamed(*id));
         self.entry_wait.retain(|id, _| streamed(*id));
         // SixM: only player slots. Ambient and test requests use separate ranges.
-        let unused: Vec<_> = self.models.pending.range(1..=16).map(|(&id, _)| id).filter(|&id| !streamed(id)).collect();
+        let unused: Vec<_> = self.models.pending.range(1..=revived_proto::MAX_PLAYERS).map(|(&id, _)| id).filter(|&id| !streamed(id)).collect();
         for id in unused {
             self.models.done(id);
         }
@@ -6127,7 +6127,7 @@ fn session_bar(peers: &[Peer]) -> [String; 5] {
         (id, false) if id == u32::from(revived_proto::AMBIENT_POPULATION_OFF) => ("No traffic here".to_string(), false),
         (id, false) => (peers.iter().find(|p| u32::from(p.id) == id).map_or(format!("#{id}'s area"), |p| format!("{}'s area", p.name)), false),
     };
-    [host, format!("{}/16", peers.len() + 1), if rtt == u32::MAX { String::new() } else { format!("{rtt} ms") }, area_text, if mine { "1".into() } else { "0".into() }]
+    [host, format!("{}/{}", peers.len() + 1, crate::core::session::welcome_max_players()), if rtt == u32::MAX { String::new() } else { format!("{rtt} ms") }, area_text, if mine { "1".into() } else { "0".into() }]
 }
 
 /// Hide tags (but keep edge markers) further than this, metres.

@@ -33,7 +33,8 @@ The public [OneSync architecture guide](https://docs.fivem.net/docs/scripting-re
 | Concern | SixM implementation |
 | --- | --- |
 | Server view | The server keeps each player's latest full state. The per-recipient filter runs only when building snapshots. Recording, the roster, chat and game rules retain their existing inputs. |
-| Player focus | Each connection tracks distance in three dimensions, the stream state and the last send time for each peer. At the 16-player limit there are at most 240 directed pairs per tick. |
+| Player focus | Each connection tracks distance in three dimensions, the stream state and the last send time for each peer. At 16 players there are at most 240 directed pairs per tick, at 128 there are 16,256. |
+| Network entities | An entity within the interest radius is sent whenever its owner writes it. One farther away is sent once a second, where it is by then (protocol 30), so maps and scripts still find it. |
 | Stream-in and stream-out | Protocol 4 `StreamIn`, `StreamOut` and `StreamPolicy` events (see [protocol](../protocol.md#player-streaming-sixm-v02-protocol-4-serversrcscopers-revived_netstream)). Leaving visibility is a stream-out; leaving the session is a `Leave`. |
 | Simulation ownership | The existing ambient area manager selects hosts and moves followers between them. A source change clears pending appearances and the recipient's revision history. |
 | Entity properties | The host's existing outfit and vehicle component revisions drive reliable updates. The server uses the same nearest-entity list as the ambient relay, including its distance and capacity limits. |

@@ -9,7 +9,7 @@ bad links (loss/jitter), one ambient host, and extra joiners past max_players.
     python3 bot/soak/soak.py [--minutes 10] [--bots 16] [--max-players N] [--port 47777] [--seed 1] [--out DIR] [--loopback-source]
 
 SixM v0.3 (protocol 22): the server gets a sixm-server.toml in --out with max_players = --max-players (default: --bots,
-1..48) and perf_every = 10, and the summary adds its tick times and traffic from those perf lines.
+1..128) and perf_every = 10, and the summary adds its tick times and traffic from those perf lines.
 
 Use --loopback-source to bind every bot to IPv4 loopback, including overflow probes.
 
@@ -54,9 +54,20 @@ class Bot:
         self.killed = False
 
 
-def bot_args(rng, name, port, slot, kind, bad_share):
+def place(layout, slot, bots):
+    """Where a slot's bot walks its circle, metres."""
+    if layout == "clustered":  # everyone within a city block: the worst case for the server
+        side = max(1, round(bots ** 0.5))
+        return (slot % side) * 8.0, (slot // side) * 8.0
+    if layout == "spread":  # 8 groups along a line, 1.5 km apart: most players are out of each other's radius
+        group = slot * 8 // bots
+        return group * 1500.0 + (slot % 4) * 20.0, (slot // 4 % 8) * 20.0
+    return (slot % 4) * 60.0, (slot // 4) * 60.0  # "rows": as in the soaks before protocol 30
+
+
+def bot_args(rng, name, port, slot, kind, bad_share, at):
     a = ["--server", f"127.0.0.1:{port}", "--name", name, "--seed", str(rng.randint(1, 1 << 30))]
-    cx, cy = (slot % 4) * 60.0, (slot // 4) * 60.0
+    cx, cy = at
     a += ["--circle", f"{cx},{cy},30", "--speed", str(rng.choice([1.5, 4.0, 8.0]))]
     if kind == "driver":
         a += ["--vehicle", "b779a091", "--drive-from", "2", "--drive-to", "100000", "--speed", "18",
@@ -81,6 +92,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--minutes", type=float, default=10)
     ap.add_argument("--bots", type=int, default=16)
+    ap.add_argument("--layout", choices=["rows", "clustered", "spread"], default="rows", help="where the bots are")
+    ap.add_argument("--config", action="append", default=[], help="another line for the server's sixm-server.toml")
     ap.add_argument("--long-names", action="store_true", help="pad names to 24 bytes, so a full server's Welcome roster splits")
     ap.add_argument("--max-players", type=int, default=None, help="server player limit (default: --bots)")
     ap.add_argument("--port", type=int, default=47777)
@@ -94,10 +107,10 @@ def main():
     rng = random.Random(o.seed)
     os.makedirs(o.out, exist_ok=True)
     o.max_players = o.max_players or o.bots
-    if not 1 <= o.max_players <= 48:
-        ap.error("--max-players must be 1..48")
+    if not 1 <= o.max_players <= 128:
+        ap.error("--max-players must be 1..128")
     with open(os.path.join(o.out, "sixm-server.toml"), "w") as f:
-        f.write(f"max_players = {o.max_players}\nperf_every = 10\n")
+        f.write(f"max_players = {o.max_players}\nperf_every = 10\n" + "".join(l + "\n" for l in o.config))
     srv_log = open(os.path.join(o.out, "server.log"), "w")
     srv = subprocess.Popen([os.path.join(REL, "revived-server"), "--port", str(o.port), "--bind", "127.0.0.1", "--ambient"],
                            stdin=subprocess.PIPE, stdout=srv_log, stderr=subprocess.STDOUT, cwd=o.out)
@@ -113,7 +126,7 @@ def main():
         name = name or f"{kind[:3]}{slot}-{n}"
         if o.long_names:
             name = name.ljust(24, "x")[:24]
-        args = bot_args(rng, name, o.port, slot, kind, o.bad_links) + local_bind
+        args = bot_args(rng, name, o.port, slot, kind, o.bad_links, place(o.layout, slot, o.bots)) + local_bind
         if rng.random() < 0.3:
             args += ["--seconds", str(rng.randint(10, 90))]
         bots[slot] = Bot(name, args, os.path.join(o.out, f"bot-{n:04d}-{name}.log"), kind)
@@ -207,6 +220,24 @@ def perf_summary(srv_text):
     ]
 
 
+QUEUES = re.compile(r"perf queues: .*?; reliable total \d+/(\d+) max-one \d+/(\d+)")
+KINDS = re.compile(r"perf sent: B/s by kind: (.*)$", re.M)
+
+
+def queue_summary(srv_text):
+    """SixM v0.3: whether anyone's reliable events pile up, and what the server's bytes are for."""
+    out = []
+    peaks = [(int(a), int(b)) for a, b in QUEUES.findall(srv_text)]
+    if peaks:
+        third = max(1, len(peaks) // 3)
+        out.append(f"reliable events waiting, window peaks: one player {max(p[1] for p in peaks)} (first third {max(p[1] for p in peaks[:third])}, "
+                   f"last third {max(p[1] for p in peaks[-third:])}), everyone {max(p[0] for p in peaks)}")
+    kinds = [dict(x.rsplit(" ", 1) for x in l.split(", ")) for l in KINDS.findall(srv_text)]
+    if kinds:
+        out.append("sent, mean B/s: " + ", ".join(f"{k} {sum(int(r[k]) for r in kinds) / len(kinds):.0f}" for k in kinds[0]))
+    return out
+
+
 def roster_errors(name, text):
     """Join for an id already present or Leave for an unknown id, as this bot saw them: reliable events
     lost, duplicated or out of order."""
@@ -249,7 +280,7 @@ def report(o, finished, extra, samples, srv_dead):
         peak = max(s[2] for s in samples)
         lines.append(f"server: cpu {100 * (c1 - c0) / max(t1 - t0, 1):.2f}% of a core, rss {samples[0][2]:.1f} -> {samples[-1][2]:.1f} MB (peak {peak:.1f})")
     lines.append(f"server: {joins} joins, leaves {dict(leaves)}, refused {dict(refused)}")
-    lines += perf_summary(srv_text)
+    lines += perf_summary(srv_text) + queue_summary(srv_text)
     lines.append(f"anticheat: {cheats} findings (bots play legitimately: expected 0)")
     codes = collections.Counter()
     worst_age = collections.defaultdict(int)

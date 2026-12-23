@@ -84,6 +84,19 @@ pub fn server_toml_with(s: &HostSettings, directory: &str) -> String {
     t
 }
 
+/// SixM: what a full server of `players` asks of this PC's line (docs/sixm/CAPACITY.md, "What uplink each size needs").
+pub fn upload_note(players: u8) -> String {
+    let mbit = match players {
+        0..=16 => 4,
+        17..=32 => 9,
+        33..=48 => 16,
+        49..=64 => 25,
+        65..=96 => 45,
+        _ => 60,
+    };
+    format!("With all {players} in, this needs about {mbit} Mbit/s of upload. Measured with bots, not real players.")
+}
+
 fn server_toml_base(s: &HostSettings) -> String {
     format!(
         "# Written by the SixM Launcher {}\nport = {}\nbind = {}\npassword = {}\nmax_players = {}\nmotd = {}\nambient = {}\nname = {}\ndescription = {}\ntags = {}\nlobby = {}\npvp = {}\n", // SixM: name
@@ -91,7 +104,7 @@ fn server_toml_base(s: &HostSettings) -> String {
         s.port,
         quoted(s.bind.trim()),
         quoted(&s.password),
-        s.max_players.clamp(1, 16),
+        s.max_players.clamp(1, revived_proto::MAX_PLAYERS),
         quoted(&s.motd),
         s.world_sync,
         quoted(&revived_proto::info::clean(&s.name, revived_proto::info::MAX_SERVER_NAME)),
@@ -281,6 +294,15 @@ pub fn tail(path: &Path, n: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_big_server_is_written_as_asked_and_says_what_it_needs() {
+        for (asked, written) in [(48, 48), (128, 128), (200, 128)] {
+            let v: toml::Value = toml::from_str(&server_toml(&HostSettings { max_players: asked, ..Default::default() })).unwrap();
+            assert_eq!(v["max_players"].as_integer(), Some(written));
+        }
+        assert!(upload_note(16).contains("4 Mbit/s") && upload_note(128).contains("60 Mbit/s"));
+    }
 
     #[test]
     fn config_matches_host_server_ps1() {

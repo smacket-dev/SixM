@@ -848,7 +848,7 @@ fn ambient_host_is_chosen_and_others_get_the_entities_near_them() {
     assert!(!kb.is_empty() && kb.iter().all(|&k| (k as f64 * 10.0 - 100.0).abs() <= 151.0), "{kb:?}");
     assert!(ambient_keys(&w.clients[a]).is_empty(), "the host gets nothing back");
     let s = w.server.ambient.stats;
-    assert!(s.entities_out > 0 && s.not_host == 5, "b's 50 cars were 5 messages, all dropped: {s:?}");
+    assert!(s.entities_out > 0 && s.not_host == 3, "b's 50 cars were 3 messages, all dropped: {s:?}");
     // The host leaves: b (still offering) takes over, and stale entities are gone.
     w.clients[a].cut = true;
     for _ in 0..(10_000_000 / TICK_US as usize + 2) {
@@ -1454,3 +1454,6 @@ mod stance;
 // SixM v0.5 (protocol 19): the client mod policy.
 #[path = "session/mods.rs"]
 mod mods;
+// SixM v0.3 (protocol 30): a full 128-player server.
+#[path = "session/full.rs"]
+mod full;

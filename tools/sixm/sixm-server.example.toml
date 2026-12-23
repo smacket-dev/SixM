@@ -8,6 +8,7 @@ ambient = false
 scoped_sync = false
 record = ""
 download_rate = 256
+movement_rate = 32
 perf_every = 0
 # SixM v0.3: server directory (docs/sixm/directory.md). Off unless both are set:
 # lobby = "public"                    # "public" = listed, "private" = join code only, "local" = never registered
