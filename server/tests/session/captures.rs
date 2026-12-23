@@ -80,7 +80,7 @@ impl Rig {
             for l in std::mem::take(&mut self.w.server.log) {
                 self.s.player_event(&mut self.console, &l);
                 match &l {
-                    LogLine::Joined { id, name, addr, identifiers, .. } => self.console.joined(*id, name, &addr.to_string(), identifiers),
+                    LogLine::Joined { id, name, addr, identifiers, game_host, .. } => self.console.joined(*id, name, &addr.to_string(), identifiers, game_host),
                     LogLine::Left { id, name, .. } => self.console.left(*id, name),
                     _ => {}
                 }

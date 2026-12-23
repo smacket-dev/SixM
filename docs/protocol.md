@@ -4,7 +4,11 @@ Implemented in `crates/revived-proto` (encoding) and `crates/revived-net` (acks,
 clock sync, interpolation). Any wire change bumps `PROTO` (`revived_proto::PROTO`) in the same commit
 as this file. Client and server refuse a different `PROTO`.
 
-**SixM protocol 28 (v0.4 replicated convars):** `PROTO` is 28. Adds event 114 (Convars; below, "Replicated convars"): the
+**SixM protocol 29 (v0.1 game hosts):** `PROTO` is 29. AuthProof (message 14) ends with what the player's game runs on:
+the host program, its version, the game version and feature bits (below; docs/sixm/hosts.md). The game reports this
+itself. Hello is unchanged, so older builds (protocols 0-28) are refused with WrongVersion in their own version.
+
+**SixM protocol 28 (v0.4 replicated convars):** `PROTO` was 28. Adds event 114 (Convars; below, "Replicated convars"): the
 server settings client scripts may read (`setr`), all of them on a join and then what changes. The status answer gains the
 server's `sets` convars at its end, which older launchers ignore. Older builds (protocols 0-27) are refused with
 WrongVersion in their own version.
@@ -173,7 +177,7 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 11 | Ambient | both | time u64 µs (sender's clock), count u8 (≤ 12), count × AmbientEntity (60 bytes). c→s only from the ambient host; s→c the host's entities near the receiver (B99) |
 | 12 | Entities | both | time u64 µs (sender's clock), count u8 (≤ 16), count × EntityWrite (60 bytes, below). c→s owner writes; s→c the accepted ones, to everyone else in the world (protocol 1) |
 | 13 | AuthChallenge | s→c | scope (32 bytes: names the server), nonce (32 bytes, fresh, good once for 10 s). The answer to a Hello that passed the version, build and password checks (protocol 3) |
-| 14 | AuthProof | c→s | nonce (32, echoed), key (32: the player's Ed25519 public key for this scope), signature (64) over `"SixM join proof v2\0"` ‖ scope ‖ nonce ‖ channel id (protocol 3; the channel since 27) |
+| 14 | AuthProof | c→s | nonce (32, echoed), key (32: the player's Ed25519 public key for this scope), signature (64) over `"SixM join proof v2\0"` ‖ scope ‖ nonce ‖ channel id (protocol 3; the channel since 27), then the game's host (protocol 29): name (u8 len, ≤ 16), version (u8 len, ≤ 24), game version (u8 len, ≤ 16), features u32 (bit 0: a mod loader for add-ons). Texts hold only `a-z 0-9 . _ -`; anything else is refused as malformed |
 | 15 | Connecting | s→c | text (u8 len + utf8, ≤ 250), position u16, queued u16. The proof was accepted and the join waits: scripts' progress text, and the place in the queue (1 = next; both 0 while not queued). Sent on every change and as the answer to every resent proof (protocol 8) |
 | 16 | Voice | both | speaker u8, gen u8, epoch u8, target u8 (0 = normal talk, 1-30 = a voice target), range_dm u16, seq u16, len u16 (1-400) + one Opus frame (48 kHz mono, 20 ms). c→s: speaker, gen, epoch and range are ignored (the server fills them). s→c: the speaker's id and generation, the receiver's own epoch, the mode in `target` (0 proximity, 1 direct) and the falloff distance in decimetres. Unreliable, never resent (protocol 9) |
 | 17 | ModsRequest | s→c | nonce (32: this join's AuthChallenge nonce). The server has a client mod policy and waits for the game's mods. Sent once the proof is in and as the answer to every resent proof until the report is whole (protocol 19) |
@@ -875,7 +879,7 @@ The client opens an encrypted channel first ("Encrypted channel"). Packets befor
    else Refuse 2), build (if the server has `exe_sha256` set, the Hello's must match; else Refuse 1),
    password (below), then (protocol 3) sends an AuthChallenge. The client answers with AuthProof, resent every
    500 ms instead of the Hello until Welcome. With the proof in: identity (Refuse 6, "Player identity"), bans and
-   the allowlist (Refuse 6), name (case-insensitive, Refuse 5; an empty name becomes `player<id>`). Then, on a server
+   the allowlist (Refuse 6), the game's host (Refuse 1 if `sixm_allowedHosts` doesn't list it, protocol 29), name (case-insensitive, Refuse 5; an empty name becomes `player<id>`). Then, on a server
    with a client mod policy (protocol 19), ModsRequest until the whole ModsReport is in (Refuse 7 for a refused mod, or
    after 30 s). Then (protocol 8) the join waits under a temporary id: server scripts' deferrals (Connecting with their text; Refuse 7 for a
    refusal or after `deferral_timeout`), then the queue (Connecting with the place; Refuse 4 when the server is full

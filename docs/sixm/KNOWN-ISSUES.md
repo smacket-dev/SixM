@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Players on larp.** VODKA and larp players can [share a server](hosts.md). This has been tested with bots only: SixM's
+  current client hasn't run under larp, and the newest larp version checked is 1.1.6. Players' games report their
+  own host, so `sixm_allowedHosts` is for compatibility and not protection. `Join-Vodka.cmd` is for VODKA only.
+- **One game version.** SixM works with game version 1.0.2.1 and stays off on any other.
 - **Add-ons.** [Server vehicles, maps and clothing](addons.md) need a separate mod loader and a launcher setting, and
   haven't been seen in game. New vehicle and clothing names and custom audio don't work yet.
 - **Server identity.** The first join of a server that isn't in a directory is only as safe as the network, unless you

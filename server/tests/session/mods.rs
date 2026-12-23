@@ -67,7 +67,7 @@ fn allowed_mods_join_warned_ones_hear_why_and_refused_ones_stay_out() {
     assert_eq!(warnings(&w, warned), ["Warning: this server advises against your mod ShaderPack.dll."]);
     assert_eq!(
         refusal(&w, refused),
-        Some((RefuseReason::Rejected, "This server doesn't allow your mod Trainer2.asi. Take it out of VODKA's mods folder and restart the game.".into()))
+        Some((RefuseReason::Rejected, "This server doesn't allow your mod Trainer2.asi. Take it out of your game's mods folder and restart the game.".into()))
     );
     assert_eq!(w.server.player_count(), 3);
     assert!(w.server.connecting().is_empty());

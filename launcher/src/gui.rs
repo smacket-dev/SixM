@@ -205,7 +205,7 @@ impl Page {
             Page::Host => "Host",
             Page::Saves => "Saves",
             Page::Sessions => "Sessions",
-            Page::Larp => "VODKA",
+            Page::Larp => "Game",
             Page::About => "Info",
             Page::Update => "Update",
         }
@@ -731,7 +731,7 @@ impl App {
             ui.label(text("/  Join", 14.5, MUTED()));
         });
         title(ui, "Join");
-        section(ui, "You", "How other players see you. Set the console profile in VODKA.");
+        section(ui, "You", "How other players see you. The console profile is under Settings > Game.");
         card(ui, |ui| {
             row(ui, "Player name", "1 to 24 letters. Shown on your name tag, the player list and the kill feed.", |ui| {
                 field(ui, &mut self.s.name, ui.available_width(), "Jason", false);
@@ -810,7 +810,7 @@ impl App {
                                 }
                             }
                         });
-                    ui.label(text("Your current save is moved to VODKA\\save-backups first, never deleted.", 13.5, MUTED()));
+                    ui.label(text("Your current save is moved to save-backups in your VODKA or larp folder first, never deleted.", 13.5, MUTED()));
                 }
             }
         });
@@ -1115,11 +1115,11 @@ impl App {
     /// One game through larp's own series-s.cmd, its log in a new session folder.
     fn launch_join_checked(&mut self, req: &join::JoinRequest, plan: &join::Plan) {
         // SixM v0.5: the server's add-ons go in place first, when the player wants them.
-        if !(self.s.addons && self.is_vodka()) {
+        if !self.s.addons {
             return self.launch_now(req, plan);
         }
         if larp::is_running() {
-            return self.notes.push((BAD(), "Couldn't start: Close the game and VODKA launcher first.".into()));
+            return self.notes.push((BAD(), "Couldn't start: Close the game and VODKA's launcher first.".into()));
         }
         self.start_addons(req, plan, None);
     }
@@ -1463,7 +1463,7 @@ impl App {
     fn saves_body(&mut self, ui: &mut Ui) {
         title(ui, "Saves");
         ui.label(text(
-            "The game keeps its own save slots (what its Load menu shows). Here you can back them all up, keep copies under names you choose, send them to a friend, or start from someone else's. Close VODKA first: the game writes its saves while it runs.",
+            "The game keeps its own save slots (what its Load menu shows). Here you can back them all up, keep copies under names you choose, send them to a friend, or start from someone else's. Close the game first: it writes its saves while it runs.",
             14.5,
             MUTED(),
         ));
@@ -1481,7 +1481,7 @@ impl App {
         );
         card(ui, |ui| {
             if !has_current {
-                ui.label(text("No save yet (or the VODKA folder isn't set). The game makes one when you play.", 14.5, MUTED()));
+                ui.label(text("No save yet (or the VODKA or larp folder isn't set). The game makes one when you play.", 14.5, MUTED()));
             }
             for s in saves::story(&self.current) {
                 slot_row(ui, s);
@@ -1493,7 +1493,7 @@ impl App {
             ui.add_space(10.0);
             ui.label(text("Every button below works on all of these at once, as one save.", 13.5, MUTED()));
             ui.add_space(4.0);
-            action(ui, "Copies them into VODKA\\save-backups. Get them back with Restore under Backups below.", |ui| {
+            action(ui, "Copies them into save-backups in your VODKA or larp folder. Get them back with Restore under Backups below.", |ui| {
                 if ui.add_enabled(has_current, egui::Button::new(text("Back up now", 14.5, INK())).min_size(egui::vec2(150.0, 34.0))).clicked() {
                     self.act(|app, root| {
                         saves::backup_now(root, &join::stamp()).map(|d| {
@@ -1606,12 +1606,12 @@ impl App {
                         if !next && button(ui, "Next launch").on_hover_text("Start from this slot when you press LAUNCH").clicked() {
                             self.s.save = Some(x.dir.clone());
                         }
-                        if button(ui, "Load now").on_hover_text("Put it in VODKA now (your current save is backed up first)").clicked() {
+                        if button(ui, "Load now").on_hover_text("Put it in the game now (your current save is backed up first)").clicked() {
                             let dir = x.dir.clone();
                             let name = x.name.clone();
                             self.act(|app, root| {
                                 join::use_save(root, &dir, &config::cache()).map(|b| {
-                                    app.save_notes.push((GOOD(), format!("Loaded slot \"{name}\" into VODKA{}", backed_up(&b))));
+                                    app.save_notes.push((GOOD(), format!("Loaded slot \"{name}\"{}", backed_up(&b))));
                                 })
                             });
                         }
@@ -1621,7 +1621,7 @@ impl App {
         });
 
         // backups
-        section(ui, "Backups", "Made automatically every time the launcher swaps the game's save (and with Back up now), so nothing is ever lost. In VODKA\\save-backups, newest first.");
+        section(ui, "Backups", "Made automatically every time the launcher swaps the game's save (and with Back up now), so nothing is ever lost. In save-backups in your VODKA or larp folder, newest first.");
         let backups = self.backups.clone();
         card(ui, |ui| {
             if backups.is_empty() {
@@ -1641,14 +1641,14 @@ impl App {
                         if self.delete_button(ui, &b.dir) {
                             let (dir, root) = (b.dir.clone(), root.clone());
                             self.act_any(|app| {
-                                let root = root.ok_or_else(|| std::io::Error::other("no VODKA folder"))?;
+                                let root = root.ok_or_else(|| std::io::Error::other("no VODKA or larp folder"))?;
                                 saves::delete_stored(&saves::backups_dir(&root), &dir).map(|_| app.save_notes.push((MUTED(), "Backup deleted.".into())))
                             });
                         }
                         if button(ui, "Export…").on_hover_text("Save this backup as a .zip to send a friend").clicked() {
                             self.export(&b.user(), &format!("backup {}", b.name));
                         }
-                        if button(ui, "Restore").on_hover_text("Put this backup in VODKA (your current save is backed up first)").clicked() {
+                        if button(ui, "Restore").on_hover_text("Put this backup in the game (your current save is backed up first)").clicked() {
                             let dir = b.dir.clone();
                             let when = backup_time(&b.name);
                             self.act(|app, root| {
@@ -1740,11 +1740,11 @@ impl App {
     fn act(&mut self, f: impl FnOnce(&mut Self, &Path) -> std::io::Result<()>) {
         self.save_notes.clear();
         let Some(root) = self.s.larp_root.clone() else {
-            self.save_notes.push((WARN(), "Choose your VODKA folder first (Settings > Game).".into()));
+            self.save_notes.push((WARN(), "Choose your VODKA or larp folder first (Settings > Game).".into()));
             return;
         };
         if larp::is_running() {
-            self.save_notes.push((WARN(), "VODKA is running: close the game first (it writes its save).".into()));
+            self.save_notes.push((WARN(), "Close the game and VODKA's launcher first (the game writes its save).".into()));
             return;
         }
         if let Err(e) = f(self, &root) {
@@ -1808,10 +1808,40 @@ impl App {
         self.s.larp_root.as_deref().is_some_and(revived_launcher::vodka::is_vodka)
     }
 
+    /// SixM: larp has no window of its own to set these in: the console it pretends to be and the game's folder.
+    fn larp_game(&mut self, ui: &mut Ui) {
+        status_line(ui, GOOD(), "larp found");
+        match &self.larp.game_dir {
+            Some(d) if self.larp.game_ok => status_line(ui, GOOD(), &format!("Game: {}", path_text(d))),
+            Some(d) => status_line(ui, WARN(), &format!("No {} in {}", larp::GAME_EXE, path_text(d))),
+            None => status_line(ui, WARN(), "larp doesn't know where your game is yet."),
+        }
+        if button(ui, "Choose game folder").clicked() {
+            if let (Some(p), Some(root)) = (pick_folder("Your game folder"), self.s.larp_root.clone()) {
+                let game = larp::game_folder_of(&p);
+                if !game.join(larp::GAME_EXE).is_file() {
+                    self.notes.push((WARN(), format!("No {} in {}", larp::GAME_EXE, path_text(&game))));
+                } else if let Err(e) = larp::write_game_dir(&root, &game) {
+                    self.notes.push((BAD(), format!("Couldn't save the game folder: {e}")));
+                }
+                self.last = Instant::now() - Duration::from_secs(10);
+            }
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            for (c, there) in [(larp::Console::SeriesS, self.larp.has_series_s), (larp::Console::SeriesX, self.larp.has_series_x)] {
+                ui.add_enabled_ui(there, |ui| {
+                    if segment(ui, self.s.console == c, c.label()).on_hover_text(c.hint()).clicked() {
+                        self.s.console = c;
+                    }
+                });
+            }
+        });
+    }
+
     fn larp_body(&mut self, ui: &mut Ui) {
-        // SixM: VODKA manages its game path and profile.
-        title(ui, "VODKA");
-        section(ui, "VODKA folder", "Choose the folder with vodka.exe and vodka-launcher.exe. Configure the game in VODKA, then close it before joining.");
+        title(ui, "Game");
+        section(ui, "VODKA or larp folder", "The program that runs your game: VODKA's folder with vodka.exe and vodka-launcher.exe, or larp's with series-s.cmd. Players on both can share a server.");
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 let mut shown = self.s.larp_root.as_deref().map(path_text).unwrap_or_default();
@@ -1820,14 +1850,14 @@ impl App {
                         .font(egui::TextStyle::Monospace)
                         .desired_width(ui.available_width() - 260.0)
                         .margin(Margin::symmetric(10, 8))
-                        .hint_text("VODKA folder"),
+                        .hint_text("VODKA or larp folder"),
                 );
                 if r.changed() {
                     self.s.larp_root = (!shown.trim().is_empty()).then(|| larp::root_of(Path::new(shown.trim())));
                     self.last = Instant::now() - Duration::from_secs(10);
                 }
                 if button(ui, "Browse…").clicked() {
-                    if let Some(p) = pick_folder("Your VODKA folder") {
+                    if let Some(p) = pick_folder("Your VODKA or larp folder") {
                         self.s.larp_root = Some(larp::root_of(&p));
                         self.last = Instant::now() - Duration::from_secs(10);
                     }
@@ -1835,7 +1865,7 @@ impl App {
                 if button(ui, "Find it").clicked() {
                     match larp::find() {
                         Some(p) => self.s.larp_root = Some(p),
-                        None => self.notes.push((WARN(), "Could not find VODKA. Use Browse to select its folder.".into())),
+                        None => self.notes.push((WARN(), "Could not find VODKA or larp. Use Browse to select its folder.".into())),
                     }
                     self.last = Instant::now() - Duration::from_secs(10);
                 }
@@ -1843,7 +1873,14 @@ impl App {
             ui.add_space(8.0);
 
             if self.is_vodka() {
-                status_line(ui, GOOD(), "Both VODKA executables found");
+                status_line(ui, GOOD(), "VODKA found. Set your game folder and console profile in VODKA, then close it before joining.");
+            } else if self.larp.is_larp() {
+                self.larp_game(ui);
+            } else {
+                status_line(ui, WARN(), "Select a VODKA or larp installation.");
+            }
+            if self.larp.is_larp() {
+                ui.add_space(8.0);
                 if button(ui, "Create log ZIP on Desktop").clicked() {
                     if let Some(root) = self.s.larp_root.as_deref() {
                         self.notes = match revived_launcher::vodka::export_logs(&self.release, root, &self.s.name) {
@@ -1852,8 +1889,6 @@ impl App {
                         };
                     }
                 }
-            } else {
-                status_line(ui, WARN(), "Select a VODKA installation.");
             }
         });
         // SixM v0.5: off by default; the player decides whether to load servers' content.
@@ -1866,7 +1901,7 @@ impl App {
                 let (c, line) = match self.addon_loader {
                     Some(addons::Loader::Ready) => (GOOD(), format!("Mod loader found: mods\\{}", addons::LOADER_DLL)),
                     Some(addons::Loader::TooOld) => (WARN(), format!("mods\\{} is too old: get 0.2.5 or newer", addons::LOADER_DLL)),
-                    _ => (WARN(), format!("Add-ons need {} in VODKA's mods folder. SixM doesn't include it.", addons::LOADER_DLL)),
+                    _ => (WARN(), format!("Add-ons need {} in {}'s mods folder. SixM doesn't include it.", addons::LOADER_DLL, larp::host_name(self.s.larp_root.as_deref()))),
                 };
                 status_line(ui, c, &line);
                 if c != GOOD() && button(ui, "Get the mod loader").clicked() {

@@ -14,7 +14,7 @@ fn addr(n: u16) -> SocketAddr {
 }
 
 fn cfg(name: &str, password: &str) -> ClientConfig {
-    ClientConfig { name: name.into(), password: password.into(), version: V, exe_sha256: [7; 32], identity: Identity::for_bot(name) }
+    ClientConfig { name: name.into(), password: password.into(), version: V, game_host: Default::default(), exe_sha256: [7; 32], identity: Identity::for_bot(name) }
 }
 
 struct Client {
@@ -201,7 +201,7 @@ fn chatmute_is_ordinary_text_only_for_one_live_occupation() {
     // command dispatcher, which itself has no host-stdin mute command.
     let identifiers = w.server.identifiers(id).unwrap().to_vec();
     let mut console = Console::<sixm_resources::NoRuntime>::new(Perms::new(RolesConfig::default()), None, ".");
-    console.joined(id, "Ari", &w.clients[a].addr.to_string(), &identifiers);
+    console.joined(id, "Ari", &w.clients[a].addr.to_string(), &identifiers, &Default::default());
     send(&mut w, a, "/status");
     let action = w.server.commands.pop().unwrap();
     assert_eq!((action.id, action.line.as_str()), (id, "status"));
@@ -1291,6 +1291,8 @@ mod snapshot_packing;
 mod snapshot_deltas;
 
 // SixM: single-endpoint world isolation.
+#[path = "session/hosts.rs"]
+mod hosts; // SixM (protocol 29): VODKA and larp players in one session
 #[path = "session/routing.rs"]
 mod routing;
 

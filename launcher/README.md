@@ -1,6 +1,6 @@
 # SixM Launcher
 
-The window players use to set up larp, join or host a SixM session, written in Rust (egui). Its version is its
+The window players use to set up VODKA or larp, join or host a SixM session, written in Rust (egui). Its version is its
 own, separate from the mod's `0.<milestone>.<n>`.
 
 ## What it does (3.0)
@@ -15,7 +15,7 @@ The default slate and orange palette lives in `src/brand.rs`. Other themes are i
 | **Host** | Server listing (name, description, up to 5 tags, max players, welcome message), lobby type, PvP, password, address and port, world sync; presets (built-in and your own, no passwords). **Splitscreen** card (3.0.1): a second player on this PC plays too, on a controller, with the two windows side by side or top and bottom; with it on, **Play on this PC (2 players)** starts both games on the running server (`split::Layout`), and it's saved with presets. A preview of the listing, the address to send (copy), **START SERVER**: writes `server\sixm-server.toml` (`host::server_toml`), runs `sixm-server.exe --config`, shows its output. |
 | **Saves** | larp's current save with each slot's in-game title (read from the save header): **Back up now**, **Export as zip…** (to send a friend; it imports with "Add save zip…"), **Keep it as a slot**. **Save slots**: named saves in `%APPDATA%\SixM\slots\<name>\`: Load now, Next launch, Export, Rename, Delete (two clicks). **Backups**: every swap leaves one in `Larp\save-backups\<time>\` (never overwritten, even two in one second): Restore, Export, Delete. **Saves from elsewhere**: folders or zips the player added, or found in `Downloads\revived\saves`. Nothing that touches larp's own save runs while larp is open. |
 | **Sessions** | Every launch, newest first, from its folder `%APPDATA%\SixM\sessions\<time>\` (`session.toml`, `client.log`, `client-2.log`): how long, players (most at once, who), ping (average, lowest, highest from the 5-second summary lines), out-of-sync counts (car and traffic corrections, turn snaps, unknown weapons, dropped shots and hits, slow ticks of all ticks, game stalls) and errors. Also the older `Larp\mods\sixm-lan-client.log` from Join-Larp. |
-| **Settings** | Themes (cards drawn in each theme, a preview, follow Windows' light/dark), Game (larp): the Larp folder, `bin\larp.exe` and the game folder in `game-dir.txt`; You: name and console; Updates. |
+| **Settings** | Themes (cards drawn in each theme, a preview, follow Windows' light/dark), Game: the VODKA or larp folder ([game hosts](../docs/sixm/hosts.md)), for larp also the game folder in `game-dir.txt` and the console, a log ZIP, server add-ons; You: name; Updates. |
 | **Update** | `src/update.rs`: the release list of `smacket-dev/SixM` from `api.github.com` (with `curl.exe`, built into Windows 10/11), the newest stable (or test) release, its notes. **Install** downloads the zip, checks every file against its `SHA256SUMS.txt`, keeps the current mod DLL and launcher in `%APPDATA%\SixM\versions\` (last 3 of each), puts the new DLL in `mods\`, and swaps a newer launcher on restart (`swap-launcher.cmd`). The launcher version comes from a `Launcher x.y.z` line in the release notes (`build-zip.sh` writes a notes draft with it). **Roll back** puts a kept version back, the mod and the launcher separately. |
 | **Info** | Links (GitHub, releases, Discord), the team, playing over a VPN, credits, the licence and the disclaimers. |
 
@@ -54,5 +54,4 @@ screenshot after a moment and closes (screenshots stay out of the repo).
 ## Next
 
 - Join codes and the public server list (Phase 2 services: P2.4, P2.6), then the relay.
-- A warning when the larp build differs from the one SixM was validated on.
 - Character look (much later).

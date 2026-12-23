@@ -2,7 +2,7 @@
 
 What the larp host provides to a mod DLL, read from its GPL-3.0 source (`459db13`) and confirmed
 with a read-only probe on v1.1.6. VODKA is a fork of larp; see [the VODKA notes](../sixm/vodka-facts.md)
-for what differs. Addresses are RVAs for game build 1.0.2.1.
+for what differs and [game hosts](../sixm/hosts.md) for how SixM handles both. Addresses are RVAs for game build 1.0.2.1.
 
 ## How mods load
 1. **When mods load: before the title is even read.** `main.rs` (`Command::Run`, `--execute`) calls

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Players on VODKA and larp can share a server (docs/sixm/hosts.md), **protocol 29** (AuthProof grows; protocols 0-28 are
+  refused). The launcher finds, prepares and starts larp again beside VODKA, with its game folder and console under
+  Settings > Game. The game tells the server its host, versions and whether it has the add-on mod loader.
+  `status`, the join log line and the dashboard show them, and `set sixm_allowedHosts "vodka, larp@1.0.2.1"` chooses who may
+  join. On a game version SixM doesn't know, it now stays off and says so on screen. On VODKA it never installs the
+  look-function hook that VODKA uses itself. `revived-bot --game-host` poses as a host. Not verified in game.
 - Client scripts read the server's settings (docs/sixm/console.md "Who reads a convar"), **protocol 28** (event 114;
   protocols 0-27 are refused). `setr` convars reach every player before its first client script runs, and again when they
   change. `GetConvarFloat`, `GetConvarBool` and `AddConvarChangeListener` work on both sides, and server scripts get

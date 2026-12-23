@@ -155,6 +155,12 @@ pub fn games(root: &Path, console: Console, env: &[(String, String)], name1: &st
         e.push(("REVIVED_NAME".into(), name));
         e.push(("REVIVED_LOG".into(), crate::sessions::log_path(session, n).to_string_lossy().into_owned()));
         e.push(("REVIVED_CLIENT_STATUS".into(), crate::sessions::status_path(session, n).to_string_lossy().into_owned()));
+        if n > 1 && !e.iter().any(|(k, _)| k == "REVIVED_IDENTITY") {
+            // SixM: a server lets each identity in once, so the second player needs its own.
+            if let Some(d) = std::env::var_os("APPDATA").map(|b| crate::brand::appdata(Path::new(&b))) {
+                e.push(("REVIVED_IDENTITY".into(), d.join("sixm-identity-p2.key").to_string_lossy().into_owned()));
+            }
+        }
         e.extend(control.env());
         Direct { console, data_dir: data, log_name: if n == 1 { "play.log".into() } else { format!("play-{n}.log") }, env: e }
     };
@@ -367,6 +373,10 @@ mod tests {
         assert!(get(&a, "REVIVED_LOG")[0].ends_with("client.log") && get(&b, "REVIVED_LOG")[0].ends_with("client-2.log"));
         assert!(get(&b, "REVIVED_CLIENT_STATUS")[0].ends_with("status-2.json"));
         assert_eq!((get(&a, "REVIVED_PAD"), get(&b, "REVIVED_PAD")), (vec!["none".to_string()], vec!["0".to_string()]));
+        assert!(get(&a, "REVIVED_IDENTITY").is_empty(), "player 1 keeps the usual identity");
+        if std::env::var_os("APPDATA").is_some() {
+            assert!(get(&b, "REVIVED_IDENTITY")[0].ends_with("sixm-identity-p2.key"));
+        }
         assert_eq!((a.data_dir.clone(), b.data_dir.clone()), (root.join("data"), root.join("data-p2")));
         assert_eq!((a.log_name.as_str(), b.log_name.as_str()), ("play.log", "play-2.log"));
     }

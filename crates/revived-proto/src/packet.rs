@@ -7,6 +7,7 @@ use crate::effects::{valid_clear_radius, valid_ptfx_scale, MAX_FIRE_CHILDREN};
 use crate::anim::{self, EntityRef};
 use crate::mods::{ModEntry, MAX_MODS_PER_MSG};
 use crate::voice::{valid_range, MAX_TARGET_PLAYERS, MAX_VOICE_CHANNELS, MAX_VOICE_FRAME, MAX_VOICE_TARGET};
+use crate::host::HostInfo;
 use crate::{AmbientEntity, BagId, EntityWrite, NetId, Value, PlayerState, StateDelta, VehicleExt, MAX_AMBIENT_PER_MSG, MAX_WRITES_PER_MSG};
 
 /// 'RVV0' as the first four bytes on the wire.
@@ -46,10 +47,11 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"RVV0");
 /// 27 (SixM v0.3): encrypted sessions. The server proves its key first (`KeyRequest`, `ServerKey`; messages 21-22), every other
 /// packet travels sealed (`revived_net::secure`), and the password hash and the identity proof cover the channel.
 /// 28 (SixM v0.4): replicated convars (`Convars`; event 114).
+/// 29 (SixM v0.1): what the player's game runs on (`AuthProof::game_host`).
 /// The header, Hello (kind 1) and Refuse (kind 4) keep their v0 layout in every version, so a
 /// server can read a Hello of any version and answer it with a Refuse the sender can read
 /// ([`Packet::decode_mismatched`], [`Packet::encode_as`]).
-pub const PROTO: u16 = 28;
+pub const PROTO: u16 = 29;
 /// Largest UDP payload we send or accept.
 pub const MAX_PACKET: usize = 1200;
 /// Header bytes before the reliable part and the body.
@@ -235,7 +237,7 @@ pub enum Message {
     AuthChallenge { scope: [u8; 32], nonce: [u8; 32] },
     /// SixM v0.3, c→s: the answer: the nonce echoed, the player's public key for this server and its Ed25519
     /// signature of [`crate::JOIN_PROOF_CONTEXT`] ‖ scope ‖ nonce ‖ channel.
-    AuthProof { nonce: [u8; 32], key: [u8; 32], signature: [u8; 64] },
+    AuthProof { nonce: [u8; 32], key: [u8; 32], signature: [u8; 64], game_host: HostInfo },
     /// SixM v0.3 (protocol 8), s→c: the identity proof was accepted and the join is still going on: server scripts
     /// are checking it (FiveM's connection deferrals) or the server is full and the player waits in its queue.
     /// `text` is the newest progress line ([`MAX_CONNECTING_TEXT`] bytes); `position` is the player's place in the
@@ -384,10 +386,11 @@ impl Message {
                 w.bytes(scope);
                 w.bytes(nonce);
             }
-            Message::AuthProof { nonce, key, signature } => {
+            Message::AuthProof { nonce, key, signature, game_host } => {
                 w.bytes(nonce);
                 w.bytes(key);
                 w.bytes(signature);
+                game_host.encode(w);
             }
             Message::Connecting { text, position, queued } => {
                 w.str(text, MAX_CONNECTING_TEXT);
@@ -485,7 +488,7 @@ impl Message {
                 Message::Entities { time_us, writes }
             }
             13 => Message::AuthChallenge { scope: r.array()?, nonce: r.array()? },
-            14 => Message::AuthProof { nonce: r.array()?, key: r.array()?, signature: r.array()? },
+            14 => Message::AuthProof { nonce: r.array()?, key: r.array()?, signature: r.array()?, game_host: HostInfo::decode(r)? },
             15 => Message::Connecting { text: r.str(MAX_CONNECTING_TEXT)?, position: r.u16()?, queued: r.u16()? },
             16 => {
                 let (speaker, gen, epoch, target, range_dm, seq) = (r.u8()?, r.u8()?, r.u8()?, r.u8()?, r.u16()?, r.u16()?);
@@ -1892,7 +1895,7 @@ mod tests {
             Message::AuthChallenge { scope: [4; 32], nonce: [5; 32] },
             Message::KeyRequest { key: [9; 32] },
             Message::ServerKey { server: [1; 32], key: [2; 32], signature: [3; 64] },
-            Message::AuthProof { nonce: [5; 32], key: [6; 32], signature: [8; 64] },
+            Message::AuthProof { nonce: [5; 32], key: [6; 32], signature: [8; 64], game_host: HostInfo::new("vodka", "0.8.1", "1.0.2.1", 1) },
             Message::Connecting { text: "Checking your connection: 3 of 7".into(), position: 2, queued: 9 },
             Message::Voice { speaker: 2, gen: 1, epoch: 4, target: 0, range_dm: 150, seq: 7, frame: vec![1, 2, 3] },
             Message::ModsRequest { nonce: [5; 32] },

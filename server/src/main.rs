@@ -735,11 +735,11 @@ fn main() -> ExitCode {
         for l in lines {
             scripting.player_event(&mut console, &l);
             log(match l {
-                LogLine::Joined { id, name, addr, identifiers, .. } => {
+                LogLine::Joined { id, name, addr, identifiers, game_host, .. } => {
                     // SixM v0.3: roles and ACEs bound to its identifiers apply from now on (v0.5: and `status` lists it).
-                    console.joined(id, &name, &addr.to_string(), &identifiers);
+                    console.joined(id, &name, &addr.to_string(), &identifiers, &game_host);
                     let sixm = identifiers.iter().find(|i| i.starts_with("sixm:")).map(String::as_str).unwrap_or("?");
-                    format!("join  #{id} {name:?} from {addr} as {sixm}")
+                    format!("join  #{id} {name:?} from {addr} as {sixm} on {}", game_host.label())
                 }
                 LogLine::Left { id, name, why } => {
                     console.left(id, &name);
@@ -1186,7 +1186,7 @@ fn publish_view(console: &Console<LuaRuntime>, view: &revived_server::dashboard:
     use revived_server::dashboard::{BanRow, PlayerRow};
     let players = console
         .online()
-        .map(|(id, p)| PlayerRow { id, name: p.name.clone(), sixm: p.identifiers.iter().find(|i| i.starts_with("sixm:")).cloned().unwrap_or_default() })
+        .map(|(id, p)| PlayerRow { id, name: p.name.clone(), sixm: p.identifiers.iter().find(|i| i.starts_with("sixm:")).cloned().unwrap_or_default(), host: p.game_host.label() })
         .collect();
     let resources = console.resources.as_ref().map_or_else(Vec::new, revived_server::dashboard::resource_rows);
     let bans = console.access.lock().map_or_else(
@@ -1847,9 +1847,21 @@ fn boot_console(cfg: &mut Config, log: &dyn Fn(String)) -> Result<Console<LuaRun
     console.access = access.shared();
     if !cfg.server_cfg.is_empty() {
         std::fs::metadata(&cfg.server_cfg).map_err(|e| format!("can't read {}: {e}", cfg.server_cfg))?;
+        let hosts_error = format!("{}: ", revived_server::hosts::CONVAR_NAME);
+        let mut refused = None;
         for l in console.exec(&cfg.server_cfg) {
+            if l.contains(&hosts_error) {
+                refused = Some(l.clone());
+            }
             log(l);
         }
+        // SixM (protocol 29): a rule with a mistake would otherwise leave the server open to every host.
+        if let Some(l) = refused {
+            return Err(format!("{}: {l}", cfg.server_cfg));
+        }
+    }
+    if let Some(v) = console.convars.value(revived_server::hosts::CONVAR).filter(|v| !v.trim().is_empty()) {
+        log(format!("access: only games running on {v} may join ({})", revived_server::hosts::CONVAR_NAME));
     }
     if let Some(v) = console.convars.value("sv_maxclients") {
         cfg.max_players = v.parse().expect("checked when set");

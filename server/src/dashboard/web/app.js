@@ -121,7 +121,7 @@ const views = {
     const { players } = await get("/api/players");
     const body = $("players");
     body.replaceChildren(...players.map((p) => row([
-      String(p.id), p.name, el("td", p.sixm || "?", "mono"),
+      String(p.id), p.name, el("td", p.sixm || "?", "mono"), p.host,
       actions(
         button("Kick", "", () => {
           const reason = prompt(`Kick #${p.id} ${p.name}? Reason (optional):`, "");

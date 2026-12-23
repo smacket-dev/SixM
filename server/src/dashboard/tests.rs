@@ -367,13 +367,13 @@ fn pages_and_live_console_are_served() {
         let mut v = r.view.lock().unwrap();
         v.push_console("[    1.000] hello \"world\"".into());
         v.push_console("[    2.000] second".into());
-        v.players.push(PlayerRow { id: 1, name: "Ann <b>".into(), sixm: "sixm:ab".into() });
+        v.players.push(PlayerRow { id: 1, name: "Ann <b>".into(), sixm: "sixm:ab".into(), host: "larp, game 1.0.2.1".into() });
     }
     let all = r.d.handle(local(), &get("/api/console", Some(&t))).unwrap().text();
     assert_eq!(all, "{\"seq\":2,\"lines\":[[1,\"[    1.000] hello \\\"world\\\"\"],[2,\"[    2.000] second\"]]}");
     let after = r.d.handle(local(), &get("/api/console?after=1", Some(&t))).unwrap().text();
     assert_eq!(after, "{\"seq\":2,\"lines\":[[2,\"[    2.000] second\"]]}");
-    assert_eq!(r.d.handle(local(), &get("/api/players", Some(&t))).unwrap().text(), "{\"players\":[{\"id\":1,\"name\":\"Ann <b>\",\"sixm\":\"sixm:ab\"}]}");
+    assert_eq!(r.d.handle(local(), &get("/api/players", Some(&t))).unwrap().text(), "{\"players\":[{\"id\":1,\"name\":\"Ann <b>\",\"sixm\":\"sixm:ab\",\"host\":\"larp, game 1.0.2.1\"}]}");
     for _ in 0..CONSOLE_KEEP + 5 {
         r.view.lock().unwrap().push_console("x".into());
     }

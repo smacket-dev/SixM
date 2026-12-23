@@ -1,6 +1,6 @@
 //! SixM v0.5 (protocol 19): what this game answers a server with a client mod policy (docs/sixm/client-mods.md).
 //!
-//! VODKA loads every `.dll` and `.asi` in its mods folders with `LoadLibraryW`. When a server asks, and only then,
+//! The host (VODKA, larp) loads every `.dll` and `.asi` in its mods folders with `LoadLibraryW`. When a server asks, and only then,
 //! this lists the modules the process has loaded from those folders (not SixM itself), by file name and SHA-256.
 //! Folder names, other programs' modules and files that aren't loaded are never sent.
 
@@ -67,11 +67,11 @@ fn entry(path: &Path) -> ModEntry {
     ModEntry { name, sha256: hash().unwrap_or([0; 32]) }
 }
 
-/// The folders VODKA loads mods from: the one SixM was loaded from, `mods\` beside the game's program and
-/// `LARP_MODS_DIR`. The program's own folder never counts (it holds VODKA's modules).
-fn mod_dirs(own: &Path, exe: &Path, env: Option<PathBuf>) -> Vec<PathBuf> {
+/// The folders the host loads mods from: the one SixM was loaded from, the host's own (`host.rs`) and
+/// `LARP_MODS_DIR`. The program's own folder never counts (it holds the host's modules).
+fn mod_dirs(own: &Path, exe: &Path, env: Option<PathBuf>, local: Option<PathBuf>) -> Vec<PathBuf> {
     let home = exe.parent().unwrap_or(Path::new("")).to_path_buf();
-    let mut dirs: Vec<PathBuf> = own.parent().map(Path::to_path_buf).into_iter().chain([home.join("mods")]).chain(env).collect();
+    let mut dirs: Vec<PathBuf> = own.parent().map(Path::to_path_buf).into_iter().chain(super::host::profile(&exe.to_string_lossy()).mod_dirs(&home, local)).chain(env).collect();
     let real: Vec<PathBuf> = dirs.iter().filter_map(|d| d.canonicalize().ok()).collect(); // links and relative paths
     dirs.extend(real);
     dirs.retain(|d| key(d) != key(&home));
@@ -83,7 +83,8 @@ fn mod_dirs(own: &Path, exe: &Path, env: Option<PathBuf>) -> Vec<PathBuf> {
 fn scan() -> Option<Vec<ModEntry>> {
     let own = win::own_path()?;
     let exe = std::env::current_exe().ok()?;
-    let dirs = mod_dirs(&own, &exe, std::env::var_os("LARP_MODS_DIR").filter(|v| !v.is_empty()).map(PathBuf::from));
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let dirs = mod_dirs(&own, &exe, var("LARP_MODS_DIR"), var("LOCALAPPDATA"));
     Some(pick(&win::modules()?, &dirs, &own, &exe).iter().map(|p| entry(p)).collect())
 }
 
@@ -169,9 +170,9 @@ mod tests {
 
     #[test]
     fn the_programs_own_folder_is_never_a_mods_folder() {
-        let dirs = mod_dirs(Path::new("/g/sixm.dll"), Path::new("/g/vodka.exe"), Some("/g/".into()));
+        let dirs = mod_dirs(Path::new("/g/sixm.dll"), Path::new("/g/vodka.exe"), Some("/g/".into()), None);
         assert_eq!(dirs, paths(&["/g/mods"]));
-        let dirs = mod_dirs(Path::new("/g/mods/sixm.dll"), Path::new("/g/vodka.exe"), Some("/h".into()));
+        let dirs = mod_dirs(Path::new("/g/mods/sixm.dll"), Path::new("/g/vodka.exe"), Some("/h".into()), None);
         assert_eq!(dirs, paths(&["/g/mods", "/g/mods", "/h"]));
     }
 

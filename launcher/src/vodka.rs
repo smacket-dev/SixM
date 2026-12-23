@@ -139,18 +139,24 @@ pub fn is_other_mod(name: &str) -> bool {
     n == "larp_online.dll" || n == "larp_online.ini"
 }
 
-/// Moves the other multiplayer mods from `mods\` to `mods-off\` (nothing is deleted). Returns their names.
+/// Moves the other multiplayer mods from the folder's mods folders to `mods-off\` (nothing is deleted). Returns their names.
 pub fn park_other_mods(root: &Path) -> io::Result<Vec<String>> {
-    let mods = root.join("mods");
+    let mut moved = park(root, &root.join("mods"), is_other_mod)?;
+    // larp also loads `bin\mods`: an older SixM there would run beside the one in `mods`.
+    moved.extend(park(root, &root.join("bin").join("mods"), |n| is_other_mod(n) || crate::join::is_client_dll(n))?);
+    Ok(moved)
+}
+
+fn park(root: &Path, mods: &Path, wanted: impl Fn(&str) -> bool) -> io::Result<Vec<String>> {
     let off = root.join("mods-off");
     let mut moved = Vec::new();
     if !mods.try_exists()? {
         return Ok(moved);
     }
-    for e in std::fs::read_dir(&mods)? {
+    for e in std::fs::read_dir(mods)? {
         let e = e?;
         let n = e.file_name().to_string_lossy().into_owned();
-        if !is_other_mod(&n) || !e.path().is_file() {
+        if !wanted(&n) || !e.path().is_file() {
             continue;
         }
         std::fs::create_dir_all(&off)?;
@@ -235,7 +241,7 @@ pub fn export_logs(release: &Path, root: &Path, name: &str) -> io::Result<()> {
             "-File",
         ])
         .arg(release.join("Send-Logs-Vodka.ps1"))
-        .arg("-VodkaRoot")
+        .arg("-VodkaRoot") // or larp's folder
         .arg(root)
         .arg("-PlayerName")
         .arg(if safe.is_empty() { "player" } else { &safe })

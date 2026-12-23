@@ -75,7 +75,7 @@ fn main() {
     let (mut offered, mut next_ambient, mut ambient_in) = (false, 0u64, 0u64);
     let addr = |i: usize| SocketAddr::from(([127, 0, 0, 1], 40000 + i as u16));
     let mut links: Vec<ClientLink> = (0..players)
-        .map(|i| ClientLink::new(ClientConfig { name: format!("p{i}"), password: String::new(), version: V, exe_sha256: [0; 32], identity: revived_net::Identity::for_bot(&format!("p{i}")) }))
+        .map(|i| ClientLink::new(ClientConfig { name: format!("p{i}"), password: String::new(), version: V, game_host: Default::default(), exe_sha256: [0; 32], identity: revived_net::Identity::for_bot(&format!("p{i}")) }))
         .collect();
     let mut game = MockGame::new();
     let mut session = Session::new();

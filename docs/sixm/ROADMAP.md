@@ -49,8 +49,14 @@ Never distribute game material, credentials, keys, private logs or saves.
 - **Vehicles and world.** Compare driver and passenger seats, entry, exit, moving
   handoff and departure mid-ride. Check consistency of NPCs, traffic, world time
   and weather on join, after an authority change and after reconnecting.
+- **Game hosts.** Let players on VODKA and larp share a session. Keep every difference in
+  one host profile, tell the server each player's host and game version, and let owners choose
+  which may join. Stay off on a game version without addresses.
+  *Status (protocol 29):* profiles, reporting, `sixm_allowedHosts`, the launcher's larp path
+  and mixed bot sessions are in place ([game hosts](hosts.md)). The larp and VODKA check lists
+  in game remain.
 - **Reliability.** Record sanitized disconnect reasons, tick timings, snapshot age,
-  loss and entity counts. Verify VODKA launch, save backup and restore, conflicting
+  loss and entity counts. Verify VODKA and larp launch, save backup and restore, conflicting
   mod handling, log export and recovery after an interrupted session. Test controls
   with add-ons and movement with frame generation enabled and disabled.
 

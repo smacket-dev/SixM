@@ -1,6 +1,6 @@
 # Working on SixM
 
-SixM is an independent GTA VI multiplayer framework for PC targeting VODKA.
+SixM is an independent GTA VI multiplayer framework for PC targeting VODKA and larp ([game hosts](docs/sixm/hosts.md)).
 Read [the roadmap](docs/sixm/PLAN.md) and [host notes](docs/sixm/vodka-facts.md).
 The goal is FiveM parity as close to 1:1 as GTA VI allows (see the parity target in the plan).
 Implement from FiveM's public docs and behavior, never its source. Check dependency licenses.

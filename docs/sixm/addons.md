@@ -27,13 +27,13 @@ The game's own number and name for each file type, and how loose files are laid 
 ## For players
 
 1. Get the [mod loader](https://github.com/0x000NULL/vicerpf-modloader/releases), version 0.2.5 or newer, and put
-   `vicerpf_mods.dll` in the `mods` folder beside `vodka.exe`. VODKA can't load added files without it. It is a separate
+   `vicerpf_mods.dll` in the `mods` folder beside `vodka.exe`, or in larp's `mods` folder. Neither can load added files without it. It is a separate
    project under the MIT licence; SixM doesn't include or download it.
 2. In the SixM launcher, open **Settings > Game** and turn on **Load servers' add-ons**. It is off by default: the game
    reads these files directly, outside SixM's script sandbox, so a harmful file could attack your PC.
 3. Join from the launcher. The first time a server has add-ons, it says what they are and asks before it downloads
    them. **Load them** is remembered for that address; **Forget** in Settings undoes it. The launcher then puts them in
-   `mods\loose\!sixm` and starts VODKA. **Join without add-ons** skips them, also halfway through a download.
+   `mods\loose\!sixm` and starts VODKA or larp. **Join without add-ons** skips them, also halfway through a download.
 
 Only say yes to a server you trust. The server signs its file list with [the key it is known by](server-identity.md),
 which the launcher checks before every join. If the key changed, the launcher shows the old and the new one and stops, and after you
@@ -41,7 +41,7 @@ accept the new one it asks about add-ons again. A list with no signature or anot
 the network between you can swap the files. On a first join, compare the server key with the one in the host's log.
 
 - When the game closes, the launcher takes the files out. If you closed the launcher first, it does so the next time
-  it opens or joins. Until then, a game started from VODKA itself still has them. If it can't take them out, it doesn't
+  it opens or joins. Until then, a game started without the launcher still has them. If it can't take them out, it doesn't
   start the game and says why.
 - Without the setting or the loader you can still join; the server's content is missing for you, and the chat says so.
 - If the server's add-ons change while you play, the chat asks you to join again. The game can't change them while it runs.

@@ -71,8 +71,8 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// The base of larp's title image, if it is mapped.
-fn title_image() -> Option<(usize, String)> {
+/// The base of the title image the host maps under a name with `prefix`, if it is mapped.
+fn title_image(prefix: &str) -> Option<(usize, String)> {
     let mut handles = vec![std::ptr::null_mut::<c_void>(); 1024];
     let mut needed = 0u32;
     // SAFETY: our buffer and its size in bytes.
@@ -85,7 +85,7 @@ fn title_image() -> Option<(usize, String)> {
         // SAFETY: our buffer and its length.
         let n = unsafe { GetModuleBaseNameW(GetCurrentProcess(), h, name.as_mut_ptr(), name.len() as u32) } as usize;
         let name = String::from_utf16_lossy(&name[..n]);
-        name.to_ascii_lowercase().starts_with("larp-image-").then_some((h as usize, name))
+        name.to_ascii_lowercase().starts_with(prefix).then_some((h as usize, name))
     })
 }
 
@@ -135,7 +135,9 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
     let exe = module_path(std::ptr::null_mut());
     let exe_hash = sha256_file(&exe);
     log.line(&format!("SixM {VERSION} loaded from {dll} ({aliased} SIXM_* setting(s))")); // SixM: name
-    log.line(&format!("larp exe {exe} SHA-256 {}", exe_hash.map(|h| hex(&h)).unwrap_or("unreadable".into())));
+    // SixM (protocol 29): what the game runs on.
+    let host = crate::sixm::host::profile(&exe);
+    log.line(&format!("host: {} ({exe}) SHA-256 {}", host.label, exe_hash.map(|h| hex(&h)).unwrap_or("unreadable".into())));
     log.line(&config_note);
     let Some(cfg) = cfg else { return 0 };
     // SixM v0.6: panics and unhandled faults become redacted local reports (client/src/sixm/crash.rs).
@@ -184,16 +186,30 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
     // Wait for the title image (larp maps it a few hundred ms after loading mods; A65).
     let wait = Instant::now();
     let base = loop {
-        if let Some((b, name)) = title_image() {
+        if let Some((b, name)) = title_image(host.image_prefix) {
             log.line(&format!("title image {name} at {b:#x}"));
             break b;
         }
         if wait.elapsed() > Duration::from_secs(600) {
-            log.line("off: no larp-image-*.dll after 10 minutes");
+            log.line(&format!("off: {} didn't map the game (no {}*.dll) in 10 minutes", host.label, host.image_prefix));
+            super::pads::set_auto_continue(false);
             return 0;
         }
         std::thread::sleep(Duration::from_millis(10));
     };
+    // SixM (protocol 29): nothing reads or changes a game version SixM has no addresses for.
+    let Some(build) = crate::sixm::host::find_build(crate::sixm::host::BUILDS, |rva, out| mem::read_into(base + rva, out)) else {
+        let why = crate::sixm::host::unknown_build(host);
+        log.line(&format!("off: {why}"));
+        super::pads::set_auto_continue(false);
+        // The player sees why too, also with the overlay off: it shows this one line and reads nothing.
+        let olog = log.clone();
+        crate::overlay::win::start(Arc::new(Mutex::new(crate::overlay::Frame { hud: why, ..Default::default() })), move |l| olog.line(&l));
+        return 0;
+    };
+    let addon_loader = crate::sixm::host::loaded(sixm_assets::addons::LOADER_DLL);
+    let game_host = crate::sixm::host::report(host, crate::sixm::host::file_version(&exe), exe_hash, build.version, addon_loader);
+    log.line(&format!("runs on {}", game_host.label()));
     mem::set_base(base);
     let dedicated = cfg.puppets && std::env::var("REVIVED_DEDICATED").as_deref() == Ok("1");
     let mut dedicated_ready = false;
@@ -214,7 +230,10 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
         std::env::var("REVIVED_GAME_THREAD").ok().as_deref(),
     );
     let mut frame_hooked = false;
-    if game_thread {
+    if game_thread && !host.frame_hook {
+        log.line(&format!("game-thread hook: not used on {}", host.label));
+    }
+    if game_thread && host.frame_hook {
         match super::frame::install(base) {
             Ok(()) => {
                 frame_hooked = true;
@@ -267,6 +286,7 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
         version: version(),
         exe_sha256: exe_hash.unwrap_or([0; 32]),
         identity,
+        game_host,
     };
     // SixM (protocol 27): the key this server must prove: the one the launcher checked, or the one remembered here.
     let trust = match (cfg.server_key.as_str(), revived_net::proto::parse_hex32(&cfg.server_key)) {

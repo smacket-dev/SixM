@@ -73,7 +73,7 @@ fn run_expecting(known: u8, nat: NatMode, with_relay: bool, download: usize) -> 
         name: "punchy".into(),
         password: String::new(),
         version: [0, 0, 1],
-        exe_sha256: [0; 32],
+        game_host: Default::default(), exe_sha256: [0; 32],
         identity: Identity::from_seed([5; 32]),
     });
     let (mut joined, mut changed) = (false, false);

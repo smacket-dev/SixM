@@ -34,7 +34,7 @@ fn challenge(w: &mut World, name: &str, from: SocketAddr) -> [u8; 32] {
 
 fn proof(id: &Identity, nonce: [u8; 32]) -> Packet {
     let (key, signature) = id.sign(&SCOPE, &nonce, &[0; 32]);
-    revived_net::raw(Message::AuthProof { nonce, key, signature })
+    revived_net::raw(Message::AuthProof { nonce, key, signature, game_host: Default::default() })
 }
 
 fn refused(answers: &[Packet]) -> Option<RefuseReason> {
@@ -64,16 +64,16 @@ fn a_join_without_a_valid_proof_is_never_admitted() {
     let victim = Identity::for_bot("victim");
     let nonce = challenge(&mut w, "mallory", from);
     let (_, signature) = me.sign(&SCOPE, &nonce, &[0; 32]);
-    let p = revived_net::raw(Message::AuthProof { nonce, key: victim.public_key(&SCOPE), signature });
+    let p = revived_net::raw(Message::AuthProof { nonce, key: victim.public_key(&SCOPE), signature, game_host: Default::default() });
     assert_eq!(refused(&ask(&mut w, p, from)), Some(RefuseReason::Identity));
     // Signed for another server (scope): useless here.
     let nonce = challenge(&mut w, "mallory", from);
     let (key, signature) = me.sign(&[1; 32], &nonce, &[0; 32]);
-    let p = revived_net::raw(Message::AuthProof { nonce, key, signature });
+    let p = revived_net::raw(Message::AuthProof { nonce, key, signature, game_host: Default::default() });
     assert_eq!(refused(&ask(&mut w, p, from)), Some(RefuseReason::Identity));
     // All zeros, and a proof nobody asked this address for.
     let nonce = challenge(&mut w, "mallory", from);
-    let p = revived_net::raw(Message::AuthProof { nonce, key: [0; 32], signature: [0; 64] });
+    let p = revived_net::raw(Message::AuthProof { nonce, key: [0; 32], signature: [0; 64], game_host: Default::default() });
     assert_eq!(refused(&ask(&mut w, p, from)), Some(RefuseReason::Identity));
     assert!(ask(&mut w, proof(&me, [9; 32]), addr(51)).is_empty(), "no challenge out: ignored");
     assert_eq!(w.server.player_count(), 0);

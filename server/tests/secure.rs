@@ -68,7 +68,7 @@ impl Player {
     fn new(name: &str, password: &str, to: SocketAddr, expected: Option<[u8; 32]>) -> Self {
         let mut sock = Socket::bind("127.0.0.1:0").unwrap();
         sock.dial(expected, V).unwrap();
-        let cfg = ClientConfig { name: name.into(), password: password.into(), version: V, exe_sha256: [7; 32], identity: Identity::for_bot(name) };
+        let cfg = ClientConfig { name: name.into(), password: password.into(), version: V, game_host: Default::default(), exe_sha256: [7; 32], identity: Identity::for_bot(name) };
         Self { sock, link: ClientLink::new(cfg), to, events: Vec::new(), dialed: None }
     }
 
@@ -347,7 +347,7 @@ fn joining_from_a_players_address_does_not_push_the_player_out() {
     let start = Instant::now();
     let mut server = Server::new(Config::default(), V);
     let at: SocketAddr = ([25, 1, 2, 3], 5000).into();
-    let cfg = |name: &str| ClientConfig { name: name.into(), password: String::new(), version: V, exe_sha256: [7; 32], identity: Identity::for_bot(name) };
+    let cfg = |name: &str| ClientConfig { name: name.into(), password: String::new(), version: V, game_host: Default::default(), exe_sha256: [7; 32], identity: Identity::for_bot(name) };
     let mut run = |link: &mut ClientLink, channel: u8, from_us: u64, to_us: u64| {
         for now in (from_us..to_us).step_by(TICK_US as usize) {
             let (mut out, _) = link.poll(now);
@@ -453,7 +453,7 @@ fn a_player_can_come_back_from_the_same_port() {
         if round == 0 {
             old = Some(p.sock.seal(&p.link.bye(), host.addr(), false).unwrap());
             p.sock.dial(Some(key(1)), V).unwrap();
-            p.link = ClientLink::new(ClientConfig { name: "alice".into(), password: String::new(), version: V, exe_sha256: [7; 32], identity: Identity::for_bot("alice") });
+            p.link = ClientLink::new(ClientConfig { name: "alice".into(), password: String::new(), version: V, game_host: Default::default(), exe_sha256: [7; 32], identity: Identity::for_bot("alice") });
         }
     }
     p.sock.send_raw(&old.unwrap(), host.addr()).unwrap();

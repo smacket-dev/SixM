@@ -2,8 +2,8 @@
 
 ## From launcher to session
 
-The standalone launcher discovers a VODKA install, prepares the mod directory and
-passes settings to VODKA. The player starts the game there. The client accepts
+The standalone launcher discovers a VODKA or larp install, prepares the mod directory and
+passes settings to it. With VODKA the player starts the game there. The client accepts
 SixM environment names and legacy fallbacks. Follow the [host notes](vodka-facts.md)
 for the supported build, idle pause filter, thread choice and shutdown behavior.
 

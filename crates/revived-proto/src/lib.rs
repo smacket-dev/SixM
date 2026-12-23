@@ -12,6 +12,7 @@ pub mod convar; // SixM v0.4: replicated convars (protocol 28)
 mod delta; // SixM v0.2: snapshot deltas (protocol 20)
 pub mod effects; // SixM v0.2: script fires and particle effects (protocol 18)
 mod entity;
+pub mod host; // SixM: what a player's game runs on (protocol 29)
 pub mod map; // SixM v0.2: interiors and map state per routing bucket (protocol 12)
 pub mod mods; // SixM v0.5: client mod reports (protocol 19)
 pub mod netevent; // SixM v0.4: script network events (protocol 5)

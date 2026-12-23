@@ -24,6 +24,7 @@ pub mod health; // SixM v0.6: local-only health and metrics endpoint
 pub mod delivery; // SixM v0.4: client scripts sent to players (protocol 6)
 pub mod netevent; // SixM v0.4: script network events (protocol 5)
 pub mod map; // SixM v0.2: interiors and map state per routing bucket (protocol 12)
+pub mod hosts; // SixM: sixm_allowedHosts (protocol 29)
 pub mod mods; // SixM v0.5: the client mod policy (protocol 19)
 pub mod netid; // SixM v0.2: server-issued network ids
 pub mod pickups; // SixM v0.2: pickups the server holds (protocol 26)
@@ -70,6 +71,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // Scope across routing worlds so a moved player keeps a unique occupation.
 static NEXT_OCCUPATION: AtomicU64 = AtomicU64::new(1);
 
+use revived_net::proto::host::HostInfo;
 use revived_net::proto::{ChannelId, password_hash, verify_join, sixm_identifier, AUTH_CHALLENGE_TTL_US, state_refuse, BagId, EntityWrite, Value, Event, Message, NetId, MAX_AMBIENT_PER_MSG, MAX_WRITES_PER_MSG, Packet, PlayerState, RefuseReason, SnapshotEntry, MAX_NAME, PROTO, welcome_fit};
 use revived_net::{raw, Connection};
 
@@ -147,6 +149,8 @@ struct Player {
     objects: combat::Bucket,
     /// A137: the ReVIved version this player's Hello gave (events newer than it are not sent to it).
     version: [u16; 3],
+    /// SixM (protocol 29): what its game says it runs on.
+    game_host: HostInfo,
     /// A137: the PvP state of each player as last sent to this one (id -> (flags, team)).
     pvp_known: BTreeMap<u8, (u8, u8)>,
     /// SixM v0.2: this player's state bag writes, rate-limited (statebag.rs).
@@ -286,7 +290,7 @@ type StateHandler = Box<dyn FnMut(&statebag::StateChange) + Send>;
 pub enum LogLine {
     /// SixM v0.3: `identifiers` as [`Server::identifiers`] gives them (verified `sixm:` first). `temp`: the temporary
     /// id it had while connecting (FiveM's `playerJoining` oldID); `None` for a session restart of a joined player.
-    Joined { id: u8, name: String, addr: SocketAddr, identifiers: Vec<String>, temp: Option<u32> },
+    Joined { id: u8, name: String, addr: SocketAddr, identifiers: Vec<String>, temp: Option<u32>, game_host: HostInfo },
     /// SixM v0.3 (protocol 8): a proven join starts waiting under temporary id `temp` (FiveM's `playerConnecting`):
     /// the host runs scripts' deferrals and sets its queue priority.
     Connecting { temp: u32, name: String, addr: SocketAddr, identifiers: Vec<String> },
@@ -793,8 +797,8 @@ impl Server {
             self.hello(from, name, hash, *version, exe_sha256, p.header.channel, now_us, &mut out, reserved); // SixM
             return out;
         }
-        if let Message::AuthProof { nonce, key, signature } = &p.msg {
-            self.auth_proof(from, nonce, key, signature, p.header.channel, now_us, &mut out, reserved); // SixM v0.3
+        if let Message::AuthProof { nonce, key, signature, game_host } = &p.msg {
+            self.auth_proof(from, nonce, key, signature, game_host, p.header.channel, now_us, &mut out, reserved); // SixM v0.3
             return out;
         }
         if let Message::ModsReport { nonce, total, part, mods } = p.msg {
@@ -1351,7 +1355,7 @@ impl Server {
         }
         if let Some(want) = self.cfg.exe_sha256 {
             if *exe != want {
-                let text = "your larp.exe differs from the server's (SHA-256)".to_string();
+                let text = "the program your game runs on (vodka.exe or larp.exe) differs from the one this server asks for (SHA-256)".to_string();
                 out.push(self.refuse(from, RefuseReason::WrongBuild, text));
                 return;
             }
@@ -1428,6 +1432,7 @@ impl Server {
         nonce: &[u8; 32],
         key: &[u8; 32],
         signature: &[u8; 64],
+        game_host: &HostInfo,
         channel: ChannelId,
         now_us: u64,
         out: &mut Vec<(Packet, SocketAddr)>,
@@ -1462,7 +1467,7 @@ impl Server {
         }
         let a = self.auth_pending.remove(i);
         let first = out.len();
-        self.check_proof(a, from, nonce, key, signature, now_us, out, reserved);
+        self.check_proof(a, from, nonce, key, signature, game_host, now_us, out, reserved);
         if let Some((p, _)) = out[first..].iter().find(|(p, to)| *to == from && matches!(p.msg, Message::Refuse { .. })) {
             if self.auth_refused.len() >= MAX_PENDING {
                 self.auth_refused.pop_front();
@@ -1479,6 +1484,7 @@ impl Server {
         nonce: &[u8; 32],
         key: &[u8; 32],
         signature: &[u8; 64],
+        game_host: &HostInfo,
         now_us: u64,
         out: &mut Vec<(Packet, SocketAddr)>,
         reserved: &[u8],
@@ -1491,7 +1497,7 @@ impl Server {
             out.push(self.refuse(from, RefuseReason::Identity, "identity check failed".into()));
             return;
         }
-        self.admit(from, &a.name, a.version, a.salt, *key, *nonce, a.channel, now_us, out, reserved);
+        self.admit(from, &a.name, a.version, a.salt, *key, *nonce, a.channel, game_host, now_us, out, reserved);
     }
 
     /// The rest of a join, once the player's key is proven: address, identity, room and name.
@@ -1505,6 +1511,7 @@ impl Server {
         key: [u8; 32],
         auth_nonce: [u8; 32],
         channel: ChannelId,
+        game_host: &HostInfo,
         now_us: u64,
         out: &mut Vec<(Packet, SocketAddr)>,
         reserved: &[u8],
@@ -1521,12 +1528,12 @@ impl Server {
         }
         // SixM v0.5: bans and the allowlist, by the identifiers this join would have.
         let identifiers = vec![sixm_identifier(&self.scope, &key), format!("ip:{}", from.ip())];
-        let verdict = self.access.lock().map(|mut a| a.check(&identifiers)).unwrap_or_else(|_| Err("the server's ban list is unavailable".into()));
-        if let Err(text) = verdict {
+        let verdict = self.access.lock().map(|mut a| a.check(&identifiers).map_err(|t| (RefuseReason::Identity, t)).and_then(|()| a.hosts.check(game_host).map_err(|t| (RefuseReason::WrongBuild, t)))).unwrap_or_else(|_| Err((RefuseReason::Identity, "the server's ban list is unavailable".into())));
+        if let Err((reason, text)) = verdict {
             if let Some(&id) = self.by_addr.get(&from) {
                 self.remove(id, "refused at rejoin", now_us);
             }
-            out.push(self.refuse(from, RefuseReason::Identity, text));
+            out.push(self.refuse(from, reason, text));
             return;
         }
         // Only the already supported same live address + proven key + matching
@@ -1547,7 +1554,8 @@ impl Server {
         if let Some(id) = live {
             // SixM v0.3: only the same identity picks its session up again.
             // SixM v0.5: a restarted game may have other mods, so with a mod policy it joins afresh.
-            let recheck = self.cfg.mods.active() && self.players[&id].conn.heard_from_peer();
+            // Another game host (protocol 29) joins afresh too, so everyone sees what it runs on now.
+            let recheck = self.players[&id].game_host != *game_host || self.cfg.mods.active() && self.players[&id].conn.heard_from_peer();
             if live_refresh && !recheck {
                 if self.players[&id].conn.heard_from_peer() {
                     // SixM v0.2: a restarted game no longer has the entities it owned: they go to the others
@@ -1603,7 +1611,7 @@ impl Server {
                 out.push(self.welcome(id, now_us));
                 return;
             }
-            let why = if live_refresh { "restarted (mods checked again)" } else if self.players[&id].key == key { "rejoined under a new name" } else { "rejoined as another identity" };
+            let why = if live_refresh { "restarted (checked again)" } else if self.players[&id].key == key { "rejoined under a new name" } else { "rejoined as another identity" };
             self.remove(id, why, now_us);
         }
         // B106: a client that crashed (larp killed, no Bye) and restarted comes back from a new port while its old
@@ -1626,12 +1634,12 @@ impl Server {
             return;
         }
         // SixM v0.3 (protocol 8): scripts' deferrals, then the queue; `join_now` finishes it.
-        self.start_connecting(from, name, version, joined_salt, key, auth_nonce, channel, identifiers, now_us, out);
+        self.start_connecting(from, name, version, joined_salt, key, auth_nonce, channel, identifiers, game_host.clone(), now_us, out);
     }
 
     /// SixM v0.3: the end of a join, once deferrals passed and the queue let it in: room, id, name, Welcome.
     fn join_now(&mut self, p: connecting::Pending, now_us: u64, out: &mut Vec<(Packet, SocketAddr)>, reserved: &[u8]) {
-        let connecting::Pending { temp, addr: from, name, version, salt: joined_salt, key, nonce: auth_nonce, channel, identifiers, warning, .. } = p;
+        let connecting::Pending { temp, addr: from, name, version, salt: joined_salt, key, nonce: auth_nonce, channel, identifiers, warning, game_host, .. } = p;
         if self.players.len() + reserved.len() >= self.cfg.max_players as usize { // SixM: global cap
             let text = format!("server is full ({} players)", self.cfg.max_players);
             out.push(self.refuse_pending((from, auth_nonce, channel), RefuseReason::Full, text, now_us));
@@ -1691,7 +1699,7 @@ impl Server {
         backlog.extend(self.pickup_backlog()); // SixM v0.2 (protocol 26)
         self.broadcast(Event::Join { id, name: name.clone() }, None);
         self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), // SixM: fresh scope
-            id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), settling: Settling::Sending, latent_turn: false, bulk_broken: 0,
+            id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, game_host: game_host.clone(), pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), settling: Settling::Sending, latent_turn: false, bulk_broken: 0,
             key, auth_nonce, identifiers: identifiers.clone(), placed: false, chat_muted: false,
             fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), stance: Default::default(), sounds: combat::Bucket::new(sound::SOUND_BURST), carried: Vec::new(), confiscated: Vec::new(), back: Vec::new(), loadout_reported: false, backs: combat::Bucket::new(carry::BACK_BURST), flying: None, controls: None, took_off_us: None });
         self.by_addr.insert(from, id);
@@ -1704,7 +1712,7 @@ impl Server {
         let adopted = self.net.adopt_orphans(id);
         self.net_changes(&adopted);
         self.pvp.join(&name, now_us);
-        self.log.push(LogLine::Joined { id, name, addr: from, identifiers, temp: Some(temp) });
+        self.log.push(LogLine::Joined { id, name, addr: from, identifiers, temp: Some(temp), game_host });
         out.push(self.welcome(id, now_us));
     }
 

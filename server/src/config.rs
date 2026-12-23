@@ -12,7 +12,7 @@
 //! bucket.1 = "Ari, Bea"      # SixM: named players in an independent world (unlisted = 0)
 //! bucket.1.stream_radius = 300   # SixM v0.2: per-bucket overrides of the three settings above
 //! motd = "Welcome to ReVIved"
-//! exe_sha256 = ""             # if set, only clients whose larp.exe has this SHA-256 may join
+//! exe_sha256 = ""             # if set, only games whose vodka.exe or larp.exe has this SHA-256 may join (so only one host)
 //! clock_start = 720           # game clock at server start, minutes since midnight
 //! seconds_per_minute = 2.0    # real seconds per game minute
 //! weather = 0                 # weather type hash sent to joiners; 0 = leave the weather alone

@@ -1,21 +1,22 @@
-# SixM on VODKA: start here
+# SixM: start here
 
-SixM is multiplayer for GTA VI on **VODKA** (https://github.com/skuza-oss/vodka, tried with v0.7.0 and v0.7.1). Everyone needs the same SixM build:
+SixM is multiplayer for GTA VI on **VODKA** (https://github.com/skuza-oss/vodka, tried with v0.7.0 and v0.7.1)
+or **larp**, the program VODKA is a fork of (not tried in game with this version yet). Players on both can share a server. Everyone needs the same SixM build:
 client and server from this ZIP.
 
 ## Easiest: the launcher
-1. Set up the game in VODKA, keep its default mods folder, then close the game and VODKA launcher.
-2. Extract the full ZIP and start **`SixM-Launcher.exe`**. Under **Settings > Game (VODKA)**, select the
-   folder containing both `vodka.exe` and `vodka-launcher.exe`.
+1. Set up the game in VODKA or larp, keep its default mods folder, then close it.
+2. Extract the full ZIP and start **`SixM-Launcher.exe`**. Under **Settings > Game**, select the
+   folder containing both `vodka.exe` and `vodka-launcher.exe`, or larp's folder with `series-s.cmd`.
 3. Host a server or join one with your player name and the host's address. SixM moves conflicting
-   multiplayer mods into `mods-off` and installs its DLL. Press **Play** when VODKA opens.
-4. After a test, use **Settings > Game (VODKA) > Create log ZIP on Desktop**. Review the ZIP before
+   multiplayer mods into `mods-off` and installs its DLL. Press **Play** when VODKA opens; larp starts the game at once.
+4. After a test, use **Settings > Game > Create log ZIP on Desktop**. Review the ZIP before
    sharing it. The launcher does not upload it.
 
-For another session close VODKA first. Each player needs a separate PC. Set graphics and console
-options in VODKA. To update, select **Test builds** and click **Check now** under **Settings > Updates**, or extract the next ZIP into a new folder.
+For another session close VODKA or larp first. Each player needs a separate PC. Set graphics and console
+options in VODKA, or for larp under **Settings > Game**. To update, select **Test builds** and click **Check now** under **Settings > Updates**, or extract the next ZIP into a new folder.
 
-## Or the scripts
+## Or the scripts (VODKA only)
 **Joining (every player):**
 1. Close VODKA's launcher and the game.
 2. Double-click **`Join-Vodka.cmd`**. It asks for your VODKA folder (the one with `vodka.exe`), an optional

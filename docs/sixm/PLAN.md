@@ -1,6 +1,7 @@
 # SixM plan
 
-SixM is an independent multiplayer framework for GTA VI on PC, running under VODKA.
+SixM is an independent multiplayer framework for GTA VI on PC. It runs under VODKA and larp,
+the program VODKA is a fork of, and players on both share a server ([game hosts](hosts.md)).
 The goal is to recreate FiveM as closely as possible: the same experience for players,
 server owners, administrators and script developers, so that someone who knows FiveM can
 host, script and run a SixM server the same way. A server owner creates and runs a custom
@@ -31,7 +32,7 @@ at one of these levels, recorded per row in the [feature comparison](FEATURE-PAR
   in-game admin menu, stock resources (spawning, map and game type, base events, player
   names), Discord linking and rich presence, and moderation screenshots.
 - **Equivalent, adapted to GTA VI.** Game natives, models, asset formats and world behavior
-  follow GTA VI under VODKA. FiveM's GTA V natives and asset formats do not carry over.
+  follow GTA VI on the supported hosts. FiveM's GTA V natives and asset formats do not carry over.
   Compatibility aliases for common natives are allowed where the semantics really match.
   This covers the game control API, weapons and damage, every entity type, animations
   and attachments, vehicle tuning and handling, world and population control, map and
@@ -40,7 +41,11 @@ at one of these levels, recorded per row in the [feature comparison](FEATURE-PAR
 
 Out of scope: FiveM's wire protocol and client compatibility, Cfx.re services (accounts,
 license keys, master list, store integrations), GTA V content, and official Rockstar online
-services. Mixed VODKA and non-VODKA sessions are not a target.
+services.
+
+Mixed sessions are in scope: players on VODKA and on other hosts play in one session. larp comes first,
+because it runs the same game code. Another host needs a host profile. Another game version needs
+its own addresses. SixM stays off with a clear message on a game version it doesn't know.
 
 Implement from public documentation and observed behavior only. Do not copy CitizenFX or
 FiveM source code, assets, documentation text or branding. Use SixM names in player-facing
@@ -48,8 +53,9 @@ output. Check every dependency license before adding it.
 
 ## Starting point
 
-The current target is VODKA 0.7.0. The launcher detects VODKA, passes session settings,
-backs up saves and exports logs. The player presses Play in VODKA. The server list uses
+The current targets are VODKA and larp with game version 1.0.2.1. In-game tests so far used VODKA 0.7.
+The launcher detects either, passes session settings, backs up saves and exports logs. The player
+presses Play in VODKA; larp starts the game at once. The server list uses
 LAN replies, favorites and recent addresses. Local tests covered a join and clean leave,
 log export and two bots with world sync. These tests do not establish remote rendering,
 human input or long-session stability. See [test notes](vodka-facts.md).
@@ -82,7 +88,7 @@ SemVer is tested, finishing a milestone produces release `X.Y.0` (for example `0
 
 - Keep existing package names and updater parsing until a tested migration is ready.
   Version incompatible protocol changes and report mismatches clearly when joining.
-- Validate VODKA updates against the recorded host assumptions before announcing support.
+- Validate VODKA and larp updates against the recorded host assumptions before announcing support.
 - Use original code and properly licensed dependencies. Preserve the [license](../../LICENSE),
   [credits](../../LEGAL.md) and corresponding source for distributed builds.
 - SixM sets its own schedule. No automatic imports, shared release schedule or external

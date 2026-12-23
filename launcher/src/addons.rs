@@ -29,7 +29,7 @@ fn staging(root: &Path) -> Staging {
     Staging::new(&root.join("mods"))
 }
 
-/// Whether the VODKA folder has a mod loader that can load add-ons.
+/// Whether the VODKA or larp folder has a mod loader that can load add-ons.
 pub fn loader(root: &Path) -> Loader {
     staging(root).loader()
 }
@@ -169,7 +169,7 @@ fn try_prepare(src: &Source, stop: &Stop, progress: &mut dyn FnMut(&Progress)) -
     let st = staging(&src.root);
     match st.loader() {
         Loader::Ready => {}
-        Loader::Missing => return Err(format!("{LOADER_DLL} isn't in VODKA's mods folder (Settings > Game)")),
+        Loader::Missing => return Err(format!("{LOADER_DLL} isn't in the game's mods folder (Settings > Game)")),
         Loader::TooOld => return Err(format!("{LOADER_DLL} is older than 0.2.5 (Settings > Game)")),
     }
     let addr = resolve(&src.host, src.port).map_err(|e| format!("can't find {}: {e}", src.host))?;
@@ -321,7 +321,7 @@ mod tests {
             o => panic!("{o:?}"),
         };
 
-        assert!(why(run()).contains("isn't in VODKA's mods folder"));
+        assert!(why(run()).contains("isn't in the game's mods folder"));
         std::fs::write(root.join("mods").join(LOADER_DLL), "MZ vicerpf_stream_files").unwrap();
         assert!(why(run()).contains("older than 0.2.5"));
         loader_file(&root);

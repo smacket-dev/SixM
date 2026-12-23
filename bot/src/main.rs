@@ -82,6 +82,8 @@
 //! comma-separated.
 //! `--mods NAME[=SHA256HEX],...` (SixM v0.5): the client mods the bot reports to a server with a mod policy (default
 //! none; without a checksum the bot reports one made from the name). `--mods silent` never answers.
+//! `--game-host NAME[/VERSION][@BUILD][+addons]` (protocol 29): what the bot says its game runs on, such as
+//! `larp/1.3.1@1.0.2.1` (default `bot`).
 //! `--addons MODS_DIR` (SixM v0.5): puts the server's add-on vehicles, maps and clothing in this mods folder before the
 //! join, says when the server's change, and takes them out on the way out (docs/sixm/addons.md).
 //! `--path` replays a path file (format in revived-net `path`: `t x y z heading move [veh…]`),
@@ -105,13 +107,14 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use revived_net::path::Path;
+use revived_net::proto::host::{host_features, HostInfo};
 use revived_net::proto::mods::ModEntry;
 use revived_net::proto::{parse_hex32, sha256, Event};
 use revived_net::secure::Dialed;
 use revived_net::{ClientConfig, ClientLink, LinkEvent, Socket};
 
 const USAGE: &str = "usage: revived-bot [--server HOST:PORT] [--relay HOST:PORT] [--server-key HEX] [--local-bind IP] [--name NAME] [--password PW] [--path FILE] \
-[--identity FILE] [--circle X,Y,Z] [--offset X,Y,Z] [--exe-sha256 HEX] [--seconds N] [--chat TEXT] [--mods NAME[=SHA256],...|silent] [--addons MODS_DIR] \
+[--identity FILE] [--circle X,Y,Z] [--offset X,Y,Z] [--exe-sha256 HEX] [--seconds N] [--chat TEXT] [--mods NAME[=SHA256],...|silent] [--game-host NAME[/VERSION][@BUILD][+addons]] [--addons MODS_DIR] \
 [--latency-ms MS] [--jitter-ms MS] [--loss FRACTION] [--seed N] [--bandwidth-kbit N [--queue-ms MS]] [--die-at S] [--respawn-after S] [--rejoin-after S] [--model HEX32] [--speed M/S] [--vehicle HEX32 --drive-from S --drive-to S] [--vehicle-shape bot|client|client-0.0.34] [--outfit H:V,...] [--weapon HEX --shoot-every S [--shoot-at NAME_OR_ID]] [--hit-target NAME_OR_ID --hit-every S --hit-damage N] [--vehicle-colours P,S,PE,W] [--vehicle-class TYPE] [--engine on|off] [--lights off|on|high] [--indicators left|right|hazard] [--siren on|silent] [--back-weapons HEX,HEX] [--wanted N] [--stance crouch|cover|sit:HEX|drive-by] [--weapon-look HEX,...] [--ambient-host N] [--ambient-models HEX32,...] [--ambient-swap-every S] [--ambient-paths DIR] [--ride-with NAME_OR_ID [--ride-seat N] [--ride-lag-ms MS]] [--state-every S [--state-count N]] [--net-event NAME[=TEXT]] [--listen NAME,...] [--client-scripts on|DIR] [--cheat KIND,...] [--voice-tone HZ [--voice-target N]] [--voice-range M] [--voice-channel N] [--voice-listen on]";
 const SEND_EVERY_US: u64 = 50_000;
 
@@ -130,6 +133,7 @@ struct Args {
     exe: [u8; 32],
     /// SixM v0.5: the mods to report; `None` = never answer.
     mods: Option<Vec<ModEntry>>,
+    game_host: HostInfo,
     /// SixM v0.5: a mods folder to place the server's add-ons in (`addons`).
     addons: Option<std::path::PathBuf>,
     seconds: f64,
@@ -270,6 +274,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let (mut name, mut password) = ("bot".to_string(), String::new());
     let (mut path_file, mut circle, mut offset) = (None, [0.0; 3], [0.0; 3]);
     let mut mods = Some(Vec::new());
+    let mut game_host = HostInfo::new("bot", "", "", 0);
     let mut addons = None;
     let (mut exe, mut seconds, mut chat) = ([0u8; 32], 0.0, None);
     let (mut die_at, mut respawn_after, mut model) = (None, None, 0u32);
@@ -324,6 +329,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--offset" => offset = xyz(&v)?,
             "--exe-sha256" => exe = parse_hex32(&v).ok_or("--exe-sha256: expected 64 hex digits")?,
             "--seconds" => seconds = v.parse().map_err(|_| format!("--seconds: {v:?} is not a number"))?,
+            "--game-host" => game_host = parse_game_host(&v)?,
             "--mods" => mods = if v == "silent" { None } else { Some(parse_mods(&v)?) },
             "--addons" => addons = Some(std::path::PathBuf::from(v)),
             "--chat" => chat = Some(v),
@@ -485,7 +491,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         Some(f) => revived_net::Identity::load_or_create(std::path::Path::new(&f)).map_err(|e| format!("--identity {f}: {e}"))?.0,
         None => revived_net::Identity::for_bot(&name),
     };
-    Ok(Args { server, relay, server_key, bind, name, password, identity, path, exe, mods, addons, seconds, chat, cheat, net_event, listen, client_scripts, bad, die_at, vanish_at, return_after, rejoin_after, respawn_after, model, vehicle: veh.map(|m| (m, drive_from, drive_to)), shape, outfit, lights, back_weapons, weapon, shoot_every, shoot_at, hit: hit_target.map(|t| (t, hit_every, hit_damage)), colours, veh_class, wanted, stance, weapon_look, ambient_host, state_every, state_count, ambient_models, ambient_swap_every, ambient_paths, ride: ride_with.map(|r| (r, ride_seat, ride_lag_us)), voice_tone, voice_target, voice_range, voice_channel, voice_listen })
+    Ok(Args { server, relay, server_key, bind, name, password, identity, path, exe, mods, game_host, addons, seconds, chat, cheat, net_event, listen, client_scripts, bad, die_at, vanish_at, return_after, rejoin_after, respawn_after, model, vehicle: veh.map(|m| (m, drive_from, drive_to)), shape, outfit, lights, back_weapons, weapon, shoot_every, shoot_at, hit: hit_target.map(|t| (t, hit_every, hit_damage)), colours, veh_class, wanted, stance, weapon_look, ambient_host, state_every, state_count, ambient_models, ambient_swap_every, ambient_paths, ride: ride_with.map(|r| (r, ride_seat, ride_lag_us)), voice_tone, voice_target, voice_range, voice_channel, voice_listen })
 }
 
 /// B113: every readable path file directly in `dir`, by file name. Errors if there is none.
@@ -621,7 +627,18 @@ fn describe_ext(class: u8, x: &revived_net::proto::VehicleExt) -> String {
     s
 }
 
-/// `--vehicle-colours P,S,PE,W`: four paint indices, 0..=255 each.
+/// SixM (protocol 29): `--game-host larp/1.3.1@1.0.2.1+addons`; everything after the name is optional.
+fn parse_game_host(v: &str) -> Result<HostInfo, String> {
+    let (rest, features) = v.strip_suffix("+addons").map_or((v, 0), |r| (r, host_features::ADDONS));
+    let (rest, build) = rest.split_once('@').unwrap_or((rest, ""));
+    let (name, version) = rest.split_once('/').unwrap_or((rest, ""));
+    let h = HostInfo::new(name, version, build, features);
+    if name.is_empty() || (h.name.as_str(), h.version.as_str(), h.build.as_str()) != (name, version, build) {
+        return Err(format!("--game-host: expected NAME[/VERSION][@BUILD][+addons] in lower case, got {v:?}"));
+    }
+    Ok(h)
+}
+
 /// SixM v0.5: `--mods a.dll,b.asi=<64 hex digits>`.
 fn parse_mods(v: &str) -> Result<Vec<ModEntry>, String> {
     v.split(',')
@@ -637,6 +654,7 @@ fn parse_mods(v: &str) -> Result<Vec<ModEntry>, String> {
         .collect()
 }
 
+/// `--vehicle-colours P,S,PE,W`: four paint indices, 0..=255 each.
 fn parse_colours(v: &str) -> Result<[u8; 4], String> {
     let parts: Vec<&str> = v.split(',').map(str::trim).collect();
     if parts.len() != 4 {
@@ -845,6 +863,7 @@ fn main() -> ExitCode {
             version: version(),
             exe_sha256: args.exe,
             identity: args.identity.clone(),
+            game_host: args.game_host.clone(),
         });
         if let Some(mods) = &args.mods {
             link.set_mods(mods.clone()); // nothing to send yet: a new link has no request waiting
