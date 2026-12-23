@@ -186,6 +186,11 @@
         return N.add_state_handler(key == null ? null : String(key), bagName == null ? null : String(bagName), fn);
     };
     g.RemoveStateBagChangeHandler = (id) => N.off(Number(id));
+    g.AddConvarChangeListener = (filter, fn) => {
+        needFn(fn, 'AddConvarChangeListener');
+        return N.add_convar_handler(filter == null ? null : String(filter), fn);
+    };
+    g.RemoveConvarChangeListener = (id) => N.off(Number(id));
 
     // Natives from the resource's Lua side, for every name the JavaScript API above does not define.
     // These take callbacks or Lua coroutines and have JavaScript forms instead.

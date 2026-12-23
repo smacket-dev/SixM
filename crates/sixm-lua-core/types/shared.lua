@@ -130,6 +130,12 @@ function Player(id) end
 ---@return number
 function AddStateBagChangeHandler(key, bagName, handler) end
 
+---Calls `handler` when a matching convar's value changes. `filter` is a name, a pattern such as 'hud:*', or nil for all.
+---@param filter string?
+---@param handler fun(name: string, reserved: any)
+---@return number cookie
+function AddConvarChangeListener(filter, handler) end
+
 json = {}
 ---@param value any
 ---@return string
@@ -157,6 +163,20 @@ function GetConvar(name, defaultValue) end
 ---@param defaultValue number
 ---@return number
 function GetConvarInt(name, defaultValue) end
+
+---@param name string
+---@param defaultValue number
+---@return number
+function GetConvarFloat(name, defaultValue) end
+
+---'true' and '1' read as true, 'false' and '0' as false, anything else as `defaultValue`.
+---@param name string
+---@param defaultValue boolean
+---@return boolean
+function GetConvarBool(name, defaultValue) end
+
+---@param cookie number
+function RemoveConvarChangeListener(cookie) end
 
 ---@return string
 function GetCurrentResourceName() end

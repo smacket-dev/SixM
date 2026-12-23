@@ -13,7 +13,7 @@ use std::io::{self, Read, Write};
 use sixm_lua_core::{ScriptValue, MAX_DEPTH, MAX_ENTRIES};
 
 /// Version both ends check in [`Msg::Init`]; bump it on any change to the frames below.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// Largest frame either end accepts (assemblies are at most 16 MiB).
 pub const MAX_FRAME: usize = 32 * 1024 * 1024;
 
@@ -55,6 +55,7 @@ pub mod op {
     pub const ON_CONNECTING: u8 = 13;
     pub const CONNECTING_ACTION: u8 = 14;
     pub const LOAD_FILE: u8 = 15;
+    pub const ADD_CONVAR_HANDLER: u8 = 16;
 }
 
 /// Writes frame bodies.

@@ -21,7 +21,7 @@ namespace CitizenFX.Core.Host
     {
         public const byte On = 1, Off = 2, RegisterNet = 3, Emit = 4, Export = 5, CallExport = 6, RegisterCommand = 7,
             StateGet = 8, StateSet = 9, AddStateHandler = 10, Natives = 11, Native = 12, OnConnecting = 13,
-            ConnectingAction = 14, LoadFile = 15;
+            ConnectingAction = 14, LoadFile = 15, AddConvarHandler = 16;
     }
 
     /// <summary>Writes one frame body.</summary>

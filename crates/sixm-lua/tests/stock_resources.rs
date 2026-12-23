@@ -68,12 +68,15 @@ fn run(m: &mut Manager<LuaRuntime>, line: &str) {
 /// Runs the console commands scripts queued (`ExecuteCommand`) until none are left.
 fn drain_commands(m: &mut Manager<LuaRuntime>) {
     for _ in 0..8 {
-        let cmds = m.runtime_mut().take_commands();
+        let cmds = m.runtime_mut().take_console_calls();
         if cmds.is_empty() {
             return;
         }
         for c in cmds {
-            run(m, &c);
+            match c {
+                sixm_lua::ConsoleCall::Line(line) => run(m, &line),
+                c => panic!("{c:?}"),
+            }
         }
     }
 }

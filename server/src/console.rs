@@ -18,7 +18,8 @@ use revived_net::proto::host::HostInfo;
 
 use crate::admin::{self, Shared};
 use crate::config::perms::Perms;
-use crate::convar::{Convars, Kind};
+use crate::convar::{withheld, Convars, Kind};
+use revived_net::proto::info;
 
 /// `exec` may nest this deep (a file run by a file run by ...).
 pub const MAX_EXEC_DEPTH: usize = 16;
@@ -240,6 +241,50 @@ impl<R: Runtime> Console<R> {
         }
     }
 
+    /// `set`, `setr` or `sets`. Prints nothing when it works and does what its kind says.
+    fn set_convar(&mut self, kind: Kind, name: &str, value: &str) -> Vec<String> {
+        let before = self.convars.get(name).map(|c| (c.kind, info::var_fits(name, &c.value)));
+        if let Err(e) = self.convars.set(kind, name, value) {
+            return vec![format!("Error: {e}")];
+        }
+        // SixM v0.5: sv_allowlist turns the allowlist on or off.
+        if name.eq_ignore_ascii_case("sv_allowlist") {
+            if let Ok(mut a) = self.access.lock() {
+                a.allowlist_on = matches!(value.to_ascii_lowercase().as_str(), "true" | "1" | "on" | "yes");
+            }
+        }
+        // SixM (protocol 29): which game hosts may join, from the next join on.
+        if name.eq_ignore_ascii_case(crate::hosts::CONVAR) {
+            if let (Ok(mut a), Ok(hosts)) = (self.access.lock(), crate::hosts::Allowed::parse(value)) {
+                a.hosts = hosts;
+            }
+        }
+        // SixM v0.4: scripts read convars with GetConvar.
+        if let Some(m) = &mut self.resources {
+            m.runtime_mut().convar(name, value);
+        }
+        // Said once, not on every new value.
+        if before == Some((kind, info::var_fits(name, value))) {
+            return Vec::new();
+        }
+        match kind {
+            Kind::Replicated if withheld(kind, name) => vec![format!("Warning: {name} is not sent to players: sv_ settings and secrets stay on the server")],
+            Kind::ServerInfo if withheld(kind, name) => vec![format!("Warning: {name} is not shown in the server's details: it looks like a secret")],
+            Kind::ServerInfo if !info::var_fits(name, value) => {
+                vec![format!("Warning: {name} is too long for the server's details (at most {} bytes)", info::MAX_VAR_VALUE)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// SixM v0.4: a script's `SetConvar` and its kin: the same command, within what scripts may set.
+    pub fn script_convar(&mut self, kind: Kind, name: &str, value: &str) -> Vec<String> {
+        match operator_only(kind.command(), std::slice::from_ref(&name.to_string())) {
+            Some(why) => vec![why.into()],
+            None => self.set_convar(kind, name, value),
+        }
+    }
+
     /// SixM v0.5: a player joined. Binds its identifiers' roles and ACEs ([`Perms::bind`]) and lists it for
     /// `status`, `clientkick` and `ban`.
     pub fn joined(&mut self, id: u8, name: &str, endpoint: &str, identifiers: &[String], game_host: &HostInfo) {
@@ -310,28 +355,7 @@ impl<R: Runtime> Console<R> {
             w if CONVAR.contains(&w) => {
                 let kind = Kind::from_command(w).expect("convar command");
                 match args {
-                    [name, value] => match self.convars.set(kind, name, value) {
-                        Ok(_) => {
-                            // SixM v0.5: sv_allowlist turns the allowlist on or off.
-                            if name.eq_ignore_ascii_case("sv_allowlist") {
-                                if let Ok(mut a) = self.access.lock() {
-                                    a.allowlist_on = matches!(value.to_ascii_lowercase().as_str(), "true" | "1" | "on" | "yes");
-                                }
-                            }
-                            // SixM (protocol 29): which game hosts may join, from the next join on.
-                            if name.eq_ignore_ascii_case(crate::hosts::CONVAR) {
-                                if let (Ok(mut a), Ok(hosts)) = (self.access.lock(), crate::hosts::Allowed::parse(value)) {
-                                    a.hosts = hosts;
-                                }
-                            }
-                            // SixM v0.4: scripts read convars with GetConvar.
-                            if let Some(m) = &mut self.resources {
-                                m.runtime_mut().convar(name, value);
-                            }
-                            Vec::new()
-                        }
-                        Err(e) => vec![format!("Error: {e}")],
-                    },
+                    [name, value] => self.set_convar(kind, name, value),
                     _ => vec![format!("Error: usage: {w} <name> <value> (quote a value with spaces: {w} sv_hostname \"My server\")")],
                 }
             }
@@ -738,7 +762,11 @@ mod tests {
         assert_eq!(c.convars.get("sv_secret").unwrap().kind, Kind::Server);
         assert_eq!(c.run(Source::Console, "game_mode"), ["game_mode = \"race\" (replicated)"]);
         assert_eq!(c.run(Source::Console, "tags"), ["tags = \"drift, race\" (server info)"]);
-        c.run(Source::Console, "setr sv_secret hunter2");
+        // An sv_ setting takes the kind but isn't sent, and the warning doesn't repeat the value.
+        let out = c.run(Source::Console, "setr sv_secret hunter2");
+        assert!(out[0].starts_with("Warning: sv_secret is not sent to players") && !out[0].contains("hunter2"), "{out:?}");
+        assert_eq!(c.convars.replicated().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["game_mode"]);
+        assert!(c.run(Source::Console, "setr plain 1").is_empty());
         assert_eq!(c.convars.replicated().count(), 2);
         assert_eq!(c.convars.server_info().map(|v| v.value.as_str()).collect::<Vec<_>>(), ["drift, race"]);
     }

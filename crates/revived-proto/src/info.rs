@@ -17,6 +17,13 @@ pub const MAX_TAGS: usize = 5;
 pub const MAX_TAG: usize = 20;
 /// Player names listed in an answer (the count is always exact).
 pub const MAX_LISTED: usize = 32;
+/// SixM v0.4: server info convars (`sets`) in an answer: how many, the longest value and all of them together, in
+/// bytes. One that doesn't fit is left out, never cut.
+pub const MAX_VARS: usize = 24;
+pub const MAX_VAR_VALUE: usize = 128;
+pub const MAX_VARS_BYTES: usize = 512;
+/// The convars never take an answer past this, so it stays one unfragmented datagram.
+const MAX_ANSWER: usize = 1200;
 
 /// How a server can be found (P2.5).
 pub mod lobby {
@@ -51,6 +58,14 @@ pub struct ServerInfo {
     /// Ambient world sync (traffic and people) on.
     pub ambient: bool,
     pub player_names: Vec<String>,
+    /// SixM v0.4: what the operator set with `sets`, by name. Last in the answer: launchers before it skip it, and an
+    /// answer without it reads as none.
+    pub vars: Vec<(String, String)>,
+}
+
+/// SixM v0.4: whether one server info convar is small enough for the status answer.
+pub fn var_fits(name: &str, value: &str) -> bool {
+    !name.is_empty() && name.len() <= crate::convar::MAX_CONVAR_NAME && value.len() <= MAX_VAR_VALUE
 }
 
 /// The query datagram.
@@ -101,6 +116,20 @@ impl ServerInfo {
         for n in names {
             w.str(n, crate::MAX_NAME);
         }
+        let mut left = MAX_VARS_BYTES.min(MAX_ANSWER.saturating_sub(w.buf.len() + 1));
+        let mut vars: Vec<&(String, String)> = Vec::new();
+        for v in self.vars.iter().filter(|(n, v)| var_fits(n, v)) {
+            let size = 2 + v.0.len() + v.1.len();
+            if vars.len() < MAX_VARS && size <= left {
+                left -= size;
+                vars.push(v);
+            }
+        }
+        w.u8(vars.len() as u8);
+        for (n, v) in vars {
+            w.str(n, crate::convar::MAX_CONVAR_NAME);
+            w.str(v, MAX_VAR_VALUE);
+        }
         w.buf
     }
 
@@ -130,7 +159,21 @@ impl ServerInfo {
             for _ in 0..n.min(MAX_LISTED) {
                 player_names.push(r.str(crate::MAX_NAME)?);
             }
-            Ok((nonce, ServerInfo { name, description, tags, players, max_players, uptime_s, version, lobby, password, pvp, ambient, player_names }))
+            let mut vars = Vec::new();
+            if r.remaining() > 0 {
+                let n = r.u8()? as usize;
+                if n > MAX_VARS {
+                    return Err(Error::BadValue("server info convars"));
+                }
+                for _ in 0..n {
+                    let (name, value) = (r.str(crate::convar::MAX_CONVAR_NAME)?, r.str(MAX_VAR_VALUE)?);
+                    if !crate::convar::valid_convar_name(&name) || value.chars().any(char::is_control) {
+                        return Err(Error::BadValue("server info convar"));
+                    }
+                    vars.push((name, value));
+                }
+            }
+            Ok((nonce, ServerInfo { name, description, tags, players, max_players, uptime_s, version, lobby, password, pvp, ambient, player_names, vars }))
         };
         read(&mut r).ok()
     }
@@ -157,10 +200,35 @@ mod tests {
             pvp: 2,
             ambient: true,
             player_names: vec!["choccy".into(), "snot".into(), "inky".into()],
+            vars: vec![("sv_projectName".into(), "Drift night".into()), ("empty".into(), String::new())],
         };
         let bytes = info.answer(9);
         assert_eq!(ServerInfo::parse(&bytes), Some((9, info)));
         assert_eq!(ServerInfo::parse(&query(1)), None);
+    }
+
+    #[test]
+    fn server_info_convars_are_optional_and_bounded() {
+        let mut info = ServerInfo { name: "Vice".into(), ..Default::default() };
+        let mut bytes = info.answer(1);
+        assert_eq!(bytes.pop(), Some(0), "the list comes last");
+        assert_eq!(ServerInfo::parse(&bytes), Some((1, info.clone())), "an older server's answer has no list");
+
+        info.vars = vec![("long".into(), "x".repeat(MAX_VAR_VALUE + 1)), ("fits".into(), "x".repeat(MAX_VAR_VALUE))];
+        assert_eq!(ServerInfo::parse(&info.answer(1)).unwrap().1.vars, [("fits".to_string(), "x".repeat(MAX_VAR_VALUE))]);
+        info.vars = (0..40).map(|i| (format!("v{i}"), "1".into())).collect();
+        assert_eq!(ServerInfo::parse(&info.answer(1)).unwrap().1.vars.len(), MAX_VARS);
+        info.vars = (0..40).map(|i| (format!("v{i}"), "x".repeat(100))).collect();
+        assert_eq!(ServerInfo::parse(&info.answer(1)).unwrap().1.vars.len(), MAX_VARS_BYTES / 104);
+        // A server with much else to say leaves them out rather than grow the answer.
+        info.description = "d".repeat(MAX_DESCRIPTION);
+        info.player_names = vec!["n".repeat(crate::MAX_NAME); MAX_LISTED];
+        let bytes = info.answer(1);
+        assert!(bytes.len() <= MAX_ANSWER, "{}", bytes.len());
+        assert!(ServerInfo::parse(&bytes).unwrap().1.vars.len() < MAX_VARS_BYTES / 104);
+
+        let bad = ServerInfo { vars: vec![("a b".into(), "1".into())], ..Default::default() };
+        assert_eq!(ServerInfo::parse(&bad.answer(1)), None);
     }
 
     #[test]

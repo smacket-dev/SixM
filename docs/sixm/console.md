@@ -8,7 +8,7 @@ and players' chat commands. It is written only from FiveM's public
 [convars](https://docs.fivem.net/docs/scripting-reference/convars/) pages. Convars live in
 [`server/src/convar.rs`](../../server/src/convar.rs).
 
-This is roadmap v0.4 item 4 (commands and convars). It changes no wire format.
+This is roadmap v0.4 item 4 (commands and convars). Replicated convars reach clients since protocol 28.
 
 ## Commands
 
@@ -16,8 +16,8 @@ This is roadmap v0.4 item 4 (commands and convars). It changes no wire format.
 | --- | --- |
 | `start`, `stop`, `restart`, `ensure <name or [category]>`, `refresh` | Resource commands. See [resources.md](resources.md#starting-and-stopping). |
 | `set <name> <value>` | Sets a server-only convar. |
-| `setr <name> <value>` | Sets a replicated convar, which clients may read. Only the server changes it. |
-| `sets <name> <value>` | Sets a server info convar, meant for the server's public details. |
+| `setr <name> <value>` | Sets a replicated convar, which every client's scripts may read. Only the server changes it. See [below](#who-reads-a-convar). |
+| `sets <name> <value>` | Sets a server info convar, shown in the server's public status answer. |
 | `<name>` | Prints a convar's value and kind, such as `game_mode = "race" (replicated)`. |
 | `exec <file>` | Runs each line of a file as console commands. Paths start in the server's working folder (its data folder). |
 | `add_ace`, `remove_ace`, `add_principal`, `remove_principal`, `test_ace`, `list_aces`, `list_principals` | Access control. See [permissions.md](permissions.md). |
@@ -112,7 +112,7 @@ Three convars change the server:
 
 ## SixM rules where the public pages are silent
 
-- **Quiet success.** A `set` that works prints nothing, so a secret in `server.cfg` never
+- **Quiet success.** A `set` that works and does what its kind says prints nothing, so a secret in `server.cfg` never
   reaches the log. Read a value back by typing its name.
 - **The last command decides the kind.** `setr` on a `set` convar makes it replicated, and
   `set` makes it server-only again.
@@ -126,9 +126,26 @@ Three convars change the server:
 - **Not yet.** `exec @resource/file.cfg` is refused until resource files can be addressed.
   `seta` and `+set` on the command line are not supported.
 
-Replicated and server info convars are recorded with their kind, but nothing sends them yet:
-clients read replicated convars once scripting and its protocol arrive, and `sets` values are
-not yet added to the status answer.
+## Who reads a convar
+
+| Set with | Server scripts | Client scripts | Status answer |
+| --- | --- | --- | --- |
+| `set`, `SetConvar` | Yes | No | No |
+| `setr`, `SetConvarReplicated` | Yes | Yes | No |
+| `sets`, `SetConvarServerInfo` | Yes | No | Yes |
+
+- **Clients** (protocol 28) get every `setr` convar when they join, before their first client script runs, and each
+  change after that. A convar that stops being replicated reads as its default again.
+- **Never sent.** A `set` value never leaves the server. Neither does any `sv_` name set with `setr`, nor
+  `rcon_password`, `steam_webApiKey`, `mysql_connection_string` and `sv_` or `sixm_` names with `password`, `secret`,
+  `token`, `licenseKey` or `apiKey` in them, whatever sets them. The console prints one warning when it holds one back.
+  Other names are up to you: anyone who joins can read a `setr` value, and anyone at all a `sets` value.
+- **Limits.** Replicated names and values take at most 32 KiB together, and a `setr` past that is refused. Changes go out
+  at up to 8 KiB a second per player: a convar that changes faster is sent less often, and its last value always arrives.
+- **Status answer.** Up to 24 `sets` convars with values of up to 128 bytes, 512 bytes together, and fewer when the
+  description and player names already fill the answer. The launcher doesn't show them yet.
+- **Scripts** read, change and watch convars with the functions in [scripting.md](scripting.md#functions). They can't
+  change `sixm_http*` convars, by `SetConvar` or `ExecuteCommand`.
 
 ## Player commands
 

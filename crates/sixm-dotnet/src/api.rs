@@ -11,14 +11,15 @@ pub const HANDWRITTEN: &[&str] = &[
     "TriggerEvent", "RegisterNetEvent", "RegisterServerEvent", "AddEventHandler", "RemoveEventHandler",
     "Wait", "Delay", "Player", "Entity",
     // Handwritten in API.cs: they take C# delegates or return handles C# owns.
-    "RegisterCommand", "AddStateBagChangeHandler", "RemoveStateBagChangeHandler", "PerformHttpRequest",
+    "RegisterCommand", "AddStateBagChangeHandler", "RemoveStateBagChangeHandler", "AddConvarChangeListener",
+    "RemoveConvarChangeListener", "PerformHttpRequest",
     "PerformHttpRequestAwait", "SetHttpHandler", "TriggerClientEvent", "TriggerLatentClientEvent",
     // JavaScript-only wrappers over generic natives.
     "SixMQueueOwnedEntityStateScalar", "addRawEventListener", "addRawEventHandler",
 ];
 
 /// Natives returning a JavaScript `number` that C# types as `float` (FiveM's own C# types).
-const FLOAT_RESULTS: &[&str] = &["GetEntityHeading", "GetResourceKvpFloat"];
+const FLOAT_RESULTS: &[&str] = &["GetEntityHeading", "GetResourceKvpFloat", "GetConvarFloat"];
 /// ... as `uint`.
 const UINT_RESULTS: &[&str] = &["GetHashKey"];
 

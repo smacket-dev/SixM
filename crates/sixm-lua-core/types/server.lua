@@ -84,6 +84,21 @@ function TriggerClientEvent(eventName, target, ...) end
 ---@return number
 function TriggerLatentClientEvent(eventName, target, bps, ...) end
 
+---As the console's `set`: only the server's scripts read it.
+---@param name string
+---@param value string
+function SetConvar(name, value) end
+
+---As `setr`: clients' scripts may read it too. Never for secrets.
+---@param name string
+---@param value string
+function SetConvarReplicated(name, value) end
+
+---As `sets`: part of the server's public details. Never for secrets.
+---@param name string
+---@param value string
+function SetConvarServerInfo(name, value) end
+
 ---@return string[]
 function GetPlayers() end
 

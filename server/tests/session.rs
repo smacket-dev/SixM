@@ -1358,6 +1358,8 @@ mod netevent;
 // SixM v0.4: client scripts sent to players and run there (protocol 6).
 #[path = "session/client_scripts.rs"]
 mod client_scripts;
+#[path = "session/convars.rs"]
+mod convars; // SixM v0.4: replicated convars (protocol 28)
 
 // SixM v0.4: server scripts' entities, players and routing buckets (FiveM's server natives).
 #[path = "session/script_world.rs"]
