@@ -15,7 +15,7 @@ A named native is a lead, not a feature. SixM scripts can call only the function
 | --- | --- |
 | Functions in SixM's client scripts | 397 |
 | Functions in SixM's server scripts | 174 |
-| Natives common FiveM resources call, in SixM's client scripts | 130 of 273 (17 of them do nothing in the game yet) |
+| Natives common FiveM resources call, in SixM's client scripts | 130 of 273 (11 of them do nothing in the game yet) |
 | FiveM's own functions, each counted once per side it runs on | 134 of 386 |
 | GTA VI natives with a name (build 1.0.2.1) | 2234 of 6829 |
 
@@ -140,7 +140,7 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `HasAnimDictLoaded` | Off | No | `0xFF64BF35D8009017` (fits the code layout) |
 | `HasCollisionLoadedAroundEntity` | No | No | `0xAD4630A3414E9FF6` (fits the code layout) |
 | `HasModelLoaded` | Yes | No | `0x622A2E49ED7C4747` (fits the code layout) |
-| `HasNamedPtfxAssetLoaded` | Off | No | `0x6EC70A299A448D0D` (fits the code layout) |
+| `HasNamedPtfxAssetLoaded` | Yes | No | `0x6EC70A299A448D0D` (fits the code layout) |
 | `HasPedGotWeapon` | Yes | No | `0x770BD74372134FD0` (fits the code layout) |
 | `HasStreamedTextureDictLoaded` | Yes | No | Not named |
 | `HideHudComponentThisFrame` | No | No | Not named |
@@ -194,7 +194,7 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `RequestAnimDict` | Off | No | `0xCDE06B4B579D5D52` (fits the code layout) |
 | `RequestCollisionAtCoord` | No | No | `0x9D5FCC36F5C8DF0E` (fits the code layout) |
 | `RequestModel` | Yes | No | `0x9DB903CF05D701C5` (fits the code layout) |
-| `RequestNamedPtfxAsset` | Off | No | `0x43F2B1700D4DCAC4` (fits the code layout) |
+| `RequestNamedPtfxAsset` | Yes | No | `0x43F2B1700D4DCAC4` (fits the code layout) |
 | `RequestScriptAudioBank` | No | No | Not named |
 | `RequestStreamedTextureDict` | Yes | No | `0x7564A64B94C1FF5E` (inferred) |
 | `ResurrectPed` | No | No | `0x74639FCA8E43717C` (fits the code layout) |
@@ -282,13 +282,13 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `ShootSingleBulletBetweenCoords` | No | No | `0x389F90D37989AB34` (fits the code layout) |
 | `ShutdownLoadingScreen` | No | No | `0x7779252003E86281` (fits the code layout) |
 | `StartExpensiveSynchronousShapeTestLosProbe` | No | No | `0x5CE1AA79C886F927` (fits the code layout) |
-| `StartParticleFxLoopedOnEntity` | Off | No | Not named |
-| `StartScriptFire` | Off | Yes | `0xFBAFC777947C9E81` (fits the code layout) |
+| `StartParticleFxLoopedOnEntity` | Yes | No | Not named |
+| `StartScriptFire` | Yes | Yes | `0xFBAFC777947C9E81` (fits the code layout) |
 | `StartShapeTestLosProbe` | No | No | `0xC22B06F181160A27` (fits the code layout) |
 | `StartShapeTestRay` | No | No | Not named |
 | `StopAnimTask` | Off | Yes | `0x2BF15FF56800C95E` (fits the code layout) |
 | `StopFireInRange` | Yes | Yes | `0x42BDE8F724C70DB8` (fits the code layout) |
-| `StopParticleFxLooped` | Off | No | `0xF774ECC4DD68F0C5` (fits the code layout) |
+| `StopParticleFxLooped` | Yes | No | `0xF774ECC4DD68F0C5` (fits the code layout) |
 | `StopSound` | Off | No | Not named |
 | `TaskEnterVehicle` | Yes | No | `0xB92F63573DF1AF55` (fits the code layout) |
 | `TaskGoStraightToCoord` | No | No | `0xB0E190742894A84B` (fits the code layout) |
@@ -299,7 +299,7 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `TaskStartScenarioInPlace` | Yes | Yes | Not named |
 | `TaskTurnPedToFaceEntity` | No | No | `0xEEACAC53A52DC2BF` (fits the code layout) |
 | `TaskWarpPedIntoVehicle` | Yes | No | `0xEE3A097B6582F6EB` (fits the code layout) |
-| `UseParticleFxAsset` | Off | No | `0x3DCB22ED5EF24F80` (fits the code layout) |
+| `UseParticleFxAsset` | Yes | No | `0x3DCB22ED5EF24F80` (fits the code layout) |
 | `World3dToScreen2d` | Yes | No | Not named |
 
 ## FiveM's own functions SixM lacks
@@ -319,11 +319,6 @@ using it. Those marked *not named* still have to be found.
 
 | Functions | Candidates |
 | --- | --- |
-| **Interiors: IPLs**: `RequestIpl`, `RemoveIpl`, `IsIplActive` | `0x85651925A68983A5` `REQUEST_IPL_HASH(uint)`, doubtful<br>`0x4BFEB469A5C1A308` `REMOVE_IPL(any)`, inferred<br>`0xEF42C48328864646` `IS_IPL_ACTIVE_HASH(any)`, doubtful |
-| **Interiors: entity sets**: `GetInteriorAtCoords`, `ActivateInteriorEntitySet`, `DeactivateInteriorEntitySet`, `IsInteriorEntitySetActive`, `RefreshInterior` | `0xA3B96F8F322C9361` `GET_INTERIOR_AT_COORDS(vector3)`, fits the code layout<br>`0xEE3128C6E8B2F554` `ACTIVATE_INTERIOR_ENTITY_SET(int, int, int, bool)`, fits the code layout<br>`0xF85AE000CC47E5D3` `DEACTIVATE_INTERIOR_ENTITY_SET(int, int, bool)`, fits the code layout<br>`0xEDA0A7BDCD7EF35D` `IS_INTERIOR_ENTITY_SET_ACTIVE(int, int)`, fits the code layout<br>`REFRESH_INTERIOR`, *not named* |
-| **Doors**: `AddDoorToSystem`, `RemoveDoorFromSystem`, `DoorSystemSetDoorState`, `DoorSystemSetOpenRatio`, `DoorSystemGetDoorState`, `DoorSystemGetOpenRatio`, `IsDoorRegisteredWithSystem` | `0x00D31BCE46639701` `GET_DOOR_FROM_ENTITY(entity)`, unchecked<br>`0x395269F19E3F424E` `REQUEST_SET_DOOR_FLAGS(uint, bool, int, int, int)`, unchecked<br>`0xD86113579EC79365` `SET_DOOR_OPEN_RATIO(uint, float, bool, int)`, unchecked<br>`0x568293CB26F4DBBC` `GET_DOOR_OPEN_RATIO(uint)`, unchecked<br>`0x3ADEA79DDF95AD81` `IS_LOCKED_DOOR(uint)`, unchecked<br>`0xA1F27C0D57E673AA` `CLOSE_DOOR(uint, bool, int)`, unchecked |
-| **Script fires**: `StartScriptFire`, `RemoveScriptFire` | `0xFBAFC777947C9E81` `START_SCRIPT_FIRE(vector3, float, any, float, int)`, fits the code layout<br>`REMOVE_SCRIPT_FIRE`, *not named* |
-| **Particle effects**: `RequestNamedPtfxAsset`, `HasNamedPtfxAssetLoaded`, `RemoveNamedPtfxAsset`, `UseParticleFxAsset`, `UseParticleFxAssetNextCall`, `StartParticleFxNonLoopedAtCoord`, `StartParticleFxLoopedAtCoord`, `StartParticleFxNonLoopedOnEntity`, `StartParticleFxLoopedOnEntity`, `StartParticleFxNonLoopedOnPedBone`, `StartParticleFxLoopedOnPedBone`, `StartNetworkedParticleFxNonLoopedAtCoord`, `StartNetworkedParticleFxLoopedAtCoord`, `StartNetworkedParticleFxNonLoopedOnEntity`, `StartNetworkedParticleFxLoopedOnEntity`, `StartNetworkedParticleFxNonLoopedOnPedBone`, `StartNetworkedParticleFxLoopedOnEntityBone`, `StopParticleFxLooped`, `RemoveParticleFx`, `DoesParticleFxLoopedExist` | `0x43F2B1700D4DCAC4` `REQUEST_NAMED_PTFX_ASSET(uint)`, fits the code layout<br>`0x6EC70A299A448D0D` `HAS_NAMED_PTFX_ASSET_LOADED(uint)`, fits the code layout<br>`0x3DCB22ED5EF24F80` `USE_PARTICLE_FX_ASSET(int)`, fits the code layout<br>`0xF774ECC4DD68F0C5` `STOP_PARTICLE_FX_LOOPED(int, bool)`, fits the code layout<br>`0x863676D6BA6A670A` `REMOVE_PARTICLE_FX(int, bool)`, fits the code layout<br>`START_PARTICLE_FX_LOOPED_AT_COORD`, *not named*<br>`START_PARTICLE_FX_NON_LOOPED_AT_COORD`, *not named* |
 | **Animations**: `RequestAnimDict`, `HasAnimDictLoaded`, `RemoveAnimDict`, `TaskPlayAnim`, `TaskPlayAnimAdvanced`, `StopAnimTask`, `ClearPedTasks`, `ClearPedTasksImmediately`, `ClearPedSecondaryTask` | `TASK_PLAY_ANIM`, *not named*<br>`TASK_PLAY_ANIM_ADVANCED`, *not named* |
 | **Sounds**: `PlaySound`, `PlaySoundFrontend`, `PlaySoundFromCoord`, `PlaySoundFromEntity`, `StopSound`, `HasSoundFinished`, `SetVariableOnSound` | `PLAY_SOUND`, *not named*<br>`PLAY_SOUND_FRONTEND`, *not named*<br>`PLAY_SOUND_FROM_COORD`, *not named*<br>`PLAY_SOUND_FROM_ENTITY`, *not named*<br>`STOP_SOUND`, *not named* |
 | **GPS routes to blips**: `SetBlipRoute`, `SetBlipRouteColour` | `SET_BLIP_ROUTE`, *not named*<br>`SET_BLIP_ROUTE_COLOUR`, *not named* |
