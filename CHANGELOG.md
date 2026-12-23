@@ -2,13 +2,20 @@
 
 ## 0.0.92-sixm.7 (experimental) · Launcher 3.0.9
 
+- Weapons, ammo, health and armour from the server now reach the player's game: `GiveWeaponToPed`, `SetPedArmour`, pickup
+  rewards, hits, deaths and `SixM.RevivePlayer` (docs/sixm/weapons.md "In the game"). No protocol change. The client tells
+  the server which health it has applied only once the game shows it, so a hit counts once and falls reach the server.
+  It reports the player's weapons, and its hits name the weapon. The server waits for that first report
+  before it sends a weapon list, so a gift to a joining player takes nothing away. Each part stays off with one log line if its
+  check of the game's code fails. Grenades, rockets and explosions still aren't sent. Not verified in game.
+- Fixed: the client set armour with the arguments in the wrong order and read it from a function that public databases name
+  as a damage setting. `SetEntityHealth` with 0 now kills a ped.
 - Pickups held by the server (docs/sixm/pickups.md), **protocol 26** (events 112-113; protocols 0-25 are refused). Server
   scripts make weapon, ammo, health, armour and custom pickups per routing bucket with FiveM's `CreatePickup`,
   `CreatePickupRotate`, `CreateAmbientPickup`, `SetPickupRegenerationTime` and their readers, in Lua, JavaScript and C#.
   The server decides who collects one and gives the reward. Scripts can cancel `sixm:pickupCollecting` and hear
   `sixm:pickupCollected`. The game shows a prop. `resources/pickup-example` shows them all, and `revived-bot` logs what it
-  could collect. The game client doesn't apply weapons, health and armour from the server yet, so those rewards count on
-  the server only. Not verified in game.
+  could collect. Not verified in game.
 - Fixed: a player who was still joining when its area host changed, or when a script switched the bucket's population, lost
   the state bags, animations and vehicle states it hadn't received yet.
 - Fixed: a script's `GiveWeaponToPed` or `RemoveWeaponFromPed` no longer hides the shots of the player's other weapons from

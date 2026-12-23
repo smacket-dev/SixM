@@ -1583,7 +1583,6 @@ impl Server {
                     self.effects_restarted(id); // SixM v0.2 (protocol 18)
                     self.back_restarted(id); // SixM v0.2 (protocol 25): its game says again what it carries
                     self.players.get_mut(&id).unwrap().flying = None;
-                    self.send_loadout(id);
                 }
                 let pl = self.players.get_mut(&id).unwrap();
                 pl.salt = joined_salt;
