@@ -36,6 +36,9 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_Memory",
   "Win32_UI_WindowsAndMessaging",
   "Win32_Graphics_Gdi",
+  "Win32_Globalization", # SixM v0.5: the player's Windows language
+  "Win32_UI_Controls", # SixM v0.5: the text box
+  "Win32_UI_Input_KeyboardAndMouse",
 ] }
 # SixM v0.5: the browser UI (client/src/sixm/nui/win.rs). webview2-com is MIT; it links Microsoft's WebView2Loader
 # (BSD-3-Clause, statically on MSVC). The WebView2 runtime itself comes with Windows and isn't bundled. See LEGAL.md.

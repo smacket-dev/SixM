@@ -347,6 +347,42 @@ function EndTextCommandPrint(duration, _drawImmediately) N.subtitle(render(), du
 function DrawSubtitleTimed(duration, _p1) N.subtitle(render(), duration or 2500) end
 function ClearPrints() N.subtitle('', 0) end
 
+-- SixM v0.5: the on-screen text box (crates/sixm-lua-client/src/textbox.rs). One box at a time; only the resource
+-- that asked reads its status and text. The title is a label from AddTextEntry, or the text itself. GTA V's own
+-- labels (FMMC_KEY_TIP8 ...) aren't in GTA VI: those show 'Enter text'.
+local function box_title(title)
+    title = title == nil and '' or title
+    local text = labels[title] or labels[hash(title)]
+    if text then return text end
+    text = tostring(text or title)
+    if text == '' or (text:find('_', 1, true) and not text:find('[^A-Z0-9_]')) then return 'Enter text' end
+    return text
+end
+local function open_box(long, kind, title, max, ...)
+    local text = {}
+    for i = 1, select('#', ...) do
+        local s = select(i, ...)
+        if s ~= nil then text[#text + 1] = tostring(s) end
+    end
+    N.textbox_open(kind, box_title(title):gsub('~[%w_]+~', ''), table.concat(text), max, long)
+end
+function DisplayOnscreenKeyboard(keyboardType, windowTitle, _description, defaultText, concat1, concat2, concat3, maxInputLength)
+    open_box(false, keyboardType, windowTitle, maxInputLength, defaultText, concat1, concat2, concat3)
+end
+function DisplayOnscreenKeyboardWithLongerInitialString(keyboardType, windowTitle, _description, defaultText, concat1, concat2, concat3, concat4, concat5, concat6, concat7, maxInputLength)
+    open_box(true, keyboardType, windowTitle, maxInputLength, defaultText, concat1, concat2, concat3, concat4, concat5, concat6, concat7)
+end
+-- -1 never asked, 0 typing, 1 accepted, 2 cancelled, 3 refused.
+UpdateOnscreenKeyboard = N.textbox_status
+GetOnscreenKeyboardResult = N.textbox_result
+CancelOnscreenKeyboard = N.textbox_cancel
+ForceCloseTextInputBox = N.textbox_cancel
+
+-- SixM v0.5: the game's language by GTA's numbers: 0 en-US, 1 fr-FR, 2 de-DE, 3 it-IT, 4 es-ES, 5 pt-BR, 6 pl-PL,
+-- 7 ru-RU, 8 ko-KR, 9 zh-TW, 10 ja-JP, 11 es-MX, 12 zh-CN. Windows' own language while the game's isn't known.
+function GetCurrentLanguage() return N.language(false) end
+function LocalizationGetSystemLanguage() return N.language(true) end
+
 -- SixM v0.2 (protocol 15): game sounds (crates/sixm-lua-client/src/game/sound.rs). Ids come from GetSoundId
 -- (or -1: freed when the sound ends). A coordinate or entity sound with isNetwork set is heard by the players of
 -- this routing bucket within its range (0 = 60 m, at most 500 m); it stops for them when StopSound or

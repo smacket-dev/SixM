@@ -61,6 +61,14 @@ jobs:
         run: |
           Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n127.0.0.1 inside.sixm.test"
           cargo +stable test --locked -p revived --lib browser_test -- --ignored --nocapture
+      - name: Test the text box on the runner's desktop
+        if: ${{ !cancelled() && steps.revision.outcome == 'success' && steps.checkout.outcome == 'success' && inputs.suite == 'browser' }}
+        shell: pwsh
+        env:
+          SIXM_BROWSER_TEST_OUT: ${{ github.workspace }}\browser-pictures
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "Kept the resolution: $_" }
+          cargo +stable test --locked -p revived --lib text_box -- --include-ignored --nocapture --test-threads=1
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && inputs.suite == 'browser' }}
         with:

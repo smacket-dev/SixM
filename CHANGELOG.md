@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Client scripts can ask the player for text and read the player's language (docs/sixm/scripting.md "Text input and
+  language"), in Lua and JavaScript. No protocol change. `DisplayOnscreenKeyboard`, `UpdateOnscreenKeyboard`,
+  `GetOnscreenKeyboardResult` and `CancelOnscreenKeyboard` show SixM's own text box, with Unicode, paste and Windows input
+  methods. Only the resource that asked gets the text. `GetCurrentLanguage` reads the game's language, or Windows' while the
+  game's isn't known. `resources/localization` now also translates on the client. Push-to-talk ignores keys typed into
+  the box. Not verified in game.
 - Up to 128 players on one server, **protocol 30** (protocols 0-29 are refused). `max_players` and `sv_maxClients` take 1 to
   128; the default stays 16. A new `movement_rate` caps what each player gets of the others' movement, with the nearest 12
   always at the full rate. Traffic and pedestrians take about a third less, entities outside a player's radius go out once a

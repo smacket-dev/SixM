@@ -144,7 +144,7 @@ impl NetVoice {
     /// Once a loop pass: the push-to-talk key, the devices, and what to send.
     pub fn poll(&mut self, now_ms: u64, log: &dyn Fn(String)) -> sixm_voice::engine::Outgoing {
         let key = PTT_KEY.load(Ordering::Relaxed).min(PTT_KEYS.len() - 1);
-        let down = super::input::foreground() && !super::input::BLOCKED.load(Ordering::Relaxed) && super::input::vk_down(PTT_KEYS[key].0);
+        let down = super::input::foreground() && !super::input::BLOCKED.load(Ordering::Relaxed) && !crate::overlay::text_box::open() && super::input::vk_down(PTT_KEYS[key].0);
         let (active, changed) = {
             let mut c = control().lock();
             c.ptt_down = down;

@@ -45,6 +45,7 @@ mod fighter; // SixM v0.2: the server's health and weapons in this game
 mod effects; // SixM v0.2: explosions, fires and particle effects (protocol 18)
 mod game;
 mod nui; // SixM v0.5: browser UI natives
+mod textbox; // SixM v0.5: the on-screen text box and the player's language
 mod host;
 pub mod map; // SixM v0.2 (protocol 12): the server's map state for the player's routing bucket
 pub mod keys;
@@ -52,12 +53,13 @@ pub mod keys;
 pub use effects::{DEFAULT_PTFX_ASSET, MAX_TRACKED as MAX_TRACKED_EFFECTS};
 pub use fighter::Vitals;
 pub use game::{hash_key, MAX_BLIPS, MAX_DRAWS};
+pub use textbox::language_number;
 pub use nui::{CALLBACK_EVENT_PREFIX, NUI_JSON};
 pub use sixm_nui;
 pub use host::{
     remote_ped, remote_player, AnimPlay, AttachTo, ScenarioPlay, BONE_TAG, REMOTE_PED_BASE,
     Align, Anchor, Blip, BlipAt, BlipInfo, ClearArea, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, Frame, FxAt, GameHost, HostError, HostResult, Key, LocalBody, Mapper, Marker,
-    MockArms, MockHost, ModelInfo, Ptfx, SoundHandle, SoundSource, SoundSpec, TextStyle, VehicleControl, Weather, FIRST_BLIP, LOCAL_PED,
+    MockArms, MockHost, ModelInfo, Ptfx, SoundHandle, SoundSource, SoundSpec, TextBoxEnd, TextBoxSpec, TextStyle, VehicleControl, Weather, FIRST_BLIP, LOCAL_PED,
 };
 pub use keys::{Device, KeyMapping, Rebind};
 pub use map::MapSync;
@@ -131,6 +133,8 @@ pub(crate) struct ClientSide {
     nui: RefCell<sixm_nui::Nui>,
     /// SixM v0.2 (protocol 15): scripts' sound ids, other players' sounds playing here, events for the server.
     sounds: RefCell<game::sound::Sounds>,
+    /// SixM v0.5: the on-screen text box and what each resource got from it.
+    boxes: RefCell<textbox::Boxes>,
     /// The game client finished (or skipped) its asset sync: loading screens may close once resources start.
     assets_ready: Cell<bool>,
     /// SixM v0.2 (protocol 18): fires and particle effects scripts started, and others' (effects.rs).
@@ -173,6 +177,7 @@ impl Extension for ClientExt {
         voice::install(&self.0, res, lua, n)?; // SixM v0.3: voice targets, channels, ranges, volumes
         effects::install(&self.0, res, lua, n)?; // SixM v0.2 (protocol 18): explosions, fires, particle effects
         game::natives(&self.0, res, lua, n)?;
+        textbox::natives(&self.0, res, lua, n)?;
         nui::natives(&self.0, res, lua, n)
     }
     fn prelude(&self) -> &'static str {
@@ -364,6 +369,7 @@ impl ClientScripts {
             keys_said: RefCell::default(),
             voice: RefCell::default(),
             nui: RefCell::new(sixm_nui::Nui::new()),
+            boxes: RefCell::default(),
             sounds: RefCell::default(),
             assets_ready: Cell::new(false),
             fx: RefCell::default(),
@@ -633,6 +639,7 @@ impl ClientScripts {
                 self.state.me = Some(*player_id);
                 self.reassembly.reset();
                 self.latent_reset();
+                textbox::reset(&self.side);
                 effects::reset(&self.side); // SixM v0.2 (protocol 18)
                 self.crash_on_join();
                 game::anim::reset(&self.side);
@@ -642,6 +649,7 @@ impl ClientScripts {
             }
             LinkEvent::Closed(_) => {
                 self.latent_reset();
+                textbox::reset(&self.side);
                 self.side.wanted_reset();
                 game::anim::reset(&self.side);
                 game::pickup::reset(&self.side);
@@ -721,6 +729,7 @@ impl ClientScripts {
                         self.engine.stop_named(&name);
                         self.side.nui.borrow_mut().resource_stopped(&name);
                         self.drain_log();
+                        textbox::cleanup(&self.side, &name);
                         let c = game::cleanup(&self.side, &name);
                         let fx = effects::cleanup(&self.side, &name);
                         if c.entities + c.models + c.blips + fx > 0 {
@@ -827,8 +836,10 @@ impl ClientScripts {
         self.log.append(&mut self.side.pickups.borrow_mut().log);
         // Draws made since the last tick (also by events and commands between ticks) belong to this frame.
         self.poll_keys();
+        self.text_box_tick();
         game::sound::tick(&self.side, now_ms);
         self.engine.tick(now_ms);
+        self.text_box_tick(); // again: a page that just got the keyboard must find the box gone
         self.nui_tick(now_ms);
         self.flush();
         // SixM v0.2: density multipliers last a frame; the host hears them when they change.
@@ -890,7 +901,8 @@ impl ClientScripts {
         let run = {
             let host = self.side.host.borrow();
             let mut said = self.side.keys_said.borrow_mut();
-            self.side.keys.borrow_mut().poll(|k| host.key_down(k).map_err(|e| e.to_string()), &mut said)
+            let typing = self.side.boxes.borrow().is_open(); // SixM v0.5: what is typed into the text box is no command
+            self.side.keys.borrow_mut().poll(|k| if typing { Ok(false) } else { host.key_down(k).map_err(|e| e.to_string()) }, &mut said)
         };
         self.drain_log();
         self.log.append(&mut self.side.keys.borrow_mut().log);
@@ -1001,6 +1013,22 @@ impl ClientScripts {
     /// SixM v0.5: who has the keyboard and cursor now.
     pub fn nui_focus(&self) -> sixm_nui::FocusState {
         self.side.nui.borrow().focus().clone()
+    }
+
+    fn text_box_tick(&mut self) {
+        textbox::tick(&self.side);
+        self.drain_log();
+        self.log.append(&mut self.side.boxes.borrow_mut().log);
+    }
+
+    /// SixM v0.5: a text box is open: what the player types is only for it.
+    pub fn text_box_open(&self) -> bool {
+        self.side.boxes.borrow().is_open()
+    }
+
+    /// SixM v0.5: closes the text box, as the session's end does.
+    pub fn close_text_box(&mut self) {
+        textbox::reset(&self.side);
     }
 
     /// SixM v0.5: the browser state, for tests and logs.

@@ -10,6 +10,7 @@
 //!
 //! This file is the layout: plain math on [`Frame`], tested on any OS.
 
+pub mod text_box; // SixM v0.5: the on-screen text box
 #[cfg(windows)]
 pub mod win;
 
