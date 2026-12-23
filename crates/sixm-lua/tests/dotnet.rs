@@ -289,3 +289,88 @@ fn the_managed_heap_is_capped_at_the_memory_limit() {
     assert_eq!(log(&mut m), ["hog: freed"]);
     assert!(m.runtime().stats("hog").unwrap().memory < 48 * 1024 * 1024);
 }
+
+#[test]
+fn csharp_counts_towards_its_resource_budget() {
+    let Some((_, fixture)) = built() else { return };
+    let dir = folder(fixture, &[("hog", "", &[("Fixture.net.dll", "@fixture")])]);
+    let mut m = manager(&dir, limits());
+    m.runtime_mut().resource_limit(&["*".into(), "memory=48".into(), "after=10".into(), "tick=1000".into()]).unwrap();
+    ensure(&mut m, "hog");
+    // Its process got the operator's limit: filling the heap fails, every second, and that is reported.
+    let mut notices = Vec::new();
+    for s in 0..15 {
+        m.runtime_mut().tick(s * 1000);
+        notices.extend(m.runtime_mut().take_limit_notices());
+        m.runtime_mut().run_command(0, "hog", &[], "hog").unwrap();
+    }
+    let u = m.runtime().runtime_usage("hog").unwrap();
+    assert!(u.tick_us > 0 && u.total_us > u.tick_us, "{u:?}");
+    assert_eq!(notices.iter().map(|n| n.stop).collect::<Vec<_>>(), [false, true], "{notices:?} {:?}", log(&mut m));
+    assert!(notices[0].to_string().contains("scripts ran out of memory"), "{}", notices[0]);
+}
+
+/// One tick a second on the host clock, with a moment of real time for .NET's background collections.
+fn seconds(m: &mut Manager<LuaRuntime>, n: u64, command: Option<&str>) -> Vec<sixm_lua::LimitNotice> {
+    let mut out = Vec::new();
+    for s in 1..=n {
+        m.runtime_mut().tick(s * 1000);
+        out.extend(m.runtime_mut().take_limit_notices());
+        if let Some(c) = command {
+            m.runtime_mut().run_command(0, c, &[], c).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    out
+}
+
+#[test]
+fn csharp_garbage_dead_processes_and_failing_ticks_are_judged_fairly() {
+    let Some((_, fixture)) = built() else { return };
+    let names = ["garbage", "dead", "greedy"];
+    for name in names {
+        let dir = folder(fixture, &[(name, "", &[("Fixture.net.dll", "@fixture")])]);
+        let mut m = manager(&dir, Limits { call: Duration::from_millis(1500), ..limits() });
+        m.runtime_mut().resource_limit(&["*".into(), "after=10".into(), "tick=1000".into()]).unwrap();
+        ensure(&mut m, name);
+        match name {
+            // Its limit was lowered below what the process lets garbage grow to.
+            "garbage" => {
+                m.runtime_mut().resource_limit(&["*".into(), "memory=16".into()]).unwrap();
+                let n = seconds(&mut m, 25, Some("garbage"));
+                assert!(n.is_empty(), "{n:?} {:?}", log(&mut m));
+            }
+            "dead" => {
+                m.runtime_mut().run_command(0, "hog", &[], "hog").unwrap();
+                assert!(m.runtime().stats(name).unwrap().memory > 40 << 20);
+                m.runtime_mut().run_command(0, "spin", &[], "spin").unwrap();
+                let s = m.runtime().stats(name).unwrap();
+                assert!(s.memory < 1 << 20 && s.overruns == 1, "{s:?}");
+                assert!(seconds(&mut m, 15, None).iter().all(|n| matches!(n.what, sixm_lua::Overuse::Time { .. })));
+            }
+            _ => {
+                m.runtime_mut().run_command(0, "greedytick", &[], "greedytick").unwrap();
+                let n = seconds(&mut m, 15, None);
+                assert_eq!(n.iter().map(|n| n.stop).collect::<Vec<_>>(), [false, true], "{n:?} {:?}", log(&mut m));
+            }
+        }
+    }
+}
+
+#[test]
+fn judging_a_large_csharp_heap_does_not_end_its_process() {
+    let Some((_, fixture)) = built() else { return };
+    let dir = folder(fixture, &[("big", "", &[("Fixture.net.dll", "@fixture")])]);
+    let mut m = manager(&dir, limits());
+    m.runtime_mut().resource_limit(&["*".into(), "memory=512".into(), "tick=1000".into(), "action=warn".into()]).unwrap();
+    ensure(&mut m, "big");
+    for _ in 0..50 {
+        m.runtime_mut().run_command(0, "graph", &[], "graph").unwrap();
+    }
+    assert!(m.runtime().stats("big").unwrap().memory > 192 << 20);
+    m.runtime_mut().resource_limit(&["*".into(), "memory=64".into()]).unwrap();
+    let n = seconds(&mut m, 12, None);
+    let s = m.runtime().stats("big").unwrap();
+    assert!(s.overruns == 0 && s.memory > 192 << 20, "{s:?} {:?}", log(&mut m));
+    assert!(n.len() == 1 && !n[0].stop, "{n:?}");
+}

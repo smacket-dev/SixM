@@ -29,7 +29,7 @@ namespace CitizenFX.Core.Host
 
     internal static class Runtime
     {
-        public const uint Version = 1;
+        public const uint Version = 2;
 
         private static Stream _in = Stream.Null;
         private static Stream _out = Stream.Null;
@@ -165,6 +165,19 @@ namespace CitizenFX.Core.Host
                             RunTimers();
                             break;
                         }
+                    case Kind.Collect:
+                        {
+                            bool start = r.U8() != 0;
+                            r.End();
+                            if (start)
+                            {
+                                _collectAfter = LastFull().Index;
+                                // In the background: a blocking one can take longer than a call may.
+                                GC.Collect(2, GCCollectionMode.Forced, blocking: false);
+                            }
+                            results.Add(CollectionFinished());
+                            break;
+                        }
                     default:
                         throw new InvalidDataException($"unknown message {kind}");
                 }
@@ -195,21 +208,64 @@ namespace CitizenFX.Core.Host
             w.Send(_out);
         }
 
+        /// <summary>The last full collection before the one the server asked for; -1: none is awaited.</summary>
+        private static long _collectAfter = -1;
+        /// <summary>What the collection the server asked for left, and until when that is reported.</summary>
+        private static long _live;
+        private static long _liveUntil = long.MinValue;
+        private static bool _outOfMemory;
+
+        /// <summary>The last finished collection of the whole heap.</summary>
+        private static GCMemoryInfo LastFull()
+        {
+            var background = GC.GetGCMemoryInfo(GCKind.Background);
+            var blocking = GC.GetGCMemoryInfo(GCKind.FullBlocking);
+            return background.Index > blocking.Index ? background : blocking;
+        }
+
+        /// <summary>Whether the collection the server asked for has finished.</summary>
+        private static bool CollectionFinished()
+        {
+            if (_collectAfter < 0) return true;
+            var last = LastFull();
+            if (last.Index <= _collectAfter) return false;
+            _collectAfter = -1;
+            _live = last.HeapSizeBytes - last.FragmentedBytes;
+            _liveUntil = Environment.TickCount64 + 500;
+            return true;
+        }
+
+        /// <summary>
+        /// The managed heap's size. Just after the server learned that its collection finished, it is what that
+        /// left, so new garbage doesn't hide what was freed.
+        /// </summary>
+        private static long HeldMemory()
+        {
+            long held = GC.GetTotalMemory(false);
+            return Environment.TickCount64 < _liveUntil ? Math.Min(_live, held) : held;
+        }
+
         private static void Stats(FrameWriter w)
         {
-            w.U64((ulong)Math.Max(0, GC.GetTotalMemory(false)));
+            w.U64((ulong)Math.Max(0, HeldMemory()));
             w.U32((uint)(Timers.Count + Ticks.Count + Posted.Count));
             long wake = -1;
             if (Ticks.Count > 0 || !Posted.IsEmpty) wake = Now;
             else if (Timers.Count > 0) wake = Timers.Min(t => t.wake);
             w.I64(wake);
+            w.U8((byte)(_outOfMemory ? 1 : 0));
+            _outOfMemory = false;
         }
 
         public static string Describe(Exception e)
         {
             while (e is TargetInvocationException { InnerException: { } inner }) e = inner;
             if (e is AggregateException { InnerExceptions.Count: 1 } a) e = a.InnerExceptions[0];
-            if (e is OutOfMemoryException) return "out of memory (the resource's .NET heap is full)";
+            if (e is OutOfMemoryException)
+            {
+                _outOfMemory = true;
+                return "out of memory (the resource's .NET heap is full)";
+            }
             return e.ToString();
         }
 

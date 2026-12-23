@@ -630,10 +630,13 @@ nothing). `WasEventCanceled()` still reports the event that is running.
   are linear or bounded by the memory limit; sorting a very large table without a comparator
   is the slowest left. Still, don't use player text as a pattern: pass `true` as `find`'s
   plain argument.
+- **Finalizers.** `__gc` metamethods never run: Lua can't interrupt them, so an endless one would hang the server.
 - **Threads.** A resource may have 10,000 threads and timeouts waiting.
 - **Nesting.** Calls between resources (events and exports) may nest 32 deep.
 
-The limits are `sixm_lua::Limits`; the server uses the defaults above.
+The limits are `sixm_lua::Limits`; the server uses the defaults above. An operator can change the memory limit per
+resource, and a resource that stays over its time or memory budget is warned about and then stopped: see
+[resource-limits.md](resource-limits.md).
 
 ### Atomic own-resource batches (SixM extension)
 
@@ -900,7 +903,7 @@ A change that adds a native adds it to the JavaScript typings, then rewrites the
 - Functions in event arguments and between JavaScript and Lua (Lua exports take them; see
   [Values between resources](#values-between-resources)).
 - `server_export(s)` and `export(s)` manifest directives: register exports from code.
-- Per-resource CPU and memory reports in the console, and a profiler.
+- A profiler (per-resource time and memory are in [resource-limits.md](resource-limits.md)).
 
 ## Testing
 

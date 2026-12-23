@@ -19,6 +19,7 @@ use sixm_lua_core::{latent, script_error as lua_err, ConnectingAction, Connectin
 use sixm_resources::{PreparedRestartSources, Resource, RestartSourceBudget, Runtime, ScriptKind};
 
 pub use sixm_lua_core::latent::Progress as LatentProgress;
+pub use sixm_lua_core::budget::{self, Action as LimitAction, Budget, BudgetChange, LimitNotice, Overuse};
 pub use sixm_lua_core::{kvp, Bag, INTERNAL_EVENT_PREFIX, KvpLimits, KvpValue, Limits, LogLine, ResourceStats, RuntimeMeasurement, RuntimeUsage, ScriptValue, StateWrite, KVP_FLUSH_MS, MAX_DEPTH, MAX_ENTRIES, MAX_NESTING};
 
 mod http;
@@ -919,6 +920,12 @@ impl LuaRuntime {
     pub fn stats(&self, name: &str) -> Option<ResourceStats> {
         self.engine.stats(name)
     }
+
+    /// SixM: resources that stayed over their time or memory budget since the last call. The host logs
+    /// each one and stops those marked [`LimitNotice::stop`].
+    pub fn take_limit_notices(&mut self) -> Vec<LimitNotice> {
+        self.engine.take_limit_notices()
+    }
 }
 
 impl Runtime for LuaRuntime {
@@ -982,6 +989,69 @@ impl Runtime for LuaRuntime {
         if let Some(warn) = self.side.http.borrow_mut().convar(name, value) {
             self.engine.log("http", true, warn);
         }
+    }
+
+    fn usage_report(&self, name: Option<&str>) -> Result<Vec<String>, String> {
+        let names = match name {
+            Some(n) => vec![n.to_string()],
+            None => self.resources(),
+        };
+        let mut rows: Vec<(String, RuntimeUsage)> = names.into_iter().filter_map(|n| self.runtime_usage(&n).map(|u| (n, u))).collect();
+        if rows.is_empty() {
+            return match name {
+                Some(n) => Err(format!("{n} is not running")),
+                None => Ok(vec!["no resources are running".into()]),
+            };
+        }
+        rows.sort_by(|a, b| b.1.tick_us.cmp(&a.1.tick_us).then_with(|| a.0.cmp(&b.0)));
+        let ms = |us: u64| us as f64 / 1000.0;
+        let mib = |b: usize| b as f64 / (1024.0 * 1024.0);
+        let mut out = vec![format!("{:<28} {:>8} {:>8} {:>7} {:>9} {:>7}  state", "resource", "ms/tick", "max ms", "budget", "MiB", "limit")];
+        for (n, u) in &rows {
+            let state = match (u.over, u.budget.action) {
+                (true, _) => "over its budget",
+                (_, LimitAction::Off) => "ok (not limited)",
+                _ => "ok",
+            };
+            out.push(format!(
+                "{n:<28} {:>8.2} {:>8.2} {:>7} {:>9.1} {:>7}  {state}",
+                ms(u.tick_us),
+                ms(u.tick_max_us),
+                u.budget.tick.as_secs_f64() * 1000.0,
+                mib(u.memory_bytes),
+                u.budget.memory / (1024 * 1024),
+            ));
+        }
+        if name.is_none() {
+            let (time, memory) = rows.iter().fold((0, 0), |(t, m), (_, u)| (t + u.tick_us, m + u.memory_bytes));
+            out.push(format!("{:<28} {:>8.2} {:>8} {:>7} {:>9.1}", format!("total ({})", rows.len()), ms(time), "", "", mib(memory)));
+        }
+        Ok(out)
+    }
+
+    fn resource_limit(&mut self, args: &[String]) -> Result<Vec<String>, String> {
+        const USAGE: &str = "usage: resource_limit [<resource or *> [default | tick=<ms> memory=<MiB> action=<off|warn|stop> after=<seconds>]]";
+        let Some(target) = args.first() else {
+            let (default, named) = self.engine.budgets();
+            let mut out = vec![format!("* {default}")];
+            out.extend(named.iter().map(|(n, b)| format!("{n} {b}")));
+            return Ok(out);
+        };
+        if target.is_empty() || target.contains('=') || target.starts_with('[') {
+            return Err(USAGE.into());
+        }
+        let name = (target != "*").then_some(target.as_str());
+        match (&args[1..], name) {
+            ([], _) => {}
+            ([word], Some(n)) if word.eq_ignore_ascii_case("default") => {
+                self.engine.reset_budget(n);
+            }
+            (words, _) => self.engine.change_budget(name, BudgetChange::parse(words).map_err(|e| format!("{e}; {USAGE}"))?),
+        }
+        Ok(vec![match name {
+            Some(n) => format!("{n} {}", self.engine.budget(n)),
+            None => format!("* {}", self.engine.budgets().0),
+        }])
     }
 
     fn command(&self, name: &str) -> Option<bool> {

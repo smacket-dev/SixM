@@ -513,7 +513,9 @@ fn dashboard_resource_runtime_tracks_real_work_and_restart() {
         assert_eq!(control.budget_overruns, 0);
         mixed
     };
-    assert!(visible.contains(&format!("\"runtime\":{{\"memory_bytes\":{},\"pending\":2,\"budget_overruns\":2}}", counter.memory_bytes)));
+    assert!(visible.contains(&format!("\"runtime\":{{\"memory_bytes\":{},\"pending\":2,\"budget_overruns\":2,\"tick_us\":", counter.memory_bytes)));
+    // The commands ran before the first tick, so only the limits have values yet.
+    assert!(visible.contains("\"tick_us\":0,\"tick_max_us\":0,\"tick_limit_us\":10000,\"memory_limit_bytes\":67108864,\"action\":\"stop\",\"over\":false}"), "{visible}");
     let logs = console.resources.as_mut().unwrap().runtime_mut().take_log();
     assert!(logs.iter().any(|r| r.resource == "mixed" && r.error && r.text.contains("fixture ordinary error")));
     assert!(!visible.contains("fixture ordinary error"));

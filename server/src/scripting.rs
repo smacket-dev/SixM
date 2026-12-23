@@ -50,17 +50,9 @@ fn unix_now() -> u64 {
 /// change runs a handler that writes state, and so on).
 const MAX_ROUNDS: usize = 8;
 
-/// SixM v0.4: whether console `line` sets one of the HTTP convars (`set sixm_httpAllowPrivate true`).
 /// SixM v0.4: the net event the stock `chat` resource registers to receive players' typed lines
 /// (FiveM's chat client sends the same name).
 pub const CHAT_ENTERED: &str = "_chat:messageEntered";
-
-pub fn sets_http_convar(line: &str) -> bool {
-    let mut words = line.split_whitespace();
-    let cmd = words.next().unwrap_or_default().to_ascii_lowercase();
-    let name = words.next().unwrap_or_default().trim_matches('"').to_ascii_lowercase();
-    matches!(cmd.as_str(), "set" | "setr" | "sets" | "seta") && name.starts_with("sixm_http")
-}
 
 /// A script value the state bag protocol can carry.
 pub fn to_wire(v: &ScriptValue) -> Option<Value> {
@@ -279,6 +271,7 @@ impl Scripting {
         }
         if let (Some(now), Some(m)) = (now_ms, &mut console.resources) {
             m.runtime_mut().tick(now);
+            self.enforce_limits(m, server, &mut out);
         }
         // Players' network events, in arrival order.
         for e in incoming {
@@ -477,12 +470,7 @@ impl Scripting {
             let lines = rt.take_commands();
             for line in lines {
                 busy = true;
-                // SixM v0.4: the HTTP allowlist and limits are the operator's; scripts can't loosen them.
-                if sets_http_convar(&line) {
-                    out.push(format!("ExecuteCommand {line:?}: Error: sixm_http* convars can only be set by the operator (server.cfg or the console)"));
-                    continue;
-                }
-                for l in console.run(Source::Console, &line) {
+                for l in console.run(Source::Script, &line) {
                     out.push(format!("ExecuteCommand {line:?}: {l}"));
                 }
             }
@@ -505,6 +493,36 @@ impl Scripting {
         }
         server.set_script_commands(console.script_commands());
         out
+    }
+
+    /// SixM: warns about resources that stay over their time or memory budget, and stops those that go on
+    /// (docs/sixm/resource-limits.md). What `required_resource(s)` name keeps running, with the warnings.
+    fn enforce_limits(&self, m: &mut sixm_resources::Manager<LuaRuntime>, server: &Server, out: &mut Vec<String>) {
+        use crate::dashboard::audit::Outcome;
+        for n in m.runtime_mut().take_limit_notices() {
+            if !m.is_running(&n.resource) {
+                continue; // stopped a moment ago, with a resource it depends on
+            }
+            if !n.stop {
+                out.push(format!("resources: WARNING: {n}"));
+                continue;
+            }
+            let required: Vec<&str> = server.config().required_names().collect();
+            let outcome = match m.stop_over_limit(&n.resource, &required) {
+                Ok(done) => {
+                    out.push(format!("resources: {n}; stopping it (`ensure {}` starts it again)", n.resource));
+                    out.extend(done.events.iter().map(|e| format!("resources: {e}")));
+                    Outcome::Ok
+                }
+                Err(why) => {
+                    out.push(format!("resources: WARNING: {n}; not stopped: {why}"));
+                    Outcome::Denied
+                }
+            };
+            if let Some(Ok(mut a)) = self.audit.as_ref().map(|a| a.lock()) {
+                out.extend(a.record(unix_now(), "resource limits", "stop resource", outcome, &n.to_string()));
+            }
+        }
     }
 
     /// SixM v0.6: gives `IsPlayerAceAllowed` a fresh copy of the access list when it or the players changed.

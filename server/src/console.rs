@@ -33,14 +33,27 @@ pub enum Source<'a> {
     /// SixM v0.6: a dashboard operator's name. The dashboard checked the operator's role and ACE before
     /// passing the line on ([`crate::dashboard::run_job`]); the line then runs with the console's reach.
     Dashboard(&'a str),
+    /// SixM: a resource's `ExecuteCommand`: the console's reach, except what only the operator may set
+    /// ([`operator_only`]), also in files it runs with `exec`.
+    Script,
+}
+
+/// SixM: why a script may not run this command: it could lift its own limits.
+fn operator_only(word: &str, args: &[String]) -> Option<&'static str> {
+    if word == "resource_limit" {
+        return Some("Error: only the operator can change resource limits (server.cfg or the console)");
+    }
+    let http = CONVAR.contains(&word) && args.first().is_some_and(|n| n.to_ascii_lowercase().starts_with("sixm_http"));
+    http.then_some("Error: sixm_http* convars can only be set by the operator (server.cfg or the console)")
 }
 
 const RESOURCE: &[&str] = &["start", "stop", "restart", "ensure", "refresh"];
 const CONVAR: &[&str] = &["set", "setr", "sets"];
+const RESOURCES_OFF: &str = "Error: resources are off; set resources = \"FOLDER\" in sixm-server.toml";
 /// Never run for a player.
 const CONSOLE_ONLY: &[&str] =
-    &["exec", "quit", "add_ace", "remove_ace", "add_principal", "remove_principal", "test_ace", "list_aces", "list_principals"];
-const OTHER: &[&str] = &["cmdlist"];
+    &["exec", "quit", "resource_limit", "add_ace", "remove_ace", "add_principal", "remove_principal", "test_ace", "list_aces", "list_principals"];
+const OTHER: &[&str] = &["cmdlist", "resmon"];
 /// SixM v0.5: player management (docs/sixm/admin.md). Players need `command.<name>` like any command.
 /// SixM v0.6: `screenshot` (docs/sixm/screenshots.md).
 const ADMIN: &[&str] = &["status", "clientkick", "kick", "ban", "unban", "banlist", "allowlist", "screenshot"];
@@ -257,6 +270,11 @@ impl<R: Runtime> Console<R> {
         let Some(first) = words.first() else { return Vec::new() };
         let word = first.to_ascii_lowercase();
         let args = &words[1..];
+        if src == Source::Script {
+            if let Some(why) = operator_only(&word, args) {
+                return vec![why.into()];
+            }
+        }
         // SixM v0.4: a command a resource registered (RegisterCommand). Built-in commands win.
         let script = if is_command(&word) { None } else { self.script_command(&word) };
         if let Source::Player(_, name) = src {
@@ -275,7 +293,7 @@ impl<R: Runtime> Console<R> {
         }
         if script.is_some() {
             let source = match src {
-                Source::Console | Source::Dashboard(_) => 0,
+                Source::Console | Source::Dashboard(_) | Source::Script => 0,
                 Source::Player(id, _) => u32::from(id),
             };
             let m = self.resources.as_mut().expect("script commands come from resources");
@@ -285,7 +303,7 @@ impl<R: Runtime> Console<R> {
             };
         }
         match word.as_str() {
-            w if RESOURCE.contains(&w) => self.resource(line),
+            w if RESOURCE.contains(&w) => self.resource(line, src == Source::Script),
             w if CONVAR.contains(&w) => {
                 let kind = Kind::from_command(w).expect("convar command");
                 match args {
@@ -309,7 +327,7 @@ impl<R: Runtime> Console<R> {
                 }
             }
             "exec" => match args {
-                [file] => self.exec(file),
+                [file] => self.exec_as(if src == Source::Script { src } else { Source::Console }, file),
                 _ => vec!["Error: usage: exec <file>".into()],
             },
             "quit" => vec!["Error: quit works only when typed into the server console, not from a file.".into()],
@@ -321,6 +339,17 @@ impl<R: Runtime> Console<R> {
                 v.sort_unstable();
                 v.dedup();
                 vec![format!("commands: {}; type a convar's name to read it", v.join(", "))]
+            }
+            // SixM: per-resource time and memory (docs/sixm/resource-limits.md).
+            "resmon" | "resource_limit" => {
+                let Some(m) = &mut self.resources else { return vec![RESOURCES_OFF.into()] };
+                let result = match (word.as_str(), args) {
+                    ("resource_limit", _) => m.runtime_mut().resource_limit(args),
+                    (_, []) => m.runtime().usage_report(None),
+                    (_, [name]) => m.runtime().usage_report(Some(name)),
+                    _ => Err("usage: resmon [resource]".into()),
+                };
+                result.unwrap_or_else(|e| vec![format!("Error: {e}")])
             }
             w if CONSOLE_ONLY.contains(&w) => self.perms.console(line).into_iter().collect(),
             w if ADMIN.contains(&w) => self.admin(src, w, args),
@@ -350,6 +379,10 @@ impl<R: Runtime> Console<R> {
     /// `file:line:`. A failed line does not stop the lines after it. A file that is already
     /// running (a loop) or nesting past [`MAX_EXEC_DEPTH`] is refused and runs nothing.
     pub fn exec(&mut self, file: &str) -> Vec<String> {
+        self.exec_as(Source::Console, file)
+    }
+
+    fn exec_as(&mut self, src: Source, file: &str) -> Vec<String> {
         if file.starts_with('@') {
             return vec![format!("Error: exec {file}: files inside resources (@resource/...) are not supported yet")];
         }
@@ -372,7 +405,7 @@ impl<R: Runtime> Console<R> {
         self.stack.push(real);
         let mut out = Vec::new();
         for (i, line) in text.lines().enumerate() {
-            for l in self.run(Source::Console, line) {
+            for l in self.run(src, line) {
                 out.push(format!("{file}:{}: {l}", i + 1));
             }
         }
@@ -383,7 +416,7 @@ impl<R: Runtime> Console<R> {
     /// SixM v0.5: `status`, `clientkick`/`kick`, `ban`, `unban`, `banlist` and `allowlist`.
     fn admin(&mut self, src: Source, word: &str, args: &[String]) -> Vec<String> {
         let by = match src {
-            Source::Console => "console".to_string(),
+            Source::Console | Source::Script => "console".to_string(),
             Source::Player(_, name) => name.to_string(),
             Source::Dashboard(op) => format!("{op} (dashboard)"),
         };
@@ -534,11 +567,12 @@ impl<R: Runtime> Console<R> {
         self.resources.as_ref().map(|m| m.runtime().commands()).unwrap_or_default()
     }
 
-    fn resource(&mut self, line: &str) -> Vec<String> {
+    fn resource(&mut self, line: &str, by_script: bool) -> Vec<String> {
         let Some(m) = &mut self.resources else {
-            return vec!["Error: resources are off; set resources = \"FOLDER\" in sixm-server.toml".into()]; // SixM: name
+            return vec![RESOURCES_OFF.into()];
         };
-        match m.run_line(line) {
+        let done = if by_script { m.run_script_line(line) } else { m.run_line(line) };
+        match done {
             Ok(None) => Vec::new(),
             Ok(Some(outcome)) => {
                 let refreshed = outcome.events.iter().any(|e| matches!(e, Event::Refreshed { .. }));

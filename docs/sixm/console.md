@@ -22,6 +22,8 @@ This is roadmap v0.4 item 4 (commands and convars). It changes no wire format.
 | `exec <file>` | Runs each line of a file as console commands. Paths start in the server's working folder (its data folder). |
 | `add_ace`, `remove_ace`, `add_principal`, `remove_principal`, `test_ace`, `list_aces`, `list_principals` | Access control. See [permissions.md](permissions.md). |
 | `status`, `clientkick`/`kick`, `ban`, `unban`, `banlist`, `allowlist` | Player management. See [admin.md](admin.md). |
+| `resmon [resource]` | Lists running resources with their time per tick and memory, the busiest first. See [resource-limits.md](resource-limits.md). |
+| `resource_limit [<resource or *> [default \| tick=<ms> memory=<MiB> action=<off\|warn\|stop> after=<seconds>]]` | Shows or changes what resources may use before they are warned about and stopped. Server console, `server.cfg` and the dashboard's Console, never players or scripts. See [resource-limits.md](resource-limits.md). |
 | `restart_server [<minutes> [reason] \| cancel]` | Plans or cancels a restart with in-game warnings. See [monitoring.md](monitoring.md#scheduled-restarts). |
 | `update_server [check \| now \| cancel \| rollback]` | Shows, installs or undoes signed server updates. See [updates.md](updates.md). |
 | `dashboard_revoke [operator]`, `dashboard_pin` | Ends dashboard sessions (all, or one operator's), or prints a new setup PIN. Server console only. See [dashboard.md](dashboard.md). |
