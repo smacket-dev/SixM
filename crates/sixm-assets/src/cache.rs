@@ -506,6 +506,26 @@ impl Cache {
         Some((digest(&bytes), m))
     }
 
+    /// Makes everything kept for `key` come from the server with the key `signer`: sets another one left, or that were
+    /// kept before servers signed their lists, are forgotten. Their files stay until the cache needs the room. Call it
+    /// before [`Cache::active`], and sync only from [`HttpFetch::signed_by`] that server after it.
+    pub fn only_from(&self, key: &str, signer: &[u8; 32]) -> io::Result<()> {
+        let _lock = self.lock()?;
+        let d = self.server_dir(key)?;
+        let note = d.join("signer");
+        if fs::read(&note).is_ok_and(|b| b == hex(signer).as_bytes()) {
+            return Ok(());
+        }
+        // The note goes in last, so stopping halfway forgets the rest next time.
+        for name in ["signer", "current", "previous", "next", "next.tmp", "swap"] {
+            match fs::remove_file(d.join(name)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        write_atomic(&note, hex(signer).as_bytes())
+    }
+
     /// The active set for `key`. If the last activation stopped between its two renames, the previous set
     /// is used.
     pub fn active(&self, key: &str) -> Option<ActiveSet> {

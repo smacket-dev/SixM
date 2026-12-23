@@ -209,6 +209,27 @@ fn interrupted_download_resumes_where_it_stopped() {
     assert_eq!((r.resumed_bytes, cutting2.ranges.get()), (100_000, 1));
 }
 
+/// SixM (protocol 27): what is kept for an address is used only while the server there has the same key.
+#[test]
+fn kept_files_of_another_server_are_forgotten() {
+    let d = base("signer");
+    let root = resources(&d, &big(50_000, 6));
+    let server = start(&root, ServeConfig::default());
+    let cache = Cache::open(&d.join("cache"), 64 << 20).unwrap();
+    let key = server_key(&server.addr);
+    let sync = || cache.sync(&HttpFetch::new(server.addr), &key, &SyncOptions::default(), &mut no_progress()).unwrap();
+    // Kept by a build that didn't check who the files came from.
+    assert!(sync().activated && cache.active(&key).is_some());
+    cache.only_from(&key, &[1; 32]).unwrap();
+    assert!(cache.active(&key).is_none());
+    let r = sync();
+    assert_eq!((r.activated, r.downloaded_bytes), (true, 0), "the files themselves were still there");
+    cache.only_from(&key, &[1; 32]).unwrap();
+    assert!(cache.active(&key).is_some(), "the same server again");
+    cache.only_from(&key, &[2; 32]).unwrap();
+    assert!(cache.active(&key).is_none(), "another one at that address");
+}
+
 /// Flips one byte of every blob.
 struct Flipping<'a>(&'a dyn Fetch);
 

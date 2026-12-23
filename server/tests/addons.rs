@@ -113,6 +113,30 @@ fn resource(root: &Path, name: &str, extra: &str, files: &[(&str, Vec<u8>)]) {
     }
 }
 
+/// The game takes only signed lists, so a server without resources signs its empty one too.
+#[test]
+fn a_server_without_resources_signs_its_empty_list() {
+    let base = std::env::temp_dir().join(format!("sixm-unsigned-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let dir = Scratch(base.clone());
+    fs::write(
+        base.join("server.toml"),
+        "bind = \"127.0.0.1\"\nport = 0\nlobby = \"local\"\ndirectory = \"\"\nhealth_port = 0\nhttp_handlers = false\ndashboard_port = 0\nresources = \"\"\n",
+    )
+    .unwrap();
+    let server = Server::start(&base);
+    let line = server.until("assets: serving resources' files on tcp ").pop().unwrap();
+    let addr: SocketAddr = line.split("on tcp ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+    server.until("assets: signed; server key ");
+    let (_, key) = HttpFetch::new(addr).signed_manifest().unwrap();
+    let cache = Cache::open(&base.join("cache"), 1 << 20).unwrap();
+    let r = cache.sync(&HttpFetch::signed_by(addr, key), &server_key(&addr), &SyncOptions::default(), &mut |_| {}).unwrap();
+    assert_eq!(r.files, 0);
+    drop(server); // before its folder goes
+    drop(dir);
+}
+
 #[test]
 fn players_get_add_ons_clashes_are_reported_and_leaving_unloads_them() {
     let base = std::env::temp_dir().join(format!("sixm-addons-{}", std::process::id()));
