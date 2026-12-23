@@ -292,8 +292,9 @@ struct App {
 /// A game the launcher started and watches until it closes.
 enum Live {
     /// SixM v0.5: getting the server's add-ons, then LAUNCH.
-    /// `ask`: what the server has, while the player is asked whether to load it.
-    Addons { job: revived_launcher::addons::Job, ask: Option<revived_launcher::addons::Question>, req: Box<join::JoinRequest>, plan: Box<join::Plan> },
+    /// `ask`: what the server has, while the player is asked whether to load it. `sure`: they clicked once although
+    /// its key changed; the next click loads.
+    Addons { job: revived_launcher::addons::Job, ask: Option<revived_launcher::addons::Question>, sure: bool, req: Box<join::JoinRequest>, plan: Box<join::Plan> },
     /// LAUNCH through larp's series-s.cmd: watched with tasklist; ends the session when larp is gone.
     Join { dir: PathBuf, seen: bool, since: Instant },
     /// Split screen: both games are our children.
@@ -822,18 +823,29 @@ impl App {
             status_line(ui, *c, n);
         }
         let mut answer = None; // SixM v0.5: Some(load the add-ons)
-        if let Some(Live::Addons { job, ask, plan, .. }) = &self.live {
+        if let Some(Live::Addons { job, ask, sure, plan, .. }) = &mut self.live {
             match ask {
                 Some(q) => {
                     let (at, what) = (format!("{}:{}", plan.host, plan.port), &q.what);
-                    if q.changed {
+                    if q.before.is_some() {
                         status_line(ui, BAD(), &format!("{at} isn't using the key it had when you allowed its add-ons. The host may have reinstalled it, or someone may be posing as it. Ask the host before you load anything."));
                     }
                     status_line(ui, WARN(), &format!("{at} has add-ons: {what}. The game reads them directly, so only load them if you trust this server."));
-                    status_line(ui, MUTED(), &format!("Server key {}. The host can read the same one in the server's log.", sixm_assets::fingerprint(&q.key)));
+                    let was = q.before.map(|k| format!(" It was {} before.", sixm_assets::fingerprint(&k))).unwrap_or_default();
+                    status_line(ui, MUTED(), &format!("Server key {}.{was} The host can read the same one in the server's log.", sixm_assets::fingerprint(&q.key)));
+                    let first = q.before.is_some() && !*sure;
                     ui.horizontal(|ui| {
-                        if button(ui, "Load them").on_hover_text("Remembered for this server.").clicked() {
-                            answer = Some(true);
+                        let label = match (q.before.is_some(), first) {
+                            (false, _) => "Load them",
+                            (true, true) => "Accept the new key...",
+                            (true, false) => "The host confirmed it: load them",
+                        };
+                        if button(ui, label).on_hover_text("Remembered for this server.").clicked() {
+                            if first {
+                                *sure = true;
+                            } else {
+                                answer = Some(true);
+                            }
                         }
                         if button(ui, "Join without add-ons").clicked() {
                             answer = Some(false);
@@ -1004,11 +1016,12 @@ impl App {
         if larp::is_running() {
             return self.notes.push((BAD(), "Couldn't start: Close the game and VODKA launcher first.".into()));
         }
-        self.start_addons(req, plan);
+        self.start_addons(req, plan, None);
     }
 
-    /// SixM v0.5: gets the server's add-ons, or asks about them; `poll_live` goes on from there.
-    fn start_addons(&mut self, req: &join::JoinRequest, plan: &join::Plan) {
+    /// SixM v0.5: gets the server's add-ons, or asks about them; `poll_live` goes on from there. `list`: the one the
+    /// player just said yes to.
+    fn start_addons(&mut self, req: &join::JoinRequest, plan: &join::Plan, list: Option<sixm_assets::Digest>) {
         use revived_launcher::addons;
         let source = addons::Source {
             root: req.larp_root.clone(),
@@ -1016,9 +1029,10 @@ impl App {
             port: plan.port,
             cache_mib: plan.env.iter().find(|(k, _)| k == "REVIVED_ASSET_CACHE_MIB").and_then(|(_, v)| v.parse().ok()).filter(|m| (1..1 << 24).contains(m)),
             allowed: self.s.addon_keys.get(&addons::server_name(&plan.host, plan.port)).and_then(|k| sixm_assets::from_hex(k)),
+            list,
         };
         match addons::Job::start(source) {
-            Ok(job) => self.live = Some(Live::Addons { job, ask: None, req: Box::new(req.clone()), plan: Box::new(plan.clone()) }),
+            Ok(job) => self.live = Some(Live::Addons { job, ask: None, sure: false, req: Box::new(req.clone()), plan: Box::new(plan.clone()) }),
             Err(e) => {
                 self.notes.push((WARN(), format!("Joining without add-ons: {e}")));
                 self.launch_now(req, plan);
@@ -1028,11 +1042,11 @@ impl App {
 
     /// The player said whether to load this server's add-ons, or stopped waiting for them.
     fn answer_addons(&mut self, load: bool) {
-        let Some(Live::Addons { job, ask, req, plan }) = self.live.take() else { return };
+        let Some(Live::Addons { job, ask, req, plan, .. }) = self.live.take() else { return };
         drop(job); // it puts nothing in place from here on
         if let (true, Some(q)) = (load, ask) {
             self.s.addon_keys.insert(revived_launcher::addons::server_name(&plan.host, plan.port), sixm_assets::hex(&q.key));
-            self.start_addons(&req, &plan);
+            self.start_addons(&req, &plan, Some(q.list));
         } else {
             self.launch_now(&req, &plan);
         }

@@ -36,7 +36,7 @@ pub fn loader(root: &Path) -> Loader {
 
 /// Whether SixM's add-ons are in place in this folder.
 pub fn in_place(root: &Path) -> bool {
-    staging(root).ours()
+    staging(root).in_place()
 }
 
 /// Takes the last server's add-ons out, so the game starts without them. Only while the game is closed.
@@ -125,8 +125,10 @@ pub struct Question {
     pub what: String,
     /// The key to remember with a yes.
     pub key: [u8; 32],
-    /// The player said yes to this address before, when it had another key.
-    pub changed: bool,
+    /// The key it had when the player said yes to this address before, if that was another one.
+    pub before: Option<[u8; 32]>,
+    /// The list this is about. Another one after the yes is asked about again.
+    pub list: Digest,
 }
 
 /// Text from a server, quoted and shortened, without characters that could pass it off as the launcher's own.
@@ -148,6 +150,8 @@ pub struct Source {
     pub cache_mib: Option<u64>,
     /// The key this server had when the player said yes to its add-ons. None: they haven't.
     pub allowed: Option<[u8; 32]>,
+    /// The list the player said yes to just now ([`Question::list`]). None: any this key signed.
+    pub list: Option<Digest>,
 }
 
 /// Downloads what the server streams and puts its add-ons in place.
@@ -180,16 +184,16 @@ fn try_prepare(src: &Source, stop: &Stop, progress: &mut dyn FnMut(&Progress)) -
         Err(SyncError::Unsigned) if http.manifest().is_ok_and(|m| offered(&m).is_ok_and(|p| p.addons.is_empty())) => return Ok(Outcome::Without(NONE.into())),
         Err(e) => return Err(e.to_string()),
     };
-    if src.allowed != Some(key) {
+    let id = sixm_assets::digest(&manifest);
+    if src.allowed != Some(key) || src.list.is_some_and(|l| l != id) {
         let manifest = AssetManifest::parse(&manifest, &Limits::default()).map_err(|e| e.to_string())?;
         let plan = Plan::of(&manifest);
         if plan.addons.is_empty() {
             return Ok(Outcome::Without(NONE.into()));
         }
         let mib = manifest.unique_bytes() as f64 / 1048576.0;
-        return Ok(Outcome::Ask(Question { what: format!("{} ({mib:.1} MiB to download with its other files)", plan.summary()), key, changed: src.allowed.is_some() }));
+        return Ok(Outcome::Ask(Question { what: format!("{} ({mib:.1} MiB to download with its other files)", plan.summary()), key, before: src.allowed.filter(|k| *k != key), list: id }));
     }
-    let id = sixm_assets::digest(&manifest);
     let fetch = Stoppable { inner: http, manifest, stop };
     let cache = Cache::open(&st.cache_dir(), src.cache_mib.unwrap_or(CACHE_MIB) << 20).map_err(|e| e.to_string())?;
     let folder = server_key(&addr);
@@ -310,7 +314,7 @@ mod tests {
         std::fs::write(root.join("mods/loose/mine/stream/Banshee.zft"), "mine").unwrap();
         let car = sample_resource(1, 4096);
         let s = server(t.path(), &[("stream/banshee.zft", car.clone()), ("stream/x/banshee.zft", sample_resource(2, 64)), ("stream/cut.zdr", b"RSC8".to_vec())]);
-        let src = Source { root: root.clone(), host: "127.0.0.1".into(), port: s.addr.port(), cache_mib: None, allowed: None };
+        let src = Source { root: root.clone(), host: "127.0.0.1".into(), port: s.addr.port(), cache_mib: None, allowed: None, list: None };
         let run = || prepare(&src, &Stop::default(), &mut |_| {});
         let why = |o: Outcome| match o {
             Outcome::Without(w) => w,
@@ -324,12 +328,14 @@ mod tests {
         assert!(why(run()).contains("doesn't sign its file list"));
         sign(&s, 1);
         let Outcome::Ask(q) = run() else { panic!() };
-        assert_eq!((q.what.as_str(), q.changed), ("2 models (0.0 MiB to download with its other files)", false));
+        assert_eq!((q.what.as_str(), q.before), ("2 models (0.0 MiB to download with its other files)", None));
         let other = Source { allowed: Some([9; 32]), ..src.clone() };
-        assert_eq!(prepare(&other, &Stop::default(), &mut |_| {}), Outcome::Ask(Question { changed: true, ..q.clone() }));
+        assert_eq!(prepare(&other, &Stop::default(), &mut |_| {}), Outcome::Ask(Question { before: Some([9; 32]), ..q.clone() }));
+        let newer = Source { allowed: Some(q.key), list: Some([9; 32]), ..src.clone() };
+        assert_eq!(prepare(&newer, &Stop::default(), &mut |_| {}), Outcome::Ask(q.clone()), "not the list the yes was for");
         assert!(!root.join("mods/sixm-cache").exists(), "nothing is downloaded before the player says yes");
 
-        let src = Source { allowed: Some(q.key), ..src };
+        let src = Source { allowed: Some(q.key), list: Some(q.list), ..src };
         let run = || prepare(&src, &Stop::default(), &mut |_| {});
         let Outcome::Ready(said) = run() else { panic!() };
         assert_eq!(said[0], "Add-ons ready: 1 model.");
@@ -383,7 +389,10 @@ mod tests {
         let dir = t.path().join("mods/loose/!sixm");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("sixm-addons.txt"), "damaged").unwrap();
+        assert!(in_place(t.path()) && clear(t.path()).is_err() && dir.exists(), "it can't be told whose it is");
+        std::fs::write(dir.join("sixm-addons.txt"), "sixm-addons 1\nserver x\n").unwrap();
         assert!(in_place(t.path()) && clear(t.path()).unwrap() && !dir.exists());
-        assert!(cache.join("addons-old-1-0").exists() && !cache.join("addons-new-1-0").exists());
+        assert!(cache.join("addons-old-1-0").exists());
+        assert!(cache.join("addons-new-1-0").exists(), "another launcher may be filling it");
     }
 }

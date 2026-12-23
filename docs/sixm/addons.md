@@ -36,7 +36,8 @@ The game's own number and name for each file type, and how loose files are laid 
    `mods\loose\!sixm` and starts VODKA. **Join without add-ons** skips them, also halfway through a download.
 
 Only say yes to a server you trust. The server signs its file list, and a yes also remembers the server's key. If the
-address later answers with another key, the launcher warns you and asks again before it downloads anything; a list with
+address later answers with another key, the launcher shows the old and the new one and asks twice before it downloads
+anything; a list with
 no signature or a wrong one is never used. So nobody on the network between you can swap the files later. The first time
 is the one it can't check for you: compare the server key it shows with the one in the host's log.
 
@@ -94,7 +95,8 @@ add-ons: 2 models, 1 texture file, 2 map files for the game to load, from cars, 
 ### The server's key
 
 `assets: signed; server key 1a2b ...` in the log names the key players see. The secret is in `sixm-server.key` in the
-server's folder, made on the first start. Keep it private and back it up: with a new one, every player is warned and
+server's folder, made on the first start. Keep it private and back it up (the server limits the file
+to your account, and logs a warning when it can't): with a new one, every player is warned and
 asked again. If it can't be read, the log says so and launchers don't load the add-ons.
 
 ### Conflicts

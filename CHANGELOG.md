@@ -5,9 +5,10 @@
 - Add-on vehicles, maps and clothing (docs/sixm/addons.md), no protocol change. Resources stream models, textures and map
   files in GTA VI formats. The launcher puts a server's files in place before the game starts and takes them out when it
   closes. It is off until the player turns it on in Settings > Game, asks once per server, and needs vicerpf's
-  mod loader, which SixM doesn't include. The server signs its file list, and the launcher asks again if its key changes. The server log reports files that clash or can't load, and compiled game
-  scripts are never delivered. `this_is_a_map` is accepted. New vehicle names and custom audio don't work yet.
-  `revived-bot --addons` tests it without the game. Not verified in game.
+  mod loader, which SixM doesn't include. The server signs its file list, and the launcher asks again if its key
+  changes. The server log reports files that clash or can't load, and compiled game scripts are never delivered.
+  `this_is_a_map` is accepted. New vehicle names and custom audio don't work yet. `revived-bot --addons` tests it
+  without the game. Not verified in game.
 - The game client now applies what the server already syncs: IPLs, interior entity sets and doors (docs/sixm/map-state.md),
   script fires and named particle effects (docs/sixm/effects.md). Each is on only if its build check passes, and says why
   when it isn't. Client scripts' natives for them work too. A locked door is held shut every frame, since GTA VI's

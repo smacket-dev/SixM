@@ -55,7 +55,22 @@ pub struct Settings {
     /// The servers (`host:port`) the player said yes to, with the key each had then (64 hex digits).
     pub addon_keys: std::collections::BTreeMap<String, String>,
     /// The VODKA folders add-ons were put in, until they are taken out.
+    #[serde(deserialize_with = "one_or_many")]
     pub addons_in: Vec<PathBuf>,
+}
+
+/// A list, or the single value an earlier build saved: a type that doesn't fit would lose every setting.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<PathBuf>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Either {
+        One(PathBuf),
+        Many(Vec<PathBuf>),
+    }
+    Ok(match <Either as serde::Deserialize>::deserialize(d)? {
+        Either::One(p) => vec![p],
+        Either::Many(v) => v,
+    })
 }
 
 impl Default for Settings {
@@ -160,5 +175,10 @@ mod tests {
         // An older or partial file still reads.
         let partial: Settings = toml::from_str("name = \"Lucia\"").unwrap();
         assert_eq!((partial.name.as_str(), partial.port), ("Lucia", 7777));
+        // Builds before add-on folders became a list saved one, and allowed servers without their keys.
+        for (saved, want) in [("'a'", vec!["a"]), ("['a', 'b']", vec!["a", "b"]), ("[]", vec![])] {
+            let old: Settings = toml::from_str(&format!("name = \"Lucia\"\naddon_servers = [\"x:1\"]\naddons_in = {saved}\n")).unwrap();
+            assert_eq!((old.name.as_str(), old.addons_in), ("Lucia", want.into_iter().map(PathBuf::from).collect()));
+        }
     }
 }

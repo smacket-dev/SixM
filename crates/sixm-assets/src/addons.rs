@@ -435,9 +435,10 @@ impl Staging {
         Marker::parse(&fs::read_to_string(self.folder().join(MARKER)).ok()?)
     }
 
-    /// Whether the folder in place was made by SixM (a player's own folder of that name is left alone).
-    pub fn ours(&self) -> bool {
-        fs::symlink_metadata(self.folder()).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) && self.folder().join(MARKER).exists()
+    /// Whether the folder in place looks like SixM's: it has the list's file. A player's own folder of that name is
+    /// left alone. One with a damaged list counts, so its files aren't loaded unnoticed, but [`Self::clear`] refuses it.
+    pub fn in_place(&self) -> bool {
+        fs::symlink_metadata(self.folder().join(MARKER)).is_ok()
     }
 
     /// Takes the add-ons out. `Ok(false)`: none were there. A folder that isn't ours is refused.
@@ -446,7 +447,9 @@ impl Staging {
         match fs::symlink_metadata(&dir) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e),
-            Ok(_) if !self.ours() => return Err(other(format!("{} has no {MARKER} from SixM; move it away", dir.display()))),
+            Ok(m) if !m.is_dir() || m.file_type().is_symlink() || self.staged().is_none() => {
+                return Err(other(format!("{} has no readable {MARKER} from SixM; move it away", dir.display())));
+            }
             Ok(_) => {}
         }
         // Out of the loader's sight with one rename, then deleted. What can't be deleted yet doesn't matter.
@@ -471,12 +474,15 @@ impl Staging {
         }
     }
 
-    /// Deletes what earlier runs left beside the cache, where it can. A place this process still fills is kept.
+    /// Deletes what earlier runs left beside the cache, where it can. Places being filled are kept: this process's, and
+    /// for a day any other's (another launcher may be running).
     fn tidy(&self) {
         let mine = format!("addons-new-{}-", std::process::id());
+        let day = std::time::Duration::from_secs(24 * 3600);
+        let old = |e: &fs::DirEntry| e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a > day));
         for e in fs::read_dir(self.mods.join("sixm-cache")).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if (name.starts_with("addons-new-") || name.starts_with("addons-old-")) && !name.starts_with(&mine) {
+            if name.starts_with("addons-old-") || (name.starts_with("addons-new-") && !name.starts_with(&mine) && old(&e)) {
                 let _ = fs::remove_dir_all(e.path());
             }
         }
