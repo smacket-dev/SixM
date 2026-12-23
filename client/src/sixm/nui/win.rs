@@ -325,6 +325,7 @@ fn drain_once() -> bool {
 fn drain_cmds(cmds: Vec<Command>) {
     let Some(st) = shared() else { return };
     for c in cmds {
+        eprintln!("DBG {} cmd {}", super::now_ms(), format!("{c:?}").chars().take(60).collect::<String>());
         match c {
             Command::Snapshot(snap) => st.borrow_mut().snap = snap,
             Command::Open { view, url, init_script, size: None } => open(&st, view, url, init_script),
@@ -631,6 +632,7 @@ fn hook(webview: &ICoreWebView2, view: &ViewId, url: &str) -> windows::core::Res
         let allowed = file_origins(view, url);
         webview.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                eprintln!("DBG {} navigating", super::now_ms());
                 let (Some(args), Some(allowed)) = (args, allowed.as_ref()) else { return Ok(()) };
                 let mut uri = PWSTR::null();
                 args.Uri(&mut uri)?;
@@ -794,6 +796,7 @@ fn on_request(st: &Shared, view: &ViewId, args: ICoreWebView2WebResourceRequeste
         (s.snap.clone(), env)
     };
     let origin = header(&req, "Origin").filter(|o| !o.is_empty() && o != "null").or_else(|| route::origin(&view.resource).map(|o| o.trim_end_matches('/').to_string())).unwrap_or_else(|| "*".into());
+    eprintln!("DBG {} request {method} {uri}", super::now_ms());
     match route(&snap, &view.resource, &Request { method, url: uri }) {
         Route::Pass => {}
         Route::File { path, mime, head } => {
