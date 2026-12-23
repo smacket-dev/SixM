@@ -33,6 +33,18 @@ pub enum Source<'a> {
     /// SixM v0.6: a dashboard operator's name. The dashboard checked the operator's role and ACE before
     /// passing the line on ([`crate::dashboard::run_job`]); the line then runs with the console's reach.
     Dashboard(&'a str),
+    /// SixM: a resource's `ExecuteCommand`: the console's reach, except what only the operator may set
+    /// ([`operator_only`]), also in files it runs with `exec`.
+    Script,
+}
+
+/// SixM: why a script may not run this command: it could lift its own limits.
+fn operator_only(word: &str, args: &[String]) -> Option<&'static str> {
+    if word == "resource_limit" {
+        return Some("Error: only the operator can change resource limits (server.cfg or the console)");
+    }
+    let http = CONVAR.contains(&word) && args.first().is_some_and(|n| n.to_ascii_lowercase().starts_with("sixm_http"));
+    http.then_some("Error: sixm_http* convars can only be set by the operator (server.cfg or the console)")
 }
 
 const RESOURCE: &[&str] = &["start", "stop", "restart", "ensure", "refresh"];
@@ -258,6 +270,11 @@ impl<R: Runtime> Console<R> {
         let Some(first) = words.first() else { return Vec::new() };
         let word = first.to_ascii_lowercase();
         let args = &words[1..];
+        if src == Source::Script {
+            if let Some(why) = operator_only(&word, args) {
+                return vec![why.into()];
+            }
+        }
         // SixM v0.4: a command a resource registered (RegisterCommand). Built-in commands win.
         let script = if is_command(&word) { None } else { self.script_command(&word) };
         if let Source::Player(_, name) = src {
@@ -276,7 +293,7 @@ impl<R: Runtime> Console<R> {
         }
         if script.is_some() {
             let source = match src {
-                Source::Console | Source::Dashboard(_) => 0,
+                Source::Console | Source::Dashboard(_) | Source::Script => 0,
                 Source::Player(id, _) => u32::from(id),
             };
             let m = self.resources.as_mut().expect("script commands come from resources");
@@ -310,7 +327,7 @@ impl<R: Runtime> Console<R> {
                 }
             }
             "exec" => match args {
-                [file] => self.exec(file),
+                [file] => self.exec_as(if src == Source::Script { src } else { Source::Console }, file),
                 _ => vec!["Error: usage: exec <file>".into()],
             },
             "quit" => vec!["Error: quit works only when typed into the server console, not from a file.".into()],
@@ -362,6 +379,10 @@ impl<R: Runtime> Console<R> {
     /// `file:line:`. A failed line does not stop the lines after it. A file that is already
     /// running (a loop) or nesting past [`MAX_EXEC_DEPTH`] is refused and runs nothing.
     pub fn exec(&mut self, file: &str) -> Vec<String> {
+        self.exec_as(Source::Console, file)
+    }
+
+    fn exec_as(&mut self, src: Source, file: &str) -> Vec<String> {
         if file.starts_with('@') {
             return vec![format!("Error: exec {file}: files inside resources (@resource/...) are not supported yet")];
         }
@@ -384,7 +405,7 @@ impl<R: Runtime> Console<R> {
         self.stack.push(real);
         let mut out = Vec::new();
         for (i, line) in text.lines().enumerate() {
-            for l in self.run(Source::Console, line) {
+            for l in self.run(src, line) {
                 out.push(format!("{file}:{}: {l}", i + 1));
             }
         }
@@ -395,7 +416,7 @@ impl<R: Runtime> Console<R> {
     /// SixM v0.5: `status`, `clientkick`/`kick`, `ban`, `unban`, `banlist` and `allowlist`.
     fn admin(&mut self, src: Source, word: &str, args: &[String]) -> Vec<String> {
         let by = match src {
-            Source::Console => "console".to_string(),
+            Source::Console | Source::Script => "console".to_string(),
             Source::Player(_, name) => name.to_string(),
             Source::Dashboard(op) => format!("{op} (dashboard)"),
         };

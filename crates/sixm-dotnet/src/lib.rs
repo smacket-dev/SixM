@@ -47,8 +47,6 @@ pub const HOST_DLL: &str = "SixM.DotNetHost.dll";
 /// The .NET major version SixM's managed side targets.
 pub const DOTNET_MAJOR: u32 = 10;
 const BUDGET_ERROR: &str = "C# ran past its time budget; SixM ended this resource's .NET process (restart the resource; await Delay in long loops)";
-/// How the managed host reports a full heap (`Describe` in `Runtime.cs`).
-const OUT_OF_MEMORY: &str = "out of memory";
 /// Smallest managed heap a process gets, whatever the engine's memory limit (the runtime needs some).
 const MIN_HEAP: usize = 16 * 1024 * 1024;
 /// A process is ticked at least this often, so work it was handed from other threads runs.
@@ -124,6 +122,8 @@ struct Stats {
     memory: usize,
     timers: usize,
     next_wake: Option<u64>,
+    /// The code ran out of memory since the last frame with statistics.
+    out_of_memory: bool,
 }
 
 fn decode(body: &[u8]) -> Result<Msg, String> {
@@ -133,7 +133,7 @@ fn decode(body: &[u8]) -> Result<Msg, String> {
         let memory = i.u64()? as usize;
         let timers = i.u32()? as usize;
         let wake = i.i64()?;
-        Ok(Stats { memory, timers, next_wake: u64::try_from(wake).ok() })
+        Ok(Stats { memory, timers, next_wake: u64::try_from(wake).ok(), out_of_memory: i.u8()? != 0 })
     };
     let m = match kind {
         from::DONE => {
@@ -283,6 +283,10 @@ impl Proc {
             *self.dead.borrow_mut() = Some(why);
         }
         self.stdin.borrow_mut().take();
+        // Nothing of it is left to count against the resource.
+        self.memory.set(0);
+        self.timers.set(0);
+        self.next_wake.set(None);
         if let Some(mut child) = self.child.borrow_mut().take() {
             let _ = child.kill();
             let _ = std::thread::Builder::new().name("sixm-dotnet-reap".into()).spawn(move || {
@@ -463,13 +467,17 @@ impl DnRes {
                 }
                 Ok(Ok(Msg::Done { stats, values })) => {
                     p.stats(stats);
+                    if stats.out_of_memory {
+                        self.host.memory_refused(&self.name);
+                    }
                     return Ok(values);
                 }
                 Ok(Ok(Msg::Fail { stats, message })) => {
                     p.stats(stats);
-                    if message.starts_with(OUT_OF_MEMORY) {
+                    if stats.out_of_memory {
                         self.host.memory_refused(&self.name);
                     }
+
                     return Err(message);
                 }
             }
@@ -730,6 +738,13 @@ impl Foreign for DotNetRuntime {
             if r.proc.deadline.get().is_none() {
                 r.proc.close();
             }
+        }
+    }
+
+    fn collect(&self, res: &str) {
+        let Some(r) = self.inner.get(res).filter(|r| r.proc.dead.borrow().is_none()) else { return };
+        if let Err(e) = r.exchange(Out::new(to::COLLECT), self.inner.limits.call) {
+            r.host.log(res, true, format!("garbage collection: {e}"));
         }
     }
 

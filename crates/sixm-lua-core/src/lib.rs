@@ -50,6 +50,18 @@ pub use value::{CopyBudget, ScriptValue, MAX_DEPTH, MAX_ENTRIES};
 
 const PRELUDE: &str = include_str!("prelude.lua");
 
+const NO_FINALIZERS: &str = r#"
+local set, get, put, type = setmetatable, rawget, rawset, type
+function setmetatable(t, mt)
+    local gc = type(mt) == 'table' and get(mt, '__gc')
+    if not gc then return set(t, mt) end
+    put(mt, '__gc', nil)
+    set(t, mt)
+    put(mt, '__gc', gc)
+    return t
+end
+"#;
+
 /// `_NO_SYNC` KVP writes reach the disk at least this often (milliseconds of the host clock).
 pub const KVP_FLUSH_MS: u64 = 1000;
 /// Calls between resources (events, exports) may nest this deep.
@@ -512,6 +524,8 @@ struct Shared {
     capture: RefCell<Option<Capture>>,
     stopwatch: budget::Stopwatch,
     budgets: RefCell<budget::Budgets>,
+    /// How long each resource has been over its budget, by name; kept while it restarts.
+    limit_records: RefCell<BTreeMap<String, Rc<budget::Record>>>,
     limit_notices: RefCell<Vec<budget::LimitNotice>>,
     convars: RefCell<BTreeMap<String, String>>,
     state: RefCell<BTreeMap<(Bag, String), ScriptValue>>,
@@ -1613,7 +1627,8 @@ pub trait Foreign {
     fn stop(&self, res: &str);
     /// `(memory in bytes, timers waiting, overruns)` of `res`.
     fn stats(&self, res: &str) -> Option<(usize, usize, u64)>;
-    /// SixM: frees what `res`'s code no longer uses, before its memory is judged. Default: nothing to do.
+    /// SixM: frees what `res`'s code no longer uses, before its memory is judged about a second later.
+    /// Default: nothing to do.
     fn collect(&self, _res: &str) {}
     /// SixM: the operator changed `res`'s memory limit while it runs. Default: it applies on the next start.
     fn set_memory_limit(&self, _res: &str, _bytes: usize) {}
@@ -2028,6 +2043,9 @@ fn build_state(
     g.raw_set("os", safe_os)?;
     let string: Table = g.get("string")?;
     string.raw_set("dump", Value::Nil)?;
+    // A finalizer runs inside the garbage collector, where Lua turns the hook off: an endless one would hang
+    // the server. Lua looks for `__gc` only when a metatable is set, so it is out of sight for that moment.
+    lua.load(NO_FINALIZERS).set_name("=sixm-sandbox").set_mode(ChunkMode::Text).exec()?;
     // Lua's pattern functions run in C, out of the hook's reach; these check the deadline.
     pattern::install(&lua, &string, deadline_for_patterns, memory)?;
     Ok(lua)
@@ -2086,6 +2104,7 @@ impl Engine {
                     named: BTreeMap::new(),
                 }),
                 limit_notices: RefCell::default(),
+                limit_records: RefCell::default(),
                 convars: RefCell::default(),
                 state: RefCell::default(),
                 state_writes: RefCell::default(),
@@ -2170,17 +2189,20 @@ impl Engine {
             };
             due.sort_by_key(|x| (x.wake, x.seq));
             let mut due = due.into_iter();
+            let mut ran = false;
             while let Some(s) = due.next() {
                 if !self.sh.is_live(&res) {
                     break;
                 }
-                if res.meter.this_tick() >= self.sh.limits.tick {
-                    // SixM: the rest wait for the next tick, still ahead of what is scheduled later.
+                if ran && res.meter.this_tick() >= self.sh.limits.tick {
+                    // SixM: the rest wait for the next tick, still ahead of what is scheduled later. One always
+                    // runs, because calls from other resources may have used up the tick.
                     let mut waiting = res.sleepers.borrow_mut();
                     waiting.push(s);
                     waiting.extend(due);
                     break;
                 }
+                ran = true;
                 self.sh.resume(&res, s.thread, MultiValue::new(), None, self.sh.limits.call, "thread");
             }
         }
@@ -2198,12 +2220,7 @@ impl Engine {
     fn judge(&self, res: &Rc<Res>, now: u64) {
         let Some(window) = res.meter.roll(now) else { return };
         let budget = self.sh.budgets.borrow().of(&res.name);
-        let notices = res.meter.judge(&res.name, window, budget, |collect| {
-            if collect {
-                self.collect(res);
-            }
-            self.memory_of(res)
-        });
+        let notices = res.meter.judge(&res.name, window, budget, || self.memory_of(res), || self.collect(res));
         self.sh.limit_notices.borrow_mut().extend(notices);
     }
 
@@ -2600,7 +2617,7 @@ impl Engine {
             deadline,
             tripped,
             overruns,
-            meter: Rc::default(),
+            meter: Rc::new(budget::Meter::new(self.sh.limit_records.borrow_mut().entry(name.to_string()).or_default().clone())),
             memory,
             phase: Cell::new(Phase::Starting),
             metadata,

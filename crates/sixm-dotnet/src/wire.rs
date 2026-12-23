@@ -13,7 +13,7 @@ use std::io::{self, Read, Write};
 use sixm_lua_core::{ScriptValue, MAX_DEPTH, MAX_ENTRIES};
 
 /// Version both ends check in [`Msg::Init`]; bump it on any change to the frames below.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// Largest frame either end accepts (assemblies are at most 16 MiB).
 pub const MAX_FRAME: usize = 32 * 1024 * 1024;
 
@@ -26,6 +26,8 @@ pub mod to {
     pub const REPLY: u8 = 5;
     pub const CONNECTING: u8 = 6;
     pub const STOP: u8 = 7;
+    /// Start freeing garbage in the background.
+    pub const COLLECT: u8 = 8;
 }
 
 /// Process to host.

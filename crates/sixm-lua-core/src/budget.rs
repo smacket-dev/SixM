@@ -214,6 +214,8 @@ impl fmt::Display for LimitNotice {
 struct Strikes {
     over_ms: Cell<u64>,
     warned: Cell<bool>,
+    /// Warned about at least once and over ever since; unlike `warned`, a new count doesn't clear it.
+    over: Cell<bool>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -235,7 +237,7 @@ impl Strikes {
         if !over {
             self.over_ms.set(self.over_ms.get().saturating_sub(add_ms));
             if self.over_ms.get() == 0 {
-                self.warned.set(false);
+                self.forgive();
             }
             return Verdict::Fine;
         }
@@ -246,15 +248,37 @@ impl Strikes {
             return Verdict::Fine;
         }
         if self.warned.replace(true) {
-            self.clear();
+            self.over_ms.set(0);
+            self.warned.set(false);
             return Verdict::Stop;
         }
+        self.over.set(true);
         Verdict::Warn { left_ms: stop_ms.saturating_sub(total) }
     }
 
-    fn clear(&self) {
+    fn forgive(&self) {
         self.over_ms.set(0);
         self.warned.set(false);
+        self.over.set(false);
+    }
+}
+
+/// How long one resource has been over each of its budgets. It outlives a restart, so a resource can't
+/// escape a stop by restarting itself.
+#[derive(Default)]
+pub(crate) struct Record {
+    time: Strikes,
+    memory: Strikes,
+}
+
+impl Record {
+    /// The resource starts (again): a count that ended with a stop leaves nothing behind.
+    fn started(&self) {
+        for s in [&self.time, &self.memory] {
+            if s.over_ms.get() == 0 {
+                s.forgive();
+            }
+        }
     }
 }
 
@@ -272,6 +296,7 @@ pub(crate) struct Window {
 /// One running resource's usage.
 #[derive(Default)]
 pub(crate) struct Meter {
+    record: Rc<Record>,
     /// Time since the last host tick began.
     turn_ns: Cell<u64>,
     total_ns: Cell<u64>,
@@ -282,11 +307,15 @@ pub(crate) struct Meter {
     last: Cell<Window>,
     /// A script ran out of memory since the last window.
     refused: Cell<bool>,
-    time: Strikes,
-    memory: Strikes,
+    /// Garbage was collected at the end of the last window, because a memory notice was due.
+    collected: Cell<bool>,
 }
 
 impl Meter {
+    pub fn new(record: Rc<Record>) -> Self {
+        Self { record, ..Self::default() }
+    }
+
     pub fn charge(&self, d: Duration) {
         let ns = u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
         self.turn_ns.set(self.turn_ns.get().saturating_add(ns));
@@ -301,6 +330,7 @@ impl Meter {
         self.window_ticks.set(0);
         self.window_start.set(None);
         self.refused.set(false);
+        self.record.started();
     }
 
     pub fn this_tick(&self) -> Duration {
@@ -321,7 +351,7 @@ impl Meter {
 
     /// Whether the resource was warned about and is still over.
     pub fn is_over(&self) -> bool {
-        self.time.warned.get() || self.memory.warned.get()
+        self.record.time.over.get() || self.record.memory.over.get()
     }
 
     /// A host tick begins at `now_ms`: what ran since the last one counts as that tick's. Returns the
@@ -354,27 +384,39 @@ impl Meter {
         Some(w)
     }
 
-    /// Judges a finished window. `memory` measures the bytes held; with `true` it first frees what the
-    /// scripts no longer use, which is slow, so that happens only when a notice depends on it.
-    pub fn judge(&self, name: &str, w: Window, b: Budget, memory: impl Fn(bool) -> usize) -> Vec<LimitNotice> {
+    /// Judges a finished window. `memory` measures the bytes held. `collect` frees what the scripts no longer
+    /// use; it is slow and a C# process does it in the background, so it runs only when a notice depends on
+    /// it, and the next window decides.
+    pub fn judge(&self, name: &str, w: Window, b: Budget, memory: impl Fn() -> usize, collect: impl Fn()) -> Vec<LimitNotice> {
+        let Record { time, memory: full_for } = &*self.record;
         let refused = self.refused.replace(false);
         if b.action == Action::Off {
-            self.time.clear();
-            self.memory.clear();
+            time.forgive();
+            full_for.forgive();
             return Vec::new();
         }
         let stop_ms = u64::try_from(b.stop_after.as_millis()).unwrap_or(u64::MAX);
         let full = b.memory / 100 * MEMORY_FULL_PERCENT;
-        let mut held = memory(false);
-        if held >= full && !refused && self.memory.due(w.weight_ms, stop_ms) {
-            held = memory(true);
+        let held = memory();
+        let mut skip_memory = false;
+        if self.collected.replace(false) {
+            if held < full && !refused {
+                full_for.forgive();
+            }
+        } else if held >= full && !refused && full_for.due(w.weight_ms, stop_ms) {
+            collect();
+            self.collected.set(true);
+            skip_memory = true;
         }
         let mut out = Vec::new();
         let checks = [
-            (&self.time, w.mean > b.tick, Overuse::Time { used: w.mean, limit: b.tick }),
-            (&self.memory, refused || held >= full, Overuse::Memory { used: held, limit: b.memory, refused }),
+            (time, w.mean > b.tick, Overuse::Time { used: w.mean, limit: b.tick }),
+            (full_for, refused || held >= full, Overuse::Memory { used: held, limit: b.memory, refused }),
         ];
         for (strikes, over, what) in checks {
+            if skip_memory && matches!(what, Overuse::Memory { .. }) {
+                continue;
+            }
             let (stop, left_ms) = match strikes.judge(over, w.weight_ms, stop_ms) {
                 Verdict::Fine => continue,
                 Verdict::Warn { left_ms } => (false, left_ms),
@@ -433,7 +475,7 @@ mod tests {
             for t in 1..=20 {
                 m.charge(per_tick);
                 if let Some(w) = m.roll(s * 1000 + t * 50) {
-                    out.extend(m.judge("race", w, b, |_| held).into_iter().map(|n| (s, n)));
+                    out.extend(m.judge("race", w, b, || held, || ()).into_iter().map(|n| (s, n)));
                 }
             }
         }
@@ -494,25 +536,26 @@ mod tests {
     #[test]
     fn full_memory_is_judged_after_freeing_garbage() {
         let m = started();
-        let n = run(&m, 0, 30, MS, budget(Action::Stop), 60 * MIB);
-        assert_eq!(n.iter().map(|(s, n)| (*s, n.stop)).collect::<Vec<_>>(), [(4, false), (29, true)]);
+        // Each notice comes a second late, after a collection that didn't help.
+        let n = run(&m, 0, 32, MS, budget(Action::Stop), 60 * MIB);
+        assert_eq!(n.iter().map(|(s, n)| (*s, n.stop)).collect::<Vec<_>>(), [(5, false), (31, true)]);
         assert_eq!(
             n[0].1.to_string(),
             "race is at its memory limit: 60.0 MiB of 64 MiB; it will be stopped if this goes on for 25 s"
         );
         // All of it garbage: collected once, when a warning is due, and forgiven.
         let m = started();
-        let collected = Cell::new(0);
-        for t in 1..=200 {
+        let (collected, held) = (Cell::new(0), Cell::new(63 * MIB));
+        for t in 1..=400 {
             if let Some(w) = m.roll(t * 50) {
-                let n = m.judge("race", w, budget(Action::Stop), |collect| {
-                    collected.set(collected.get() + u32::from(collect));
-                    if collect { MIB } else { 63 * MIB }
+                let n = m.judge("race", w, budget(Action::Stop), || held.replace(63 * MIB), || {
+                    collected.set(collected.get() + 1);
+                    held.set(MIB);
                 });
                 assert!(n.is_empty(), "{n:?}");
             }
         }
-        assert!((1..=6).contains(&collected.get()), "{}", collected.get());
+        assert!((2..=4).contains(&collected.get()), "{}", collected.get());
     }
 
     #[test]
@@ -534,10 +577,10 @@ mod tests {
         m.charge(Duration::from_secs(40));
         let w = m.roll(40_000).unwrap();
         assert_eq!(w.weight_ms, 40_000);
-        let n = m.judge("race", w, budget(Action::Stop), |_| 0);
+        let n = m.judge("race", w, budget(Action::Stop), || 0, || ());
         assert!(n.len() == 1 && !n[0].stop, "{n:?}");
         m.charge(Duration::from_secs(1));
-        assert!(m.judge("race", m.roll(41_000).unwrap(), budget(Action::Stop), |_| 0)[0].stop);
+        assert!(m.judge("race", m.roll(41_000).unwrap(), budget(Action::Stop), || 0, || ())[0].stop);
         // Eight hours asleep.
         let m = started();
         m.charge(20 * MS);

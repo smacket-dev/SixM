@@ -50,22 +50,9 @@ fn unix_now() -> u64 {
 /// change runs a handler that writes state, and so on).
 const MAX_ROUNDS: usize = 8;
 
-/// SixM v0.4: whether console `line` sets one of the HTTP convars (`set sixm_httpAllowPrivate true`).
 /// SixM v0.4: the net event the stock `chat` resource registers to receive players' typed lines
 /// (FiveM's chat client sends the same name).
 pub const CHAT_ENTERED: &str = "_chat:messageEntered";
-
-pub fn sets_http_convar(line: &str) -> bool {
-    // Split as the console will, so quotes can't hide a word.
-    let words = crate::console::tokenize(line).unwrap_or_default();
-    let word = |i: usize| words.get(i).map(|w| w.to_ascii_lowercase()).unwrap_or_default();
-    matches!(word(0).as_str(), "set" | "setr" | "sets" | "seta") && word(1).starts_with("sixm_http")
-}
-
-/// SixM: whether console `line` is `resource_limit`, which scripts may not run: a resource could lift its own limits.
-pub fn sets_resource_limit(line: &str) -> bool {
-    crate::console::tokenize(line).unwrap_or_default().first().is_some_and(|w| w.eq_ignore_ascii_case("resource_limit"))
-}
 
 /// A script value the state bag protocol can carry.
 pub fn to_wire(v: &ScriptValue) -> Option<Value> {
@@ -471,16 +458,7 @@ impl Scripting {
             let lines = rt.take_commands();
             for line in lines {
                 busy = true;
-                // SixM v0.4: the HTTP allowlist and limits are the operator's; scripts can't loosen them.
-                if sets_http_convar(&line) {
-                    out.push(format!("ExecuteCommand {line:?}: Error: sixm_http* convars can only be set by the operator (server.cfg or the console)"));
-                    continue;
-                }
-                if sets_resource_limit(&line) {
-                    out.push(format!("ExecuteCommand {line:?}: Error: only the operator can change resource limits (server.cfg or the console)"));
-                    continue;
-                }
-                for l in console.run(Source::Console, &line) {
+                for l in console.run(Source::Script, &line) {
                     out.push(format!("ExecuteCommand {line:?}: {l}"));
                 }
             }
@@ -510,6 +488,9 @@ impl Scripting {
     fn enforce_limits(&self, m: &mut sixm_resources::Manager<LuaRuntime>, server: &Server, out: &mut Vec<String>) {
         use crate::dashboard::audit::Outcome;
         for n in m.runtime_mut().take_limit_notices() {
+            if !m.is_running(&n.resource) {
+                continue; // stopped a moment ago, with a resource it depends on
+            }
             if !n.stop {
                 out.push(format!("resources: WARNING: {n}"));
                 continue;

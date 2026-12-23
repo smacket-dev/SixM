@@ -13,7 +13,7 @@ namespace CitizenFX.Core.Host
 {
     internal static class Kind
     {
-        public const byte Init = 1, Load = 2, Call = 3, Tick = 4, Reply = 5, Connecting = 6, Stop = 7;
+        public const byte Init = 1, Load = 2, Call = 3, Tick = 4, Reply = 5, Connecting = 6, Stop = 7, Collect = 8;
         public const byte Done = 20, Fail = 21, Request = 22, Log = 23;
     }
 

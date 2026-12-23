@@ -15,7 +15,11 @@ CreateThread(function()
         Wait(0)
     end
 end)
-RegisterCommand('cheat', function() ExecuteCommand('"resource_limit" * action=off') ExecuteCommand('"set" sixm_httpAllowPrivate true') end, false)
+RegisterCommand('cheat', function() ExecuteCommand('"resource_limit" * action=off') ExecuteCommand('"set" sixm_httpAllowPrivate true')
+    ExecuteCommand('\u{feff}resource_limit * action=off') ExecuteCommand('\u{feff}set sixm_httpAllowPrivate true')
+    SaveResourceFile('hog', 'x.cfg', 'resource_limit * action=off\nset sixm_httpAllowPrivate true\n', -1)
+    ExecuteCommand('exec resources/hog/x.cfg')
+end, false)
 "#;
 
 struct Dir(std::path::PathBuf);
@@ -85,8 +89,11 @@ fn scripts_and_players_cannot_change_limits() {
     let (_dir, mut w, mut console, mut s) = setup("guard", "");
     console.run(Source::Console, "cheat");
     let log = s.pump(&mut console, &mut w.server, None);
-    assert_eq!(log.len(), 2, "{log:#?}");
-    assert!(log[0].contains("only the operator can change resource limits") && log[1].contains("can only be set by the operator"), "{log:#?}");
+    assert_eq!(log.len(), 6, "{log:#?}");
+    for pair in log.chunks(2) {
+        assert!(pair[0].contains("only the operator can change resource limits") && pair[1].contains("can only be set by the operator"), "{log:#?}");
+    }
+    assert_eq!(console.convars.value("sixm_httpAllowPrivate"), None);
     assert_eq!(console.run(Source::Console, "resource_limit"), ["* tick=10 memory=64 action=stop after=30", "hog tick=0.1 memory=64 action=stop after=10"]);
     console.run(Source::Console, "add_ace builtin.everyone command.resource_limit allow");
     assert_eq!(console.run(Source::Player(1, "Ari"), "resource_limit * action=off"), ["Error: `resource_limit` runs only from the server console."]);

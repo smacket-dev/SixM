@@ -7,7 +7,8 @@
   `resource_limit` in `server.cfg` or the console changes that for all or one resource, and can turn it off. `resmon` and
   the dashboard's Resources page show the usage. Required resources are never stopped. Many slow threads of one resource
   now spread over ticks instead of freezing one. Scripts can no longer get past the `sixm_http*` guard of
-  `ExecuteCommand` with quotes. Not verified in game.
+  `ExecuteCommand` with quotes or `exec`. Lua `__gc` finalizers no longer run, because an endless one hung the server.
+  JavaScript frees cyclic garbage before a nearly full heap runs out. Not verified in game.
 - Add-on vehicles, maps and clothing (docs/sixm/addons.md), no protocol change. Resources stream models, textures and map
   files in GTA VI formats. The launcher puts a server's files in place before the game starts and takes them out when it
   closes. It is off until the player turns it on in Settings > Game, asks once per server, and needs vicerpf's

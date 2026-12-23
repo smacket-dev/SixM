@@ -18,13 +18,14 @@ The code is [`sixm-lua-core/src/budget.rs`](../../crates/sixm-lua-core/src/budge
 
 - **Warning.** After 5 seconds over a limit the server log says which resource, how much it uses and what is allowed.
 - **Stop.** After `after` seconds it is stopped like the `stop` command does it, so resources that depend on it stop
-  first. The log and the audit log say why. It stays stopped until someone starts it: `ensure <name>`.
+  first. The log and the audit log say why. It stays stopped until something starts it: `ensure <name>`.
 - **Short peaks are fine.** Seconds under the limit count back down, so a busy moment now and then is never punished,
   while a resource that is over most of the time is caught. Loading a resource doesn't count.
+  Restarting a resource keeps the count, so it can't escape by restarting itself.
 - **Required resources** (`required_resource`, `required_resources`) are never stopped this way, nor is anything they
   depend on. Their warnings repeat.
 - **Memory** is over its limit when 90% is in use after a garbage collection (which runs only when a warning or a stop
-  is due), or when a script ran out of memory in that second.
+  is due), or when a script failed because it ran out of memory in that second (an error it caught itself doesn't count).
 
 This works on top of the [budgets of a single call](scripting.md#sandbox-and-budgets): a call still ends after 250 ms, and
 memory past the limit is still refused at once. When a resource's threads and timers have taken 250 ms of one tick, the rest
@@ -32,7 +33,7 @@ of its due ones wait for the next tick, in order, so many slow threads can't add
 
 ## Changing limits
 
-In `server.cfg` or the server console:
+In `server.cfg`, the server console or a host's dashboard Console:
 
 ```cfg
 resource_limit * tick=8 memory=96          # every resource without its own setting
@@ -47,7 +48,7 @@ at once, except that a C# process keeps its memory limit until its resource rest
 Settings made in the console last until the server stops; put them in `server.cfg` to keep them.
 
 Only the operator can change limits: players can't, whatever their ACEs, and `ExecuteCommand` refuses `resource_limit`, so a
-resource can't lift its own.
+resource can't lift its own. Commands a resource runs from a file with `exec` are refused the same way.
 
 ## Seeing usage
 

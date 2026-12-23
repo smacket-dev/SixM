@@ -75,17 +75,69 @@ fn lua_and_javascript_that_stay_over_are_warned_about_then_stopped() {
     let js = "setTick(() => { const t = Date.now() + 6; while (Date.now() < t) {} });";
     let (_d, mut m) = start(&[("slow_lua", "a.lua", &lua), ("slow_js", "a.js", js), ("calm", "a.lua", "CreateThread(function() while true do Wait(0) end end)")], Limits::default());
     limit(&mut m, "* tick=3 after=10");
-    let n = seconds(&mut m, 0..15);
+    let mut n = Vec::new();
+    for s in 0..15 {
+        n.extend(seconds(&mut m, s..s + 1));
+        if n.iter().filter(|n| n.stop).count() == 2 {
+            break;
+        }
+    }
     let got: Vec<(&str, bool)> = n.iter().map(|n| (n.resource.as_str(), n.stop)).collect();
     assert_eq!(got, [("slow_js", false), ("slow_lua", false), ("slow_js", true), ("slow_lua", true)], "{n:?}");
     assert!(n.iter().all(|n| matches!(n.what, Overuse::Time { used, .. } if used >= Duration::from_millis(5))), "{n:?}");
     let u = m.runtime().runtime_usage("slow_lua").unwrap();
     assert!(u.tick_us >= 5000 && u.tick_max_us >= u.tick_us && u.total_us >= 10 * 5000, "{u:?}");
     assert!(!m.runtime().runtime_usage("calm").unwrap().over);
-    // A restart is a clean slate.
+    // The count ended with the stop, so starting it again is a clean slate.
     ensure(&mut m, "slow_lua");
     let u = m.runtime().runtime_usage("slow_lua").unwrap();
     assert_eq!((u.tick_us, u.over), (0, false));
+}
+
+#[test]
+fn restarting_does_not_reset_the_count() {
+    let lua = format!("{BURN_LUA} CreateThread(function() while true do burn(6) Wait(0) end end)");
+    let (_d, mut m) = start(&[("slow", "a.lua", &lua)], Limits::default());
+    limit(&mut m, "* tick=3 after=10");
+    let mut n = Vec::new();
+    for round in 0..5 {
+        n.extend(seconds(&mut m, round * 8..round * 8 + 8));
+        m.run_line("restart slow").unwrap();
+    }
+    assert!(n.iter().any(|n| n.stop), "{n:?}");
+}
+
+#[test]
+fn a_resource_whose_exports_fill_the_tick_still_runs_its_own_threads() {
+    let busy = format!("{BURN_LUA} exports('work', function() burn(30) end) CreateThread(function() while true do print('mine') Wait(0) end end)");
+    let caller = "CreateThread(function() while true do exports.z:work() Wait(0) end end)";
+    let (_d, mut m) = start(&[("z", "a.lua", &busy), ("a", "a.lua", caller)], Limits { tick: Duration::from_millis(20), ..Limits::default() });
+    for i in 1..=4 {
+        m.runtime_mut().tick(i);
+    }
+    assert_eq!(log(&mut m).len(), 4);
+}
+
+#[test]
+fn finalizers_do_not_run() {
+    let lua = "local mt = { __gc = function() print('finalizer') while true do end end, __index = { a = 1 } }
+        for i = 1, 1000 do assert(setmetatable({}, mt).a == 1) end
+        assert(rawget(mt, '__gc') and getmetatable(setmetatable({}, mt)) == mt and getmetatable(setmetatable({}, nil)) == nil)
+        assert(not pcall(setmetatable, 1, {}))
+        print('fine')";
+    let (_d, mut m) = start(&[("fin", "a.lua", lua)], Limits::default());
+    m.run_line("stop fin").unwrap();
+    assert_eq!(log(&mut m), ["[fin] fine"]);
+}
+
+#[test]
+fn cyclic_javascript_garbage_does_not_run_a_large_resource_out_of_memory() {
+    let js = "const keep = []; for (let i = 0; i < 12; i++) keep.push(new Uint8Array(1 << 20));
+        setTick(() => { for (let i = 0; i < 2000; i++) { const a = { b: new Uint8Array(200) }; a.self = a; } });";
+    let (_d, mut m) = start(&[("big", "a.js", js)], Limits { memory: 16 << 20, ..Limits::default() });
+    limit(&mut m, "* tick=1000 after=10");
+    let n = seconds(&mut m, 0..60);
+    assert!(n.is_empty() && log(&mut m).is_empty(), "{n:?} {:?}", m.runtime().runtime_usage("big"));
 }
 
 #[test]

@@ -624,6 +624,7 @@ nothing). `WasEventCanceled()` still reports the event that is running.
   are linear or bounded by the memory limit; sorting a very large table without a comparator
   is the slowest left. Still, don't use player text as a pattern: pass `true` as `find`'s
   plain argument.
+- **Finalizers.** `__gc` metamethods never run: Lua can't interrupt them, so an endless one would hang the server.
 - **Threads.** A resource may have 10,000 threads and timeouts waiting.
 - **Nesting.** Calls between resources (events and exports) may nest 32 deep.
 

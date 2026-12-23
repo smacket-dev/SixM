@@ -147,6 +147,8 @@ struct JsRes {
     /// Bytes the heap holds, and whether an allocation was refused since the outermost entry began.
     heap: Rc<Cell<usize>>,
     oom: Rc<Cell<bool>>,
+    /// What the heap held after its last forced collection.
+    after_gc: Cell<usize>,
     /// The most bytes the heap may hold.
     memory: Rc<Cell<usize>>,
     /// Connection callbacks may run synchronously or in existing timer bodies, not Promise jobs.
@@ -218,8 +220,19 @@ impl JsRes {
             if self.oom.get() {
                 self.host.memory_refused(&self.name);
             }
+            self.collect_when_nearly_full();
         }
         Ok(out)
+    }
+
+    /// QuickJS looks for cyclic garbage only once the heap is half again as large as after the last time. With
+    /// much in use that is past the limit, and allocations would fail with garbage left to free.
+    fn collect_when_nearly_full(&self) {
+        let (held, limit) = (self.heap.get(), self.memory.get());
+        if self.oom.get() || (held >= limit / 4 * 3 && held.saturating_sub(self.after_gc.get()) >= limit / 16) {
+            self.runtime.run_gc();
+            self.after_gc.set(self.heap.get());
+        }
     }
 
     /// The text of a thrown value: an error's message and stack, or the value.
@@ -758,6 +771,7 @@ impl Foreign for JsRuntime {
             overruns,
             heap,
             oom,
+            after_gc: Cell::new(0),
             memory,
             draining_jobs: Rc::new(Cell::new(false)),
             active: Cell::new(None),

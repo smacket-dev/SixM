@@ -29,7 +29,7 @@ namespace CitizenFX.Core.Host
 
     internal static class Runtime
     {
-        public const uint Version = 1;
+        public const uint Version = 2;
 
         private static Stream _in = Stream.Null;
         private static Stream _out = Stream.Null;
@@ -118,7 +118,7 @@ namespace CitizenFX.Core.Host
                             ResourceName = r.Text();
                             IsServer = r.Text() == "server";
                             Now = (long)r.U64();
-                            _memoryLimit = (long)r.U64(); // the process's GC heap limit enforces it
+                            r.U64(); // memory limit: the process's GC heap limit enforces it
                             MaxTimers = (int)Math.Min(r.U32(), int.MaxValue);
                             r.End();
                             break;
@@ -165,6 +165,16 @@ namespace CitizenFX.Core.Host
                             RunTimers();
                             break;
                         }
+                    case Kind.Collect:
+                        {
+                            r.End();
+                            _collectionsBefore = GC.CollectionCount(2);
+                            _collectAsked = Environment.TickCount64;
+                            _live = long.MaxValue;
+                            // In the background: a blocking one can take longer than a call may.
+                            GC.Collect(2, GCCollectionMode.Forced, blocking: false);
+                            break;
+                        }
                     default:
                         throw new InvalidDataException($"unknown message {kind}");
                 }
@@ -195,24 +205,20 @@ namespace CitizenFX.Core.Host
             w.Send(_out);
         }
 
-        private static long _memoryLimit = long.MaxValue;
-        private static long _lastCollect = long.MinValue;
-        private static long _heldThen;
+        private static int _collectionsBefore;
+        private static long _collectAsked = long.MinValue / 2;
+        private static long _live;
+        private static bool _outOfMemory;
 
         /// <summary>
-        /// The managed heap's size, which the server judges against the resource's limit. When it looks nearly
-        /// full, garbage is freed first. A full collection is slow, so for the next five seconds a nearly full
-        /// heap counts as what that one left.
+        /// The managed heap's size. For three seconds after the server asked for a collection it is the least
+        /// seen since, so new garbage doesn't hide what the collection freed.
         /// </summary>
         private static long HeldMemory()
         {
             long held = GC.GetTotalMemory(false);
-            if (held < _memoryLimit / 100 * 90) return held;
-            long now = Environment.TickCount64;
-            if (_lastCollect != long.MinValue && now - _lastCollect < 5000) return _heldThen;
-            GC.Collect();
-            _lastCollect = now;
-            return _heldThen = GC.GetTotalMemory(false);
+            if (Environment.TickCount64 - _collectAsked > 3000 || GC.CollectionCount(2) == _collectionsBefore) return held;
+            return _live = Math.Min(_live, held);
         }
 
         private static void Stats(FrameWriter w)
@@ -223,13 +229,19 @@ namespace CitizenFX.Core.Host
             if (Ticks.Count > 0 || !Posted.IsEmpty) wake = Now;
             else if (Timers.Count > 0) wake = Timers.Min(t => t.wake);
             w.I64(wake);
+            w.U8((byte)(_outOfMemory ? 1 : 0));
+            _outOfMemory = false;
         }
 
         public static string Describe(Exception e)
         {
             while (e is TargetInvocationException { InnerException: { } inner }) e = inner;
             if (e is AggregateException { InnerExceptions.Count: 1 } a) e = a.InnerExceptions[0];
-            if (e is OutOfMemoryException) return "out of memory (the resource's .NET heap is full)";
+            if (e is OutOfMemoryException)
+            {
+                _outOfMemory = true;
+                return "out of memory (the resource's .NET heap is full)";
+            }
             return e.ToString();
         }
 

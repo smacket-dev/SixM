@@ -307,3 +307,50 @@ fn csharp_counts_towards_its_resource_budget() {
     assert_eq!(notices.iter().map(|n| n.stop).collect::<Vec<_>>(), [false, true], "{notices:?} {:?}", log(&mut m));
     assert!(notices[0].to_string().contains("scripts ran out of memory"), "{}", notices[0]);
 }
+
+/// One tick a second on the host clock, with a moment of real time for .NET's background collections.
+fn seconds(m: &mut Manager<LuaRuntime>, n: u64, command: Option<&str>) -> Vec<sixm_lua::LimitNotice> {
+    let mut out = Vec::new();
+    for s in 1..=n {
+        m.runtime_mut().tick(s * 1000);
+        out.extend(m.runtime_mut().take_limit_notices());
+        if let Some(c) = command {
+            m.runtime_mut().run_command(0, c, &[], c).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    out
+}
+
+#[test]
+fn csharp_garbage_dead_processes_and_failing_ticks_are_judged_fairly() {
+    let Some((_, fixture)) = built() else { return };
+    let names = ["garbage", "dead", "greedy"];
+    for name in names {
+        let dir = folder(fixture, &[(name, "", &[("Fixture.net.dll", "@fixture")])]);
+        let mut m = manager(&dir, Limits { call: Duration::from_millis(1500), ..limits() });
+        m.runtime_mut().resource_limit(&["*".into(), "after=10".into(), "tick=1000".into()]).unwrap();
+        ensure(&mut m, name);
+        match name {
+            // Its limit was lowered below what the process lets garbage grow to.
+            "garbage" => {
+                m.runtime_mut().resource_limit(&["*".into(), "memory=16".into()]).unwrap();
+                let n = seconds(&mut m, 25, Some("garbage"));
+                assert!(n.is_empty(), "{n:?} {:?}", log(&mut m));
+            }
+            "dead" => {
+                m.runtime_mut().run_command(0, "hog", &[], "hog").unwrap();
+                assert!(m.runtime().stats(name).unwrap().memory > 40 << 20);
+                m.runtime_mut().run_command(0, "spin", &[], "spin").unwrap();
+                let s = m.runtime().stats(name).unwrap();
+                assert!(s.memory < 1 << 20 && s.overruns == 1, "{s:?}");
+                assert!(seconds(&mut m, 15, None).iter().all(|n| matches!(n.what, sixm_lua::Overuse::Time { .. })));
+            }
+            _ => {
+                m.runtime_mut().run_command(0, "greedytick", &[], "greedytick").unwrap();
+                let n = seconds(&mut m, 15, None);
+                assert_eq!(n.iter().map(|n| n.stop).collect::<Vec<_>>(), [false, true], "{n:?} {:?}", log(&mut m));
+            }
+        }
+    }
+}
