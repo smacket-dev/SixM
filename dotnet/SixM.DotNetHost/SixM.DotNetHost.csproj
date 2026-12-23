@@ -8,7 +8,8 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <TieredPGO>false</TieredPGO>
     <ServerGarbageCollection>false</ServerGarbageCollection>
-    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <!-- A blocking collection of a large heap would use up a call's whole time budget. -->
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../SixM.Core/SixM.Core.csproj" />

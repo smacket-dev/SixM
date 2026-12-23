@@ -17,7 +17,7 @@
 //!   and export it made.
 //! - There is no `require`, module loader, file, process or network access: only the ECMAScript
 //!   built-ins and the SixM API.
-//! - Each resource's JavaScript heap may hold at most [`Limits::memory`] bytes (apart from its Lua side).
+//! - Each resource's JavaScript heap may hold at most the resource's memory limit (apart from its Lua side).
 //! - Each entry (a script file, a timer, a handler, an export call, the promise jobs it queues) may run
 //!   for [`Limits::call`] ([`Limits::start`] for files). Past that QuickJS raises an error that
 //!   `try`/`catch` cannot catch, so a runaway loop ends without stopping the host.
@@ -45,14 +45,14 @@ const STACK: usize = 512 * 1024;
 /// here (rather than QuickJS's own limit) tells an out-of-memory error apart from a script throwing `null`.
 struct Limited {
     used: Rc<Cell<usize>>,
-    limit: usize,
+    limit: Rc<Cell<usize>>,
     /// Set when an allocation was refused.
     oom: Rc<Cell<bool>>,
 }
 
 impl Limited {
     fn fits(&self, add: usize, free: usize) -> bool {
-        let ok = self.used.get().saturating_sub(free).saturating_add(add) <= self.limit;
+        let ok = self.used.get().saturating_sub(free).saturating_add(add) <= self.limit.get();
         if !ok {
             self.oom.set(true);
         }
@@ -147,6 +147,10 @@ struct JsRes {
     /// Bytes the heap holds, and whether an allocation was refused since the outermost entry began.
     heap: Rc<Cell<usize>>,
     oom: Rc<Cell<bool>>,
+    /// What the heap held after its last forced collection.
+    after_gc: Cell<usize>,
+    /// The most bytes the heap may hold.
+    memory: Rc<Cell<usize>>,
     /// Connection callbacks may run synchronously or in existing timer bodies, not Promise jobs.
     draining_jobs: Rc<Cell<bool>>,
     /// The context while code of this resource runs, so calls that come back into it (an event it
@@ -213,8 +217,19 @@ impl JsRes {
         };
         if outer {
             self.deadline.set(None);
+            self.collect_when_nearly_full();
         }
         Ok(out)
+    }
+
+    /// QuickJS looks for cyclic garbage only once the heap is half again as large as after the last time. With
+    /// much in use that is past the limit, and allocations would fail with garbage left to free.
+    fn collect_when_nearly_full(&self) {
+        let (held, limit) = (self.heap.get(), self.memory.get());
+        if self.oom.get() || (held >= limit / 4 * 3 && held.saturating_sub(self.after_gc.get()) >= limit / 16) {
+            self.runtime.run_gc();
+            self.after_gc.set(self.heap.get());
+        }
     }
 
     /// The text of a thrown value: an error's message and stack, or the value.
@@ -222,8 +237,10 @@ impl JsRes {
         if self.tripped.get() {
             return BUDGET_ERROR.to_string();
         }
-        if self.oom.get() {
-            return format!("out of memory (a resource's JavaScript may hold {} MiB)", self.limits.memory / (1024 * 1024));
+        if self.oom.get() && ran_out(v) {
+            // QuickJS doesn't let scripts catch this one, so it always gets here.
+            self.host.memory_refused(&self.name);
+            return format!("out of memory (a resource's JavaScript may hold {} MiB)", self.memory.get() / (1024 * 1024));
         }
         if let Some(o) = v.as_object() {
             let message: Option<String> = o.get("message").ok();
@@ -296,6 +313,14 @@ impl JsRes {
             }
             Ok(vec![from_js(&v)?])
         })?
+    }
+}
+
+/// Whether a thrown value is QuickJS's out of memory error. It throws null when it can't even make that.
+fn ran_out(v: &Value) -> bool {
+    match v.as_object() {
+        Some(o) => o.get::<_, String>("message").is_ok_and(|m| m.contains("out of memory")),
+        None => v.is_null(),
     }
 }
 
@@ -706,7 +731,8 @@ impl Foreign for JsRuntime {
         let limits = self.inner.limits;
         let heap = Rc::new(Cell::new(0));
         let oom = Rc::new(Cell::new(false));
-        let runtime = Runtime::new_with_alloc(Limited { used: heap.clone(), limit: limits.memory, oom: oom.clone() }).map_err(|e| e.to_string())?;
+        let memory = Rc::new(Cell::new(host.memory_limit(res).unwrap_or(limits.memory)));
+        let runtime = Runtime::new_with_alloc(Limited { used: heap.clone(), limit: memory.clone(), oom: oom.clone() }).map_err(|e| e.to_string())?;
         runtime.set_max_stack_size(STACK);
         let deadline: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
         let tripped = Rc::new(Cell::new(false));
@@ -752,6 +778,8 @@ impl Foreign for JsRuntime {
             overruns,
             heap,
             oom,
+            after_gc: Cell::new(0),
+            memory,
             draining_jobs: Rc::new(Cell::new(false)),
             active: Cell::new(None),
             context,
@@ -863,8 +891,13 @@ impl Foreign for JsRuntime {
         for r in all {
             let mut due: Vec<(u64, u64)> = r.timers.borrow().iter().filter(|(_, t)| t.wake <= now).map(|(id, t)| (t.wake, *id)).collect();
             due.sort_unstable();
-            for (_, id) in due {
+            for (i, (_, id)) in due.into_iter().enumerate() {
                 if self.inner.get(&r.name).is_none_or(|x| !Rc::ptr_eq(&x, &r)) {
+                    break;
+                }
+                // The rest stay due and run next tick, the longest waiting first. One always runs, so
+                // the resource's Lua can't use up every tick.
+                if i > 0 && r.host.tick_spent(&r.name) {
                     break;
                 }
                 // Cleared by an earlier timer of this pass?
@@ -899,6 +932,19 @@ impl Foreign for JsRuntime {
     fn stop(&self, res: &str) {
         // If code of the resource is running (it is stopping itself), the last reference goes when it returns.
         self.inner.resources.borrow_mut().remove(res);
+    }
+
+    fn collect(&self, res: &str, start: bool) -> bool {
+        if let Some(r) = self.inner.get(res).filter(|r| start && r.active.get().is_none()) {
+            r.runtime.run_gc();
+        }
+        true
+    }
+
+    fn set_memory_limit(&self, res: &str, bytes: usize) {
+        if let Some(r) = self.inner.get(res) {
+            r.memory.set(bytes);
+        }
     }
 
     fn stats(&self, res: &str) -> Option<(usize, usize, u64)> {

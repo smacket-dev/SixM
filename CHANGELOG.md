@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Limits per resource (docs/sixm/resource-limits.md), no protocol change. The server measures each Lua, JavaScript and C#
+  resource's time per tick and memory, warns about one that stays over 10 ms or 64 MiB, and stops it after 30 seconds.
+  `resource_limit` in `server.cfg` or the console changes that for all or one resource, and can turn it off. `resmon` and
+  the dashboard's Resources page show the usage. Required resources are never stopped, and
+  only the operator can start a resource again after such a stop. Many slow threads of one resource
+  now spread over ticks instead of freezing one. Scripts can no longer get past the `sixm_http*` guard of
+  `ExecuteCommand` with quotes or `exec`. Lua `__gc` finalizers no longer run, because an endless one hung the server.
+  JavaScript frees cyclic garbage before a nearly full heap runs out. Not verified in game.
 - Vehicle extras (docs/sixm/vehicles.md), **protocol 25** (event 57; protocols 0-24 are refused). Players see each other's
   engine on or off, headlights, high beams, indicators and sirens, including a siren that flashes without sound. Long guns
   show on players' backs (docs/sixm/weapons.md "Guns on the back"), and a networked aircraft belongs to the player flying

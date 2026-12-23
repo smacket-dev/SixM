@@ -476,8 +476,14 @@ impl Dashboard {
                         r.running,
                         r.blocked.as_deref().map_or("null".into(), json_str),
                         r.runtime.map_or_else(|| "null".into(), |s| format!(
-                            "{{\"memory_bytes\":{},\"pending\":{},\"budget_overruns\":{}}}",
+                            concat!(
+                                "{{\"memory_bytes\":{},\"pending\":{},\"budget_overruns\":{},",
+                                "\"tick_us\":{},\"tick_max_us\":{},\"tick_limit_us\":{},\"memory_limit_bytes\":{},",
+                                "\"action\":\"{}\",\"over\":{}}}"
+                            ),
                             s.memory_bytes, s.pending, s.budget_overruns,
+                            s.tick_us, s.tick_max_us, s.budget.tick.as_micros(), s.budget.memory,
+                            s.budget.action.name(), s.over,
                         ))
                     ))
                 ),

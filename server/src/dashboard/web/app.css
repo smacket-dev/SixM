@@ -56,6 +56,10 @@ tbody tr:last-child td { border-bottom: 0; }
 tbody tr:hover td { background: #262c42; }
 th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; background: #1a1f30; }
 td code, td.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; word-break: break-all; }
+td.usage { min-width: 130px; font-variant-numeric: tabular-nums; }
+td.usage i { display: block; height: 4px; margin-top: 5px; border-radius: 2px; background: linear-gradient(var(--meter), var(--meter)) no-repeat 0 / calc(var(--share) * 100%) 100% var(--raised); --meter: var(--ok); }
+td.usage i.warn { --meter: var(--warn); }
+td.usage i.bad { --meter: var(--bad); }
 td.actions { white-space: nowrap; text-align: right; }
 td.actions button { padding: 3px 8px; font-size: 12px; margin-left: 4px; }
 pre#console-out { height: 420px; overflow: auto; margin: 0; padding: 10px; background: var(--field); border: 1px solid var(--line); border-radius: 8px; font: 12px/1.4 ui-monospace, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
