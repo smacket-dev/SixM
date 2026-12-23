@@ -720,6 +720,8 @@ struct World {
     claimed_keys: BTreeSet<u16>,
     /// SixM v0.2: copies whose body is one of our own NPCs, by the host's key (absent = made here as a copy).
     amb_body: BTreeMap<u16, super::handoff::Body>,
+    /// SixM v0.2: the fold of the host's outfit list kept for each copy's key, and since when it is that one.
+    amb_outfit_kept: BTreeMap<u16, (u32, Instant)>,
     /// Shadows seen away from their copy's spot (counted once each).
     strayed: BTreeSet<usize>,
     /// 0.0.88: when the rogue-copy check last ran.
@@ -3433,6 +3435,14 @@ impl World {
             return;
         }
         self.amb_preset.retain(|k, _| self.amb_peds.contains_key(k));
+        self.amb_outfit_kept.retain(|k, _| self.amb_peds.contains_key(k));
+        for k in self.amb_peds.keys() {
+            if let Some(fold) = outfits.get(k).map(|l| outfit_fold(l)) {
+                if self.amb_outfit_kept.get(k).is_none_or(|(f, _)| *f != fold) {
+                    self.amb_outfit_kept.insert(*k, (fold, now));
+                }
+            }
+        }
         let preset_mode = outfit_preset_mode();
         let me_at = unsafe { engine::position(engine::local_ped()) };
         let handoff = self.amb_handoff_at.is_some_and(|t| t.elapsed() < Duration::from_millis(HANDOFF_REPLACE_MS));
@@ -5321,6 +5331,9 @@ let full = ped_has_health(ped);
         let Some((mut old, e, seen, extra)) = self.amb_peds.remove(&key) else { return false };
         let mut actor = old.clone_for(own, generation, at);
         self.amb_body.insert(key, super::handoff::Body::Staff);
+        // What the copy wore says nothing about our own ped.
+        self.amb_outfit_worn.remove(&key);
+        self.amb_preset.remove(&key);
         // SixM v0.2: our own ped comes dressed by the title: not dressed again during a hand-off.
         let handoff = self.amb_handoff_at.is_some_and(|t| t.elapsed() < Duration::from_millis(HANDOFF_REPLACE_MS));
         // Dressed as the host's ped, as a new copy would be (the store may have dressed ours another way).
@@ -5599,21 +5612,33 @@ let full = ped_has_health(ped);
     /// have arrived before this update): clothes of one model on another are never tried. A body that is one of
     /// our own NPCs is let go, not deleted.
     fn drop_reused_ped_key(&mut self, key: u16) {
-        let Some((mut a, _, _, _)) = self.amb_peds.remove(&key) else { return };
+        let Some((mut a, _, last_seen, _)) = self.amb_peds.remove(&key) else { return };
         a.release_outfit();
         if a.live() && !self.amb_body.contains_key(&key) {
             // SAFETY: a live pool ped this game made as a copy.
             unsafe { engine::delete_ped(a.ptr) };
         }
-        let worn = self.amb_outfit_worn.remove(&key);
-        let preset = self.amb_preset.remove(&key).map(|p| p.0);
+        self.amb_outfit_worn.remove(&key);
+        self.amb_preset.remove(&key);
+        // The old ped's list was here while the host still reported that ped; one that came later is the new ped's.
+        let kept = self.amb_outfit_kept.remove(&key).filter(|(_, since)| *since <= last_seen);
         if let Ok(mut m) = super::AMBIENT_OUTFITS_IN.lock() {
-            let old = m.get(&key).is_some_and(|l| {
-                let asset = outfit_unpack(l).2.first().copied();
-                (worn.is_none() && preset.is_none()) || worn == Some(outfit_fold(l)) || (asset.is_some() && asset == preset)
-            });
-            if old {
+            if m.get(&key).is_some_and(|l| kept.is_some_and(|(fold, _)| fold == outfit_fold(l))) {
                 m.remove(&key);
+            }
+        }
+        // Our own store ped hidden under the old copy (`shadow_of`) shows again; the duplicate pass looks at it anew.
+        if let Some((ped, generation)) = self.shadow.remove(&key) {
+            self.own_hidden.remove(&ped);
+            if let (Some(n_vis), Some(n_col), true) =
+                (self.native(N_SET_ENTITY_VISIBLE), self.native(N_SET_ENTITY_COLLISION), engine::Pool::Peds.slot_of(ped) == Some(generation))
+            {
+                // SAFETY: a live pool ped.
+                unsafe {
+                    let h = Handle(engine::script_handle(ped));
+                    cmd::invoke(n_vis, Args::new().handle(h).bool(true), 0);
+                    cmd::invoke(n_col, Args::new().handle(h).bool(true).bool(false), 0);
+                }
             }
         }
         self.amb_body.remove(&key);

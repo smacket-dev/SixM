@@ -11,8 +11,8 @@ Windows. See [What to check in game](#what-to-check-in-game).
 | | How it travels | On the other players' screens |
 | --- | --- | --- |
 | Crouching | flag in every state | The body ducks while it stands, as soon as the flag changes |
-| Cover | flag in every state | The body is put in cover at the player's spot. If it doesn't stay there, it ducks |
-| Sitting, leaning | `Sit`, the scenario type | The body starts the same scenario at the player's spot |
+| Cover | flag in every state | The body is put in cover at the player's spot. If it starts no cover task there or strays from the spot, it ducks |
+| Sitting, leaning | `Sit`, the scenario type | The body starts the same scenario at the player's spot. If it doesn't start there, it stands |
 | Drive-by | flag and aim in every state | The body draws the gun and aims out of the vehicle; shots start outside the door |
 | Weapon attachments | `WeaponLook`, item hashes | The same items are given to the body once its gun is drawn |
 
@@ -39,6 +39,8 @@ neither reads nor applies attachments. A native this game build doesn't have tur
 - A crouched player who walks shows upright: no native to walk crouched is known.
 - A player in cover who aims stands up to aim on other screens, instead of leaning out.
 - Blind fire from cover plays the shot without its animation.
+- A body is given any item another player reports as fitted, if this game's item table has it and it is no weapon.
+  Which item types are attachments isn't known, so nothing narrower is checked.
 - No script natives for weapon components yet (`GiveWeaponComponentToPed` and the like).
 
 ## Tests

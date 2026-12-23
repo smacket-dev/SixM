@@ -230,17 +230,32 @@ pub fn aim_dir([yaw, pitch]: [f32; 2]) -> [f32; 3] {
     [-yaw.sin() * pitch.cos(), yaw.cos() * pitch.cos(), pitch.sin()]
 }
 
-const DRIVE_BY_TURN: f32 = 0.05; // radians, about 3 degrees
-const DRIVE_BY_TURN_MS: u64 = 250;
-const DRIVE_BY_AGAIN_MS: u64 = 2_000;
+/// The aim task takes a place in the world: this far out, so a moving vehicle doesn't pass it at once.
+const DRIVE_BY_FAR_M: f32 = 200.0;
+/// (radians the gun is off, ms since the last task): either is worth starting the pose over.
+const DRIVE_BY_TURNS: [(f32, u64); 2] = [(0.05, 800), (0.35, 250)];
+const DRIVE_BY_AGAIN_MS: u64 = 3_000;
 
-/// Whether a body that aims out of a vehicle needs its aim task again: `last` = the aim it was given and how long
-/// ago. Every task starts the pose over, so small turns wait.
-pub fn aim_again(last: Option<([f32; 2], u64)>, aim: [f32; 2]) -> bool {
-    let Some((was, ago_ms)) = last else { return true };
-    let (a, b) = (aim_dir(was), aim_dir(aim));
-    let dot = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1.0, 1.0);
-    ago_ms >= DRIVE_BY_AGAIN_MS || (ago_ms >= DRIVE_BY_TURN_MS && dot.acos() > DRIVE_BY_TURN)
+/// The place a body at `from` is told to aim at.
+pub fn aim_place(from: [f32; 3], aim: [f32; 2]) -> [f32; 3] {
+    let d = aim_dir(aim);
+    std::array::from_fn(|i| from[i] + d[i] * DRIVE_BY_FAR_M)
+}
+
+/// Whether a body at `from` that aims out of a vehicle needs its aim task again: `last` = the place it was given
+/// and how long ago. The vehicle moves, so the angle that counts is from where the body is now.
+pub fn aim_again(last: Option<([f32; 3], u64)>, from: [f32; 3], aim: [f32; 2]) -> bool {
+    let Some((at, ago_ms)) = last else { return true };
+    let to: [f32; 3] = std::array::from_fn(|i| at[i] - from[i]);
+    let len = to.iter().map(|c| c * c).sum::<f32>().sqrt();
+    let dot = to.iter().zip(aim_dir(aim)).map(|(a, b)| a * b).sum::<f32>() / len.max(1e-3);
+    let off = if len < 1.0 { std::f32::consts::PI } else { dot.clamp(-1.0, 1.0).acos() };
+    ago_ms >= DRIVE_BY_AGAIN_MS || DRIVE_BY_TURNS.iter().any(|(turn, ms)| off > *turn && ago_ms >= *ms)
+}
+
+/// Whether a body told to take cover did: a task runs that didn't before. An empty list can't be read: trusted.
+pub fn took_cover(before: &[u16], now: &[u16]) -> bool {
+    now.is_empty() || now.iter().any(|t| !before.contains(t))
 }
 
 /// Where a body's bullet starts, from its root at the hips: on foot 0.5 m ahead and 0.2 m to the right at chest
@@ -379,13 +394,28 @@ mod tests {
 
     #[test]
     fn an_aim_out_of_a_vehicle_is_given_again_only_when_it_turned() {
-        assert!(aim_again(None, [0.0, 0.0]));
-        assert!(!aim_again(Some(([0.0, 0.0], 1_000)), [0.03, 0.0]));
-        assert!(aim_again(Some(([0.0, 0.0], 1_000)), [0.0, 0.08]));
-        assert!(!aim_again(Some(([0.0, 0.0], 100)), [1.0, 0.0]));
-        assert!(aim_again(Some(([0.0, 0.0], 2_000)), [0.0, 0.0]));
+        let me = [100.0, 50.0, 10.0];
+        let last = |aim, ago| Some((aim_place(me, aim), ago));
+        assert!(aim_again(None, me, [0.0, 0.0]));
+        assert!(!aim_again(last([0.0, 0.0], 1_000), me, [0.03, 0.0]));
+        assert!(aim_again(last([0.0, 0.0], 1_000), me, [0.0, 0.08]));
+        assert!(!aim_again(last([0.0, 0.0], 400), me, [0.0, 0.08]), "a small turn waits");
+        assert!(aim_again(last([0.0, 0.0], 400), me, [1.0, 0.0]));
+        assert!(!aim_again(last([0.0, 0.0], 100), me, [1.0, 0.0]));
+        assert!(aim_again(last([0.0, 0.0], 3_000), me, [0.0, 0.0]));
         let pi = std::f32::consts::PI;
-        assert!(!aim_again(Some(([pi - 0.01, 0.0], 1_000)), [-pi + 0.01, 0.0]), "across the wrap");
+        assert!(!aim_again(last([pi - 0.01, 0.0], 1_000), me, [-pi + 0.01, 0.0]), "across the wrap");
+        // The car drove on: 40 m sideways the old place is 11 degrees off; past the place it is behind.
+        assert!(aim_again(last([0.0, 0.0], 1_000), [140.0, 50.0, 10.0], [0.0, 0.0]));
+        assert!(aim_again(last([0.0, 0.0], 300), [100.0, 260.0, 10.0], [0.0, 0.0]));
+        assert!(aim_again(last([0.0, 0.0], 300), [100.0, 250.0, 10.0], [0.0, 0.0]), "on the place itself");
+    }
+
+    #[test]
+    fn a_body_took_cover_when_a_new_task_runs() {
+        assert!(took_cover(&[1, 2], &[1, 9]));
+        assert!(!took_cover(&[1, 2], &[2]));
+        assert!(took_cover(&[], &[]), "can't be read");
     }
 
     #[test]

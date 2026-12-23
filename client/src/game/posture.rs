@@ -62,12 +62,16 @@ pub(super) struct BodyStance {
     now: Posture,
     /// Where and when the task for `now` was given.
     at: Option<(Vec3, Instant)>,
+    /// When a seat or cover was last looked at.
     seated_check: Option<Instant>,
     seated_tries: u8,
-    /// A spot where the body didn't stay in cover.
+    /// The body's tasks before it was told to take cover, and a spot where it didn't.
+    before_cover: Vec<u16>,
     no_cover: Option<Vec3>,
-    /// The aim out of a vehicle it was given.
-    aim: Option<([f32; 2], Instant)>,
+    /// A scenario type that didn't start (or didn't hold) at this spot.
+    no_seat: Option<(u32, Vec3)>,
+    /// The place it aims at out of a vehicle.
+    aim: Option<([f32; 3], Instant)>,
     drive_by: bool,
     look_at: Option<Instant>,
     /// Attachments we offered (hash, times), for this weapon.
@@ -215,7 +219,7 @@ impl BodyStance {
             sitting: p.sitting,
             speed,
             cover_works: n.cover.is_some() && n.clear.is_some() && self.no_cover.is_none_or(|at| at.distance(p.at) > 1.5),
-            sit_works: n.scenario.is_some() && n.clear.is_some(),
+            sit_works: n.scenario.is_some() && n.clear.is_some() && self.no_seat.is_none_or(|(s, at)| s != p.sitting || at.distance(p.at) > 1.5),
         });
         if want != self.now {
             if self.holds() {
@@ -233,11 +237,15 @@ impl BodyStance {
         match want {
             Posture::Stand | Posture::Duck => return false,
             Posture::Sit(scenario) => {
+                let off = engine::position(actor.ptr).distance(p.at);
                 let mut start = moved > 0.8;
                 if !start && self.seated_check.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)) {
                     self.seated_check = Some(Instant::now());
                     let up = n.in_scenario.is_some_and(|f| !cmd::invoke(f, Args::new().handle(h).bool(false), 1).bool());
-                    if up && since >= Duration::from_secs(3) && self.seated_tries < 3 {
+                    if since >= Duration::from_secs(3) && (off > 1.5 || (up && self.seated_tries >= 3)) {
+                        // This game doesn't know the scenario here: the body stands, held and corrected as usual.
+                        self.no_seat = Some((scenario, p.at));
+                    } else if up && since >= Duration::from_secs(3) {
                         self.seated_tries += 1;
                         start = true;
                     }
@@ -258,6 +266,9 @@ impl BodyStance {
                         engine::set_ped_position(actor.ptr, p.at, true);
                         engine::set_ped_heading(actor.ptr, p.heading);
                     }
+                    if self.at.is_none() {
+                        self.before_cover = ped_task_list(actor.ptr).into_iter().map(|t| t.0).collect();
+                    }
                     if let Some(f) = n.cover {
                         cmd::invoke(
                             f,
@@ -267,7 +278,12 @@ impl BodyStance {
                     }
                     self.at = Some((p.at, Instant::now()));
                     COVERS.fetch_add(1, Relaxed);
-                } else if since >= Duration::from_secs(2) && off > 1.5 {
+                    self.seated_check = None;
+                } else if since >= Duration::from_secs(2) && self.seated_check.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) && {
+                    self.seated_check = Some(Instant::now());
+                    let tasks: Vec<u16> = ped_task_list(actor.ptr).into_iter().map(|t| t.0).collect();
+                    off > 1.5 || !stance::took_cover(&self.before_cover, &tasks)
+                } {
                     // No cover for a body here (a car or a crate only that player's game has): duck instead.
                     self.no_cover = Some(p.at);
                     COVERS_FAILED.fetch_add(1, Relaxed);
@@ -300,11 +316,12 @@ impl BodyStance {
         };
         self.drive_by = true;
         arm(actor, p.weapon);
-        if stance::aim_again(self.aim.map(|(a, t)| (a, t.elapsed().as_millis() as u64)), aim) {
-            let (at, d) = (engine::position(actor.ptr), stance::aim_dir(aim));
-            let at = Vec3::new(at.x + d[0] * 25.0, at.y + d[1] * 25.0, at.z + 0.4 + d[2] * 25.0);
-            cmd::invoke(f, Args::new().handle(h).vec3(at), 0);
-            self.aim = Some((aim, Instant::now()));
+        let from = engine::position(actor.ptr);
+        let from = [from.x, from.y, from.z + 0.4];
+        if stance::aim_again(self.aim.map(|(a, t)| (a, t.elapsed().as_millis() as u64)), from, aim) {
+            let at = stance::aim_place(from, aim);
+            cmd::invoke(f, Args::new().handle(h).vec3(Vec3::new(at[0], at[1], at[2])), 0);
+            self.aim = Some((at, Instant::now()));
             DRIVE_BYS.fetch_add(1, Relaxed);
         }
     }
