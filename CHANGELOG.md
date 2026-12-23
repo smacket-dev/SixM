@@ -39,7 +39,8 @@
   too. Hosts: back up `sixm-server.key`, and post the `server key` line from the log. The game takes files and pages
   only from the server that proved its key, and only signed with it. Add-on lists are signed with the same key, so
   launchers ask about add-ons once more. The server no longer starts if that file can't be read. `revived-bot
-  --server-key` checks a server's key. Not verified in game.
+  --server-key` checks a server's key. Files kept from an earlier session are used only if they came from the server that
+  proved its key now. Not verified in game.
 - Vehicle extras (docs/sixm/vehicles.md), **protocol 25** (event 57; protocols 0-24 are refused). Players see each other's
   engine on or off, headlights, high beams, indicators and sirens, including a siren that flashes without sound. Long guns
   show on players' backs (docs/sixm/weapons.md "Guns on the back"), and a networked aircraft belongs to the player flying

@@ -83,10 +83,14 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
             }
         };
         let fetch = HttpFetch::signed_by(server, key);
-        let key = sixm_assets::cache::server_key(&server);
+        let slot = sixm_assets::cache::server_key(&server);
         let mut addons = super::addons::Watch::new(&dir); // SixM v0.5
-        // A set kept from an earlier session is usable before the first sync finishes.
-        if let Some(set) = cache.active(&key) {
+        // A set kept from an earlier session is usable before the first sync finishes, if it came from this same server.
+        if let Err(e) = cache.only_from(&slot, &key) {
+            log(format!("assets: off: can't use {}: {e}", dir.display()));
+            return;
+        }
+        if let Some(set) = cache.active(&slot) {
             log(format!("assets: {} kept files from the last session (manifest {})", set.manifest.files.len(), &sixm_assets::hex(&set.id)[..12]));
             publish(set);
         }
@@ -113,7 +117,7 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
                     ));
                 }
             };
-            let synced = cache.sync(&fetch, &key, &SyncOptions::default(), &mut progress);
+            let synced = cache.sync(&fetch, &slot, &SyncOptions::default(), &mut progress);
             if matches!(synced, Err(SyncError::NoAssets)) {
                 addons.set(&Default::default());
                 addons_known = true;
@@ -134,7 +138,7 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
                     if r.evicted.removed > 0 {
                         log(format!("assets: cache trimmed: {} old files ({:.1} MiB) removed", r.evicted.removed, r.evicted.freed as f64 / 1048576.0));
                     }
-                    if let Some(set) = cache.active(&key) {
+                    if let Some(set) = cache.active(&slot) {
                         addons.set(&set.manifest);
                         addons_known = true;
                         publish(set);
@@ -142,7 +146,7 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
                     READY.store(true, Ordering::Relaxed);
                 }
                 Ok(_) => {
-                    if let (false, Some(set)) = (addons_known, cache.active(&key)) {
+                    if let (false, Some(set)) = (addons_known, cache.active(&slot)) {
                         addons.set(&set.manifest);
                     }
                     addons_known = true;

@@ -106,8 +106,11 @@ blobs\<sha256>            files whose size and SHA-256 were checked
 partial\<sha256>.part     unfinished downloads
 servers\<address>\current the active manifest for that server
 servers\<address>\previous the one before it
+servers\<address>\signer   the key of the server both came from
 ```
 
+- **One server's files.** When the server at an address proves another key than the one in `signer`, the game forgets the
+  manifests kept for it before it uses any. Files both servers have aren't downloaded again.
 - **Integrity.** Every download is checked against its size and SHA-256 before it enters
   `blobs`. A server that sends more than the manifest says is cut off. A mismatch deletes the
   part and the sync fails; the next sync fetches the file again. A cached file is hashed again
