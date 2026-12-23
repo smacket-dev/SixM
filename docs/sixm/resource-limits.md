@@ -26,6 +26,7 @@ The code is [`sixm-lua-core/src/budget.rs`](../../crates/sixm-lua-core/src/budge
   depend on. Their warnings repeat.
 - **Memory** is over its limit when 90% is in use after a garbage collection (which runs only when a warning or a stop
   is due), or when a script failed because it ran out of memory in that second (an error it caught itself doesn't count).
+  C# collects in the background, so memory is judged a second after the collection was asked for.
 
 This works on top of the [budgets of a single call](scripting.md#sandbox-and-budgets): a call still ends after 250 ms, and
 memory past the limit is still refused at once. When a resource's threads and timers have taken 250 ms of one tick, the rest
