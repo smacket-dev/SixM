@@ -148,7 +148,12 @@ impl Menu {
     /// menu open or not (called by the trainer's tick).
     pub fn travel_step(&mut self, local: usize) {
         // SixM v0.4: a client script's SetEntityCoords(PlayerPedId(), ...): the same long teleport, to the exact height.
-        if let Some(p) = crate::game::SCRIPT_TELEPORT.lock().ok().and_then(|mut t| t.take()) {
+        let asked = crate::game::SCRIPT_TELEPORT.lock().ok().and_then(|mut t| {
+            // SixM v0.4 (protocol 31): under way until it lands or gives up, for the server's orders.
+            crate::game::SCRIPT_TRAVELLING.store(t.is_some() || self.travel.is_some(), std::sync::atomic::Ordering::Relaxed);
+            t.take()
+        });
+        if let Some(p) = asked {
             let at = Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32);
             if at.is_finite() {
                 self.travel = Some((at, Instant::now(), true));

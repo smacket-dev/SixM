@@ -841,6 +841,7 @@ fn main() -> ExitCode {
                 LogLine::AmbientSource { id, source: 0 } => format!("world #{id} has no host in reach"),
                 LogLine::AmbientSource { id, source } => format!("world #{id} follows #{source}"),
                 LogLine::Moved { id, from, to } => format!("player #{id} moved from routing bucket {from} to {to} by a script"), // SixM v0.4
+                LogLine::Order { text } => text, // SixM v0.4 (protocol 31)
                 LogLine::Population { bucket, enabled } => format!("routing bucket {bucket}: population {} by a script", if enabled { "on" } else { "off" }), // SixM v0.2
                 LogLine::Died { id, killer: 0, weapon } => format!("player #{id} died (weapon {weapon:#010x})"), // SixM v0.2
                 LogLine::Died { id, killer, weapon } => format!("player #{id} was killed by #{killer} (weapon {weapon:#010x})"),

@@ -125,6 +125,29 @@ namespace CitizenFX.Core.Native
         public static int GetEntityType(object entity) => Native.Invoke<int>("GetEntityType", new object?[] { entity });
         /// <remarks>From server.d.ts: <c>SetEntityHeading(entity: number, heading: number): void</c></remarks>
         public static void SetEntityHeading(object entity, object heading) => Native.InvokeVoid("SetEntityHeading", new object?[] { entity, heading });
+        /// <summary>Holds a player's ped where it is.</summary>
+        /// <remarks>From server.d.ts: <c>FreezeEntityPosition(entity: number, toggle: boolean): void</c></remarks>
+        public static void FreezeEntityPosition(object entity, bool toggle) => Native.InvokeVoid("FreezeEntityPosition", new object?[] { entity, toggle });
+        /// <remarks>From server.d.ts: <c>IsEntityPositionFrozen(entity: number): boolean</c></remarks>
+        public static bool IsEntityPositionFrozen(object entity) => Native.Invoke<bool>("IsEntityPositionFrozen", new object?[] { entity });
+        /// <summary>Metres a second, at most 500.</summary>
+        /// <remarks>From server.d.ts: <c>SetEntityVelocity(entity: number, x: number, y: number, z: number): void</c></remarks>
+        public static void SetEntityVelocity(object entity, object x, object y, object z) => Native.InvokeVoid("SetEntityVelocity", new object?[] { entity, x, y, z });
+        /// <remarks>From server.d.ts: <c>SetPlayerModel(player: number | string, model: number | string): void</c></remarks>
+        public static void SetPlayerModel(object player, object model) => Native.InvokeVoid("SetPlayerModel", new object?[] { player, model });
+        /// <remarks>From server.d.ts: <c>SetPlayerControl(player: number | string, bHasControl: boolean, flags: number): void</c></remarks>
+        public static void SetPlayerControl(object player, bool bHasControl, object flags) => Native.InvokeVoid("SetPlayerControl", new object?[] { player, bHasControl, flags });
+        /// <summary>Seat -1 is the driver's, 0 the front passenger's.</summary>
+        /// <remarks>From server.d.ts: <c>TaskWarpPedIntoVehicle(ped: number, vehicle: number, seatIndex: number): void</c></remarks>
+        public static void TaskWarpPedIntoVehicle(object ped, object vehicle, object seatIndex) => Native.InvokeVoid("TaskWarpPedIntoVehicle", new object?[] { ped, vehicle, seatIndex });
+        /// <remarks>From server.d.ts: <c>SetPedIntoVehicle(ped: number, vehicle: number, seatIndex: number): void</c></remarks>
+        public static void SetPedIntoVehicle(object ped, object vehicle, object seatIndex) => Native.InvokeVoid("SetPedIntoVehicle", new object?[] { ped, vehicle, seatIndex });
+        /// <summary>Vehicle 0: whatever the player sits in.</summary>
+        /// <remarks>From server.d.ts: <c>TaskLeaveVehicle(ped: number, vehicle: number, flags: number): void</c></remarks>
+        public static void TaskLeaveVehicle(object ped, object vehicle, object flags) => Native.InvokeVoid("TaskLeaveVehicle", new object?[] { ped, vehicle, flags });
+        /// <summary>The script-made vehicle a player sits in (0: none), or with lastVehicle the last one.</summary>
+        /// <remarks>From server.d.ts: <c>GetVehiclePedIsIn(ped: number, lastVehicle: boolean): number</c></remarks>
+        public static int GetVehiclePedIsIn(object ped, bool lastVehicle) => Native.Invoke<int>("GetVehiclePedIsIn", new object?[] { ped, lastVehicle });
         /// <remarks>From server.d.ts: <c>NetworkGetEntityOwner(entity: number): number</c></remarks>
         public static int NetworkGetEntityOwner(object entity) => Native.Invoke<int>("NetworkGetEntityOwner", new object?[] { entity });
         /// <remarks>From server.d.ts: <c>NetworkGetNetworkIdFromEntity(entity: number): number</c></remarks>

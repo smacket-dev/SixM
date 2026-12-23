@@ -2284,3 +2284,94 @@ fn a_pickup_taken_away_while_scripts_are_asked_is_not_given() {
     assert!(w.server.fighter(id_of(&w.clients[a])).unwrap().loadout.is_none());
     assert_eq!(w.server.all_pickups().count(), 0);
 }
+
+/// SixM v0.4 (protocol 31): what a Lua or JavaScript resource has a player's game do arrives there, in order, and reads
+/// back at once; what makes no sense is said in the log. What the game does with it: orders.rs.
+#[test]
+fn scripts_order_players_games_in_lua_and_javascript() {
+    use revived_net::proto::{order::refuse, PlayerOrder as O};
+    const LUA: &str = r#"
+        RegisterCommand('jail', function(_, a)
+            local ped = GetPlayerPed(a[1])
+            SetEntityCoords(ped, 1500.0, 2.0, 30.0, false, false, false, false)
+            SetEntityHeading(ped, -90)
+            FreezeEntityPosition(ped, true)
+            SetPlayerControl(a[1], false, 0)
+            SetPlayerModel(a[1], 'cop')
+            local c = GetEntityCoords(ped)
+            print('jailed', c.x, GetEntityHeading(ped), IsEntityPositionFrozen(ped), GetEntityModel(ped) == GetHashKey('cop'))
+        end)
+        RegisterCommand('seat', function(_, a)
+            local ped, veh = GetPlayerPed(a[1]), tonumber(a[2])
+            TaskWarpPedIntoVehicle(ped, veh, tonumber(a[3]))
+            print('sits', GetVehiclePedIsIn(ped, false), GetVehiclePedIsIn(ped, true))
+        end)
+        RegisterCommand('wrong', function(_, a)
+            local ped, veh = GetPlayerPed(a[1]), tonumber(a[2])
+            SetPedIntoVehicle(ped, 999, -1)
+            SetPedIntoVehicle(ped, veh, -2)
+            TaskWarpPedIntoVehicle(veh, veh, -1)
+            FreezeEntityPosition(veh, true)
+            print(pcall(SetEntityVelocity, ped, 900.0, 0.0, 0.0))
+            print(pcall(SetEntityCoords, ped, 1e9, 0.0, 0.0))
+            print(pcall(SetEntityVelocity, ped, 0 / 0, 0.0, 0.0))
+            SetPlayerModel(77, 'cop')
+            print(IsEntityPositionFrozen(veh), GetVehiclePedIsIn(veh, false), GetVehiclePedIsIn(0))
+        end)
+    "#;
+    const JS: &str = r#"
+        RegisterCommand('js', (_, a) => {
+            const ped = GetPlayerPed(a[0]);
+            FreezeEntityPosition(ped, false);
+            SetEntityVelocity(ped, 0, 0, 12.5);
+            TaskLeaveVehicle(ped, 0, 16);
+            SetPlayerControl(a[0], true, 0);
+            console.log(`js ${IsEntityPositionFrozen(ped)} ${GetVehiclePedIsIn(ped, false)}`);
+        });
+    "#;
+    let (mut w, mut console, mut s) = setup_scripts("orders", LUA, Some(JS));
+    let a = w.add(cfg("Ann", ""));
+    let b = w.add(cfg("Ben", ""));
+    run(&mut w, &mut console, &mut s, 10);
+    let id = id_of(&w.clients[a]);
+    let got = |w: &World, ci: usize| -> Vec<(u16, O)> {
+        w.clients[ci].events.iter().filter_map(|e| if let LinkEvent::Event(Event::PlayerOrder { rev, order }) = e { Some((*rev, *order)) } else { None }).collect()
+    };
+    let log = cmd(&mut w, &mut console, &mut s, &format!("jail {id}"));
+    assert_eq!(log, ["[garage] jailed\t1500.0\t270.0\ttrue\ttrue"]);
+    let cop = sixm_lua::hash_key(b"cop") as u32;
+    assert_eq!(
+        got(&w, a),
+        [(1, O::Coords { pos: [1500.0, 2.0, 30.0] }), (2, O::Heading { degrees: 270.0 }), (3, O::Freeze { on: true }), (4, O::Control { on: false, flags: 0 }), (5, O::Model { model: cop })]
+    );
+    w.clients[a].link.orders_done(5);
+    let log = cmd(&mut w, &mut console, &mut s, &format!("js {id}"));
+    assert_eq!(log, ["[garage] js false 0"]);
+    assert_eq!(got(&w, a)[5..], [(6, O::Freeze { on: false }), (7, O::Velocity { vel: [0.0, 0.0, 12.5] }), (8, O::Leave { flags: 16 }), (9, O::Control { on: true, flags: 0 })]);
+
+    let h = handle(&cmd(&mut w, &mut console, &mut s, "spawn adder 5 0"));
+    let (_, net) = s.world.entity(h.parse().unwrap()).unwrap();
+    assert_eq!(cmd(&mut w, &mut console, &mut s, &format!("seat {id} {h} -1")), ["[garage] sits\t0\t0"]);
+    assert_eq!(got(&w, a)[9..], [(10, O::Warp { net, seat: -1 })]);
+    // Its game can't: the script's own resource is named in the server's log.
+    w.clients[a].link.send_event(Event::PlayerOrderRefused { rev: 10, why: refuse::OFF, text: "not in\nthis game".into() });
+    w.clients[a].link.orders_done(10);
+    let line = |l: &revived_server::LogLine| if let revived_server::LogLine::Order { text } = l { Some(text.clone()) } else { None };
+    let mut said = None;
+    for _ in 0..20 {
+        w.run(1);
+        said = said.or(w.server.log.iter().find_map(line));
+    }
+    assert_eq!(said.as_deref(), Some(format!("[garage] TaskWarpPedIntoVehicle for player #{id} (Ann) did nothing: not in this game").as_str()));
+
+    // A vehicle of another routing bucket.
+    let log = [cmd(&mut w, &mut console, &mut s, &format!("ebucket {h} 3")), cmd(&mut w, &mut console, &mut s, &format!("seat {id} {h} 0"))].concat();
+    assert!(log.iter().any(|l| l.contains("the vehicle is in another routing bucket")), "{log:?}");
+    let log = cmd(&mut w, &mut console, &mut s, &format!("wrong {id} {h}"));
+    assert_eq!(log.len(), 8, "{log:#?}");
+    for (l, want) in log.iter().zip(["isn't one a server script made", "the seat must be", "isn't a player's", "players' peds only", "at most 500 m/s", "within 1000 km", "finite number", "false\t0\t0"]) {
+        assert!(l.contains(want), "{l} / {want}");
+    }
+    assert_eq!(got(&w, a).len(), 10);
+    assert!(got(&w, b).is_empty(), "nobody else hears of any of it");
+}

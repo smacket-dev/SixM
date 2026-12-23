@@ -22,7 +22,9 @@
 use std::collections::BTreeMap;
 use std::rc::Weak;
 
+mod control;
 mod pickups;
+pub use control::ControlInfo;
 pub use pickups::{PickupChange, PickupReward, PickupSpec};
 
 use sixm_lua_core::mlua::{self, IntoLuaMulti, Lua, MultiValue, Table, Value};
@@ -107,6 +109,9 @@ pub enum WorldOp {
     /// SixM v0.2 (protocol 26): a pickup of routing bucket `bucket` (`CreatePickup` and the others). `id` is its
     /// script handle.
     Pickup { bucket: u8, id: u32, change: PickupChange },
+    /// SixM v0.4 (protocol 31): something for `player`'s own game to do. A warp names its vehicle by script handle in
+    /// `vehicle` (0 otherwise): the host puts the network ID in.
+    PlayerOrder { player: u8, resource: String, order: revived_proto::PlayerOrder, vehicle: u32 },
 }
 
 /// SixM v0.2 (protocol 13): an entity a server script's animation call names.
@@ -256,6 +261,8 @@ pub(crate) struct World {
     maps: BTreeMap<u8, MapView>,
     /// SixM v0.2 (protocol 26): the pickups scripts made, by handle.
     pickups: BTreeMap<u32, pickups::Held>,
+    /// SixM v0.4 (protocol 31): what the server holds of players' peds for `IsEntityPositionFrozen` and others.
+    control: BTreeMap<u8, ControlInfo>,
     /// SixM v0.2 (protocol 17): players' wanted levels, and buckets' wanted rules (others have `wanted_default`).
     wanted: BTreeMap<u8, u8>,
     wanted_rules: BTreeMap<u8, WantedRules>,
@@ -315,6 +322,7 @@ impl World {
         }
         self.players.remove(&id);
         self.combat.remove(&id);
+        self.control.remove(&id);
         self.wanted.remove(&id);
     }
 
@@ -595,7 +603,7 @@ pub(crate) fn install(n: &Table, lua: &Lua, sh: Weak<Shared>, handle: &ResHandle
                 let pos = p.pos.unwrap_or_default();
                 // SixM v0.2 (protocol 7): a player's ped's network ID is the player's id (generation 0, which no
                 // entity ID uses), so `weaponDamageEvent`'s hitGlobalId finds it.
-                Some((net_kind::PED, 0, pos[0], pos[1], pos[2], f64::from(p.heading), p.bucket, i64::from(id), i64::from(id)))
+                Some((net_kind::PED, signed(w.control_of(id).model), pos[0], pos[1], pos[2], f64::from(p.heading), p.bucket, i64::from(id), i64::from(id)))
             }
             Target::None => None,
         };
@@ -603,9 +611,8 @@ pub(crate) fn install(n: &Table, lua: &Lua, sh: Weak<Shared>, handle: &ResHandle
     })?)?;
 
     let c = ctx.clone();
-    let log = handle.clone();
     n.set("move", lua.create_function(move |_, (e, x, y, z, h): (Value, Value, Value, Value, Value)| {
-        let (sh, _) = c()?;
+        let (sh, res) = c()?;
         let Some(handle) = int(&e).and_then(|i| u32::try_from(i).ok()) else { return Ok(()) };
         let pos = if x.is_nil() { None } else { Some([num(&x, "x")?, num(&y, "y")?, num(&z, "z")?]) };
         let heading = if h.is_nil() { None } else { Some(degrees(num(&h, "heading")?)) };
@@ -618,9 +625,8 @@ pub(crate) fn install(n: &Table, lua: &Lua, sh: Weak<Shared>, handle: &ResHandle
                 ent.info.heading = h;
             }
             w.ops.push(WorldOp::Move { handle, pos, heading });
-        } else if w.ped_owner.contains_key(&handle) {
-            drop(w);
-            log.log(true, "SetEntityCoords/SetEntityHeading: moving a player's ped needs the game client's entity sync, which SixM doesn't have yet; nothing was changed");
+        } else if let Some(id) = w.ped_player(handle) {
+            control::move_ped(&mut w, id, &res, pos, heading)?; // SixM v0.4 (protocol 31)
         }
         Ok(())
     })?)?;
@@ -1162,6 +1168,7 @@ pub(crate) fn install(n: &Table, lua: &Lua, sh: Weak<Shared>, handle: &ResHandle
         Ok(())
     })?)?;
 
+    control::install(n, lua, handle, ctx.clone())?; // SixM v0.4 (protocol 31)
     pickups::install(n, lua, handle, ctx.clone())?; // SixM v0.2 (protocol 26)
     install_map(n, lua, ctx)
 }

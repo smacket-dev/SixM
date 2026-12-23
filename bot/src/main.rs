@@ -696,6 +696,56 @@ impl SessionHealth {
     }
 }
 
+/// SixM v0.4 (protocol 31): what server scripts had this bot do (docs/sixm/player-control.md), laid over the state its
+/// path gives. It teleports, turns, freezes and changes its model; the rest it refuses, as a game without it would.
+#[derive(Default)]
+struct Orders {
+    done: u16,
+    /// Added to the path since a teleport.
+    shift: [f64; 3],
+    goto: Option<[f64; 3]>,
+    heading: Option<f32>,
+    freeze: bool,
+    held: Option<[f64; 3]>,
+    model: Option<u32>,
+}
+
+impl Orders {
+    /// The refusal to send, if any.
+    fn take(&mut self, rev: u16, order: revived_net::proto::PlayerOrder) -> Option<Event> {
+        use revived_net::proto::{order::refuse, PlayerOrder as O};
+        self.done = rev;
+        match order {
+            O::Coords { pos } => (self.goto, self.held) = (Some(pos), None),
+            O::Heading { degrees } => self.heading = Some(degrees.to_radians()),
+            // Let go, it walks on from where it stood.
+            O::Freeze { on } => (self.freeze, self.goto) = (on, self.goto.or(self.held.take())),
+            O::Model { model } => self.model = Some(model),
+            O::ForgetWarps => {}
+            _ => return Some(Event::PlayerOrderRefused { rev, why: refuse::OFF, text: "a bot can't do this".into() }),
+        }
+        None
+    }
+
+    fn apply(&mut self, s: &mut revived_net::proto::PlayerState) {
+        let path = s.pos;
+        if let Some(to) = self.goto.take() {
+            self.shift = std::array::from_fn(|i| to[i] - path[i]);
+        }
+        let mut at: [f64; 3] = std::array::from_fn(|i| path[i] + self.shift[i]);
+        if self.freeze {
+            at = *self.held.get_or_insert(at);
+            s.vel = [0.0; 3];
+        }
+        s.pos = at;
+        if let Some(v) = &mut s.vehicle {
+            v.pos = std::array::from_fn(|i| v.pos[i] + at[i] - path[i]);
+        }
+        s.heading = self.heading.unwrap_or(s.heading);
+        s.model = self.model.unwrap_or(s.model);
+    }
+}
+
 /// Where the bot is in its scripted death and respawn.
 #[derive(Default)]
 struct Life {
@@ -985,6 +1035,7 @@ fn main() -> ExitCode {
     // SixM v0.2 (protocol 7): our health and armor as the server holds them, whether it has us dead, and when we
     // last asked to respawn.
     let mut session_health = SessionHealth::default();
+    let mut orders = Orders::default();
     let mut cheat_req: u16 = 0; // SixM v0.8: --cheat entities
     // Both transports start a fresh ClientLink. Clear saved session authority and
     // observations without restarting the run clock or load/diagnostic counters.
@@ -998,6 +1049,7 @@ fn main() -> ExitCode {
             joined_at = None;
             life = Life::default();
             session_health.reset();
+            orders = Orders::default();
             vel_track = VelTrack::default();
             roster.clear();
             peer_pos.clear();
@@ -1136,7 +1188,9 @@ fn main() -> ExitCode {
         let mut stop = None;
         if let Some(cs) = &mut client_scripts {
             for e in &events {
-                cs.on_link_event(e);
+                if !matches!(e, LinkEvent::Event(Event::PlayerOrder { .. })) {
+                    cs.on_link_event(e); // the bot itself carries orders out
+                }
             }
             cs.set_latent_room(link.bulk_room(now_us()));
             for ev in cs.tick(now_us() / 1000) {
@@ -1314,6 +1368,14 @@ fn main() -> ExitCode {
                     log(format!("health {health} armor {armor} (rev {rev})"));
                 }
                 LinkEvent::Event(Event::Health { .. }) => {}
+                // SixM v0.4 (protocol 31): a server script's order. The next state is made after it.
+                LinkEvent::Event(Event::PlayerOrder { rev, order }) => {
+                    log(format!("order {rev}: {order:?}"));
+                    if let Some(refusal) = orders.take(rev, order) {
+                        link.send_event(refusal);
+                    }
+                    link.orders_done(rev);
+                }
                 LinkEvent::Event(Event::Death { id, killer, weapon }) => {
                     if Some(id) == link.player_id() {
                         session_health.dead = true;
@@ -1578,6 +1640,7 @@ fn main() -> ExitCode {
                     }
                 }
                 // RealGame tracks the player's position every call, on foot too.
+                orders.apply(&mut state); // SixM v0.4 (protocol 31)
                 sent_pos = state.pos;
                 bot_game.borrow_mut().player = Some(state); // SixM v0.4: what client scripts see as the local player
                 let tracked = vel_track.update(state.pos, t);

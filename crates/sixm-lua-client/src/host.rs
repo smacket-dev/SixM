@@ -218,10 +218,20 @@ pub enum Feature {
     Revive,
     /// SixM v0.5: the on-screen text box (`DisplayOnscreenKeyboard`).
     TextInput,
+    /// SixM v0.4 (protocol 31): `SetEntityVelocity` of the local player's ped.
+    Velocity,
+    /// SixM v0.4 (protocol 31): `SetPlayerModel`: playing as another ped model.
+    PlayerModel,
+    /// SixM v0.4 (protocol 31): `TaskLeaveVehicle`.
+    LeaveVehicle,
+    /// SixM v0.4 (protocol 31): `SetPlayerControl`.
+    PlayerControl,
+    /// SixM v0.4 (protocol 31): getting into vehicles a server script made ([`GameHost::net_entity`]).
+    NetVehicles,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 41] = [
+    pub const ALL: [Feature; 46] = [
         Feature::Entities,
         Feature::Health,
         Feature::Armour,
@@ -263,6 +273,11 @@ impl Feature {
         Feature::Ammo,
         Feature::Revive,
         Feature::TextInput,
+        Feature::Velocity,
+        Feature::PlayerModel,
+        Feature::LeaveVehicle,
+        Feature::PlayerControl,
+        Feature::NetVehicles,
     ];
 
     pub fn name(self) -> &'static str {
@@ -308,6 +323,11 @@ impl Feature {
             Feature::Ammo => "ammo",
             Feature::Revive => "revive",
             Feature::TextInput => "text-input",
+            Feature::Velocity => "velocity",
+            Feature::PlayerModel => "player-model",
+            Feature::LeaveVehicle => "leave-vehicle",
+            Feature::PlayerControl => "player-control",
+            Feature::NetVehicles => "net-vehicles",
         }
     }
 }
@@ -779,6 +799,43 @@ pub trait GameHost {
     /// `SetEntityCoords` moves it at once to the new place (no long teleport for the local ped) and holds it there.
     fn freeze(&mut self, _e: Entity, _on: bool) -> HostResult<()> {
         Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// SixM v0.4 (protocol 31): a teleport of the local player still waits for the world at its place. False again
+    /// once the player is there or the game gave up.
+    fn travelling(&self) -> bool {
+        false
+    }
+
+    /// SixM v0.4 (protocol 31): `SetEntityVelocity`, in metres a second.
+    fn set_velocity(&mut self, _e: Entity, _vel: [f64; 3]) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// SixM v0.4 (protocol 31): starts to make the local player a ped of `model` (the low 32 bits do), or its own
+    /// character again (`None`). [`GameHost::local_player`] shows when it is done.
+    fn set_player_model(&mut self, _model: Option<u64>) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// SixM v0.4 (protocol 31): a model change is still under way.
+    fn changing_model(&self) -> bool {
+        false
+    }
+
+    /// SixM v0.4 (protocol 31): `TaskLeaveVehicle` out of whatever `ped` sits in, with FiveM's flags.
+    fn leave_vehicle(&mut self, _ped: Entity, _flags: u32) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// SixM v0.4 (protocol 31): `SetPlayerControl` of the local player.
+    fn set_player_control(&mut self, _on: bool, _flags: u32) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// SixM v0.4 (protocol 31): this game's entity behind a network ID of the player's routing bucket.
+    fn net_entity(&self, _net: revived_net::proto::NetId) -> Option<Entity> {
+        None
     }
 
     /// SixM v0.6: whether [`GameHost::freeze`] holds the entity.
@@ -1337,6 +1394,17 @@ pub struct MockHost {
     pub paused: bool,
     pub language: Option<i32>,
     pub system_language: i32,
+    /// SixM v0.4 (protocol 31): frames a teleport of the player takes (0: at once), the one under way (its place and
+    /// frames left), and whether no place ever loads.
+    pub travel_frames: u32,
+    pub travel: Option<([f64; 3], u32)>,
+    pub nowhere: bool,
+    /// The player's velocity as set, its own model while it has another, whether it has no control, and
+    /// this game's entities by network ID.
+    pub velocity: Option<[f64; 3]>,
+    pub own_model: Option<u32>,
+    pub no_control: bool,
+    pub net_entities: BTreeMap<revived_net::proto::NetId, Entity>,
 }
 
 impl Default for MockHost {
@@ -1425,6 +1493,13 @@ impl Default for MockHost {
             paused: false,
             language: None,
             system_language: 0,
+            travel_frames: 0,
+            travel: None,
+            nowhere: false,
+            velocity: None,
+            own_model: None,
+            no_control: false,
+            net_entities: BTreeMap::new(),
         }
     }
 }
@@ -1536,6 +1611,13 @@ impl GameHost for MockHost {
                 *a += rounds;
             }
         }
+        if let Some((pos, left)) = self.travel.take() {
+            if left > 1 {
+                self.travel = Some((pos, left - 1));
+            } else if let Some(p) = self.player.as_mut().filter(|_| !self.nowhere) {
+                p.pos = pos;
+            }
+        }
         self.bodies.push_back(self.read_body());
         while self.bodies.len() > self.lag + 1 {
             self.bodies.pop_front();
@@ -1576,8 +1658,55 @@ impl GameHost for MockHost {
         }
         Some(i)
     }
+    fn travelling(&self) -> bool {
+        self.travel.is_some()
+    }
+    fn set_velocity(&mut self, e: Entity, vel: [f64; 3]) -> HostResult<()> {
+        self.on(Feature::Velocity)?;
+        if e != LOCAL_PED {
+            return Err(HostError::unsupported("only the local player's ped"));
+        }
+        self.velocity = Some(vel);
+        Ok(())
+    }
+    fn set_player_model(&mut self, model: Option<u64>) -> HostResult<()> {
+        self.on(Feature::PlayerModel)?;
+        let known = model.is_none_or(|m| self.full(m).is_some_and(|h| self.models[&h] == EntityKind::Ped));
+        let p = self.player.as_mut().ok_or_else(|| HostError::failed("the player isn't in the world"))?;
+        match model {
+            Some(m) if known => {
+                self.own_model.get_or_insert(p.model);
+                p.model = m as u32;
+            }
+            Some(m) => return Err(HostError::failed(format!("{m:#x} is not a ped model"))),
+            None => p.model = self.own_model.take().unwrap_or(p.model),
+        }
+        Ok(())
+    }
+    fn leave_vehicle(&mut self, ped: Entity, _flags: u32) -> HostResult<()> {
+        self.on(Feature::LeaveVehicle)?;
+        if ped == LOCAL_PED {
+            self.local_vehicle = 0;
+            if let Some(p) = &mut self.player {
+                p.set_vehicle(None);
+            }
+        }
+        Ok(())
+    }
+    fn set_player_control(&mut self, on: bool, _flags: u32) -> HostResult<()> {
+        self.on(Feature::PlayerControl)?;
+        self.no_control = !on;
+        Ok(())
+    }
+    fn net_entity(&self, net: revived_net::proto::NetId) -> Option<Entity> {
+        self.net_entities.get(&net).copied()
+    }
     fn teleport(&mut self, pos: [f64; 3]) -> bool {
         self.teleports.push(pos);
+        if self.travel_frames > 0 && self.player.is_some() {
+            self.travel = Some((pos, self.travel_frames));
+            return true;
+        }
         if let Some(p) = &mut self.player {
             p.pos = pos;
             true
@@ -1793,6 +1922,12 @@ impl GameHost for MockHost {
         }
         if ped == LOCAL_PED {
             self.local_vehicle = vehicle;
+            // SixM v0.4: the player's own state shows a vehicle the server made.
+            let i = self.entities[&vehicle];
+            if let Some(p) = self.player.as_mut().filter(|_| self.net_entities.values().any(|e| *e == vehicle)) {
+                p.pos = i.pos;
+                p.set_vehicle(Some(revived_net::proto::VehicleState { model: i.model as u32, pos: i.pos, ..Default::default() }));
+            }
         } else if let Some(i) = self.entities.get_mut(&ped) {
             i.vehicle = vehicle;
         }
@@ -2239,6 +2374,9 @@ macro_rules! forward {
 
 forward! {
     local_body(&self) -> Option<LocalBody>;
+    travelling(&self) -> bool;
+    changing_model(&self) -> bool;
+    net_entity(&self, net: revived_net::proto::NetId) -> Option<Entity>;
     pause_menu(&self) -> bool;
     language(&self) -> i32;
     system_language(&self) -> i32;
@@ -2290,6 +2428,10 @@ forward! {
     create_vehicle(&mut self, model: u64, pos: [f64; 3], heading: f64) -> HostResult<Entity>;
     create_ped(&mut self, model: u64, pos: [f64; 3], heading: f64) -> HostResult<Entity>;
     delete_entity(&mut self, e: Entity) -> HostResult<()>;
+    set_velocity(&mut self, e: Entity, vel: [f64; 3]) -> HostResult<()>;
+    set_player_model(&mut self, model: Option<u64>) -> HostResult<()>;
+    leave_vehicle(&mut self, ped: Entity, flags: u32) -> HostResult<()>;
+    set_player_control(&mut self, on: bool, flags: u32) -> HostResult<()>;
     enter_vehicle(&mut self, ped: Entity, vehicle: Entity, seat: i32, warp: bool) -> HostResult<()>;
     set_clock(&mut self, hms: [u8; 3]) -> HostResult<()>;
     release_clock(&mut self) -> ();

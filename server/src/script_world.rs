@@ -7,8 +7,8 @@
 
 use std::collections::BTreeMap;
 
-use revived_net::proto::{net_refuse, NetId};
-use sixm_lua::{AnimTarget, CombatInfo, EntityInfo, Lockdown, LuaRuntime, MapChange, PlayerInfo, WantedRules, WeaponOp, WorldOp};
+use revived_net::proto::{net_refuse, NetId, PlayerOrder};
+use sixm_lua::{AnimTarget, CombatInfo, ControlInfo, EntityInfo, Lockdown, LuaRuntime, MapChange, PlayerInfo, WantedRules, WeaponOp, WorldOp};
 
 use crate::routing;
 use crate::Server;
@@ -244,6 +244,24 @@ impl ScriptWorld {
                         }
                     }
                 }
+                // SixM v0.4 (protocol 31): for the player's own game to do (orders.rs).
+                WorldOp::PlayerOrder { player, resource, mut order, vehicle } => {
+                    let function = order.function();
+                    if let PlayerOrder::Warp { net, .. } = &mut order {
+                        match self.live_entity(vehicle, server) {
+                            Some((b, n)) if server.world_of(player) == Some(b) => *net = n,
+                            Some(_) => {
+                                out.push(format!("[{resource}] {function} for player #{player} did nothing: the vehicle is in another routing bucket"));
+                                continue;
+                            }
+                            None => {
+                                out.push(format!("[{resource}] {function} for player #{player} did nothing: vehicle {vehicle} is gone"));
+                                continue;
+                            }
+                        }
+                    }
+                    server.order_player(player, order, &resource, now_us); // false: the player left meanwhile
+                }
                 WorldOp::Lockdown { bucket, mode } => server.set_lockdown(
                     bucket,
                     match mode {
@@ -287,8 +305,21 @@ impl ScriptWorld {
             live
         });
         sync_combat(rt, server);
+        self.sync_control(rt, server);
         sync_wanted(rt, server);
         rt.world_pickups(&server.all_pickups().map(|(_, id, p)| (id, p.taken_us.is_some())).collect()); // SixM v0.2 (protocol 26)
+    }
+
+    /// SixM v0.4 (protocol 31): every player's model, freeze and vehicle, for `GetEntityModel`,
+    /// `IsEntityPositionFrozen` and `GetVehiclePedIsIn`.
+    fn sync_control(&self, rt: &mut LuaRuntime, server: &Server) {
+        for (id, _) in server.player_names() {
+            let Some((bucket, c)) = server.controlled(id) else { continue };
+            let handle = |net: Option<NetId>| {
+                net.and_then(|n| server.entity_in(bucket, n)).and_then(|e| self.live_script_handle(e.identity, server)).unwrap_or(0)
+            };
+            rt.world_control(id, ControlInfo { frozen: c.frozen, model: c.model, vehicle: handle(c.seat), last_vehicle: handle(c.last_seat) });
+        }
     }
 }
 

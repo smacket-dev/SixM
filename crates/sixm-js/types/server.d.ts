@@ -57,6 +57,21 @@ declare function Entity(handle: number): { readonly state: Readonly<Record<strin
 declare function SixMQueueOwnedEntityStateScalar(handle: number, key: string, value: boolean | number | string | null, replicated?: boolean): boolean;
 declare function GetEntityType(entity: number): number;
 declare function SetEntityHeading(entity: number, heading: number): void;
+// SixM v0.4 (protocol 31): on a player's ped, that player's own game does these (docs/sixm/player-control.md).
+/** Holds a player's ped where it is. */
+declare function FreezeEntityPosition(entity: number, toggle: boolean): void;
+declare function IsEntityPositionFrozen(entity: number): boolean;
+/** Metres a second, at most 500. */
+declare function SetEntityVelocity(entity: number, x: number, y: number, z: number): void;
+declare function SetPlayerModel(player: number | string, model: number | string): void;
+declare function SetPlayerControl(player: number | string, bHasControl: boolean, flags: number): void;
+/** Seat -1 is the driver's, 0 the front passenger's. */
+declare function TaskWarpPedIntoVehicle(ped: number, vehicle: number, seatIndex: number): void;
+declare function SetPedIntoVehicle(ped: number, vehicle: number, seatIndex: number): void;
+/** Vehicle 0: whatever the player sits in. */
+declare function TaskLeaveVehicle(ped: number, vehicle: number, flags: number): void;
+/** The script-made vehicle a player sits in (0: none), or with lastVehicle the last one. */
+declare function GetVehiclePedIsIn(ped: number, lastVehicle: boolean): number;
 declare function NetworkGetEntityOwner(entity: number): number;
 declare function NetworkGetNetworkIdFromEntity(entity: number): number;
 declare function NetworkGetEntityFromNetworkId(netId: number): number;

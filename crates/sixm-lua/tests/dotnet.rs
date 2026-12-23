@@ -183,6 +183,24 @@ fn csharp_runs_handlers_exports_commands_ticks_and_natives_beside_lua() {
 
     // Network events reach C# handlers with the sender, as on FiveM; Net = false keeps one local.
     m.runtime_mut().player_joined(3, "Kim");
+    // SixM v0.4 (protocol 31): what a player's own game does for the server.
+    m.runtime_mut().take_world_ops();
+    m.runtime_mut().run_command(0, "jail", &[], "jail").unwrap();
+    assert_eq!(log(&mut m), ["race: jail True 0 1234"]);
+    let orders: Vec<_> = m.runtime_mut().take_world_ops().into_iter().filter_map(|op| if let sixm_lua::WorldOp::PlayerOrder { player: 3, order, .. } = op { Some(order) } else { None }).collect();
+    use revived_proto::PlayerOrder as O;
+    assert_eq!(
+        orders,
+        [
+            O::Coords { pos: [1.0, 2.0, 3.0] },
+            O::Heading { degrees: 90.0 },
+            O::Freeze { on: true },
+            O::Velocity { vel: [0.0, 0.0, 5.5] },
+            O::Model { model: 1234 },
+            O::Control { on: false, flags: 0 },
+            O::Leave { flags: 0 },
+        ]
+    );
     m.runtime_mut().trigger_net_event(3, "race:join", vec![ScriptValue::str("elegy")]);
     m.runtime_mut().trigger_net_event(3, "cs:local", vec![]);
     m.runtime_mut().trigger_event("cs:local", vec![]);
