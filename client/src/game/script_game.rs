@@ -27,11 +27,10 @@ const N_SET_PED_ARMOUR_IN_SLOT: u64 = 0xC335_7AF4_A6E5_DEC9;
 /// SixM v0.2 (protocol 18): SHVI names (tools/shvi), signatures as GTA V's: `ADD_EXPLOSION(x, y, z, type, scale,
 /// audible, invisible, shake, noDamage)`, `ADD_OWNED_EXPLOSION(ped, x, y, z, type, scale, audible, invisible,
 /// shake)`, `STOP_FIRE_IN_RANGE(x, y, z, radius)`. Not verified in game: the groups are off when a name isn't
-/// in the running game. `START_SCRIPT_FIRE` and the particle effect natives aren't in the SHVI list, so script
-/// fires and particle effects are off with that reason (the server still syncs them).
+/// in the running game. Script fires, particle effects and the map (IPLs, interiors, doors) are in `map_fx.rs`.
 const N_ADD_EXPLOSION: u64 = 0x6256_DACF_8290_A709;
 const N_ADD_OWNED_EXPLOSION: u64 = 0x9B2B_2FE9_27B5_6E85;
-const N_STOP_FIRE_IN_RANGE: u64 = 0x42BD_E8F7_24C7_0DB8;
+pub(super) const N_STOP_FIRE_IN_RANGE: u64 = 0x42BD_E8F7_24C7_0DB8;
 
 /// SixM v0.2 (protocol 13): SHVI names (tools/shvi) for animations, scenarios and attachments, found in the
 /// running game by name hash like the armour pair and called with GTA V's argument layouts (entity handles as the
@@ -108,10 +107,6 @@ pub(super) fn validate(base: usize) {
     }
     off.insert(Feature::BlipRoutes, "GTA VI's GPS route to a blip isn't mapped for build 1.0.2.1 yet".into());
     off.insert(Feature::Spectate, "GTA VI's spectator camera isn't mapped for build 1.0.2.1 yet".into());
-    // SixM v0.2 (protocol 12): see crate::core::session::MAP_NOT_APPLIED.
-    off.insert(Feature::Ipls, "GTA VI's IPL functions aren't mapped for build 1.0.2.1 yet".into());
-    off.insert(Feature::Interiors, "GTA VI's interior entity set functions aren't mapped for build 1.0.2.1 yet".into());
-    off.insert(Feature::Doors, "GTA VI's door system functions aren't mapped for build 1.0.2.1 yet".into());
     SUBTITLES_OK.store([g::SUBTITLE_MGR_READ, g::SUBTITLE_REC_INIT, g::SUBTITLE_ADD, g::SUBTITLE_REMOVE].iter().all(site_ok), Relaxed);
     for site in [g::WEATHER_INDEX, g::WEATHER_CLEAR_PERSIST] {
         let mut bytes = vec![0; site.bytes.len()];
@@ -180,7 +175,7 @@ impl ScriptGame {
 
 impl World {
     /// The live game entity behind a script handle.
-    fn script_ent(&self, local: usize, e: Entity) -> Option<(usize, EntityKind)> {
+    pub(super) fn script_ent(&self, local: usize, e: Entity) -> Option<(usize, EntityKind)> {
         if e == LOCAL_PED {
             return (local != 0).then_some((local, EntityKind::Ped));
         }
@@ -223,11 +218,8 @@ impl World {
         if self.native(N_ADD_EXPLOSION).is_none() {
             off.insert(Feature::Explosions, "ADD_EXPLOSION isn't in this game".into());
         }
-        if self.native(N_STOP_FIRE_IN_RANGE).is_none() {
-            off.insert(Feature::FireClear, "STOP_FIRE_IN_RANGE isn't in this game".into());
-        }
-        off.insert(Feature::Fire, "START_SCRIPT_FIRE isn't mapped for build 1.0.2.1 yet".into());
-        off.insert(Feature::Particles, "GTA VI's particle effect natives aren't mapped for build 1.0.2.1 yet".into());
+        // Interiors, IPLs, doors, fires and particle effects.
+        off.extend(self.map_fx_off());
         if self.script.models.as_ref().is_some_and(|m| m.kinds.is_empty()) {
             off.insert(Feature::Models, "the game's model list read empty".into());
             off.insert(Feature::Spawning, "the game's model list read empty".into());
@@ -299,6 +291,7 @@ impl World {
             self.script_anim_step(local);
         }
         self.script_blips_step(local);
+        self.map_fx_look(local);
         let snap = self.script_snapshot(local, off);
         if let Ok(mut s) = bridge::SNAPSHOT.lock() {
             *s = Some(Arc::new(snap));
@@ -382,6 +375,8 @@ impl World {
         self.script.dicts_loaded.clear();
         self.script.anims_waiting.clear();
         self.script.playing.clear();
+        // SAFETY: the game thread, inside the tick hook.
+        unsafe { self.map_fx_script_stop() };
         self.script.active = false;
         if let Ok(mut s) = bridge::SNAPSHOT.lock() {
             *s = None;
@@ -467,10 +462,9 @@ impl World {
                     }
                 }
             }
-            Op::StopFireInRange(p, r) => {
-                let n = self.native(N_STOP_FIRE_IN_RANGE).ok_or("STOP_FIRE_IN_RANGE missing")?;
-                cmd::invoke(n, Args::new().vec3(Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32)).f32(*r), 0);
-            }
+            Op::Fire(..) | Op::FireOut(..) | Op::StopFireInRange(..) | Op::PtfxAsset(..) | Op::Ptfx(..) | Op::PtfxStop(..) => self.map_fx_op(&op)?,
+            Op::Ipl(..) | Op::WatchIpl(..) | Op::WatchInterior(..) | Op::EntitySet(..) | Op::WatchEntitySet(..) => self.map_fx_op(&op)?,
+            Op::AddDoor(..) | Op::DoorState(..) | Op::DoorRatio(..) | Op::RemoveDoor(..) => self.map_fx_op(&op)?,
             Op::SetArmour(e, a) => {
                 let (ptr, _) = ent(self, *e)?;
                 let n = self.native(N_SET_PED_ARMOUR_IN_SLOT).ok_or("SET_PED_ARMOUR_IN_SLOT missing")?;
@@ -1038,7 +1032,7 @@ impl World {
             self.script.sky = Some((Instant::now(), clock, weather));
         }
         let (clock, weather) = self.script.sky.as_ref().map_or((None, None), |(_, c, w)| (*c, *w));
-        Snapshot {
+        let mut snap = Snapshot {
             anim_dicts: self.script.dicts_loaded.clone(),
             off,
             applied: self.script.applied,
@@ -1051,7 +1045,10 @@ impl World {
             clock,
             weather,
             vehicles,
-        }
+            ..Snapshot::default()
+        };
+        self.map_fx_snapshot(&mut snap);
+        snap
     }
 }
 
@@ -1072,12 +1069,17 @@ fn op_group(op: &Op) -> Option<Feature> {
         Op::Notify(..) | Op::Help(..) | Op::Subtitle(..) => Feature::Text,
         Op::Explosion(..) => Feature::Explosions,
         Op::StopFireInRange(..) => Feature::FireClear,
+        Op::Fire(..) => Feature::Fire,
+        Op::PtfxAsset(_, true) | Op::Ptfx(..) => Feature::Particles,
+        Op::Ipl(..) | Op::WatchIpl(..) => Feature::Ipls,
+        Op::WatchInterior(..) | Op::EntitySet(..) | Op::WatchEntitySet(..) => Feature::Interiors,
+        Op::AddDoor(..) | Op::DoorState(..) | Op::DoorRatio(..) => Feature::Doors,
         Op::SetBlip(_, b) if matches!(b.at, BlipAt::Radius(..)) => Feature::RadiusBlips,
         Op::SetBlip(..) => Feature::Blips,
         Op::RequestAnimDict(..) | Op::PlayAnim(..) | Op::StopAnim { .. } | Op::ClearTasks(..) => Feature::Animations,
         Op::Scenario(..) => Feature::ScenarioTasks,
         Op::Attach(..) | Op::Detach(..) => Feature::Attachments,
         Op::Vehicle(_, c) => c.feature(),
-        Op::ReleaseModel(..) | Op::Delete(..) | Op::ReleaseClock | Op::ReleaseWeather | Op::RemoveBlip(..) | Op::RemoveAnimDict(..) => return None,
+        Op::ReleaseModel(..) | Op::Delete(..) | Op::ReleaseClock | Op::ReleaseWeather | Op::RemoveBlip(..) | Op::RemoveAnimDict(..) | Op::FireOut(..) | Op::PtfxAsset(_, false) | Op::PtfxStop(..) | Op::RemoveDoor(..) => return None,
     })
 }

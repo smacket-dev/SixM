@@ -23,6 +23,8 @@ mod objects;
 mod trainer;
 #[path = "script_game.rs"]
 mod script_game; // SixM v0.4: client scripts' game control natives
+#[path = "map_fx.rs"]
+mod map_fx; // SixM v0.2: IPLs, entity sets, doors, script fires and particle effects
 #[path = "population.rs"]
 mod population; // SixM v0.2: density, scenarios, ClearArea and the server's ambient removals
 #[path = "vehicle_class.rs"]
@@ -666,6 +668,8 @@ struct World {
     trainer: trainer::Trainer,
     /// SixM v0.4: what client scripts made and asked for (script_game.rs).
     script: script_game::ScriptGame,
+    /// SixM v0.2: the map state, script fires and effects the game was given (map_fx.rs).
+    mapfx: map_fx::MapFx,
     /// SixM v0.2: population control (population.rs).
     population: population::Population,
     menu_text: String,
@@ -2537,6 +2541,8 @@ impl World {
         // A137: the trainer carries out what the menu (or a test command) asked, every tick.
         if local_ok {
             self.trainer_tick(local, peers);
+            // SixM v0.2: the server's map state, with or without client scripts.
+            self.map_fx_tick(local);
             // SixM v0.4: client scripts' game control natives.
             self.script_tick(local);
             self.script.log.truncate(32);

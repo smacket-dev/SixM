@@ -15,38 +15,6 @@ pub struct Off {
 
 pub const OFF: &[Off] = &[
     Off {
-        what: "Interiors: IPLs",
-        functions: &["RequestIpl", "RemoveIpl", "IsIplActive"],
-        candidates: &["REQUEST_IPL_HASH", "REMOVE_IPL", "IS_IPL_ACTIVE_HASH"],
-    },
-    Off {
-        what: "Interiors: entity sets",
-        functions: &["GetInteriorAtCoords", "ActivateInteriorEntitySet", "DeactivateInteriorEntitySet", "IsInteriorEntitySetActive", "RefreshInterior"],
-        candidates: &["GET_INTERIOR_AT_COORDS", "ACTIVATE_INTERIOR_ENTITY_SET", "DEACTIVATE_INTERIOR_ENTITY_SET", "IS_INTERIOR_ENTITY_SET_ACTIVE", "REFRESH_INTERIOR"],
-    },
-    Off {
-        what: "Doors",
-        functions: &["AddDoorToSystem", "RemoveDoorFromSystem", "DoorSystemSetDoorState", "DoorSystemSetOpenRatio", "DoorSystemGetDoorState", "DoorSystemGetOpenRatio", "IsDoorRegisteredWithSystem"],
-        candidates: &["GET_DOOR_FROM_ENTITY", "REQUEST_SET_DOOR_FLAGS", "SET_DOOR_OPEN_RATIO", "GET_DOOR_OPEN_RATIO", "IS_LOCKED_DOOR", "CLOSE_DOOR"],
-    },
-    Off {
-        what: "Script fires",
-        functions: &["StartScriptFire", "RemoveScriptFire"],
-        candidates: &["START_SCRIPT_FIRE", "REMOVE_SCRIPT_FIRE"],
-    },
-    Off {
-        what: "Particle effects",
-        functions: &[
-            "RequestNamedPtfxAsset", "HasNamedPtfxAssetLoaded", "RemoveNamedPtfxAsset", "UseParticleFxAsset",
-            "UseParticleFxAssetNextCall", "StartParticleFxNonLoopedAtCoord", "StartParticleFxLoopedAtCoord", "StartParticleFxNonLoopedOnEntity",
-            "StartParticleFxLoopedOnEntity", "StartParticleFxNonLoopedOnPedBone", "StartParticleFxLoopedOnPedBone",
-            "StartNetworkedParticleFxNonLoopedAtCoord", "StartNetworkedParticleFxLoopedAtCoord", "StartNetworkedParticleFxNonLoopedOnEntity",
-            "StartNetworkedParticleFxLoopedOnEntity", "StartNetworkedParticleFxNonLoopedOnPedBone", "StartNetworkedParticleFxLoopedOnEntityBone",
-            "StopParticleFxLooped", "RemoveParticleFx", "DoesParticleFxLoopedExist",
-        ],
-        candidates: &["REQUEST_NAMED_PTFX_ASSET", "HAS_NAMED_PTFX_ASSET_LOADED", "USE_PARTICLE_FX_ASSET", "STOP_PARTICLE_FX_LOOPED", "REMOVE_PARTICLE_FX", "START_PARTICLE_FX_LOOPED_AT_COORD", "START_PARTICLE_FX_NON_LOOPED_AT_COORD"],
-    },
-    Off {
         what: "Animations",
         functions: &[
             "RequestAnimDict", "HasAnimDictLoaded", "RemoveAnimDict", "TaskPlayAnim", "TaskPlayAnimAdvanced", "StopAnimTask",

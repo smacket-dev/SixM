@@ -83,6 +83,11 @@ impl Fx {
         None
     }
 
+    /// Whether a resource still holds a particle asset.
+    fn asset_wanted(&self, asset: u32) -> bool {
+        self.assets.values().any(|s| s.contains(&asset))
+    }
+
     fn fire_places(&self) -> impl Iterator<Item = [f64; 3]> + '_ {
         self.mine.values().map(|f| f.pos).chain(self.others.values().map(|f| f.pos))
     }
@@ -220,12 +225,12 @@ pub(crate) fn install(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Tab
         };
         let children = num(&children, 0.0).unwrap_or(0.0).clamp(0.0, f64::from(MAX_FIRE_CHILDREN)) as u8;
         let gas = truthy(&gas);
+        if side.fx.borrow().mine.len() >= MAX_TRACKED {
+            c.note("StartScriptFire", &HostError::failed(format!("this client already has {MAX_TRACKED} script fires")));
+            return Ok(0);
+        }
         let host = c.host(&side, "StartScriptFire", |h| h.start_fire(pos, children, gas));
         let mut fx = side.fx.borrow_mut();
-        if fx.mine.len() >= MAX_TRACKED {
-            c.note("StartScriptFire", &HostError::failed(format!("this client already has {MAX_TRACKED} script fires; new ones aren't sent to the server")));
-            return Ok(host.map_or(0, i64::from));
-        }
         let Some(handle) = fx.handle() else { return Ok(0) };
         fx.mine.insert(handle, MyFire { resource: c.res.name().to_string(), host, pos });
         if side.me.get().is_some() {
@@ -304,7 +309,7 @@ pub(crate) fn install(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Tab
             "HasNamedPtfxAssetLoaded" => Value::Boolean(c.host(&side, &op, |h| h.ptfx_asset_loaded(asset)).unwrap_or(false)),
             "RemoveNamedPtfxAsset" => {
                 let mut fx = side.fx.borrow_mut();
-                if fx.assets.get_mut(&res).is_some_and(|s| s.remove(&asset)) {
+                if fx.assets.get_mut(&res).is_some_and(|s| s.remove(&asset)) && !fx.asset_wanted(asset) {
                     side.host.borrow_mut().release_ptfx_asset(asset);
                 }
                 Value::Nil
@@ -486,10 +491,18 @@ pub(crate) fn on_event(side: &ClientSide, ev: &Event) {
                 FxAt::World
             };
             let p = Ptfx { asset: *asset, effect: *effect, at, pos: *pos, rot: *rot, scale: *scale, axis: *axis, looped };
-            // Others' assets load on demand; the effect plays once the game has it (a host may queue it).
-            let _ = host.request_ptfx_asset(*asset);
+            // Others' assets load on demand: the host asks for the asset and plays the effect once it is in.
+            if looped {
+                // Sent again under the same number: the first one ends.
+                if let Some(Some(h)) = fx.other_loops.remove(&(*id, *handle)) {
+                    host.stop_ptfx(h);
+                }
+                if fx.other_loops.len() >= MAX_TRACKED {
+                    return;
+                }
+            }
             let h = host.start_ptfx(&p).ok();
-            if looped && fx.other_loops.len() < MAX_TRACKED {
+            if looped {
                 fx.other_loops.insert((*id, *handle), h);
             }
         }
@@ -559,7 +572,7 @@ pub(crate) fn cleanup(side: &ClientSide, resource: &str) -> usize {
         }
     }
     if let Some(assets) = fx.assets.remove(resource) {
-        for a in assets {
+        for a in assets.into_iter().filter(|a| !fx.asset_wanted(*a)) {
             host.release_ptfx_asset(a);
         }
     }

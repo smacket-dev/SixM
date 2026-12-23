@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The game client now applies what the server already syncs: IPLs, interior entity sets and doors (docs/sixm/map-state.md),
+  script fires and named particle effects (docs/sixm/effects.md). Each is on only if its build check passes, and says why
+  when it isn't. Client scripts' natives for them work too. A locked door is held shut every frame, since GTA VI's
+  lock flag isn't known. No protocol change. Not verified in game.
 - Editor typings for Lua scripts (docs/sixm/scripting.md#editor-typings), generated from the JavaScript typings, and release
   archives now carry both in `server/types/`. A natives parity list (docs/sixm/natives.md) shows which FiveM functions
   SixM has and which GTA VI natives have public names. No protocol change.

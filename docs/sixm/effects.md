@@ -4,7 +4,8 @@ SixM v0.2, protocol 18. Code: [effects.rs](../../server/src/effects.rs) (server 
 and fires), [weapons.rs](../../server/src/weapons.rs) (players' explosions, `explosionEvent`),
 [natives.lua](../../crates/sixm-lua/src/natives.lua) (server Lua),
 [effects.rs](../../crates/sixm-lua-client/src/effects.rs) and [client.lua](../../crates/sixm-lua-client/src/client.lua)
-(client scripts), [script_game.rs](../../client/src/game/script_game.rs) (the game side). Wire format:
+(client scripts), [script_game.rs](../../client/src/game/script_game.rs) and
+[map_fx.rs](../../client/src/game/map_fx.rs) (the game side). Wire format:
 [protocol.md](../protocol.md#explosions-fire-and-effects-sixm-v02-protocol-18-serversrceffectsrs-docssixmeffectsmd).
 
 Behaviour follows FiveM's public documentation (the server events page, the OneSync game events cookbook and the
@@ -87,11 +88,16 @@ FiveM's natives: `AddExplosion` (with `noDamage`), `AddOwnedExplosion`, `StartSc
 
 ## The game (Windows client)
 
-- Explosions use the game's `ADD_EXPLOSION` and `ADD_OWNED_EXPLOSION`, and fire clears `STOP_FIRE_IN_RANGE`, found by
-  name hash (the SHVI list) with GTA V's argument layout. A group is off when its native isn't in the running game.
-- `START_SCRIPT_FIRE` and the particle effect natives aren't in the SHVI list for build 1.0.2.1, so script fires and
-  particle effects are off in the game for now: scripts get one log line, the server still syncs them, and the game
-  shows them once the natives are mapped.
+- Explosions use the game's `ADD_EXPLOSION` and `ADD_OWNED_EXPLOSION`, found by name hash (the SHVI list) with GTA V's
+  argument layout. The group is off when its native isn't in the running game.
+- **Script fires** use the game's own world fires. Its fire pool holds 32, so the 24 script fires nearest the player
+  within 150 m burn, and one the game lets go out is lit again 2 s later (one that never shows, less and less often). Removing a fire or `StopFireInRange` puts out
+  the pool's fires there. `maxChildren` and `isGasFire` are ignored: what `START_SCRIPT_FIRE` takes isn't clear.
+- **Particle effects** use the game's own routines, by asset and effect name hash. An effect waits up to 10 s for its
+  asset. A looped one plays while its place or entity is within 300 m, and starts again if the game ends it or its
+  player's body is made anew. Mirrored axes are ignored.
+- Fires and effects are on only if the bytes of every routine they use match build 1.0.2.1. Otherwise scripts get one
+  log line saying why, and the server still syncs them.
 - The game side runs as soon as the server sends an explosion, fire or effect, even with no client resources.
 
 ## Tests
@@ -108,7 +114,6 @@ JavaScript.
 ## Not yet
 
 - Verified in game: the native signatures above, how far explosions and fires carry, and that remote explosions
-  deal no damage.
-- Script fires and particle effects in the game (natives not mapped), effect colours, bones, and networked effects
-  on vehicles and objects.
+  deal no damage; that script fires burn, stay lit and go out, and that looped effects show and stop.
+- Fire children and gas fires, effect colours, mirrored axes, bones, and networked effects on vehicles and objects.
 - The game's own explosions and fires (a grenade, a burning car) reported by the game client; wreckage sync.
