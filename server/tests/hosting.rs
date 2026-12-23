@@ -6,12 +6,14 @@
 //!   the relay carries no game traffic.
 //! - Relay, symmetric router: punching can't work, so the client falls back to the relay, and the server still
 //!   sees the player's real address (its `ip:` identifier).
+//! - The player's end of either path checks the server's key (docs/sixm/server-identity.md).
 
 use std::net::SocketAddr;
 
 use revived_net::relay::link::Link;
 use revived_net::proto::Event;
 use revived_net::route::{Path, Route};
+use revived_net::secure::Dialed;
 use revived_net::{ClientConfig, ClientLink, Identity, LinkEvent, NatMode, Socket};
 use revived_server::netevent::EventTarget;
 use revived_server::{Config, Server, TICK_US};
@@ -19,6 +21,10 @@ use sixm_relay::relay::{Options, Relay};
 
 struct Outcome {
     joined: bool,
+    /// The server proved another key than the player expected.
+    changed: bool,
+    /// Joins the server heard of.
+    heard: usize,
     path: Path,
     relayed_to_server: u64,
     dropped_credit: u64,
@@ -30,11 +36,17 @@ struct Outcome {
 
 /// Joins, then has the server send a latent event of `download` bytes.
 fn run(nat: NatMode, with_relay: bool, download: usize) -> Outcome {
+    run_expecting(1, nat, with_relay, download)
+}
+
+/// [`run`] by a player who knows the server by the key of seed `known`; it has that of seed 1.
+fn run_expecting(known: u8, nat: NatMode, with_relay: bool, download: usize) -> Outcome {
     let start = std::time::Instant::now();
     let now = || start.elapsed().as_micros() as u64;
     let mut relay = Relay::bind(Options { bind: "127.0.0.1:0".parse().unwrap(), ports: None, secret: Some(b"secret".to_vec()), ..Default::default() }).unwrap();
     let mut ssock = Socket::bind("127.0.0.1:0").unwrap();
     ssock.emulate_nat(nat);
+    ssock.serve(Identity::from_seed([1; 32]));
     let server_addr = ssock.local_addr().unwrap();
     if with_relay {
         ssock.set_relay(Link::new(relay.local_addr().unwrap(), Some(b"secret".to_vec())));
@@ -56,6 +68,7 @@ fn run(nat: NatMode, with_relay: bool, download: usize) -> Outcome {
     // The player on another address than the relay and server, so the server provably records the player's own.
     let mut csock = Socket::bind("127.0.0.2:0").unwrap();
     let mut route = Route::new(server_addr, public);
+    csock.dial(Some(Identity::from_seed([known; 32]).server_key()), [0, 0, 1]).unwrap();
     let mut link = ClientLink::new(ClientConfig {
         name: "punchy".into(),
         password: String::new(),
@@ -63,11 +76,11 @@ fn run(nat: NatMode, with_relay: bool, download: usize) -> Outcome {
         exe_sha256: [0; 32],
         identity: Identity::from_seed([5; 32]),
     });
-    let mut joined = false;
+    let (mut joined, mut changed) = (false, false);
     let mut next_tick = 0;
     let (mut got, mut joined_at) = (0, None);
     let until = now() + 8_000_000;
-    while now() < until && !(joined && got >= download) {
+    while now() < until && !(joined && got >= download) && !changed {
         if joined && joined_at.is_none() {
             joined_at = Some(now());
             if download > 0 {
@@ -78,7 +91,14 @@ fn run(nat: NatMode, with_relay: bool, download: usize) -> Outcome {
         for (b, to) in route.extra(t) {
             csock.send_raw(&b, to).unwrap();
         }
-        let (out, _) = link.poll(t);
+        match csock.dial_poll(route.target(t)) {
+            Some(Dialed::Ready { from, .. }) => {
+                route.heard(from);
+            },
+            Some(Dialed::Changed { .. }) => changed = true,
+            _ => {}
+        }
+        let out = if csock.dialed() { link.poll(t).0 } else { Vec::new() };
         for p in out {
             let _ = csock.send(&p, route.target(t));
         }
@@ -112,7 +132,7 @@ fn run(nat: NatMode, with_relay: bool, download: usize) -> Outcome {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let identifiers = server.player_names().first().map(|p| p.0).and_then(|id| server.identifiers(id)).map(<[String]>::to_vec).unwrap_or_default();
-    Outcome { joined, path: route.path(), relayed_to_server: relay.stats.to_server, dropped_credit: relay.stats.dropped_credit, identifiers, nat_dropped: ssock.nat_dropped, took_s: joined_at.map_or(0.0, |t| (now() - t) as f64 / 1e6) }
+    Outcome { joined, changed, heard: server.log.len(), path: route.path(), relayed_to_server: relay.stats.to_server, dropped_credit: relay.stats.dropped_credit, identifiers, nat_dropped: ssock.nat_dropped, took_s: joined_at.map_or(0.0, |t| (now() - t) as f64 / 1e6) }
 }
 
 #[test]
@@ -147,4 +167,13 @@ fn a_download_through_the_relay_earns_its_credit() {
     assert_eq!(o.path, Path::Relayed);
     assert_eq!(o.dropped_credit, 0);
     assert!(o.took_s > 1.0 && o.took_s < 4.0, "500,000 bytes at 256 KiB/s: {} s", o.took_s);
+}
+
+#[test]
+fn another_key_behind_the_relay_stops_the_join() {
+    for nat in [NatMode::Restricted, NatMode::Symmetric] {
+        let o = run_expecting(2, nat, true, 0);
+        assert!(o.changed && !o.joined);
+        assert_eq!(o.heard, 0, "the server never heard of the player");
+    }
 }

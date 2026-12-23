@@ -4,7 +4,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Layout, Margin, RichText, Sense, Stroke,
     StrokeKind, TextureHandle, Ui,
 };
-use revived_launcher::{config, config::Settings, host, join, larp, saves, sessions, split};
+use revived_launcher::{config, config::Settings, host, join, larp, saves, sessions, split, trust};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -256,9 +256,9 @@ struct App {
     presets: Option<PathBuf>,
     server_exe: Option<PathBuf>,
     password: String,
-    /// SixM: the relay of the server being joined (from its code or listing): (host, port, relay). Used only while
+    /// SixM: the relay and key of the server being joined (from its code or listing): (host, port, those). Used only while
     /// the Play page still names that host and port.
-    relay: (String, u16, String),
+    via: (String, u16, revived_launcher::servers::Via),
     entries: Vec<SaveEntry>,
     current: Vec<saves::Slot>,
     notes: Vec<(Color32, String)>,
@@ -289,12 +289,36 @@ struct App {
     servers: gui3::ServersPage,
 }
 
+/// SixM (protocol 26): the server's key isn't the one it had. `Some(true)`: join anyway, after two clicks.
+fn key_changed(ui: &mut Ui, at: &str, c: &trust::Change, sure: &mut bool) -> Option<bool> {
+    let (known, before) = if c.listed { ("the server directory lists for it", "Listed key") } else { ("it had when you joined it before", "Key before") };
+    status_line(ui, BAD(), &format!("{at} isn't using the key {known}. Someone may be posing as this server."));
+    status_line(ui, INK(), &format!("{before}: {}", trust::fingerprint(&c.before)));
+    status_line(ui, INK(), &format!("Key now: {}", trust::fingerprint(&c.now)));
+    status_line(ui, MUTED(), "The host may also have reinstalled the server or lost its key file. Ask them which key their server's log shows. Nothing about you was sent.");
+    let mut answer = None;
+    ui.horizontal(|ui| {
+        if button(ui, "Don't join").clicked() {
+            answer = Some(false);
+        }
+        if button(ui, if *sure { "The host confirmed it: join" } else { "Accept the new key..." }).on_hover_text("Remembered for this server.").clicked() {
+            if *sure {
+                answer = Some(true);
+            }
+            *sure = true;
+        }
+    });
+    answer
+}
+
 /// A game the launcher started and watches until it closes.
 enum Live {
+    /// SixM (protocol 26): asking the server for its key, before anything else of LAUNCH. `ask`: it isn't the one it had,
+    /// and the player is asked. `sure`: they clicked once; the next click joins.
+    Key { job: trust::Job, target: trust::Target, ask: Option<trust::Change>, sure: bool, split: bool, req: Box<join::JoinRequest>, plan: Box<join::Plan> },
     /// SixM v0.5: getting the server's add-ons, then LAUNCH.
-    /// `ask`: what the server has, while the player is asked whether to load it. `sure`: they clicked once although
-    /// its key changed; the next click loads.
-    Addons { job: revived_launcher::addons::Job, ask: Option<revived_launcher::addons::Question>, sure: bool, req: Box<join::JoinRequest>, plan: Box<join::Plan> },
+    /// `ask`: what the server has, while the player is asked whether to load it.
+    Addons { job: revived_launcher::addons::Job, ask: Option<revived_launcher::addons::Question>, req: Box<join::JoinRequest>, plan: Box<join::Plan> },
     /// LAUNCH through larp's series-s.cmd: watched with tasklist; ends the session when larp is gone.
     Join { dir: PathBuf, seen: bool, since: Instant },
     /// Split screen: both games are our children.
@@ -339,7 +363,7 @@ impl App {
             larp: larp::LarpCheck::default(),
             addon_loader: None,
             password: String::new(),
-            relay: Default::default(),
+            via: Default::default(),
             entries: Vec::new(),
             current: Vec::new(),
             notes: Vec::new(),
@@ -429,12 +453,13 @@ impl App {
                 }
             }
         }
-        if self.live.is_some() && self.live_at.elapsed() >= Duration::from_secs(1) {
+        let asking = matches!(self.live, Some(Live::Key { ask: None, .. })); // SixM: LAUNCH waits for this one
+        if self.live.is_some() && (asking || self.live_at.elapsed() >= Duration::from_secs(1)) {
             self.live_at = Instant::now();
             self.poll_live();
         }
         if self.server.is_some() || self.live.is_some() {
-            ctx.request_repaint_after(Duration::from_secs(1));
+            ctx.request_repaint_after(if asking { Duration::from_millis(50) } else { Duration::from_secs(1) });
         }
         // Preview builds: a screenshot after the window settled, then close.
         if let Some((path, frames)) = &mut self.shot {
@@ -463,6 +488,11 @@ impl App {
         self.slots = saves::slots_in(&config::slots_dir());
     }
 
+    /// What the directory said about the server being joined, if the player came by a code or its list.
+    fn via(&self) -> revived_launcher::servers::Via {
+        if (self.via.0.as_str(), self.via.1) == (self.s.host.as_str(), self.s.port) { self.via.2.clone() } else { Default::default() }
+    }
+
     fn request(&self) -> join::JoinRequest {
         join::JoinRequest {
             larp_root: self.s.larp_root.clone().unwrap_or_default(),
@@ -475,7 +505,7 @@ impl App {
             dll: self.dll.clone(),
             presets: self.presets.clone(),
             extra: self.s.extra.clone(),
-            relay: if (self.relay.0.as_str(), self.relay.1) == (self.s.host.as_str(), self.s.port) { self.relay.2.clone() } else { String::new() },
+            relay: self.via().relay,
             addons_ready: false,
         }
     }
@@ -822,30 +852,31 @@ impl App {
         for (c, n) in &self.notes {
             status_line(ui, *c, n);
         }
+        let mut key_answer = None; // SixM: Some(accept the new key)
+        if let Some(Live::Key { target, ask, sure, .. }) = &mut self.live {
+            let at = format!("{}:{}", target.host, target.port);
+            if let Some(c) = ask {
+                key_answer = key_changed(ui, &at, c, sure);
+            } else {
+                status_line(ui, MUTED(), &format!("Checking that {at} is the server it says it is..."));
+                if button(ui, "Cancel").clicked() {
+                    key_answer = Some(false);
+                }
+            }
+        }
+        if let Some(accept) = key_answer {
+            self.answer_key(accept);
+        }
         let mut answer = None; // SixM v0.5: Some(load the add-ons)
-        if let Some(Live::Addons { job, ask, sure, plan, .. }) = &mut self.live {
+        if let Some(Live::Addons { job, ask, plan, .. }) = &mut self.live {
             match ask {
                 Some(q) => {
                     let (at, what) = (format!("{}:{}", plan.host, plan.port), &q.what);
-                    if q.before.is_some() {
-                        status_line(ui, BAD(), &format!("{at} isn't using the key it had when you allowed its add-ons. The host may have reinstalled it, or someone may be posing as it. Ask the host before you load anything."));
-                    }
                     status_line(ui, WARN(), &format!("{at} has add-ons: {what}. The game reads them directly, so only load them if you trust this server."));
-                    let was = q.before.map(|k| format!(" It was {} before.", sixm_assets::fingerprint(&k))).unwrap_or_default();
-                    status_line(ui, MUTED(), &format!("Server key {}.{was} The host can read the same one in the server's log.", sixm_assets::fingerprint(&q.key)));
-                    let first = q.before.is_some() && !*sure;
+                    status_line(ui, MUTED(), &format!("Server key {}. The host can read the same one in the server's log.", sixm_assets::fingerprint(&q.key)));
                     ui.horizontal(|ui| {
-                        let label = match (q.before.is_some(), first) {
-                            (false, _) => "Load them",
-                            (true, true) => "Accept the new key...",
-                            (true, false) => "The host confirmed it: load them",
-                        };
-                        if button(ui, label).on_hover_text("Remembered for this server.").clicked() {
-                            if first {
-                                *sure = true;
-                            } else {
-                                answer = Some(true);
-                            }
+                        if button(ui, "Load them").on_hover_text("Remembered for this server.").clicked() {
+                            answer = Some(true);
                         }
                         if button(ui, "Join without add-ons").clicked() {
                             answer = Some(false);
@@ -1007,8 +1038,81 @@ impl App {
         sessions::create(&meta, &join::stamp())
     }
 
-    /// LAUNCH: one game through larp's own series-s.cmd, its log in a new session folder.
+    /// LAUNCH: the server's key is checked first (`crate::trust`); `poll_live` goes on from there.
     fn launch_join(&mut self, req: &join::JoinRequest, plan: &join::Plan) {
+        self.start_key_check(req, plan, false);
+    }
+
+    /// Split screen, the same way. A server the launcher starts itself has nobody in between.
+    fn launch_split(&mut self, req: &join::JoinRequest, plan: &join::Plan) {
+        if self.s.split.local_server && !self.is_vodka() {
+            return self.launch_split_checked(req, plan);
+        }
+        self.start_key_check(req, plan, true);
+    }
+
+    fn start_key_check(&mut self, req: &join::JoinRequest, plan: &join::Plan, split: bool) {
+        let target = trust::Target {
+            host: plan.host.clone(),
+            port: plan.port,
+            relay: req.relay.clone(),
+            listed: self.via().key,
+            file: config::dir().join(trust::KNOWN_FILE),
+        };
+        match trust::Job::start(target.clone()) {
+            Ok(job) => self.live = Some(Live::Key { job, target, ask: None, sure: false, split, req: Box::new(req.clone()), plan: Box::new(plan.clone()) }),
+            Err(e) => self.notes.push((BAD(), format!("Couldn't check the server's key: {e}"))),
+        }
+    }
+
+    /// The server's key was checked: on to the launch, or the player is asked.
+    fn key_checked(&mut self, verdict: trust::Verdict) {
+        use trust::Verdict;
+        if let Verdict::Changed(c) = verdict {
+            if let Some(Live::Key { ask, .. }) = &mut self.live {
+                *ask = Some(c);
+            }
+            return;
+        }
+        let Some(Live::Key { split, req, plan, .. }) = self.live.take() else { return };
+        match &verdict {
+            Verdict::Unreadable(why) => return self.notes.push((BAD(), format!("Not joining: can't tell whether this is the server you joined before. {why}"))),
+            Verdict::First { key, also } => {
+                let also = also.as_ref().map(|a| format!(" It is the server you know as {a}.")).unwrap_or_default();
+                self.notes.push((MUTED(), format!("First join. Server key {}: SixM warns you if it ever changes.{also}", trust::fingerprint(key))));
+            }
+            _ => {}
+        }
+        self.launch_with_key(&req, &plan, split, verdict.key());
+    }
+
+    fn launch_with_key(&mut self, req: &join::JoinRequest, plan: &join::Plan, split: bool, key: Option<[u8; 32]>) {
+        let mut plan = plan.clone();
+        if let Some(k) = key {
+            plan.env.retain(|(name, _)| name != trust::KEY_SETTING);
+            plan.env.push((trust::KEY_SETTING.into(), revived_proto::hex32(&k)));
+        }
+        if split {
+            self.launch_split_checked(req, &plan);
+        } else {
+            self.launch_join_checked(req, &plan);
+        }
+    }
+
+    /// The player accepted the server's new key, or didn't.
+    fn answer_key(&mut self, accept: bool) {
+        let Some(Live::Key { target, ask, split, req, plan, .. }) = self.live.take() else { return };
+        let (true, Some(c)) = (accept, ask) else {
+            return self.notes.push((MUTED(), "Not joined. Nothing about you was sent to the server.".into()));
+        };
+        match trust::accept(&target, c.now) {
+            Ok(()) => self.launch_with_key(&req, &plan, split, Some(c.now)),
+            Err(e) => self.notes.push((BAD(), format!("Couldn't remember the new key: {e}"))),
+        }
+    }
+
+    /// One game through larp's own series-s.cmd, its log in a new session folder.
+    fn launch_join_checked(&mut self, req: &join::JoinRequest, plan: &join::Plan) {
         // SixM v0.5: the server's add-ons go in place first, when the player wants them.
         if !(self.s.addons && self.is_vodka()) {
             return self.launch_now(req, plan);
@@ -1028,11 +1132,12 @@ impl App {
             host: plan.host.clone(),
             port: plan.port,
             cache_mib: plan.env.iter().find(|(k, _)| k == "REVIVED_ASSET_CACHE_MIB").and_then(|(_, v)| v.parse().ok()).filter(|m| (1..1 << 24).contains(m)),
+            server_key: plan.env.iter().find(|(k, _)| k == trust::KEY_SETTING).and_then(|(_, v)| revived_proto::parse_hex32(v)),
             allowed: self.s.addon_keys.get(&addons::server_name(&plan.host, plan.port)).and_then(|k| sixm_assets::from_hex(k)),
             list,
         };
         match addons::Job::start(source) {
-            Ok(job) => self.live = Some(Live::Addons { job, ask: None, sure: false, req: Box::new(req.clone()), plan: Box::new(plan.clone()) }),
+            Ok(job) => self.live = Some(Live::Addons { job, ask: None, req: Box::new(req.clone()), plan: Box::new(plan.clone()) }),
             Err(e) => {
                 self.notes.push((WARN(), format!("Joining without add-ons: {e}")));
                 self.launch_now(req, plan);
@@ -1085,10 +1190,10 @@ impl App {
     }
 
     /// Split screen: the server if asked for, then game 1, and game 2 once game 1 is in the world.
-    fn launch_split(&mut self, req: &join::JoinRequest, plan: &join::Plan) {
+    fn launch_split_checked(&mut self, req: &join::JoinRequest, plan: &join::Plan) {
         if self.is_vodka() { // SixM: stale host presets cannot start a second game
             self.s.split.on = false;
-            return self.launch_join(req, plan);
+            return self.launch_join_checked(req, plan);
         }
         if self.s.split.local_server && self.server.is_none() {
             let Some(exe) = self.server_exe.clone() else {
@@ -1172,6 +1277,13 @@ impl App {
 
     /// About once a second while something runs: split screen's steps, and the end of a session.
     fn poll_live(&mut self) {
+        if let Some(Live::Key { job, ask, .. }) = &mut self.live {
+            let verdict = if ask.is_none() { job.poll() } else { None };
+            if let Some(v) = verdict {
+                self.key_checked(v);
+            }
+            return;
+        }
         if let Some(Live::Addons { job, ask, .. }) = &mut self.live { // SixM v0.5
             use revived_launcher::addons::Outcome;
             let outcome = if ask.is_none() { job.poll() } else { None };
@@ -1220,7 +1332,7 @@ impl App {
                     ended = Some(None);
                 }
             }
-            Some(Live::Addons { .. }) | None => {}
+            Some(Live::Key { .. } | Live::Addons { .. }) | None => {}
         }
         if let Some(dir) = ended {
             self.take_addons_out();
@@ -1764,6 +1876,21 @@ impl App {
                     self.s.addon_keys.clear();
                 }
             }
+        });
+        // SixM (protocol 26)
+        section(ui, "Known servers", "SixM remembers each server's key on your first join and warns you if it changes, so nobody can pose as it.");
+        card(ui, |ui| match revived_net::known::KnownServers::load(&config::dir().join(trust::KNOWN_FILE)) {
+            Ok(k) if k.is_empty() => drop(ui.label(text("None yet.", 14.5, INK()))),
+            Ok(mut k) => {
+                let n = k.len();
+                ui.label(text(format!("{n} server{} remembered.", if n == 1 { "" } else { "s" }), 14.5, INK()));
+                if button(ui, "Forget them all").on_hover_text("SixM can't tell you if a key changed before the next join.").clicked() {
+                    if let Err(e) = k.clear() {
+                        self.notes.push((BAD(), format!("Couldn't forget them: {e}")));
+                    }
+                }
+            }
+            Err(e) => status_line(ui, BAD(), &e.to_string()),
         });
         section(ui, "SixM files", "From the unzipped SixM release the launcher came in."); // SixM: name
         card(ui, |ui| {

@@ -17,6 +17,7 @@ pub mod sessions;
 pub mod sixm_version; // SixM: release versions with their -sixm.<n> suffix
 pub mod split;
 pub mod theme;
+pub mod trust; // SixM: the key each server had (protocol 26)
 pub mod update;
 mod mod_install;
 pub mod private_updates; // SixM: optional GitHub CLI access

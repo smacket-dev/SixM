@@ -134,9 +134,19 @@ impl Identity {
         scoped_public_key(&self.seed, scope)
     }
 
-    /// (public key, signature) answering a server's challenge.
-    pub fn sign(&self, scope: &[u8; 32], nonce: &[u8; 32]) -> ([u8; 32], [u8; 64]) {
-        sign_join(&self.seed, scope, nonce)
+    /// (public key, signature) answering a server's challenge on `channel` (docs/protocol.md "Encrypted channel").
+    pub fn sign(&self, scope: &[u8; 32], nonce: &[u8; 32], channel: &revived_proto::ChannelId) -> ([u8; 32], [u8; 64]) {
+        sign_join(&self.seed, scope, nonce, channel)
+    }
+
+    /// SixM (protocol 26): the public key players know a server holding this identity by (docs/sixm/server-identity.md).
+    pub fn server_key(&self) -> [u8; 32] {
+        revived_proto::server_public_key(&self.seed)
+    }
+
+    /// SixM (protocol 26): a server's signature of an encrypted channel.
+    pub fn sign_channel(&self, channel: &revived_proto::ChannelId) -> [u8; 64] {
+        revived_proto::sign_channel(&self.seed, channel)
     }
 
     /// SixM v0.3: the public key a server holding this identity uses with directories (docs/sixm/directory.md).

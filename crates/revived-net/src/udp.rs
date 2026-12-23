@@ -1,8 +1,14 @@
 //! Thin non-blocking UDP socket that speaks `Packet`s and drops anything that isn't one.
+//!
+//! SixM (protocol 26): packets travel only on encrypted channels ([`crate::secure`]). A server's socket answers key
+//! requests itself once it has the server's key ([`Socket::serve`]); a client's opens its channel first
+//! ([`Socket::dial`], [`Socket::dial_poll`]). In the clear there are only those two messages, status queries, and the
+//! Hello and Refuse that tell a peer of another protocol version why it can't join.
 
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 
+use crate::secure::{sealed_tag, Channels, Dial, Dialed};
 use revived_proto::{Header, Message, Packet};
 
 /// SixM: what a socket has moved. UDP payload bytes only, without IP and UDP headers.
@@ -44,6 +50,9 @@ pub struct Socket {
     nat: Option<Nat>,
     pub nat_dropped: u64,
     epoch: std::time::Instant,
+    /// SixM (protocol 26): the server's key and its players' channels, or the client's one channel.
+    channels: Option<Channels>,
+    dial: Option<Dial>,
 }
 
 impl Socket {
@@ -62,6 +71,8 @@ impl Socket {
             nat: None,
             nat_dropped: 0,
             epoch: std::time::Instant::now(),
+            channels: None,
+            dial: None,
         })
     }
 
@@ -75,9 +86,53 @@ impl Socket {
         self.inner.try_clone()
     }
 
+    /// SixM (protocol 26): a server's socket: answers clients that ask for an encrypted channel, with this key.
+    pub fn serve(&mut self, identity: crate::Identity) {
+        self.channels = Some(Channels::new(identity));
+    }
+
+    /// SixM (protocol 26): a client's socket: opens a channel to a server ([`Socket::dial_poll`]). `expected` is the key
+    /// the server must have, `version` our SixM version. Replaces an earlier channel.
+    pub fn dial(&mut self, expected: Option<[u8; 32]>, version: [u16; 3]) -> io::Result<()> {
+        self.dial = Some(Dial::new(expected, version)?);
+        Ok(())
+    }
+
+    /// Whether the client's channel is open: until then nothing can be sent.
+    pub fn dialed(&self) -> bool {
+        self.dial.as_ref().is_some_and(|d| d.channel().is_some())
+    }
+
+    /// Sends the key requests that are due to `to`, and says how the dial ended, once. Call it every loop.
+    pub fn dial_poll(&mut self, to: SocketAddr) -> Option<Dialed> {
+        let now = self.now_us();
+        let (out, news) = self.dial.as_mut()?.poll(to, now);
+        for p in out {
+            if let Ok(b) = p.encode() {
+                let _ = self.send_raw(&b, to);
+            }
+        }
+        news
+    }
+
+    fn now_us(&self) -> u64 {
+        self.epoch.elapsed().as_micros() as u64
+    }
+
+    /// Sends `p` sealed: a server on the channel the packet names, a client on its own.
     pub fn send(&self, p: &Packet, to: SocketAddr) -> io::Result<usize> {
-        let bytes = p.encode().map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        let bytes = self.seal(p, to, false)?;
         self.send_raw(&bytes, to)
+    }
+
+    /// `p` as the datagram [`Socket::send`] would send. `ahead`: to keep and send later, after any number of others.
+    pub fn seal(&self, p: &Packet, to: SocketAddr, ahead: bool) -> io::Result<Vec<u8>> {
+        let channel = match &self.channels {
+            Some(c) => c.get(&p.header.channel, to),
+            None => self.dial.as_ref().and_then(Dial::channel),
+        };
+        let channel = channel.ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no encrypted channel"))?;
+        channel.seal(p, ahead).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
     }
 
     /// Totals since the socket opened: every datagram sent or received, valid or not.
@@ -127,6 +182,7 @@ impl Socket {
             match self.inner.recv_from(&mut self.buf[..]) {
                 Ok((n, from)) => {
                     self.count(false, n);
+                    let now = self.now_us();
                     if let Some(nat) = &self.nat {
                         if !nat.allowed.borrow().contains(&from) {
                             self.nat_dropped += 1;
@@ -137,7 +193,6 @@ impl Socket {
                     if sixm_relay::wire::is_relay(bytes) {
                         match &mut self.relay {
                             Some(link) if from == link.relay => {
-                                let now = self.epoch.elapsed().as_micros() as u64;
                                 let got = link.handle(bytes, now).map(|(player, payload)| (player, payload.to_vec()));
                                 for (b, to) in link.answers() {
                                     if let Ok(n) = self.inner.send_to(&b, to) {
@@ -145,16 +200,17 @@ impl Socket {
                                     }
                                 }
                                 if let Some((player, payload)) = got {
-                                    let before = (self.queries.len(), self.mismatched.len());
-                                    let p = take(&payload, player, &mut self.queries, &mut self.mismatched, &mut self.rejected);
+                                    let got = self.take(&payload, player, now);
                                     // Only something that proved to be ours routes the player through the relay.
-                                    if p.is_some() || before != (self.queries.len(), self.mismatched.len()) {
+                                    if !matches!(got, Got::Nothing) {
                                         if let Some(link) = &mut self.relay {
                                             link.saw_relayed(player, now);
                                         }
                                     }
-                                    if let Some(p) = p {
-                                        return Ok(Some((p, player)));
+                                    match got {
+                                        Got::Packet(p) => return Ok(Some((p, player))),
+                                        Got::Asked(Some(answer)) => drop(self.send_raw(&answer, player)),
+                                        _ => {}
                                     }
                                 }
                             }
@@ -168,12 +224,22 @@ impl Socket {
                         }
                         continue;
                     }
-                    if let Some(p) = take(&self.buf[..n], from, &mut self.queries, &mut self.mismatched, &mut self.rejected) {
-                        // A valid packet straight from a relayed player: it moved to the direct path.
-                        if let Some(link) = &mut self.relay {
-                            link.saw_direct(from);
+                    let bytes = bytes.to_vec();
+                    match self.take(&bytes, from, now) {
+                        Got::Packet(p) => {
+                            // A valid packet straight from a relayed player: it moved to the direct path.
+                            if let Some(link) = &mut self.relay {
+                                link.saw_direct(from);
+                            }
+                            return Ok(Some((p, from)));
                         }
-                        return Ok(Some((p, from)));
+                        // The answer goes back the way the request came, whatever path the player used before.
+                        Got::Asked(Some(answer)) => {
+                            if let Ok(n) = self.inner.send_to(&answer, from) {
+                                self.count(true, n);
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
@@ -248,38 +314,70 @@ struct Nat {
     allowed: std::cell::RefCell<std::collections::HashSet<SocketAddr>>,
 }
 
-/// One datagram's meaning: a packet to return, or a status query or other-version Hello kept for the server.
-fn take(b: &[u8], from: SocketAddr, queries: &mut Vec<(u32, SocketAddr)>, mismatched: &mut Vec<MismatchedHello>, rejected: &mut u64) -> Option<Packet> {
-    match Packet::decode(b) {
-        Ok(p) => Some(p),
-        Err(_) => match revived_proto::info::parse_query(b) {
-            Some(nonce) => {
-                if queries.len() >= 64 {
-                    queries.remove(0);
-                }
-                queries.push((nonce, from));
-                None
+/// One datagram's meaning.
+enum Got {
+    Packet(Packet),
+    /// Something of ours that isn't for the caller (a status query, a key request, an other-version Hello), with a key
+    /// request's answer.
+    Asked(Option<Vec<u8>>),
+    Nothing,
+}
+
+impl Socket {
+    fn take(&mut self, b: &[u8], from: SocketAddr, now_us: u64) -> Got {
+        let got = self.take_one(b, from, now_us);
+        if matches!(got, Got::Nothing) {
+            self.rejected += 1;
+        }
+        got
+    }
+
+    fn take_one(&mut self, b: &[u8], from: SocketAddr, now_us: u64) -> Got {
+        if sealed_tag(b).is_some() {
+            let p = match (&mut self.channels, &mut self.dial) {
+                (Some(c), _) => c.open(b, from, now_us),
+                (None, Some(d)) => d.open(b),
+                _ => None,
+            };
+            return p.map_or(Got::Nothing, Got::Packet);
+        }
+        // In the clear: only what comes before a channel, or never gets one.
+        if let Ok(p) = Packet::decode(b) {
+            return match (&p.msg, &mut self.channels, &mut self.dial) {
+                (Message::KeyRequest { key }, Some(c), _) => Got::Asked(c.answer(*key, from, now_us)),
+                (Message::ServerKey { .. }, None, Some(d)) => if d.answered(&p, from) { Got::Asked(None) } else { Got::Nothing },
+                // A server of another protocol version says why it refuses, stamped with ours. Only while no server has
+                // proved its key: after that it's forged.
+                (Message::Refuse { .. }, None, Some(d)) if d.waiting_for(from) => Got::Packet(p),
+                // The blank Hello beside a key request, for servers of other versions.
+                (Message::Hello { .. }, Some(_), _) => Got::Asked(None),
+                _ => Got::Nothing,
+            };
+        }
+        if let Some(nonce) = revived_proto::info::parse_query(b) {
+            if self.queries.len() >= 64 {
+                self.queries.remove(0);
             }
-            // SixM v0.2: another protocol version. Its Hello is kept for an explicit refusal;
-            // its Refuse is passed on (the layout is shared), so a client can show why.
-            None => match Packet::decode_mismatched(b) {
-                Ok(m) => match m.msg {
-                    Message::Hello { version, .. } => {
-                        *rejected += 1;
-                        if mismatched.len() >= 64 {
-                            mismatched.remove(0);
-                        }
-                        mismatched.push(MismatchedHello { proto: m.proto, from, version });
-                        None
+            self.queries.push((nonce, from));
+            return Got::Asked(None);
+        }
+        // SixM v0.2: another protocol version. Its Hello is kept for an explicit refusal; a Refuse stamped with its own
+        // version is passed on under the same rule.
+        match Packet::decode_mismatched(b) {
+            Ok(m) => match m.msg {
+                Message::Hello { version, .. } => {
+                    if self.mismatched.len() >= 64 {
+                        self.mismatched.remove(0);
                     }
-                    msg => Some(Packet { header: Header::default(), events: Vec::new(), msg }),
-                },
-                Err(_) => {
-                    *rejected += 1;
-                    None
+                    self.mismatched.push(MismatchedHello { proto: m.proto, from, version });
+                    self.rejected += 1;
+                    Got::Asked(None)
                 }
+                msg if self.dial.as_ref().is_some_and(|d| d.waiting_for(from)) => Got::Packet(Packet { header: Header::default(), events: Vec::new(), msg }),
+                _ => Got::Nothing,
             },
-        },
+            Err(_) => Got::Nothing,
+        }
     }
 }
 
@@ -288,28 +386,64 @@ mod tests {
     use super::*;
     use revived_proto::{Header, Message};
 
-    #[test]
-    fn loopback_round_trip_and_garbage_is_skipped() {
-        let a = Socket::bind("127.0.0.1:0").unwrap();
-        let mut b = Socket::bind("127.0.0.1:0").unwrap();
-        let to = b.local_addr().unwrap();
-        a.inner.send_to(b"not a packet", to).unwrap();
-        let p = Packet { header: Header { seq: 7, ..Default::default() }, events: vec![], msg: Message::Ping { t0: 5 } };
-        a.send(&p, to).unwrap();
-        let mut got = None;
+    /// A client and a server socket with an open channel, and the client as the server sees it.
+    fn pair() -> (Socket, Socket, SocketAddr) {
+        let (mut c, mut s) = (Socket::bind("127.0.0.1:0").unwrap(), Socket::bind("127.0.0.1:0").unwrap());
+        s.serve(crate::Identity::from_seed([1; 32]));
+        c.dial(None, [0, 0, 1]).unwrap();
+        let to = s.local_addr().unwrap();
         for _ in 0..200 {
-            if let Some((q, _)) = b.recv().unwrap() {
-                got = Some(q);
+            if let Some(d) = c.dial_poll(to) {
+                assert_eq!(d, Dialed::Ready { key: crate::Identity::from_seed([1; 32]).server_key(), from: to });
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            assert!(s.recv().unwrap().is_none() && c.recv().unwrap().is_none());
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        let len = p.encode().unwrap().len() as u64;
-        assert_eq!(got, Some(p));
-        assert_eq!(b.rejected, 1);
-        // The garbage was sent around the counters; both arrivals count.
-        assert_eq!(a.traffic(), Traffic { datagrams_out: 1, bytes_out: len, ..Default::default() });
-        assert_eq!(b.traffic(), Traffic { datagrams_in: 2, bytes_in: len + 12, ..Default::default() });
+        assert!(c.dialed());
+        (c, s, to)
+    }
+
+    fn ping(t0: u64) -> Packet {
+        Packet { header: Header { seq: 7, ..Default::default() }, events: vec![], msg: Message::Ping { t0 } }
+    }
+
+    #[test]
+    fn packets_travel_sealed_and_everything_else_is_skipped() {
+        let (mut c, mut s, to) = pair();
+        let (sent, got) = (c.traffic(), s.traffic());
+        c.inner.send_to(b"not a packet", to).unwrap();
+        // A real packet in the clear, as an onlooker who knows the session could forge it.
+        c.inner.send_to(&ping(4).encode().unwrap(), to).unwrap();
+        c.send(&ping(5), to).unwrap();
+        let (p, from) = recv_one(&mut s).unwrap();
+        assert_eq!(p.msg, Message::Ping { t0: 5 });
+        assert_eq!(s.rejected, 2);
+        let len = (ping(5).encode().unwrap().len() + crate::secure::SEALED_OVERHEAD) as u64;
+        // The first two were sent around the counters; all three arrivals count.
+        assert_eq!(c.traffic().bytes_out - sent.bytes_out, len);
+        assert_eq!((s.traffic().datagrams_in - got.datagrams_in, s.traffic().bytes_in - got.bytes_in), (3, 12 + ping(4).encode().unwrap().len() as u64 + len));
+        // The answer goes out on the channel it names, and never without one.
+        assert!(s.send(&ping(6), from).is_err());
+        s.send(&Packet { header: Header { channel: p.header.channel, ..Default::default() }, ..ping(6) }, from).unwrap();
+        assert_eq!(recv_one(&mut c).unwrap().0.msg, Message::Ping { t0: 6 });
+        // Once the server proved its key, a Refuse in the clear is forged.
+        let refuse = crate::raw(Message::Refuse { reason: revived_proto::RefuseReason::Rejected, text: "go away".into() });
+        s.send_raw(&refuse.encode().unwrap(), from).unwrap();
+        s.send_raw(&refuse.encode_as(revived_proto::PROTO + 1).unwrap(), from).unwrap();
+        s.send(&Packet { header: Header { channel: p.header.channel, ..Default::default() }, ..ping(8) }, from).unwrap();
+        assert_eq!(recv_one(&mut c).unwrap().0.msg, Message::Ping { t0: 8 });
+        assert_eq!(c.rejected, 2);
+    }
+
+    #[test]
+    fn nothing_is_sent_before_the_server_proved_its_key() {
+        let mut c = Socket::bind("127.0.0.1:0").unwrap();
+        let to = SocketAddr::from(([127, 0, 0, 1], 9));
+        assert!(c.send(&ping(1), to).is_err());
+        c.dial(Some([3; 32]), [0, 0, 1]).unwrap();
+        assert!(c.send(&ping(1), to).is_err());
+        assert_eq!(c.traffic(), Traffic::default());
     }
 
     fn recv_one(s: &mut Socket) -> Option<(Packet, SocketAddr)> {
@@ -333,12 +467,18 @@ mod tests {
         let mut bytes = hello.encode().unwrap();
         bytes[4..6].copy_from_slice(&(PROTO - 1).to_le_bytes());
         client.send_raw(&bytes, to_server).unwrap();
-        let ping = Packet { header: Header::default(), events: vec![], msg: Message::Ping { t0: 1 } };
-        server.send(&ping, to_server).unwrap(); // something valid after it, so recv returns
-        assert_eq!(recv_one(&mut server).map(|p| p.0), Some(ping));
+        for _ in 0..200 {
+            assert!(server.recv().unwrap().is_none());
+            if !server.mismatched.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         assert_eq!(server.mismatched, vec![MismatchedHello { proto: PROTO - 1, from: to_client, version: [0, 0, 91] }]);
         // The answer in the sender's version reaches a client of any version as a Refuse.
         let refuse = Packet { header: Header::default(), events: vec![], msg: Message::Refuse { reason: RefuseReason::WrongVersion, text: "update".into() } };
+        client.dial(None, [0, 0, 1]).unwrap();
+        client.dial_poll(to_server);
         server.send_raw(&refuse.encode_as(PROTO + 1).unwrap(), to_client).unwrap();
         assert_eq!(recv_one(&mut client).map(|p| p.0), Some(refuse));
     }

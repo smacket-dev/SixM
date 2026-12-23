@@ -35,11 +35,10 @@ The game's own number and name for each file type, and how loose files are laid 
    them. **Load them** is remembered for that address; **Forget** in Settings undoes it. The launcher then puts them in
    `mods\loose\!sixm` and starts VODKA. **Join without add-ons** skips them, also halfway through a download.
 
-Only say yes to a server you trust. The server signs its file list, and a yes also remembers the server's key. If the
-address later answers with another key, the launcher shows the old and the new one and asks twice before it downloads
-anything; a list with
-no signature or a wrong one is never used. So nobody on the network between you can swap the files later. The first time
-is the one it can't check for you: compare the server key it shows with the one in the host's log.
+Only say yes to a server you trust. The server signs its file list with [the key it is known by](server-identity.md),
+which the launcher checks before every join. If the key changed, the launcher shows the old and the new one and stops, and after you
+accept the new one it asks about add-ons again. A list with no signature or another key's is never used, so nobody on
+the network between you can swap the files. On a first join, compare the server key with the one in the host's log.
 
 - When the game closes, the launcher takes the files out. If you closed the launcher first, it does so the next time
   it opens or joins. Until then, a game started from VODKA itself still has them. If it can't take them out, it doesn't
@@ -94,10 +93,9 @@ add-ons: 2 models, 1 texture file, 2 map files for the game to load, from cars, 
 
 ### The server's key
 
-`assets: signed; server key 1a2b ...` in the log names the key players see. The secret is in `sixm-server.key` in the
-server's folder, made on the first start. Keep it private and back it up (the server limits the file
-to your account, and logs a warning when it can't): with a new one, every player is warned and
-asked again. If it can't be read, the log says so and launchers don't load the add-ons.
+`assets: signed; server key 1a2b ...` in the log names the key players see. It is the key players
+know the whole server by: see [server identity](server-identity.md#for-hosts) for backing up and replacing
+`sixm-server.key`.
 
 ### Conflicts
 

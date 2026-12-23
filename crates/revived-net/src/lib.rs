@@ -12,6 +12,7 @@ mod clock;
 mod conn;
 pub mod identity; // SixM v0.3: the player's persistent key
 mod interp;
+pub mod known; // SixM: the key each server had (docs/sixm/server-identity.md)
 pub mod latent; // SixM v0.4: latent script events (protocol 21)
 pub mod netevent; // SixM v0.4: script network events (protocol 5)
 pub mod netview; // SixM v0.2: network entities as a receiver sees them
@@ -21,6 +22,7 @@ pub mod path;
 pub mod route; // SixM: direct path, hole punching or relay (docs/sixm/hosting.md)
 pub mod resources; // SixM v0.4: client scripts from the server (protocol 6)
 pub mod statebag; // SixM v0.2: state bags as a client holds them (protocol 2)
+pub mod secure; // SixM: encrypted channels and server keys (protocol 26)
 mod seq;
 mod udp;
 

@@ -268,11 +268,19 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
         exe_sha256: exe_hash.unwrap_or([0; 32]),
         identity,
     };
+    // SixM (protocol 26): the key this server must prove: the one the launcher checked, or the one remembered here.
+    let trust = match (cfg.server_key.as_str(), revived_net::proto::parse_hex32(&cfg.server_key)) {
+        (text, None) if !text.is_empty() => Err("server_key (SIXM_SERVER_KEY) isn't 64 hex digits".to_string()),
+        (_, accepted) => {
+            let name = cfg.server.trim().to_ascii_lowercase();
+            revived_net::known::Trust::new(&crate::sixm::names::known_servers_file(&dir), &name, server, accepted).map_err(|e| e.to_string())
+        }
+    };
     let nlog = log.clone();
     let nstop = stop.clone();
     if let Err(e) = std::thread::Builder::new()
         .name("revived-net".into())
-        .spawn(move || super::net::run(server, relay, link_cfg, epoch, to_tick, from_tick, nstop, true, move |l| nlog.line(&l)))
+        .spawn(move || super::net::run(server, relay, trust, link_cfg, epoch, to_tick, from_tick, nstop, true, move |l| nlog.line(&l)))
     {
         log.line(&format!("off: can't start the net thread: {e}"));
         return 0;

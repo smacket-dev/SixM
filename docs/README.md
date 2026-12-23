@@ -9,7 +9,7 @@
 - [Web dashboard](sixm/dashboard.md) and [in-game admin menu](sixm/admin-menu.md)
 - [Resource limits and resmon](sixm/resource-limits.md)
 - [Hosting behind a home router](sixm/hosting.md)
-- [Joining and the queue](sixm/joining.md)
+- [Joining and the queue](sixm/joining.md) and [server identity](sixm/server-identity.md)
 - [Client mod policy](sixm/client-mods.md)
 - [Server directory and invite codes](sixm/directory.md)
 - [Health checks and restarts](sixm/monitoring.md) and [server updates](sixm/updates.md)

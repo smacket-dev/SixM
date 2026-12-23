@@ -2,8 +2,8 @@
 //! (docs/sixm/addons.md). The game takes added files only while it starts, so the launcher does this, not the client.
 //!
 //! Off unless the player turns it on, and asked once per server: the files come from whoever runs the server, and the
-//! game reads them without SixM's sandbox. The server signs its file list; the key it had when the player said yes is
-//! remembered, and another key asks again, so someone on the network can't swap the files later. They also need vicerpf's mod loader, which the player installs; SixM never delivers programs.
+//! game reads them without SixM's sandbox. The server signs its file list with the key it is known by
+//! (`crate::trust`), so someone on the network can't swap the files, and another key asks again. They also need vicerpf's mod loader, which the player installs; SixM never delivers programs.
 //! Nothing here stops a join: without its add-ons the game still connects.
 
 use std::io;
@@ -102,10 +102,7 @@ fn resolve(host: &str, port: u16) -> io::Result<SocketAddr> {
     all.iter().find(|a| a.is_ipv4()).or(all.first()).copied().ok_or_else(|| io::Error::other("no address"))
 }
 
-/// How a server is remembered once the player said yes to its add-ons.
-pub fn server_name(host: &str, port: u16) -> String {
-    format!("{}:{port}", host.to_ascii_lowercase())
-}
+pub use revived_net::known::server_name;
 
 /// How getting add-ons ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,8 +122,6 @@ pub struct Question {
     pub what: String,
     /// The key to remember with a yes.
     pub key: [u8; 32],
-    /// The key it had when the player said yes to this address before, if that was another one.
-    pub before: Option<[u8; 32]>,
     /// The list this is about. Another one after the yes is asked about again.
     pub list: Digest,
 }
@@ -148,6 +143,8 @@ pub struct Source {
     pub host: String,
     pub port: u16,
     pub cache_mib: Option<u64>,
+    /// The key the server proved for this join. The list must be signed with it.
+    pub server_key: Option<[u8; 32]>,
     /// The key this server had when the player said yes to its add-ons. None: they haven't.
     pub allowed: Option<[u8; 32]>,
     /// The list the player said yes to just now ([`Question::list`]). None: any this key signed.
@@ -184,6 +181,9 @@ fn try_prepare(src: &Source, stop: &Stop, progress: &mut dyn FnMut(&Progress)) -
         Err(SyncError::Unsigned) if http.manifest().is_ok_and(|m| offered(&m).is_ok_and(|p| p.addons.is_empty())) => return Ok(Outcome::Without(NONE.into())),
         Err(e) => return Err(e.to_string()),
     };
+    if src.server_key.is_some_and(|k| k != key) {
+        return Err("its file list is signed with another key than the server's own".into());
+    }
     let id = sixm_assets::digest(&manifest);
     if src.allowed != Some(key) || src.list.is_some_and(|l| l != id) {
         let manifest = AssetManifest::parse(&manifest, &Limits::default()).map_err(|e| e.to_string())?;
@@ -192,7 +192,7 @@ fn try_prepare(src: &Source, stop: &Stop, progress: &mut dyn FnMut(&Progress)) -
             return Ok(Outcome::Without(NONE.into()));
         }
         let mib = manifest.unique_bytes() as f64 / 1048576.0;
-        return Ok(Outcome::Ask(Question { what: format!("{} ({mib:.1} MiB to download with its other files)", plan.summary()), key, before: src.allowed.filter(|k| *k != key), list: id }));
+        return Ok(Outcome::Ask(Question { what: format!("{} ({mib:.1} MiB to download with its other files)", plan.summary()), key, list: id }));
     }
     let fetch = Stoppable { inner: http, manifest, stop };
     let cache = Cache::open(&st.cache_dir(), src.cache_mib.unwrap_or(CACHE_MIB) << 20).map_err(|e| e.to_string())?;
@@ -314,7 +314,7 @@ mod tests {
         std::fs::write(root.join("mods/loose/mine/stream/Banshee.zft"), "mine").unwrap();
         let car = sample_resource(1, 4096);
         let s = server(t.path(), &[("stream/banshee.zft", car.clone()), ("stream/x/banshee.zft", sample_resource(2, 64)), ("stream/cut.zdr", b"RSC8".to_vec())]);
-        let src = Source { root: root.clone(), host: "127.0.0.1".into(), port: s.addr.port(), cache_mib: None, allowed: None, list: None };
+        let src = Source { root: root.clone(), host: "127.0.0.1".into(), port: s.addr.port(), cache_mib: None, server_key: None, allowed: None, list: None };
         let run = || prepare(&src, &Stop::default(), &mut |_| {});
         let why = |o: Outcome| match o {
             Outcome::Without(w) => w,
@@ -328,14 +328,16 @@ mod tests {
         assert!(why(run()).contains("doesn't sign its file list"));
         sign(&s, 1);
         let Outcome::Ask(q) = run() else { panic!() };
-        assert_eq!((q.what.as_str(), q.before), ("2 models (0.0 MiB to download with its other files)", None));
+        assert_eq!(q.what, "2 models (0.0 MiB to download with its other files)");
         let other = Source { allowed: Some([9; 32]), ..src.clone() };
-        assert_eq!(prepare(&other, &Stop::default(), &mut |_| {}), Outcome::Ask(Question { before: Some([9; 32]), ..q.clone() }));
+        assert_eq!(prepare(&other, &Stop::default(), &mut |_| {}), Outcome::Ask(q.clone()), "a yes to another key");
+        let posing = Source { server_key: Some([9; 32]), ..src.clone() };
+        assert!(why(prepare(&posing, &Stop::default(), &mut |_| {})).contains("signed with another key"));
         let newer = Source { allowed: Some(q.key), list: Some([9; 32]), ..src.clone() };
         assert_eq!(prepare(&newer, &Stop::default(), &mut |_| {}), Outcome::Ask(q.clone()), "not the list the yes was for");
         assert!(!root.join("mods/sixm-cache").exists(), "nothing is downloaded before the player says yes");
 
-        let src = Source { allowed: Some(q.key), list: Some(q.list), ..src };
+        let src = Source { server_key: Some(q.key), allowed: Some(q.key), list: Some(q.list), ..src };
         let run = || prepare(&src, &Stop::default(), &mut |_| {});
         let Outcome::Ready(said) = run() else { panic!() };
         assert_eq!(said[0], "Add-ons ready: 1 model.");

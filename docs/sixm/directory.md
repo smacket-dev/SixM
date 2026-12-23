@@ -46,8 +46,7 @@ launcher, Host offers Public and Private once Settings > You names a directory.
   from which its directory key is derived, the same way a player's per-server key is (protocol 3
   identity crypto, [protocol.md](../protocol.md#player-identity-sixm-v03-protocol-3)). Keep it
   secret and back it up. Losing it gives the server a new join code
-  and makes launchers ask again about its [add-ons](addons.md#the-servers-key), which it signs with another key from
-  the same seed.
+  and warns every player, because the [key players know it by](server-identity.md) comes from the same seed.
 - **Heartbeats.** Every 60 seconds the server sends its name, description, tags, player count,
   limit, version, password flag, PvP rule and world sync flag. A heartbeat failing never affects
   the game. A failure is logged once, and heartbeats keep trying every minute.
@@ -85,6 +84,10 @@ don't matter, and `O`, `I` and `L` are read as `0`, `1` and `1`.
 A server behind a home router can name a [relay](hosting.md) in its heartbeats (an optional `relay`
 field, ignored by older directories and launchers). Lookups and the list then carry it, and the game
 tries hole punching first and joins through the relay if the direct path stays silent.
+
+Heartbeats also carry the server's public key (an optional `server_key` field, 64 hex digits, ignored by older
+directories and launchers). Lookups and the list pass it on, so a player's first join by code is
+[checked](server-identity.md) too. A key the player already remembers for the address wins.
 
 In the launcher, players type a code into "Invite code" on Servers. The launcher asks the
 directory set in Settings > You and joins the address it returns. Direct addresses still work

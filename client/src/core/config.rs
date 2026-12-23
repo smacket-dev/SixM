@@ -32,6 +32,9 @@ pub struct Config {
     pub server: String,
     /// SixM: a relay to try hole punching through and join through if the direct path stays silent (empty: none).
     pub relay: String,
+    /// SixM (protocol 26): the key (64 hex digits) the launcher checked, which the server must prove (empty: the one
+    /// remembered from the last join, or any on the first).
+    pub server_key: String,
     pub name: String,
     pub password: String,
     pub enabled: bool,
@@ -58,6 +61,7 @@ impl Default for Config {
         Self {
             server: String::new(),
             relay: String::new(),
+            server_key: String::new(),
             name: "player".into(),
             password: String::new(),
             enabled: true,
@@ -150,6 +154,7 @@ impl Config {
         match key {
             "server" => self.server = v.trim().to_string(),
             "relay" => self.relay = v.trim().to_string(), // SixM
+            "server_key" => self.server_key = v.trim().to_string(), // SixM (protocol 26)
             "name" => self.name = v.trim().to_string(),
             "password" => self.password = v.to_string(),
             "enabled" => self.enabled = boolean(v, line)?,
@@ -186,6 +191,7 @@ impl Config {
         for (var, key) in [
             ("REVIVED_SERVER", "server"),
             ("REVIVED_RELAY", "relay"), // SixM: SIXM_RELAY
+            ("REVIVED_SERVER_KEY", "server_key"), // SixM: SIXM_SERVER_KEY
             ("REVIVED_NAME", "name"),
             ("REVIVED_PASSWORD", "password"),
             ("REVIVED_ENABLED", "enabled"),

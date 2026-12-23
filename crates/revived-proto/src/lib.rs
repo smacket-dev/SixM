@@ -26,8 +26,8 @@ pub mod info;
 pub use anim::EntityRef;
 pub use ambient::{ambient_flags, AmbientEntity, AmbientKind, AMBIENT_ENTITY_LEN, AMBIENT_POPULATION_OFF, AMBIENT_RADIUS_M, MAX_AMBIENT_PER_MSG};
 pub use auth::{
-    directory_public_key, hex32, parse_hex32, password_hash, scoped_public_key, sha256, sign_assets, sign_directory, sign_join, sixm_identifier, verify_assets, verify_directory,
-    verify_join, DIRECTORY_CONTEXT, IDENTIFIER_HEX, JOIN_PROOF_CONTEXT,
+    directory_public_key, fingerprint, hex32, parse_hex32, password_hash, scoped_public_key, server_public_key, sha256, sign_assets, sign_channel, sign_directory, sign_join, sixm_identifier, verify_assets, verify_channel, verify_directory,
+    verify_join, ChannelId, DIRECTORY_CONTEXT, IDENTIFIER_HEX, JOIN_PROOF_CONTEXT,
 };
 pub use codec::{Error, Reader, Result, Writer};
 pub use delta::StateDelta;

@@ -55,6 +55,8 @@ pub struct Stats {
 
 pub struct Connection {
     pub session: u32,
+    /// SixM (protocol 26): the encrypted channel this session's packets go out on, and must come in on.
+    pub channel: revived_proto::ChannelId,
     next_seq: u16,
     /// `next_seq` counted without wrapping.
     next_index: u64,
@@ -93,6 +95,7 @@ impl Connection {
     pub fn new(session: u32) -> Self {
         Self {
             session,
+            channel: Default::default(),
             next_seq: 0,
             next_index: 0,
             sent: Box::new([Sent::default(); SENT_WINDOW]),
@@ -196,7 +199,7 @@ impl Connection {
     }
 
     fn unsequenced(&self, msg: Message) -> Packet {
-        Packet { header: Header { session: self.session, ..Default::default() }, events: Vec::new(), msg }
+        Packet { header: Header { session: self.session, channel: self.channel, ..Default::default() }, events: Vec::new(), msg }
     }
 
     fn fill_in_flight(&mut self) {
@@ -214,6 +217,7 @@ impl Connection {
     pub fn build_detached(&self, msg: Message, ahead: u16) -> Packet {
         let header = Header {
             session: self.session,
+            channel: self.channel,
             seq: self.next_seq.wrapping_add(ahead),
             ack: self.remote_seq.unwrap_or(u16::MAX),
             ack_bits: if self.remote_seq.is_some() { self.recv_bits } else { 0 },
@@ -227,6 +231,7 @@ impl Connection {
         self.next_seq = self.next_seq.wrapping_add(1);
         let header = Header {
             session: self.session,
+            channel: self.channel,
             seq,
             ack: self.remote_seq.unwrap_or(u16::MAX),
             ack_bits: if self.remote_seq.is_some() { self.recv_bits } else { 0 },

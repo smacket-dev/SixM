@@ -33,7 +33,7 @@ fn challenge(w: &mut World, name: &str, from: SocketAddr) -> [u8; 32] {
 }
 
 fn proof(id: &Identity, nonce: [u8; 32]) -> Packet {
-    let (key, signature) = id.sign(&SCOPE, &nonce);
+    let (key, signature) = id.sign(&SCOPE, &nonce, &[0; 32]);
     revived_net::raw(Message::AuthProof { nonce, key, signature })
 }
 
@@ -63,12 +63,12 @@ fn a_join_without_a_valid_proof_is_never_admitted() {
     // Someone else's public key with my signature: claiming their identity.
     let victim = Identity::for_bot("victim");
     let nonce = challenge(&mut w, "mallory", from);
-    let (_, signature) = me.sign(&SCOPE, &nonce);
+    let (_, signature) = me.sign(&SCOPE, &nonce, &[0; 32]);
     let p = revived_net::raw(Message::AuthProof { nonce, key: victim.public_key(&SCOPE), signature });
     assert_eq!(refused(&ask(&mut w, p, from)), Some(RefuseReason::Identity));
     // Signed for another server (scope): useless here.
     let nonce = challenge(&mut w, "mallory", from);
-    let (key, signature) = me.sign(&[1; 32], &nonce);
+    let (key, signature) = me.sign(&[1; 32], &nonce, &[0; 32]);
     let p = revived_net::raw(Message::AuthProof { nonce, key, signature });
     assert_eq!(refused(&ask(&mut w, p, from)), Some(RefuseReason::Identity));
     // All zeros, and a proof nobody asked this address for.
