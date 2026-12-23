@@ -149,10 +149,9 @@ pub(crate) fn split_url(url: &str) -> Option<(bool, String, bool, String)> {
     let authority = &rest[..end];
     // Userinfo is dropped, as browsers send it as a header rather than part of the host.
     let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, _)) => (h, true),
-        None => (authority, false),
-    };
+    // An IPv6 address has colons of its own, inside brackets.
+    let split = if authority.starts_with('[') { authority.find("]:").map(|i| i + 1) } else { authority.rfind(':') };
+    let (host, port) = split.map_or((authority, false), |i| (&authority[..i], true));
     let tail = &rest[end..];
     let path = tail.split(['?', '#']).next().unwrap_or("");
     Some((https, host.to_ascii_lowercase(), port, path.to_string()))
@@ -160,7 +159,14 @@ pub(crate) fn split_url(url: &str) -> Option<(bool, String, bool, String)> {
 
 /// This computer: pages never reach it (the local dashboard and other local services live there).
 pub(crate) fn loopback(host: &str) -> bool {
-    host == "localhost" || host.ends_with(".localhost") || host.starts_with("127.") || host == "[::1]" || host == "0.0.0.0" || host == "[::]"
+    let host = host.trim_end_matches('.');
+    if let Some(v6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        // Unreadable ones are refused too: no page needs them.
+        return v6.parse::<std::net::Ipv6Addr>().map_or(true, |ip| {
+            ip.is_loopback() || ip.is_unspecified() || ip.to_ipv4().is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+        });
+    }
+    host == "localhost" || host.ends_with(".localhost") || host.starts_with("127.") || host == "0.0.0.0"
 }
 
 /// Routes a request made by `view_resource`'s page.
@@ -297,9 +303,10 @@ mod tests {
         assert_eq!(route(&s, "hud", &r("GET", "https://fonts.example.com/a.css")), Route::Pass);
         assert!(matches!(route(&s, "hud", &r("GET", "http://hud/close")), Route::Refuse { status: 404, .. }));
         assert!(matches!(route(&s, "hud", &r("GET", "http://router/admin")), Route::Refuse { status: 404, .. }));
-        for local in ["http://localhost:30120/x", "https://127.0.0.1/", "http://[::1]:80/", "http://app.localhost/"] {
+        for local in ["http://localhost:30120/x", "https://127.0.0.1/", "http://[::1]:80/", "http://app.localhost/", "http://localhost.:30120/", "http://127.0.0.1./", "http://[::1]/", "http://[::ffff:127.0.0.1]/", "http://[::]/x"] {
             assert!(matches!(route(&s, "hud", &r("GET", local)), Route::Refuse { status: 403, .. }), "{local}");
         }
+        assert_eq!(route(&s, "hud", &r("GET", "https://[2606:4700::1111]:443/x")), Route::Pass);
         assert_eq!(route(&s, "hud", &r("GET", "https://user@hud/x")), Route::Callback { name: "x".into() });
         assert!(matches!(route(&s, "hud", &r("GET", "https://x@bank/y")), Route::Refuse { status: 403, .. }));
         assert_eq!(route(&s, "hud", &r("GET", "data:text/plain,hi")), Route::Pass);

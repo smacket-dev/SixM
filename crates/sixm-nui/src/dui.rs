@@ -18,6 +18,10 @@ pub const MAX_OPEN: usize = 16;
 pub const MAX_SIDE: u32 = 2048;
 /// Pixels of all open pages together (eight at 1920x1080).
 pub const MAX_PIXELS: u64 = 8 * 1920 * 1080;
+/// Pages a resource may open at once, and one more each [`OPEN_EVERY_MS`]: each opens a browser view, which
+/// takes the browser some work. Past that they wait, and only the newest address of each counts.
+pub const OPEN_BURST: u32 = MAX_PER_RESOURCE as u32 * 2;
+pub const OPEN_EVERY_MS: u64 = 500;
 /// Longest page address.
 pub const MAX_URL: usize = 8 * 1024;
 /// Runtime texture dictionaries, and textures, over all resources.
@@ -48,13 +52,18 @@ struct Dui {
     url: String,
     size: (u32, u32),
     view: ViewId,
+    /// The browser was told to open it.
+    started: bool,
 }
 
 /// Open in-world pages by the number scripts hold, and runtime textures by (dictionary, name), lowercase.
 #[derive(Debug, Default)]
 pub(crate) struct Duis {
     open: BTreeMap<u32, Dui>,
-    dicts: Vec<String>,
+    /// Runtime texture dictionaries: name -> (the resource that made it, its number).
+    dicts: BTreeMap<String, (String, u32)>,
+    /// Opens each resource still has, and since when.
+    opens: BTreeMap<String, (u32, u64)>,
     textures: BTreeMap<(String, String), (String, u32)>,
     /// The last number given to a page or a surface.
     last: u32,
@@ -64,6 +73,18 @@ impl Duis {
     pub(crate) fn resource_stopped(&mut self, resource: &str) {
         self.open.retain(|_, d| d.view.resource != resource);
         self.textures.retain(|_, (r, _)| r != resource);
+        self.dicts.retain(|_, (r, _)| r != resource);
+    }
+
+    /// Takes one of `resource`'s opens, if it has any left.
+    fn may_open(&mut self, resource: &str, now: u64) -> bool {
+        let (left, since) = self.opens.entry(resource.to_string()).or_insert((OPEN_BURST, now));
+        let more = now.saturating_sub(*since) / OPEN_EVERY_MS;
+        *since += more * OPEN_EVERY_MS;
+        *left = (*left + more.min(u64::from(OPEN_BURST)) as u32).min(OPEN_BURST);
+        let may = *left > 0;
+        *left -= u32::from(may);
+        may
     }
 
     /// Numbers go on counting: a surface number is never used again, also by the next session.
@@ -72,8 +93,20 @@ impl Duis {
     }
 
     /// Views to have open now: a page from a resource's own file waits until that file was delivered.
-    pub(crate) fn wanted(&self, snap: &Snapshot) -> Vec<(ViewId, String)> {
-        self.open.values().filter(|d| missing(snap, d).is_none()).map(|d| (d.view.clone(), d.url.clone())).collect()
+    pub(crate) fn wanted(&mut self, snap: &Snapshot, now: u64) -> Vec<(ViewId, String)> {
+        let ready: Vec<u32> = self.open.iter().filter(|(_, d)| !d.started && missing(snap, d).is_none()).map(|(n, _)| *n).collect();
+        for n in ready {
+            let resource = self.open[&n].view.resource.clone();
+            if self.may_open(&resource, now) {
+                self.open.entry(n).and_modify(|d| d.started = true);
+            }
+        }
+        self.open.values().filter(|d| d.started && missing(snap, d).is_none()).map(|d| (d.view.clone(), d.url.clone())).collect()
+    }
+
+    /// Whether some page waits for its turn (or its file).
+    pub(crate) fn any_waiting(&self) -> bool {
+        self.open.values().any(|d| !d.started)
     }
 
     pub(crate) fn waiting(&self, snap: &Snapshot) -> Vec<(String, String)> {
@@ -166,7 +199,7 @@ impl Nui {
         }
         let dui = self.duis.next();
         let view = ViewId::surface(resource, self.duis.next());
-        self.duis.open.insert(dui, Dui { url, size: (width, height), view });
+        self.duis.open.insert(dui, Dui { url, size: (width, height), view, started: false });
         self.reconcile();
         Ok(dui)
     }
@@ -192,6 +225,7 @@ impl Nui {
             self.failed.remove(&d.view);
             d.url = url;
             d.view = view;
+            d.started = false;
         }
         self.reconcile();
         Ok(true)
@@ -240,29 +274,30 @@ impl Nui {
         true
     }
 
-    /// `CreateRuntimeTxd`: the dictionary's number (the same for the same name).
-    pub fn create_txd(&mut self, dict: &str) -> Result<u32, String> {
+    /// `CreateRuntimeTxd`: the dictionary's number (the same for the same name). It goes with the resource that
+    /// made it first.
+    pub fn create_txd(&mut self, resource: &str, dict: &str) -> Result<u32, String> {
         let dict = name("texture dictionary", dict)?;
-        let i = match self.duis.dicts.iter().position(|d| *d == dict) {
-            Some(i) => i,
-            None if self.duis.dicts.len() >= MAX_TEXTURES => return Err(format!("scripts already made {MAX_TEXTURES} texture dictionaries")),
-            None => {
-                self.duis.dicts.push(dict);
-                self.duis.dicts.len() - 1
-            }
-        };
-        Ok(i as u32 + 1)
+        if let Some((_, n)) = self.duis.dicts.get(&dict) {
+            return Ok(*n);
+        }
+        if self.duis.dicts.len() >= MAX_TEXTURES {
+            return Err(format!("scripts already made {MAX_TEXTURES} texture dictionaries"));
+        }
+        let n = self.duis.next();
+        self.duis.dicts.insert(dict, (resource.to_string(), n));
+        Ok(n)
     }
 
     /// Whether `dict` is a runtime texture dictionary.
     pub fn has_txd(&self, dict: &str) -> bool {
-        self.duis.dicts.contains(&dict.to_ascii_lowercase())
+        self.duis.dicts.contains_key(&dict.to_ascii_lowercase())
     }
 
     /// `CreateRuntimeTextureFromDuiHandle`: names a page's picture for draws. `Err` says why not.
     pub fn create_dui_texture(&mut self, resource: &str, txd: u32, texture: &str, handle: &str) -> Result<(), String> {
         let texture = name("texture", texture)?;
-        let dict = (txd as usize).checked_sub(1).and_then(|i| self.duis.dicts.get(i)).ok_or("no such texture dictionary (CreateRuntimeTxd makes one)")?.clone();
+        let dict = self.duis.dicts.iter().find(|(_, (_, n))| *n == txd).ok_or("no such texture dictionary (CreateRuntimeTxd makes one)")?.0.clone();
         let dui = handle.strip_prefix(HANDLE_PREFIX).and_then(|n| n.parse::<u32>().ok()).filter(|n| self.duis.of(resource, *n).is_some());
         let dui = dui.ok_or("no such page (GetDuiHandle gives the handle of one this resource opened)")?;
         let key = (dict, texture);
@@ -354,22 +389,23 @@ mod tests {
         assert!(n.reply("tv", 1, b"1".to_vec()));
         assert_eq!(n.take_commands(), vec![Command::Respond { request: 1, response: Response::json(b"1".to_vec()) }]);
 
-        let txd = n.create_txd("Screens").unwrap();
-        assert_eq!((txd, n.has_txd("SCREENS")), (n.create_txd("screens").unwrap(), true));
+        let txd = n.create_txd("tv", "Screens").unwrap();
+        assert_eq!((txd, n.has_txd("SCREENS")), (n.create_txd("bank", "screens").unwrap(), true));
         let h = n.dui_handle("tv", d).unwrap();
-        assert!(n.create_dui_texture("bank", txd, "a", &h).is_err() && n.create_dui_texture("tv", 9, "a", &h).is_err() && n.create_dui_texture("tv", 0, "a", &h).is_err());
+        assert!(n.create_dui_texture("bank", txd, "a", &h).is_err() && n.create_dui_texture("tv", 999, "a", &h).is_err() && n.create_dui_texture("tv", 0, "a", &h).is_err());
         n.create_dui_texture("tv", txd, "Wall", &h).unwrap();
         assert_eq!(n.texture_surface("screens", "wall"), view.surface);
         n.resource_stopped("tv");
         assert_eq!(n.take_commands(), vec![Command::Close { view }]);
         assert_eq!((n.texture_surface("screens", "wall"), n.dui_count()), (None, 0));
+        assert!(!n.has_txd("screens"), "its dictionaries go too");
     }
 
     #[test]
     fn a_new_address_is_a_new_page_and_destroying_frees_the_texture() {
         let mut n = nui();
         let d = n.dui_create("tv", "https://example.com/1", 100, 100).unwrap();
-        let txd = n.create_txd("s").unwrap();
+        let txd = n.create_txd("tv", "s").unwrap();
         n.create_dui_texture("tv", txd, "t", &n.dui_handle("tv", d).unwrap()).unwrap();
         let first = opened(&n.take_commands())[0].0.clone();
         assert_eq!(n.dui_set_url("tv", d, "https://example.com/2"), Ok(true));
@@ -389,6 +425,25 @@ mod tests {
         assert!(n.dui_destroy("tv", d) && !n.dui_destroy("tv", d));
         assert_eq!(n.texture_surface("s", "t"), None);
         assert!(n.failed.is_empty());
+    }
+
+    #[test]
+    fn new_addresses_all_the_time_dont_flood_the_browser() {
+        let mut n = nui();
+        n.tick(1_000);
+        let d = n.dui_create("tv", "https://example.com/", 100, 100).unwrap();
+        let mut opens = 0;
+        for t in 0..1_000u64 {
+            n.dui_set_url("tv", d, &format!("https://example.com/{t}")).unwrap();
+            n.tick(1_000 + t * 10);
+            opens += opened(&n.take_commands()).len();
+        }
+        assert!((30..=40).contains(&opens), "{opens} in ten seconds");
+        assert!(n.dui_create("bank", "https://example.com/", 100, 100).is_ok());
+        assert_eq!(opened(&n.take_commands()).len(), 1, "another resource isn't held up");
+        n.tick(12_000);
+        let last = opened(&n.take_commands());
+        assert_eq!(last.last().map(|o| o.1.as_str()), Some("https://example.com/999"), "the newest address opens in the end");
     }
 
     #[test]

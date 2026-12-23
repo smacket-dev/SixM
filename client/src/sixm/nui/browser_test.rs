@@ -75,7 +75,7 @@ fn in_perspective(f: &Frame) -> Vec<u32> {
     let start = Instant::now();
     let mut n = 0;
     for t in [[bl, br, tr], [bl, tr, tl]] {
-        n += p.triangle(&mut Target { px: &mut px, width: w, height: h, view: [0.0, 0.0, w as f32, h as f32] }, t, f, [255; 3]);
+        n += p.triangle(&mut Target { px: &mut px, width: w, height: h, view: [0.0, 0.0, w as f32, h as f32] }, t, f, [255; 3], false);
     }
     println!("drawn on a screen: {n} pixels in {} us", start.elapsed().as_micros());
     px
@@ -99,6 +99,16 @@ fn an_in_world_page_in_the_real_browser() {
         files.insert(format!("html/{f}"), dir.join(f));
     }
     files.insert("probe.html".into(), probe.clone());
+    let mut extra = vec![probe.clone()];
+    for (name, html) in [
+        ("hop.html", "<script>location.href = 'html/screen.html'</script>"),
+        ("leave.html", "<body style='margin:0;background:#0000ff'><script>location.href = 'https://example.com/'</script>"),
+    ] {
+        let path = probe.with_extension(name);
+        std::fs::write(&path, html).unwrap();
+        files.insert(name.into(), path.clone());
+        extra.push(path);
+    }
 
     let mut nui = Nui::new();
     nui.set_loading(false);
@@ -114,7 +124,7 @@ fn an_in_world_page_in_the_real_browser() {
     let link = super::start(|l| println!("browser: {l}")).expect("the browser starts");
     let mut b = Bench { nui, link, calls: Vec::new() };
     b.until("page loaded", |b| b.nui.dui_available(RES, dui));
-    let txd = b.nui.create_txd("t").unwrap();
+    let txd = b.nui.create_txd(RES, "t").unwrap();
     let handle = b.nui.dui_handle(RES, dui).unwrap();
     b.nui.create_dui_texture(RES, txd, "page", &handle).unwrap();
     let id = b.nui.texture_surface("t", "page").unwrap();
@@ -155,6 +165,17 @@ fn an_in_world_page_in_the_real_browser() {
     b.nui.dui_mouse(RES, dui, Mouse::Wheel { dx: 0, dy: -120 });
     b.until("wheel", |b| b.calls.iter().any(|c| c == &("wheel".to_string(), "1".to_string())));
 
+    // A page that goes on to another of its files while it loads, and one that tries to leave its site, both live.
+    for (page, colour) in [("hop.html", 0xFF20_2537u32), ("leave.html", 0xFF00_00FF)] {
+        b.nui.dui_set_url(RES, dui, &format!("nui://{RES}/{page}")).unwrap();
+        let id = b.nui.texture_surface("t", "page").unwrap();
+        b.until(page, |_| super::look_at(id).is_some_and(|f| at(f.full(), 640, 20) == colour));
+        assert!(b.nui.dui_available(RES, dui), "{page}");
+    }
+    b.nui.dui_set_url(RES, dui, "nui://screen-example/probe.html").unwrap();
+    let id2 = b.nui.texture_surface("t", "page").unwrap();
+    b.until("moving page again", |_| super::look_at(id2).is_some());
+
     // Nobody looks: it is hidden and stops. Somebody looks again: it goes on.
     std::thread::sleep(Duration::from_millis(IDLE_MS));
     b.until("hidden", |b| b.calls.iter().any(|c| c.1 == "hidden"));
@@ -167,5 +188,7 @@ fn an_in_world_page_in_the_real_browser() {
 
     b.nui.resource_stopped(RES);
     b.until("closed", |_| super::surfaces(|s, _| s.is_empty()));
-    let _ = std::fs::remove_file(probe);
+    for f in extra {
+        let _ = std::fs::remove_file(f);
+    }
 }

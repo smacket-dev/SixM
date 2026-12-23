@@ -226,7 +226,7 @@ fn dui_natives(ctx: &(impl Fn() -> mlua::Result<(Rc<ClientSide>, ResHandle)> + C
     let c = ctx.clone();
     n.set("txd_create", lua.create_function(move |_, name: String| {
         let (side, res) = c()?;
-        let made = side.nui.borrow_mut().create_txd(&name);
+        let made = side.nui.borrow_mut().create_txd(res.name(), &name);
         Ok(made.unwrap_or_else(|why| {
             res.log(false, format!("CreateRuntimeTxd: {why}"));
             0

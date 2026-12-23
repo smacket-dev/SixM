@@ -141,8 +141,8 @@ pub enum ScriptItem {
     Text { x: f32, y: f32, text: String, px: f32, rgb: [u8; 3], align: sixm_lua_client::Align, wrap: [f32; 2], outline: bool },
     Rect { x: f32, y: f32, w: f32, h: f32, rgb: [u8; 3] },
     Lines { pts: Vec<(f32, f32)>, rgb: [u8; 3], closed: bool },
-    /// SixM v0.5: half of an in-world page, for `sixm_nui::raster`.
-    Page { surface: u32, corners: [Vertex; 3], rgb: [u8; 3] },
+    /// SixM v0.5: half of an in-world page, for `sixm_nui::raster`. `under`: only where nothing is drawn yet.
+    Page { surface: u32, corners: [Vertex; 3], rgb: [u8; 3], under: bool },
 }
 
 /// Alpha below this isn't drawn (GDI has no blending here).
@@ -171,8 +171,8 @@ pub fn script_items(draws: &[sixm_lua_client::Draw], camera: Option<&crate::game
         Anchor::Screen(p) => Some(*p),
         Anchor::World(o, off) => project(*o).map(|p| [p[0] + off[0], p[1] + off[1]]),
     };
-    // In-world pages first, the farthest first: nearer ones and everything else cover them. The overlay can't
-    // see the game's depth, so walls don't.
+    // In-world pages first, the nearest first and each under what's there, so the pixel budget goes to the near
+    // ones; everything else covers them. The overlay can't see the game's depth, so walls don't.
     let mut pages: Vec<(f64, ScriptItem)> = Vec::new();
     if let Some(cam) = camera {
         for d in draws {
@@ -182,10 +182,10 @@ pub fn script_items(draws: &[sixm_lua_client::Draw], camera: Option<&crate::game
             }
             let v = std::array::from_fn(|i| Vertex { clip: cam.clip(corners[i]), uv: uv[i] });
             let centre = std::array::from_fn(|k| corners.iter().map(|c| c[k]).sum::<f64>() / 3.0);
-            pages.push((cam.distance(centre), ScriptItem::Page { surface: *surface, corners: v, rgb: [rgba[0], rgba[1], rgba[2]] }));
+            pages.push((cam.distance(centre), ScriptItem::Page { surface: *surface, corners: v, rgb: [rgba[0], rgba[1], rgba[2]], under: true }));
         }
     }
-    pages.sort_by(|a, b| b.0.total_cmp(&a.0));
+    pages.sort_by(|a, b| a.0.total_cmp(&b.0));
     out.extend(pages.into_iter().map(|p| p.1));
     for d in draws {
         match d {
@@ -201,7 +201,7 @@ pub fn script_items(draws: &[sixm_lua_client::Draw], camera: Option<&crate::game
                 };
                 let (a, b, c, d) = (corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0));
                 for corners in [[a, b, c], [a, c, d]] {
-                    out.push(ScriptItem::Page { surface: *surface, corners, rgb: [rgba[0], rgba[1], rgba[2]] });
+                    out.push(ScriptItem::Page { surface: *surface, corners, rgb: [rgba[0], rgba[1], rgba[2]], under: false });
                 }
             }
             Draw::Text { text, at, style } if style.rgba[3] >= MIN_ALPHA && !text.is_empty() => {
@@ -360,9 +360,9 @@ mod tests {
         let sprite = Draw::Sprite { surface: 3, at: Anchor::Screen([0.5, 0.5]), size: [0.5, 0.5], heading: 90.0, rgba: [255; 4] };
         let items = script_items(&[rect, at(1, 4.0), at(2, 8.0), back, sprite], Some(&cam), 1600.0, 900.0, 0.0);
         let order: Vec<u32> = items.iter().filter_map(|i| if let ScriptItem::Page { surface, .. } = i { Some(*surface) } else { None }).collect();
-        assert_eq!(order, [2, 1, 3, 3], "far to near, the back side not at all, 2D last");
+        assert_eq!(order, [1, 2, 3, 3], "near to far, the back side not at all, 2D last");
         assert!(matches!(items[2], ScriptItem::Rect { .. }), "drawn over the world's pages");
-        let ScriptItem::Page { corners, .. } = &items[1] else { panic!() };
+        let ScriptItem::Page { corners, .. } = &items[0] else { panic!() };
         assert_eq!((corners[2].clip, corners[2].uv), ([1.0, 1.0, 0.0, 4.0], [1.0, 0.0]));
         // Turned a quarter clockwise, the page's top left is at the top right: 225 px right, 400 px up of the middle.
         let ScriptItem::Page { corners, .. } = &items[3] else { panic!() };

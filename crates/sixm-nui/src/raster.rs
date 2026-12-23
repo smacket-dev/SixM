@@ -47,8 +47,9 @@ struct Point {
 }
 
 impl Painter {
-    /// Draws one triangle, tinted by `rgb`. Returns the samples taken.
-    pub fn triangle(&mut self, t: &mut Target, v: [Vertex; 3], frame: &Frame, rgb: [u8; 3]) -> usize {
+    /// Draws one triangle, tinted by `rgb`; with `under`, only where nothing was drawn yet, so the nearest
+    /// screens can be drawn first and the budget goes to them. Returns the samples taken.
+    pub fn triangle(&mut self, t: &mut Target, v: [Vertex; 3], frame: &Frame, rgb: [u8; 3], under: bool) -> usize {
         let before = self.spent;
         if t.px.len() < t.width * t.height {
             return 0;
@@ -56,12 +57,12 @@ impl Painter {
         let (poly, n) = clip(v);
         let pts = poly.map(|c| project(c, t.view));
         for i in 2..n {
-            self.fill(t, [pts[0], pts[i - 1], pts[i]], frame, rgb);
+            self.fill(t, [pts[0], pts[i - 1], pts[i]], frame, rgb, under);
         }
         self.spent - before
     }
 
-    fn fill(&mut self, t: &mut Target, p: [Point; 3], frame: &Frame, rgb: [u8; 3]) {
+    fn fill(&mut self, t: &mut Target, p: [Point; 3], frame: &Frame, rgb: [u8; 3], under: bool) {
         let area = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[1].y - p[0].y) * (p[2].x - p[0].x);
         if !area.is_finite() || area.abs() < 0.5 {
             return;
@@ -69,7 +70,7 @@ impl Painter {
         // The part of the target the triangle can touch.
         let [vx, vy, vw, vh] = t.view.map(f64::from);
         let bound = |lo: f64, hi: f64, a: f64, b: f64, max: usize| {
-            let lo = lo.max(a).max(0.0).ceil();
+            let lo = lo.floor().max(a.ceil()).max(0.0);
             let hi = hi.min(b).min(max as f64).ceil();
             (lo as usize, hi.max(0.0) as usize)
         };
@@ -117,7 +118,7 @@ impl Painter {
                 } else if a < 0.0 {
                     hi = hi.min(-r / a - half + 1e-9);
                 } else if r < 0.0 {
-                    hi = lo;
+                    hi = f64::NEG_INFINITY;
                 }
             }
             let mut x = lo.ceil().max(x0 as f64) as usize;
@@ -139,7 +140,10 @@ impl Painter {
                         let c = if c == 0 { 0x0001_0101 } else { c };
                         for yy in y.max(y0)..(y + step).min(y1) {
                             for xx in x..(x + step).min(x1) {
-                                t.px[yy * t.width + xx] = c;
+                                let px = &mut t.px[yy * t.width + xx];
+                                if !under || *px == 0 {
+                                    *px = c;
+                                }
                             }
                         }
                     }
@@ -216,7 +220,7 @@ mod tests {
         let mut px = vec![0; W * H];
         let mut p = Painter::default();
         for t in tris {
-            p.triangle(&mut Target { px: &mut px, width: W, height: H, view: [0.0, 0.0, W as f32, H as f32] }, *t, frame, rgb);
+            p.triangle(&mut Target { px: &mut px, width: W, height: H, view: [0.0, 0.0, W as f32, H as f32] }, *t, frame, rgb, false);
         }
         (px, p.spent)
     }
@@ -260,10 +264,42 @@ mod tests {
         let mut px = vec![0; W * H];
         let mut t = Target { px: &mut px, width: W, height: H, view: [50.0, 0.0, 100.0, 100.0] };
         for v in quad((-3.0, 1.0), (3.0, 1.0), 3.0) {
-            Painter::default().triangle(&mut t, v, &page(), [255; 3]);
+            Painter::default().triangle(&mut t, v, &page(), [255; 3], false);
         }
         assert!(px.iter().enumerate().all(|(i, p)| (50..150).contains(&(i % W)) || *p == 0));
         assert_eq!(px[50 * W + 50], 0xFF0000);
+    }
+
+    #[test]
+    fn neighbours_meet_and_edges_are_exact() {
+        // Two pages side by side on a border inside a pixel, wherever it is.
+        for k in 0..40 {
+            let (l, m, r) = (-0.9 + k as f32 * 0.001, 0.1 + k as f32 * 0.0007, 0.9);
+            let top = 0.5 + k as f32 * 0.0013;
+            let solid = Frame::new(1, 1, vec![0xFFFF_FFFF]).unwrap();
+            let tris = [quad((l, 1.0), (m, 1.0), top), quad((m, 1.0), (r, 1.0), top)].concat();
+            let (px, _) = paint(&tris, &solid, [255; 3]);
+            let inside = |v: f32, lo: f32, hi: f32| v > lo + 1e-3 && v < hi - 1e-3;
+            for (i, p) in px.iter().enumerate() {
+                let (x, y) = (((i % W) as f32 + 0.5) / 100.0 - 1.0, 1.0 - ((i / W) as f32 + 0.5) / 50.0);
+                if inside(x, l, r) && inside(y, -top, top) {
+                    assert_ne!(*p, 0, "gap at {x} {y}, {k}");
+                } else if !(inside(x, l - 2e-3, r + 2e-3) && inside(y, -top - 2e-3, top + 2e-3)) {
+                    assert_eq!(*p, 0, "stray at {x} {y}, {k}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn drawing_under_keeps_what_is_there() {
+        let mut px = vec![0; W * H];
+        let mut t = Target { px: &mut px, width: W, height: H, view: [0.0, 0.0, W as f32, H as f32] };
+        let (near, far) = (Frame::new(1, 1, vec![0xFF11_1111]).unwrap(), Frame::new(1, 1, vec![0xFF22_2222]).unwrap());
+        let mut p = Painter::default();
+        quad((-0.5, 1.0), (0.5, 1.0), 0.5).map(|v| p.triangle(&mut t, v, &near, [255; 3], true));
+        quad((-1.0, 1.0), (1.0, 1.0), 1.0).map(|v| p.triangle(&mut t, v, &far, [255; 3], true));
+        assert_eq!((px[50 * W + 100], px[50 * W + 10]), (0x111111, 0x222222));
     }
 
     #[test]
@@ -274,7 +310,7 @@ mod tests {
         let tris = quad((-1.0, 1.0), (1.0, 1.0), 1.0);
         let mut taken = Vec::new();
         for i in 0..20 {
-            taken.push(p.triangle(&mut Target { px: &mut px, width: w, height: h, view: [0.0, 0.0, w as f32, h as f32] }, tris[i % 2], &page(), [255; 3]));
+            taken.push(p.triangle(&mut Target { px: &mut px, width: w, height: h, view: [0.0, 0.0, w as f32, h as f32] }, tris[i % 2], &page(), [255; 3], false));
         }
         assert!(taken[0] >= w * h / 2 && taken[1] <= w * h / 4, "{taken:?}");
         assert!(p.spent <= MAX_SAMPLES + w && *taken.last().unwrap() == 0, "{taken:?}");

@@ -28,7 +28,7 @@ use windows::Win32::Foundation::{HMODULE, HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Dxgi::{IDXGIDevice, DXGI_ERROR_DEVICE_REMOVED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT};
@@ -38,6 +38,7 @@ use super::super::surfaces;
 use super::{send, set_up, to_win, Shared, View, CAPTURE_MS, CAPTURE_TIMER, VIEW_CLASS};
 
 /// What all in-world pages share.
+#[derive(Clone)]
 pub(super) struct Graphics {
     /// The compositor needs a dispatcher queue on this thread for as long as it lives.
     _queue: DispatcherQueueController,
@@ -54,6 +55,8 @@ pub(super) struct Offscreen {
     _root: ContainerVisual,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
+    /// The device `pool` and `staging` belong to.
+    context: ID3D11DeviceContext,
     staging: ID3D11Texture2D,
     /// A new picture that waits for its turn in the budget.
     held: Option<Direct3D11CaptureFrame>,
@@ -80,10 +83,29 @@ fn graphics() -> Result<Graphics> {
         CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_NONE })?
     };
     let compositor = Compositor::new()?;
+    let (device, context, winrt) = any_device()?;
+    Ok(Graphics { _queue: queue, compositor, device, context, winrt })
+}
+
+fn any_device() -> Result<(ID3D11Device, ID3D11DeviceContext, IDirect3DDevice)> {
     let (device, context) = device(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| device(D3D_DRIVER_TYPE_WARP))?;
     // SAFETY: wraps our own live device for the capture API.
     let winrt = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)? }.cast()?;
-    Ok(Graphics { _queue: queue, compositor, device, context, winrt })
+    Ok((device, context, winrt))
+}
+
+impl Graphics {
+    /// The graphics driver restarted (or the card went away): nothing on this device works any more.
+    fn lost(&self) -> bool {
+        // SAFETY: a query on our own device.
+        unsafe { self.device.GetDeviceRemovedReason() }.is_err()
+    }
+
+    /// A new device for pages opened from now on. (The queue and compositor stay: one per thread.)
+    fn renew(&mut self) -> Result<()> {
+        (self.device, self.context, self.winrt) = any_device()?;
+        Ok(())
+    }
 }
 
 fn device(kind: D3D_DRIVER_TYPE) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
@@ -104,13 +126,18 @@ pub(super) fn open(st: &Shared, view: ViewId, url: &str, init_script: &str, size
         (s.env.clone(), s.devtools, s.wake)
     };
     let Some(env) = env else { return send(st, Event::Failed { view, why: "the browser isn't running".into() }) };
-    if st.borrow().graphics.is_none() {
-        match graphics() {
-            Ok(g) => st.borrow_mut().graphics = Some(g),
-            Err(e) => return send(st, Event::Failed { view, why: format!("in-world pages can't be drawn on this PC: {e}") }),
-        }
-    }
-    match make(st, &env, &view, url, init_script, size, devtools) {
+    let g = st.borrow().graphics.clone();
+    let g = match g {
+        Some(mut g) if g.lost() => g.renew().map(|()| g),
+        Some(g) => Ok(g),
+        None => graphics(),
+    };
+    let g = match g {
+        Ok(g) => g,
+        Err(e) => return send(st, Event::Failed { view, why: format!("in-world pages can't be drawn on this PC: {e}") }),
+    };
+    st.borrow_mut().graphics = Some(g.clone());
+    match make(&g, &env, &view, url, init_script, size, devtools) {
         Ok(v) => {
             surfaces(|s, now| s.open(id, now));
             st.borrow_mut().views.insert(view, v);
@@ -121,7 +148,7 @@ pub(super) fn open(st: &Shared, view: ViewId, url: &str, init_script: &str, size
     }
 }
 
-fn make(st: &Shared, env: &ICoreWebView2Environment, view: &ViewId, url: &str, init_script: &str, size: (u32, u32), devtools: bool) -> Result<View> {
+fn make(g: &Graphics, env: &ICoreWebView2Environment, view: &ViewId, url: &str, init_script: &str, size: (u32, u32), devtools: bool) -> Result<View> {
     let env: ICoreWebView2Environment3 = env.cast()?;
     // SAFETY: a message-only window of our own class: it is never shown and only names the page's parent.
     let hwnd = unsafe {
@@ -130,7 +157,7 @@ fn make(st: &Shared, env: &ICoreWebView2Environment, view: &ViewId, url: &str, i
     };
     let made = controller(&env, hwnd).and_then(|composition| {
         let controller: ICoreWebView2Controller = composition.cast()?;
-        let made = attach(st, composition, &controller, size).and_then(|o| Ok((set_up(&controller, view, url, init_script, devtools), o)));
+        let made = attach(g, composition, &controller, size).and_then(|o| Ok((set_up(&controller, view, url, init_script, devtools), o)));
         match made {
             Ok((Ok(webview), o)) => Ok(View { hwnd, controller, webview, interactive: false, offscreen: Some(o) }),
             Ok((Err(e), o)) => {
@@ -170,9 +197,7 @@ fn controller(env: &ICoreWebView2Environment3, hwnd: HWND) -> Result<ICoreWebVie
 }
 
 /// Points the page at a visual of its size and starts capturing that.
-fn attach(st: &Shared, composition: ICoreWebView2CompositionController, controller: &ICoreWebView2Controller, size: (u32, u32)) -> Result<Offscreen> {
-    let s = st.borrow();
-    let g = s.graphics.as_ref().ok_or(windows::Win32::Foundation::E_UNEXPECTED)?;
+fn attach(g: &Graphics, composition: ICoreWebView2CompositionController, controller: &ICoreWebView2Controller, size: (u32, u32)) -> Result<Offscreen> {
     let (w, h) = (size.0 as i32, size.1 as i32);
     let extent = Vector2 { X: w as f32, Y: h as f32 };
     let root = g.compositor.CreateContainerVisual()?;
@@ -218,17 +243,17 @@ fn attach(st: &Shared, composition: ICoreWebView2CompositionController, controll
     unsafe { g.device.CreateTexture2D(&desc, None, Some(&mut staging))? };
     let staging = staging.ok_or(windows::Win32::Foundation::E_POINTER)?;
     session.StartCapture()?;
-    Ok(Offscreen { size, composition, _root: root, pool, session, staging, held: None, visible: true, at: POINT::default(), buttons: 0 })
+    Ok(Offscreen { size, composition, _root: root, pool, session, context: g.context.clone(), staging, held: None, visible: true, at: POINT::default(), buttons: 0 })
 }
 
 /// Every [`CAPTURE_MS`] while in-world pages are open.
 pub(super) fn capture() {
     let Some(st) = super::shared() else { return };
     let mut failed = Vec::new();
+    let mut shown = Vec::new();
     {
         let Ok(mut s) = st.try_borrow_mut() else { return };
         let s = &mut *s;
-        let Some(g) = &s.graphics else { return };
         let mut ready = Vec::new();
         let mut any = false;
         for (id, v) in &mut s.views {
@@ -236,8 +261,7 @@ pub(super) fn capture() {
             any = true;
             let visible = surfaces(|s, now| s.visible(n, now));
             if visible != o.visible {
-                // SAFETY: a live controller of this thread. A hidden page stops drawing (its scripts run on).
-                let _ = unsafe { v.controller.SetIsVisible(visible) };
+                shown.push((v.controller.clone(), visible));
                 o.visible = visible;
             }
             while let Ok(f) = o.pool.TryGetNextFrame() {
@@ -254,14 +278,11 @@ pub(super) fn capture() {
             let _ = unsafe { KillTimer(Some(s.wake), CAPTURE_TIMER) };
             return;
         }
-        if ready.is_empty() {
-            return;
-        }
         for n in surfaces(|s, now| s.pick(&ready, now)) {
             let Some((id, v)) = s.views.iter_mut().find(|(id, _)| id.surface == Some(n)) else { continue };
             let Some(o) = &mut v.offscreen else { continue };
             let Some(f) = o.held.take() else { continue };
-            let copied = copy(g, o, &f);
+            let copied = copy(o, &f);
             let _ = f.Close();
             match copied {
                 Ok(Some(frame)) => surfaces(|s, _| s.publish(n, Arc::new(frame))),
@@ -269,19 +290,17 @@ pub(super) fn capture() {
                 Err(e) => failed.push((id.clone(), e)),
             }
         }
-        // The graphics driver restarted: the next page gets a new device. (The queue stays: one per thread.)
-        if !failed.is_empty() {
-            if let Some(g) = &mut s.graphics {
-                let again = device(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| device(D3D_DRIVER_TYPE_WARP)).and_then(|(d, c)| {
-                    // SAFETY: wraps our own live device for the capture API.
-                    let w = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&d.cast::<IDXGIDevice>()?)? }.cast()?;
-                    Ok((d, c, w))
-                });
-                if let Ok((d, c, w)) = again {
-                    (g.device, g.context, g.winrt) = (d, c, w);
-                }
-            }
+        // Pictures just stop when the driver restarts: every page of the old device is over.
+        if let Some(why) = s.graphics.as_ref().filter(|g| g.lost()).map(|_| windows::core::Error::from(DXGI_ERROR_DEVICE_REMOVED)) {
+            failed = s.views.iter().filter(|(_, v)| v.offscreen.is_some()).map(|(id, _)| (id.clone(), why.clone())).collect();
+            // If there's no new device yet, `open` tries again.
+            let _ = s.graphics.as_mut().map(Graphics::renew);
         }
+    }
+    for (controller, visible) in shown {
+        // SAFETY: a live controller of this thread; no borrow is held, as the page may call back. A hidden page
+        // stops drawing (its scripts run on).
+        let _ = unsafe { controller.SetIsVisible(visible) };
     }
     for (view, e) in failed {
         send(&st, Event::Failed { view, why: format!("its picture can't be read: {e}") });
@@ -289,10 +308,10 @@ pub(super) fn capture() {
 }
 
 /// Copies a captured picture to memory. `None` if it isn't the page's size (yet).
-fn copy(g: &Graphics, o: &Offscreen, f: &Direct3D11CaptureFrame) -> Result<Option<Frame>> {
+fn copy(o: &Offscreen, f: &Direct3D11CaptureFrame) -> Result<Option<Frame>> {
     let (w, h) = o.size;
     let access: IDirect3DDxgiInterfaceAccess = f.Surface()?.cast()?;
-    // SAFETY: the texture behind a live frame, on our own device.
+    // SAFETY: the texture behind a live frame, on the page's own device.
     let texture: ID3D11Texture2D = unsafe { access.GetInterface()? };
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     // SAFETY: fills our own struct.
@@ -303,16 +322,16 @@ fn copy(g: &Graphics, o: &Offscreen, f: &Direct3D11CaptureFrame) -> Result<Optio
     let part = D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
     let mut map = D3D11_MAPPED_SUBRESOURCE::default();
     let mut px = Vec::with_capacity(w as usize * h as usize);
-    // SAFETY: both textures are BGRA on our device and `part` fits both. While mapped, `pData` has `h` rows of
+    // SAFETY: both textures are BGRA on the page's device and `part` fits both. While mapped, `pData` has `h` rows of
     // `RowPitch` bytes, each at least `w` 4-byte pixels and 4-byte aligned; they are copied out before Unmap.
     unsafe {
-        g.context.CopySubresourceRegion(&o.staging, 0, 0, 0, 0, &texture, 0, Some(&part));
-        g.context.Map(&o.staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+        o.context.CopySubresourceRegion(&o.staging, 0, 0, 0, 0, &texture, 0, Some(&part));
+        o.context.Map(&o.staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
         for y in 0..h as usize {
             let row = map.pData.cast::<u8>().add(y * map.RowPitch as usize).cast::<u32>();
             px.extend_from_slice(std::slice::from_raw_parts(row, w as usize));
         }
-        g.context.Unmap(&o.staging, 0);
+        o.context.Unmap(&o.staging, 0);
     }
     Ok(Frame::new(w, h, px))
 }

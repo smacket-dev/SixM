@@ -93,7 +93,8 @@ same rules about files, other resources and this computer. They never get the ke
 - New pictures are copied at most 30 times a second a page and 62 million pixels a second over all pages (one
   full HD page at 30, or two 1280x720 pages at 30). More pages share that evenly. A page that doesn't change costs nothing.
 - The overlay draws up to 1.5 million screen pixels of pages at full detail, then in 2x2 blocks, and at most 3
-  million samples a repaint, on its own thread.
+  million samples a repaint, the nearest pages first, on its own thread.
+- A resource may open 16 pages in a row, then two a second; until then a page waits and only its newest address counts.
 - 8 pages a resource, 16 in all, and at most eight full HD pages' worth of pixels.
 
 **Cleanup.** A resource's pages, pictures and textures go when it stops, when the session ends, or when the browser

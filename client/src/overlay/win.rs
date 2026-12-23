@@ -179,7 +179,7 @@ impl Painter {
     }
 
     /// SixM v0.5: draws half of an in-world page and tells the browser someone looks at it.
-    fn page(&self, painter: &mut Raster, surface: u32, corners: [Vertex; 3], rgb: [u8; 3]) {
+    fn page(&self, painter: &mut Raster, surface: u32, corners: [Vertex; 3], rgb: [u8; 3], under: bool) {
         let Some(frame) = crate::sixm::nui::look_at(surface) else { return };
         if self.bits.is_null() || self.w <= 0 || self.h <= 0 {
             return;
@@ -193,7 +193,7 @@ impl Painter {
             GdiFlush();
             std::slice::from_raw_parts_mut(self.bits, width * height)
         };
-        painter.triangle(&mut Target { px, width, height, view: [pic.x, pic.y, pic.w, pic.h] }, corners, &frame, rgb);
+        painter.triangle(&mut Target { px, width, height, view: [pic.x, pic.y, pic.w, pic.h] }, corners, &frame, rgb, under);
     }
 
     /// SixM v0.4: client scripts' markers, text and rectangles for this frame.
@@ -206,7 +206,7 @@ impl Painter {
         let mut pages = Raster::default();
         for item in script_items(&draws, frame.camera.as_ref(), self.w as f32, self.h as f32, t) {
             match item {
-                ScriptItem::Page { surface, corners, rgb } => self.page(&mut pages, surface, corners, rgb),
+                ScriptItem::Page { surface, corners, rgb, under } => self.page(&mut pages, surface, corners, rgb, under),
                 ScriptItem::Rect { x, y, w, h, rgb } => {
                     let rc = RECT { left: x as i32, top: y as i32, right: (x + w) as i32, bottom: (y + h) as i32 };
                     // SAFETY: our memory DC; the brush is made and deleted here.

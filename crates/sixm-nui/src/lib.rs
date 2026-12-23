@@ -515,6 +515,9 @@ impl Nui {
     /// Once a frame: unanswered callbacks time out, and a loading screen past its cap closes.
     pub fn tick(&mut self, now_ms: u64) {
         self.now = now_ms;
+        if self.duis.any_waiting() {
+            self.reconcile();
+        }
         let late: Vec<(u64, String)> = self.pending.iter().filter(|(_, p)| p.deadline <= now_ms).map(|(id, p)| (*id, p.resource.clone())).collect();
         for (id, r) in late {
             self.pending.remove(&id);
@@ -557,7 +560,7 @@ impl Nui {
                     want.insert(ViewId::page(r), url);
                 }
             }
-            for (id, url) in self.duis.wanted(&self.snap) {
+            for (id, url) in self.duis.wanted(&self.snap, self.now) {
                 want.insert(id, url);
             }
             let manual = self.snap.ui.loadscreens().next().is_some_and(|e| e.manual_shutdown);

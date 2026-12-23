@@ -603,20 +603,24 @@ fn hook(webview: &ICoreWebView2, view: &ViewId, url: &str) -> windows::core::Res
     // thread from its message loop, and reach the shared state only through `with_state`/`shared`.
     unsafe {
         let v = view.clone();
-        let loaded = Cell::new(false);
+        // The newest navigation, and the last one we stopped (below). Only the newest one's end counts: a page
+        // that goes on to another address while it loads ends the first one as failed.
+        let newest = Rc::new(Cell::new(0u64));
+        let stopped = Rc::new(Cell::new(0u64));
+        let (last, ours) = (newest.clone(), stopped.clone());
         webview.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
                 let mut ok = BOOL(0);
                 args.IsSuccess(&mut ok)?;
                 let ev = if ok.as_bool() {
-                    loaded.set(true);
                     Event::Loaded(v.clone())
                 } else {
                     let mut status = COREWEBVIEW2_WEB_ERROR_STATUS(0);
                     let _ = args.WebErrorStatus(&mut status);
-                    // A loaded page tried to go elsewhere and was stopped (below): it's still there.
-                    if loaded.get() && status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                    let mut id = 0;
+                    args.NavigationId(&mut id)?;
+                    if id != last.get() || id == ours.get() {
                         return Ok(());
                     }
                     Event::Failed { view: v.clone(), why: format!("the page didn't load (WebView2 error {})", status.0) }
@@ -631,12 +635,18 @@ fn hook(webview: &ICoreWebView2, view: &ViewId, url: &str) -> windows::core::Res
         let allowed = file_origins(view, url);
         webview.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |_, args| {
-                let (Some(args), Some(allowed)) = (args, allowed.as_ref()) else { return Ok(()) };
+                let Some(args) = args else { return Ok(()) };
+                let mut id = 0;
+                args.NavigationId(&mut id)?;
+                let before = newest.replace(id);
+                let Some(allowed) = allowed.as_ref() else { return Ok(()) };
                 let mut uri = PWSTR::null();
                 args.Uri(&mut uri)?;
                 let uri = CoTaskMemPWSTR::from(uri).to_string().to_ascii_lowercase();
                 if !allowed.iter().any(|o| uri.starts_with(o.as_str())) {
                     args.SetCancel(true)?;
+                    stopped.set(id);
+                    newest.set(before);
                 }
                 Ok(())
             })),
