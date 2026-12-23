@@ -17,6 +17,14 @@ use sixm_directory::{unix_now, Heartbeat, Info, API_VERSION};
 /// has it can speak for the server to directories.
 pub const KEY_FILE: &str = "sixm-server.key";
 
+/// The server's identity from [`KEY_FILE`], made on first use, and a warning when others may be able to read it.
+pub fn load_key() -> std::io::Result<(Identity, Option<String>)> {
+    let path = std::path::Path::new(KEY_FILE);
+    let (id, _) = Identity::load_or_create(path)?;
+    let warning = revived_net::identity::restrict(path).err().map(|e| format!("{KEY_FILE}: can't limit who may read it ({e}); keep other people out of this folder"));
+    Ok((id, warning))
+}
+
 /// Whether a server with this config talks to a directory at all, and if so whether it is listed.
 pub fn wanted(directory: &str, lobby_kind: u8) -> Option<bool> {
     if directory.trim().is_empty() {

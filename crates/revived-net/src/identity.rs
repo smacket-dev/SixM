@@ -25,6 +25,33 @@ pub fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
     Ok(b)
 }
 
+/// SixM v0.5: lets only this account (and on Windows the system and administrators) read a secret file. Called on
+/// every start, so files made by older builds or copied from elsewhere are covered too.
+#[cfg(unix)]
+pub fn restrict(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if std::fs::metadata(path)?.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn restrict(path: &Path) -> io::Result<()> {
+    let var = |k: &str| std::env::var(k).map_err(|_| io::Error::other(format!("{k} isn't set")));
+    // Its full path, so no other icacls is run. SYSTEM and Administrators by SID: their names are translated.
+    let out = std::process::Command::new(Path::new(&var("SystemRoot")?).join("System32").join("icacls.exe"))
+        .arg(path)
+        .args(["/inheritance:r", "/grant:r"])
+        .arg(format!("{}\\{}:F", var("USERDOMAIN")?, var("USERNAME")?))
+        .args(["*S-1-5-18:F", "*S-1-5-32-544:F"])
+        .output()?;
+    if !out.status.success() {
+        return Err(io::Error::other(format!("icacls: {}", String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    Ok(())
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Identity {
     seed: [u8; 32],
@@ -122,6 +149,11 @@ impl Identity {
         revived_proto::sign_directory(&self.seed, path, body)
     }
 
+    /// SixM v0.5: (public key, signature) of a server holding this identity for its asset manifest (docs/sixm/assets.md).
+    pub fn sign_assets(&self, nonce: &[u8; 32], digest: &[u8; 32]) -> ([u8; 32], [u8; 64]) {
+        revived_proto::sign_assets(&self.seed, nonce, digest)
+    }
+
     /// The `sixm:` identifier the server whose scope is `scope` knows this player by.
     pub fn identifier(&self, scope: &[u8; 32]) -> String {
         sixm_identifier(scope, &self.public_key(scope))
@@ -136,6 +168,31 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sixm-identity-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn a_secret_file_is_closed_to_others() {
+        let p = std::env::temp_dir().join(format!("sixm-restrict-{}.key", std::process::id()));
+        std::fs::write(&p, "x").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+            restrict(&p).unwrap();
+            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        #[cfg(windows)]
+        {
+            restrict(&p).unwrap();
+            let sys = Path::new(&std::env::var("SystemRoot").unwrap()).join("System32").join("icacls.exe");
+            let acl = String::from_utf8_lossy(&std::process::Command::new(sys).arg(&p).output().unwrap().stdout).into_owned();
+            assert_eq!(acl.matches(":(F)").count(), 3, "{acl}");
+            assert!(!acl.contains("(I)"), "nothing is inherited: {acl}");
+        }
+        restrict(&p).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"x");
+        std::fs::remove_file(&p).unwrap();
+        assert!(restrict(&p).is_err());
     }
 
     #[test]

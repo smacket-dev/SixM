@@ -75,6 +75,8 @@
 //! comma-separated.
 //! `--mods NAME[=SHA256HEX],...` (SixM v0.5): the client mods the bot reports to a server with a mod policy (default
 //! none; without a checksum the bot reports one made from the name). `--mods silent` never answers.
+//! `--addons MODS_DIR` (SixM v0.5): puts the server's add-on vehicles, maps and clothing in this mods folder before the
+//! join, says when the server's change, and takes them out on the way out (docs/sixm/addons.md).
 //! `--path` replays a path file (format in revived-net `path`: `t x y z heading move [veh…]`),
 //! looping. Without it the bot walks a 10 m circle round `--circle` (default 0,0,0).
 //! `--exe-sha256` is the larp.exe hash to present when the server has a build check.
@@ -89,6 +91,8 @@
 //! memory with `on`). Script output is logged as `script: ...`.
 //! Logs go to stdout. Exit code 0 on a clean stop, 3 if refused, 4 if the server went silent.
 
+mod addons; // SixM v0.5
+
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -99,7 +103,7 @@ use revived_net::proto::{parse_hex32, sha256, Event};
 use revived_net::{ClientConfig, ClientLink, LinkEvent, Socket};
 
 const USAGE: &str = "usage: revived-bot [--server HOST:PORT] [--relay HOST:PORT] [--local-bind IP] [--name NAME] [--password PW] [--path FILE] \
-[--identity FILE] [--circle X,Y,Z] [--offset X,Y,Z] [--exe-sha256 HEX] [--seconds N] [--chat TEXT] [--mods NAME[=SHA256],...|silent] \
+[--identity FILE] [--circle X,Y,Z] [--offset X,Y,Z] [--exe-sha256 HEX] [--seconds N] [--chat TEXT] [--mods NAME[=SHA256],...|silent] [--addons MODS_DIR] \
 [--latency-ms MS] [--jitter-ms MS] [--loss FRACTION] [--seed N] [--bandwidth-kbit N [--queue-ms MS]] [--die-at S] [--respawn-after S] [--rejoin-after S] [--model HEX32] [--speed M/S] [--vehicle HEX32 --drive-from S --drive-to S] [--vehicle-shape bot|client|client-0.0.34] [--outfit H:V,...] [--weapon HEX --shoot-every S [--shoot-at NAME_OR_ID]] [--hit-target NAME_OR_ID --hit-every S --hit-damage N] [--vehicle-colours P,S,PE,W] [--vehicle-class TYPE] [--wanted N] [--ambient-host N] [--ambient-models HEX32,...] [--ambient-swap-every S] [--ambient-paths DIR] [--ride-with NAME_OR_ID [--ride-seat N] [--ride-lag-ms MS]] [--state-every S [--state-count N]] [--net-event NAME[=TEXT]] [--listen NAME,...] [--client-scripts on|DIR] [--cheat KIND,...] [--voice-tone HZ [--voice-target N]] [--voice-range M] [--voice-channel N] [--voice-listen on]";
 const SEND_EVERY_US: u64 = 50_000;
 
@@ -116,6 +120,8 @@ struct Args {
     exe: [u8; 32],
     /// SixM v0.5: the mods to report; `None` = never answer.
     mods: Option<Vec<ModEntry>>,
+    /// SixM v0.5: a mods folder to place the server's add-ons in (`addons`).
+    addons: Option<std::path::PathBuf>,
     seconds: f64,
     chat: Option<String>,
     /// SixM v0.8: `--cheat` kinds.
@@ -247,6 +253,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let (mut name, mut password) = ("bot".to_string(), String::new());
     let (mut path_file, mut circle, mut offset) = (None, [0.0; 3], [0.0; 3]);
     let mut mods = Some(Vec::new());
+    let mut addons = None;
     let (mut exe, mut seconds, mut chat) = ([0u8; 32], 0.0, None);
     let (mut die_at, mut respawn_after, mut model) = (None, None, 0u32);
     let (mut vanish_at, mut return_after, mut rejoin_after) = (None, None, None);
@@ -296,6 +303,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--exe-sha256" => exe = parse_hex32(&v).ok_or("--exe-sha256: expected 64 hex digits")?,
             "--seconds" => seconds = v.parse().map_err(|_| format!("--seconds: {v:?} is not a number"))?,
             "--mods" => mods = if v == "silent" { None } else { Some(parse_mods(&v)?) },
+            "--addons" => addons = Some(std::path::PathBuf::from(v)),
             "--chat" => chat = Some(v),
             "--net-event" => {
                 net_event = Some(match v.split_once('=') {
@@ -416,7 +424,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         Some(f) => revived_net::Identity::load_or_create(std::path::Path::new(&f)).map_err(|e| format!("--identity {f}: {e}"))?.0,
         None => revived_net::Identity::for_bot(&name),
     };
-    Ok(Args { server, relay, bind, name, password, identity, path, exe, mods, seconds, chat, cheat, net_event, listen, client_scripts, bad, die_at, vanish_at, return_after, rejoin_after, respawn_after, model, vehicle: veh.map(|m| (m, drive_from, drive_to)), shape, outfit, weapon, shoot_every, shoot_at, hit: hit_target.map(|t| (t, hit_every, hit_damage)), colours, veh_class, wanted, ambient_host, state_every, state_count, ambient_models, ambient_swap_every, ambient_paths, ride: ride_with.map(|r| (r, ride_seat, ride_lag_us)), voice_tone, voice_target, voice_range, voice_channel, voice_listen })
+    Ok(Args { server, relay, bind, name, password, identity, path, exe, mods, addons, seconds, chat, cheat, net_event, listen, client_scripts, bad, die_at, vanish_at, return_after, rejoin_after, respawn_after, model, vehicle: veh.map(|m| (m, drive_from, drive_to)), shape, outfit, weapon, shoot_every, shoot_at, hit: hit_target.map(|t| (t, hit_every, hit_damage)), colours, veh_class, wanted, ambient_host, state_every, state_count, ambient_models, ambient_swap_every, ambient_paths, ride: ride_with.map(|r| (r, ride_seat, ride_lag_us)), voice_tone, voice_target, voice_range, voice_channel, voice_listen })
 }
 
 /// B113: every readable path file directly in `dir`, by file name. Errors if there is none.
@@ -709,6 +717,22 @@ fn main() -> ExitCode {
         }
     };
     let start = Instant::now();
+    // SixM v0.5: the server's add-ons go in place before the join, as the launcher does it.
+    let _addons = match &args.addons {
+        None => None,
+        Some(dir) => match addons::Addons::join(dir, args.server) {
+            Ok((a, lines)) => {
+                for l in lines {
+                    println!("[{:9.3}] {l}", start.elapsed().as_secs_f64());
+                }
+                Some(a.watch(move |l| println!("[{:9.3}] {l}", start.elapsed().as_secs_f64())))
+            }
+            Err(e) => {
+                eprintln!("--addons: {e}");
+                return ExitCode::from(1);
+            }
+        },
+    };
     let now_us = || start.elapsed().as_micros() as u64;
     let log = |msg: String| println!("[{:9.3}] {msg}", start.elapsed().as_secs_f64());
     log(format!(

@@ -250,6 +250,8 @@ struct App {
     has_icons: bool,
     release: PathBuf,
     larp: larp::LarpCheck,
+    /// SixM v0.5: what the mods folder's loader can do, looked at while add-ons are on.
+    addon_loader: Option<revived_launcher::addons::Loader>,
     dll: Option<PathBuf>,
     presets: Option<PathBuf>,
     server_exe: Option<PathBuf>,
@@ -289,6 +291,10 @@ struct App {
 
 /// A game the launcher started and watches until it closes.
 enum Live {
+    /// SixM v0.5: getting the server's add-ons, then LAUNCH.
+    /// `ask`: what the server has, while the player is asked whether to load it. `sure`: they clicked once although
+    /// its key changed; the next click loads.
+    Addons { job: revived_launcher::addons::Job, ask: Option<revived_launcher::addons::Question>, sure: bool, req: Box<join::JoinRequest>, plan: Box<join::Plan> },
     /// LAUNCH through larp's series-s.cmd: watched with tasklist; ends the session when larp is gone.
     Join { dir: PathBuf, seen: bool, since: Instant },
     /// Split screen: both games are our children.
@@ -331,6 +337,7 @@ impl App {
             server_exe: revived_launcher::brand::server_exe(&release), // SixM: name
             release,
             larp: larp::LarpCheck::default(),
+            addon_loader: None,
             password: String::new(),
             relay: Default::default(),
             entries: Vec::new(),
@@ -362,6 +369,7 @@ impl App {
         let theme = std::env::var("REVIVED_LAUNCHER_THEME").unwrap_or_else(|_| app.s.theme.clone());
         revived_launcher::theme::set(&theme);
         apply_style(ctx);
+        app.take_addons_out(); // SixM v0.5: the launcher was closed before the game was
         app.reload_saves();
         if app.shot.is_none() {
             app.resume_launcher_swap(); // SixM: a staged launcher survives closing without Restart
@@ -404,6 +412,7 @@ impl App {
                 self.s.split.on = false;
                 self.s.hosting.splitscreen = false;
             }
+            self.addon_loader = self.s.larp_root.as_deref().filter(|_| self.s.addons).map(revived_launcher::addons::loader); // SixM v0.5
             self.larp = self.s.larp_root.as_deref().map(larp::check).unwrap_or_default();
             self.refresh_saves();
             if let Some(server) = &mut self.server {
@@ -467,6 +476,7 @@ impl App {
             presets: self.presets.clone(),
             extra: self.s.extra.clone(),
             relay: if (self.relay.0.as_str(), self.relay.1) == (self.s.host.as_str(), self.s.port) { self.relay.2.clone() } else { String::new() },
+            addons_ready: false,
         }
     }
 }
@@ -812,6 +822,47 @@ impl App {
         for (c, n) in &self.notes {
             status_line(ui, *c, n);
         }
+        let mut answer = None; // SixM v0.5: Some(load the add-ons)
+        if let Some(Live::Addons { job, ask, sure, plan, .. }) = &mut self.live {
+            match ask {
+                Some(q) => {
+                    let (at, what) = (format!("{}:{}", plan.host, plan.port), &q.what);
+                    if q.before.is_some() {
+                        status_line(ui, BAD(), &format!("{at} isn't using the key it had when you allowed its add-ons. The host may have reinstalled it, or someone may be posing as it. Ask the host before you load anything."));
+                    }
+                    status_line(ui, WARN(), &format!("{at} has add-ons: {what}. The game reads them directly, so only load them if you trust this server."));
+                    let was = q.before.map(|k| format!(" It was {} before.", sixm_assets::fingerprint(&k))).unwrap_or_default();
+                    status_line(ui, MUTED(), &format!("Server key {}.{was} The host can read the same one in the server's log.", sixm_assets::fingerprint(&q.key)));
+                    let first = q.before.is_some() && !*sure;
+                    ui.horizontal(|ui| {
+                        let label = match (q.before.is_some(), first) {
+                            (false, _) => "Load them",
+                            (true, true) => "Accept the new key...",
+                            (true, false) => "The host confirmed it: load them",
+                        };
+                        if button(ui, label).on_hover_text("Remembered for this server.").clicked() {
+                            if first {
+                                *sure = true;
+                            } else {
+                                answer = Some(true);
+                            }
+                        }
+                        if button(ui, "Join without add-ons").clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                }
+                None => {
+                    status_line(ui, MUTED(), &job.line);
+                    if button(ui, "Join without add-ons").clicked() {
+                        answer = Some(false);
+                    }
+                }
+            }
+        }
+        if let Some(load) = answer {
+            self.answer_addons(load);
+        }
         ui.add_space(6.0);
         let split = self.s.split.on;
         let split_problem = if split { self.s.split.problem(&self.s.name) } else { None };
@@ -958,9 +1009,56 @@ impl App {
 
     /// LAUNCH: one game through larp's own series-s.cmd, its log in a new session folder.
     fn launch_join(&mut self, req: &join::JoinRequest, plan: &join::Plan) {
+        // SixM v0.5: the server's add-ons go in place first, when the player wants them.
+        if !(self.s.addons && self.is_vodka()) {
+            return self.launch_now(req, plan);
+        }
+        if larp::is_running() {
+            return self.notes.push((BAD(), "Couldn't start: Close the game and VODKA launcher first.".into()));
+        }
+        self.start_addons(req, plan, None);
+    }
+
+    /// SixM v0.5: gets the server's add-ons, or asks about them; `poll_live` goes on from there. `list`: the one the
+    /// player just said yes to.
+    fn start_addons(&mut self, req: &join::JoinRequest, plan: &join::Plan, list: Option<sixm_assets::Digest>) {
+        use revived_launcher::addons;
+        let source = addons::Source {
+            root: req.larp_root.clone(),
+            host: plan.host.clone(),
+            port: plan.port,
+            cache_mib: plan.env.iter().find(|(k, _)| k == "REVIVED_ASSET_CACHE_MIB").and_then(|(_, v)| v.parse().ok()).filter(|m| (1..1 << 24).contains(m)),
+            allowed: self.s.addon_keys.get(&addons::server_name(&plan.host, plan.port)).and_then(|k| sixm_assets::from_hex(k)),
+            list,
+        };
+        match addons::Job::start(source) {
+            Ok(job) => self.live = Some(Live::Addons { job, ask: None, sure: false, req: Box::new(req.clone()), plan: Box::new(plan.clone()) }),
+            Err(e) => {
+                self.notes.push((WARN(), format!("Joining without add-ons: {e}")));
+                self.launch_now(req, plan);
+            }
+        }
+    }
+
+    /// The player said whether to load this server's add-ons, or stopped waiting for them.
+    fn answer_addons(&mut self, load: bool) {
+        let Some(Live::Addons { job, ask, req, plan, .. }) = self.live.take() else { return };
+        drop(job); // it puts nothing in place from here on
+        if let (true, Some(q)) = (load, ask) {
+            self.s.addon_keys.insert(revived_launcher::addons::server_name(&plan.host, plan.port), sixm_assets::hex(&q.key));
+            self.start_addons(&req, &plan, Some(q.list));
+        } else {
+            self.launch_now(&req, &plan);
+        }
+    }
+
+    fn launch_now(&mut self, req: &join::JoinRequest, plan: &join::Plan) {
         let dir = match self.new_session("join", &plan.host, plan.port, vec![req.name.trim().to_string()]) {
             Ok(d) => d,
-            Err(e) => return self.notes.push((BAD(), format!("Couldn't make the session folder: {e}"))),
+            Err(e) => {
+                self.take_addons_out();
+                return self.notes.push((BAD(), format!("Couldn't make the session folder: {e}")));
+            }
         };
         let mut plan = plan.clone();
         for (k, v) in plan.env.iter_mut() {
@@ -979,6 +1077,7 @@ impl App {
                 self.live = Some(Live::Join { dir, seen: false, since: Instant::now() });
             }
             Err(e) => {
+                self.take_addons_out();
                 let _ = sessions::delete(&dir);
                 self.notes.push((BAD(), format!("Couldn't start: {e}")));
             }
@@ -1054,8 +1153,48 @@ impl App {
         }
     }
 
+    /// SixM v0.5: the game closed: the server's add-ons don't stay for the next start.
+    fn take_addons_out(&mut self) {
+        // The folder may have been changed in Settings since they were put in.
+        self.s.addons_in.retain(|r| revived_launcher::addons::in_place(r));
+        let mut roots = self.s.addons_in.clone();
+        roots.extend(self.s.larp_root.clone().filter(|r| !roots.contains(r) && revived_launcher::addons::in_place(r)));
+        if roots.is_empty() || larp::is_running() {
+            return;
+        }
+        for root in roots {
+            match revived_launcher::addons::clear(&root) {
+                Ok(_) => self.s.addons_in.retain(|r| *r != root),
+                Err(e) => self.notes.push((WARN(), format!("Couldn't take the server's add-ons out: {e}"))),
+            }
+        }
+    }
+
     /// About once a second while something runs: split screen's steps, and the end of a session.
     fn poll_live(&mut self) {
+        if let Some(Live::Addons { job, ask, .. }) = &mut self.live { // SixM v0.5
+            use revived_launcher::addons::Outcome;
+            let outcome = if ask.is_none() { job.poll() } else { None };
+            if let Some(Outcome::Ask(q)) = outcome {
+                *ask = Some(q);
+            } else if let Some(o) = outcome {
+                if let Some(Live::Addons { mut req, plan, .. }) = self.live.take() {
+                    match o {
+                        Outcome::Ready(lines) => {
+                            if !self.s.addons_in.contains(&req.larp_root) {
+                                self.s.addons_in.push(req.larp_root.clone());
+                            }
+                            req.addons_ready = true;
+                            self.notes.extend(lines.into_iter().enumerate().map(|(i, l)| (if i == 0 { GOOD() } else { WARN() }, l)));
+                        }
+                        Outcome::Without(why) => self.notes.push((MUTED(), why)),
+                        Outcome::Ask(_) => {}
+                    }
+                    self.launch_now(&req, &plan);
+                }
+            }
+            return;
+        }
         let mut ended: Option<Option<PathBuf>> = None;
         match &mut self.live {
             Some(Live::Join { dir, seen, since }) => {
@@ -1081,9 +1220,10 @@ impl App {
                     ended = Some(None);
                 }
             }
-            None => {}
+            Some(Live::Addons { .. }) | None => {}
         }
         if let Some(dir) = ended {
+            self.take_addons_out();
             let was_split = matches!(self.live, Some(Live::Split(_)));
             self.live = None;
             if was_split && self.split_server {
@@ -1601,6 +1741,28 @@ impl App {
                 }
             } else {
                 status_line(ui, WARN(), "Select a VODKA installation.");
+            }
+        });
+        // SixM v0.5: off by default; the player decides whether to load servers' content.
+        section(ui, "Server add-ons", "Some servers have their own vehicles, maps and clothing. They load when the game starts and go away when it closes.");
+        card(ui, |ui| {
+            use revived_launcher::addons;
+            ui.checkbox(&mut self.s.addons, text("Load servers' add-ons", 14.5, INK()));
+            ui.label(text("The launcher asks before it loads a server's add-ons for the first time.", 13.5, MUTED()));
+            if self.s.addons {
+                let (c, line) = match self.addon_loader {
+                    Some(addons::Loader::Ready) => (GOOD(), format!("Mod loader found: mods\\{}", addons::LOADER_DLL)),
+                    Some(addons::Loader::TooOld) => (WARN(), format!("mods\\{} is too old: get 0.2.5 or newer", addons::LOADER_DLL)),
+                    _ => (WARN(), format!("Add-ons need {} in VODKA's mods folder. SixM doesn't include it.", addons::LOADER_DLL)),
+                };
+                status_line(ui, c, &line);
+                if c != GOOD() && button(ui, "Get the mod loader").clicked() {
+                    open_url(addons::LOADER_URL);
+                }
+                let n = self.s.addon_keys.len();
+                if n > 0 && button(ui, &format!("Forget {n} allowed server{}", if n == 1 { "" } else { "s" })).clicked() {
+                    self.s.addon_keys.clear();
+                }
             }
         });
         section(ui, "SixM files", "From the unzipped SixM release the launcher came in."); // SixM: name

@@ -5,6 +5,7 @@
 //! and start larp with the `REVIVED_*` settings (larp's `bin\launch.ps1` clears only `LARP_*` ones), or write the
 //! server's config and run `revived-server.exe`.
 
+pub mod addons; // SixM v0.5: servers' add-on vehicles, maps and clothing
 pub mod brand; // SixM: the name, links and theme
 pub mod config;
 pub mod host;

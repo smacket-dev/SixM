@@ -4,7 +4,7 @@
 //! It answers these requests, one per connection:
 //!
 //! - `GET /sixm/assets/v1/manifest`: the current [`AssetManifest`](crate::AssetManifest) text, with its
-//!   SHA-256 as the `ETag`.
+//!   SHA-256 as the `ETag`. SixM v0.5: with a nonce in `X-SixM-Nonce`, also the server's key and signature.
 //! - `GET /sixm/assets/v1/blob/<sha256 hex>`: one file of the current manifest, whole (200) or from a byte
 //!   (`Range: bytes=N-` or `N-M`, 206). A blob not in the current manifest is 404, and so is one whose file
 //!   changed on disk since it was listed (the server logs that the resource needs a restart).
@@ -21,11 +21,11 @@ use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::build::Published;
-use crate::http::{parse_range, read_head, Head};
+use crate::http::{parse_range, read_head, Head, KEY_HEADER, SIGNATURE_HEADER};
 use crate::{from_hex, hex, BLOB_PREFIX, MANIFEST_PATH};
 
 /// Server limits.
@@ -63,10 +63,16 @@ pub struct AssetServer {
     pub addr: SocketAddr,
     /// SixM v0.6: tickets and bodies of players' uploads.
     pub uploads: Arc<crate::upload::Uploads>,
+    signer: Arc<OnceLock<crate::Signer>>,
     stop: Arc<AtomicBool>,
 }
 
 impl AssetServer {
+    /// SixM v0.5: signs manifests from now on for clients that ask. Only the first call counts.
+    pub fn sign_with(&self, signer: crate::Signer) {
+        let _ = self.signer.set(signer);
+    }
+
     /// Serves `p` from now on. Downloads already running finish with the set they started with.
     pub fn publish(&self, p: Published) {
         *self.current.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(p);
@@ -102,9 +108,10 @@ fn serve_inner(
     let stats = Arc::new(ServeStats::default());
     let stop = Arc::new(AtomicBool::new(false));
     let uploads = Arc::new(crate::upload::Uploads::default());
-    let (c, s, st, up) = (current.clone(), stats.clone(), stop.clone(), uploads.clone());
-    std::thread::Builder::new().name("sixm-assets".into()).spawn(move || accept_loop(listener, c, s, st, up, cfg, #[cfg(test)] admitted_signal))?;
-    Ok(AssetServer { current, stats, addr, uploads, stop })
+    let signer = Arc::new(OnceLock::new());
+    let (c, s, st, up, sg) = (current.clone(), stats.clone(), stop.clone(), uploads.clone(), signer.clone());
+    std::thread::Builder::new().name("sixm-assets".into()).spawn(move || accept_loop(listener, c, s, st, up, sg, cfg, #[cfg(test)] admitted_signal))?;
+    Ok(AssetServer { current, stats, addr, uploads, signer, stop })
 }
 
 struct Slots {
@@ -127,12 +134,14 @@ impl Drop for Slot<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn accept_loop(
     listener: TcpListener,
     current: Arc<RwLock<Arc<Published>>>,
     stats: Arc<ServeStats>,
     stop: Arc<AtomicBool>,
     uploads: Arc<crate::upload::Uploads>,
+    signer: Arc<OnceLock<crate::Signer>>,
     cfg: ServeConfig,
     #[cfg(test)] admitted_signal: Option<std::sync::mpsc::Sender<SocketAddr>>,
 ) {
@@ -177,10 +186,10 @@ fn accept_loop(
             }
             continue;
         }
-        let (set, st, sl, up) = (current.read().unwrap_or_else(|e| e.into_inner()).clone(), stats.clone(), slots.clone(), uploads.clone());
+        let (set, st, sl, up, sg) = (current.read().unwrap_or_else(|e| e.into_inner()).clone(), stats.clone(), slots.clone(), uploads.clone(), signer.clone());
         let spawned = std::thread::Builder::new().name("sixm-asset-conn".into()).spawn(move || {
             let _slot = Slot(&sl, ip);
-            let _ = handle(&mut s, ip, &set, &st, &up, &cfg);
+            let _ = handle(&mut s, ip, &set, &st, &up, sg.get(), &cfg);
         });
         #[cfg(test)]
         if spawned.is_ok() {
@@ -200,7 +209,7 @@ fn reply(s: &mut TcpStream, status: &str, extra: &str, body: &[u8]) -> io::Resul
     s.write_all(body)
 }
 
-fn handle(s: &mut TcpStream, peer: IpAddr, p: &Published, stats: &ServeStats, uploads: &crate::upload::Uploads, cfg: &ServeConfig) -> io::Result<()> {
+fn handle(s: &mut TcpStream, peer: IpAddr, p: &Published, stats: &ServeStats, uploads: &crate::upload::Uploads, signer: Option<&crate::Signer>, cfg: &ServeConfig) -> io::Result<()> {
     let Some(raw) = read_head(s)? else { return Ok(()) };
     stats.requests.fetch_add(1, Ordering::Relaxed);
     let Some(head) = Head::parse(&raw).filter(|h| h.first.len() == 3 && h.first[2].starts_with("HTTP/1.")) else {
@@ -238,7 +247,12 @@ fn handle(s: &mut TcpStream, peer: IpAddr, p: &Published, stats: &ServeStats, up
         return reply(s, "200 OK", head, &p.ui_text);
     }
     if path == MANIFEST_PATH {
-        let etag = format!("ETag: \"{}\"\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-cache\r\n", hex(&p.id));
+        let mut etag = format!("ETag: \"{}\"\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-cache\r\n", hex(&p.id));
+        if let (Some(sign), Some(nonce)) = (signer, head.header("x-sixm-nonce").and_then(from_hex)) {
+            let (key, sig) = sign(&nonce, &p.id);
+            let sig: String = sig.iter().map(|b| format!("{b:02x}")).collect();
+            etag += &format!("{KEY_HEADER}: {}\r\n{SIGNATURE_HEADER}: {sig}\r\n", hex(&key));
+        }
         stats.bytes_sent.fetch_add(p.text.len() as u64, Ordering::Relaxed);
         return reply(s, "200 OK", &etag, &p.text);
     }
@@ -345,5 +359,26 @@ mod tests {
         assert_eq!(got.unwrap(), server.current().text);
         assert!(server.stats.busy.load(Ordering::Relaxed) >= 2);
         assert_eq!(server.stats.requests.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn only_a_fresh_signature_of_this_manifest_passes() {
+        let server = serve("127.0.0.1:0".parse().unwrap(), ServeConfig::default()).unwrap();
+        let fetch = HttpFetch::new(server.addr);
+        assert!(matches!(fetch.signed_manifest(), Err(crate::SyncError::Unsigned)));
+        server.sign_with(Box::new(|n, d| revived_proto::sign_assets(&[1; 32], n, d)));
+        let (text, key) = fetch.signed_manifest().unwrap();
+        assert_eq!((&text, key), (&server.current().text, revived_proto::sign_assets(&[1; 32], &[0; 32], &[0; 32]).0));
+        assert_eq!(fetch.manifest().unwrap(), text, "clients that don't ask get what they always got");
+
+        for forged in [
+            (|_, d| revived_proto::sign_assets(&[1; 32], &[7; 32], d)) as fn(&[u8; 32], &crate::Digest) -> crate::Signed, // replayed
+            |n, _| revived_proto::sign_assets(&[1; 32], n, &[7; 32]),                                                      // another list
+            |n, d| (revived_proto::sign_assets(&[2; 32], n, d).0, revived_proto::sign_assets(&[1; 32], n, d).1),           // another key
+        ] {
+            let bad = serve("127.0.0.1:0".parse().unwrap(), ServeConfig::default()).unwrap();
+            bad.sign_with(Box::new(forged));
+            assert!(matches!(HttpFetch::new(bad.addr).signed_manifest(), Err(crate::SyncError::BadSignature)));
+        }
     }
 }

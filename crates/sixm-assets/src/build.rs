@@ -99,9 +99,19 @@ pub fn build(root: &Path, resources: &[&Resource], limits: &Limits, memo: &mut D
     let mut blobs = HashMap::new();
     let mut problems = Vec::new();
     let mut total = 0u64;
+    // SixM v0.5: each add-on's file name, with the digest and place of the file that has it.
+    let mut names: HashMap<String, (Digest, String)> = HashMap::new();
     for r in resources {
         let dir = root.join(&r.path);
-        let mut wanted: Vec<(AssetKind, String)> = r.files.iter().map(|p| (AssetKind::File, p.clone())).collect();
+        let mut wanted: Vec<(AssetKind, String)> = r
+            .files
+            .iter()
+            .map(|p| {
+                // SixM v0.5: game content in stream/ is an add-on even if `files` names it too, as FiveM resources often do.
+                let game = p.get(..7).is_some_and(|d| d.eq_ignore_ascii_case("stream/")) && crate::addons::file_type(p) != crate::addons::FileType::Data;
+                (if game { AssetKind::Stream } else { AssetKind::File }, p.clone())
+            })
+            .collect();
         let (stream, refused) = list_tree(&dir, "stream", MAX_STREAM_DEPTH);
         for (path, e) in refused {
             problems.push(Problem { resource: r.name.clone(), path, why: e.to_string() });
@@ -118,7 +128,7 @@ pub fn build(root: &Path, resources: &[&Resource], limits: &Limits, memo: &mut D
         for (kind, path) in wanted {
             let mut problem = |why: String| problems.push(Problem { resource: r.name.clone(), path: path.clone(), why });
             if !seen.insert(path.to_ascii_lowercase()) {
-                continue; // listed in `files` and found under stream/: sent once, as a file
+                continue; // listed in `files` and found under stream/: sent once
             }
             if refused_type(&path) {
                 problem("programs and code are never delivered (see docs/sixm/assets-policy.md)".into());
@@ -135,6 +145,16 @@ pub fn build(root: &Path, resources: &[&Resource], limits: &Limits, memo: &mut D
                     continue;
                 }
             };
+            let addon = match kind {
+                AssetKind::File => None,
+                AssetKind::Stream => match crate::addons::check(&path, &real) {
+                    Ok(name) => name,
+                    Err(why) => {
+                        problem(why);
+                        continue;
+                    }
+                },
+            };
             let (digest, size, modified) = match memo.digest(&real) {
                 Ok(x) => x,
                 Err(e) => {
@@ -150,6 +170,12 @@ pub fn build(root: &Path, resources: &[&Resource], limits: &Limits, memo: &mut D
                 problem(format!("over {} delivered files in all", limits.max_files));
                 continue;
             }
+            if let Some((d, first)) = addon.as_ref().and_then(|n| names.get(n)) {
+                if *d != digest {
+                    problem(format!("conflict: {first} has the same name and came first"));
+                    continue;
+                }
+            }
             let new_blob = !blobs.contains_key(&digest);
             if new_blob && total + size > limits.max_total {
                 problem(format!("delivered files would take over {} bytes in all", limits.max_total));
@@ -158,6 +184,9 @@ pub fn build(root: &Path, resources: &[&Resource], limits: &Limits, memo: &mut D
             if new_blob {
                 total += size;
                 blobs.insert(digest, BlobRef { path: real, size, modified });
+            }
+            if let Some(n) = addon {
+                names.entry(n).or_insert_with(|| (digest, format!("{}/{path}", r.name)));
             }
             files.push(AssetFile { resource: r.name.clone(), kind, path, size, digest });
         }
@@ -210,10 +239,13 @@ mod tests {
         let d = root.join("race");
         fs::create_dir_all(d.join("html")).unwrap();
         fs::create_dir_all(d.join("stream/cars")).unwrap();
-        fs::write(d.join("fxmanifest.lua"), "fx_version 'cerulean'\ngame 'gta6'\nfiles { 'html/*' }\nui_page 'html/index.html'\n").unwrap();
+        fs::write(d.join("fxmanifest.lua"), "fx_version 'cerulean'\ngame 'gta6'\nfiles { 'html/*', 'stream/car.zft' }\nui_page 'html/index.html'\n").unwrap();
         fs::write(d.join("html/index.html"), "<p>race</p>").unwrap();
         fs::write(d.join("html/copy.html"), "<p>race</p>").unwrap();
         fs::write(d.join("stream/cars/a.bin"), "car").unwrap();
+        let mut car = b"RSC8\x03\0\0\0\x10\0\0\0\0\0\0\0".to_vec();
+        car.extend([0; 16]);
+        fs::write(d.join("stream/car.zft"), &car).unwrap();
         fs::write(d.join("stream/evil.dll"), "MZ").unwrap();
         fs::write(d.join("stream/huge.bin"), vec![0u8; 100]).unwrap();
         let found = sixm_resources::discover(&root);
@@ -222,8 +254,8 @@ mod tests {
         let mut memo = DigestMemo::default();
         let (p, problems) = build(&root, &r, &limits, &mut memo);
         let paths: Vec<_> = p.manifest.files.iter().map(|f| (f.kind, f.path.as_str())).collect();
-        assert_eq!(paths, vec![(AssetKind::File, "html/copy.html"), (AssetKind::File, "html/index.html"), (AssetKind::Stream, "stream/cars/a.bin")]);
-        assert_eq!(p.blobs.len(), 2, "two identical html files share one blob");
+        assert_eq!(paths, vec![(AssetKind::File, "html/copy.html"), (AssetKind::File, "html/index.html"), (AssetKind::Stream, "stream/car.zft"), (AssetKind::Stream, "stream/cars/a.bin")]);
+        assert_eq!(p.blobs.len(), 3, "two identical html files share one blob");
         let why: Vec<_> = problems.iter().map(|p| p.path.as_str()).collect();
         assert_eq!(why, vec!["stream/evil.dll", "stream/huge.bin"]);
         assert_eq!(crate::AssetManifest::parse(&p.text, &Limits::default()).unwrap(), p.manifest);

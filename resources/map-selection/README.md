@@ -3,7 +3,7 @@
 This optional server resource records which **running resource pair** a trusted
 server script selected for each routing bucket. It does not start or stop another
 resource, move players, load a game map, or register client events. The
-`this_is_a_map` directive is still unsupported.
+`this_is_a_map` directive has no effect on it.
 
 Declare one `sixm_game_type 'race'` in the game resource's manifest and one or
 more `sixm_map_for 'race'` entries in a compatible map descriptor resource's

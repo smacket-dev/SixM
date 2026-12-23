@@ -446,11 +446,15 @@ fn main() -> ExitCode {
             None
         }
         Some(listed) => {
-            let key = std::path::Path::new(revived_server::directory::KEY_FILE);
-            match revived_net::identity::Identity::load_or_create(key).and_then(|(id, _)| revived_server::directory::Link::start(cfg.directory.clone(), id, listed)) {
+            let key = revived_server::directory::KEY_FILE;
+            let link = revived_server::directory::load_key().and_then(|(id, warning)| {
+                warning.into_iter().for_each(&log);
+                revived_server::directory::Link::start(cfg.directory.clone(), id, listed)
+            });
+            match link {
                 Ok(l) => Some(l),
                 Err(e) => {
-                    eprintln!("{}: {e} (fix or remove the file, or set directory = \"\")", key.display());
+                    eprintln!("{}: {e} (fix or remove the file, or set directory = \"\")", key);
                     return ExitCode::from(2);
                 }
             }
@@ -584,6 +588,17 @@ fn main() -> ExitCode {
         (Some((serve, limits)), Some(at)) => match revived_server::assets::Assets::start(at, serve, limits) {
             Ok(a) => {
                 log(format!("assets: serving resources' files on tcp {} (http)", a.addr()));
+                // SixM v0.5: players' launchers remember this key, so nobody else can swap add-ons (docs/sixm/addons.md).
+                if console.resources.is_some() {
+                    let key = revived_server::directory::KEY_FILE;
+                    match revived_server::directory::load_key() {
+                        Ok((id, warning)) => {
+                            warning.into_iter().for_each(&log);
+                            log(format!("assets: signed; server key {} (secret in {key})", a.sign_with(id)));
+                        }
+                        Err(e) => log(format!("assets: not signed: {key}: {e}; players' launchers won't load add-ons")),
+                    }
+                }
                 scripting.assets = Some(a);
             }
             Err(e) => log(format!("assets: can't listen on tcp {at}: {e}; players won't get resources' files or streamed assets")),
