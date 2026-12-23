@@ -7,6 +7,7 @@ pub mod assets; // SixM v0.4: resource files and streamed assets over HTTP
 pub mod admin; // SixM v0.5: bans and the allowlist
 pub mod anticheat; // SixM v0.8: cheat detection (no wire change)
 pub mod ambient;
+pub mod backup; // SixM v0.6: backups of the whole server and restoring them (docs/sixm/backups.md)
 pub mod carry; // SixM v0.2: long guns on the back (protocol 25)
 pub mod orders; // SixM v0.4: what server scripts have a player's game do (protocol 31)
 pub mod pilots; // SixM v0.2: network aircraft belong to their pilot (protocol 25)
@@ -16,6 +17,8 @@ pub mod config;
 pub mod connecting; // SixM v0.3: deferrals and the join queue (protocol 8)
 pub mod crash; // SixM v0.6: local crash reports, redacted
 pub mod captures; // SixM v0.6: moderation screenshots and players' crash reports
+pub mod settings; // SixM v0.6: checked edits of sixm-server.toml and server.cfg
+pub mod setup; // SixM v0.6: the first-run wizard
 pub mod dashboard; // SixM v0.6: local-only web admin dashboard
 pub mod console; // SixM v0.4: console, server.cfg and chat command dispatcher
 pub mod convar; // SixM v0.4: set, setr, sets

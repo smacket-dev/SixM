@@ -267,6 +267,8 @@ struct App {
     server_bind: String,
     /// The running server was started for split screen (stopped when its games close).
     split_server: bool,
+    /// SixM v0.6: open the dashboard's Setup page as soon as the server says it is up.
+    open_setup: bool,
     server_lines: Vec<String>,
     server_note: Option<(Color32, String)>,
     addresses: Vec<(std::net::Ipv4Addr, String, Option<&'static str>)>,
@@ -370,6 +372,7 @@ impl App {
             server: None,
             server_bind: String::new(),
             split_server: false,
+            open_setup: false,
             server_lines: Vec::new(),
             server_note: None,
             addresses: host::addresses(),
@@ -393,6 +396,12 @@ impl App {
         let theme = std::env::var("REVIVED_LAUNCHER_THEME").unwrap_or_else(|_| app.s.theme.clone());
         revived_launcher::theme::set(&theme);
         apply_style(ctx);
+        // SixM v0.6: the password is only in the server's file. The rest too, if the form didn't write it.
+        if let Some(t) = app.changed_server_file() {
+            app.adopt_server_file(&t);
+        } else if let Some(p) = app.server_exe.as_deref().and_then(host::read_config).and_then(|t| sixm_config::get(&t, "password")) {
+            app.s.hosting.password = p;
+        }
         app.take_addons_out(); // SixM v0.5: the launcher was closed before the game was
         app.reload_saves();
         if app.shot.is_none() {
@@ -428,6 +437,65 @@ impl App {
             .collect();
     }
 
+    /// SixM v0.6: the Host form shows what the server's file says.
+    fn adopt_server_file(&mut self, text: &str) {
+        if let Some(d) = host::adopt(&mut self.s.hosting, text) {
+            self.s.directory = d;
+        }
+        self.s.host_file = host::fingerprint(text);
+    }
+
+    /// The server's file, if somebody else changed it since the form took it in.
+    fn changed_server_file(&self) -> Option<String> {
+        self.server_exe.as_deref().and_then(host::read_config).filter(|t| host::fingerprint(t) != self.s.host_file)
+    }
+
+    /// The same after `server` stopped: its dashboard may have changed the file.
+    fn adopt_from(&mut self, server: &host::Server) {
+        if let Some(t) = std::fs::read_to_string(&server.config).ok().filter(|_| !self.split_server) {
+            self.adopt_server_file(&t);
+        }
+    }
+
+    /// The server ended by itself. SixM v0.6: a restart from its dashboard brings it back with its new settings.
+    fn server_stopped(&mut self, code: i32) {
+        let Some(server) = self.server.take() else { return };
+        self.adopt_from(&server);
+        if code == host::RESTART {
+            match server.again() {
+                Ok(s) => {
+                    if !self.split_server {
+                        self.server_bind = self.s.hosting.bind.clone();
+                    }
+                    self.server = Some(s);
+                    self.server_lines.clear();
+                    self.server_note = Some((GOOD(), "The server restarted with its saved settings.".into()));
+                    return;
+                }
+                Err(e) => self.server_note = Some((BAD(), format!("Couldn't start the server again: {e}"))),
+            }
+        } else {
+            self.server_note = Some((BAD(), format!("The server stopped (exit code {code}). Its output is below.")));
+        }
+        self.split_server = false;
+        self.open_setup = false;
+    }
+
+    /// SixM v0.6: the address of the running server's Setup page.
+    fn setup_url(&self) -> Option<String> {
+        let port = self.server.as_ref()?.dashboard;
+        (port != 0).then(|| format!("http://127.0.0.1:{port}/#setup"))
+    }
+
+    fn open_setup_page(&mut self) {
+        if self.open_setup && self.server_lines.iter().any(|l| l.contains("dashboard: http://")) {
+            if let Some(url) = self.setup_url() {
+                self.open_setup = false;
+                open_url(&url);
+            }
+        }
+    }
+
     /// Every ~1.5 s: larp's folder, the current save, the server.
     fn tick(&mut self, ctx: &egui::Context) {
         if self.last.elapsed() >= Duration::from_millis(1500) {
@@ -442,11 +510,10 @@ impl App {
             if let Some(server) = &mut self.server {
                 self.server_lines = host::tail(&server.log, 400);
                 if let Some(code) = server.exited() {
-                    self.server_note = Some((BAD(), format!("The server stopped (exit code {code}). Its output is below.")));
-                    self.server = None;
-                    self.split_server = false;
+                    self.server_stopped(code);
                 }
             }
+            self.open_setup_page();
             if self.s != self.saved {
                 if self.s.save().is_ok() {
                     self.saved = self.s.clone();
@@ -512,6 +579,15 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// SixM v0.6: the window closes, and the server with it.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(mut s) = self.server.take() {
+            s.stop();
+            self.adopt_from(&s);
+            let _ = self.s.save();
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.tick(&ctx);
@@ -1202,7 +1278,7 @@ impl App {
             };
             let mut hs = self.s.hosting.clone();
             hs.bind = "127.0.0.1".into();
-            match host::Server::start(&exe, &hs, "") { // a split-screen server stays on this PC
+            match host::Server::start_split(&exe, &hs) { // a split-screen server stays on this PC
                 Ok(srv) => {
                     self.server_lines.clear();
                     self.server = Some(srv);

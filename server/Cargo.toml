@@ -13,6 +13,7 @@ sixm-lua = { path = "../crates/sixm-lua" }
 sixm-http = { path = "../crates/sixm-http" } # SixM v0.4: limits shared with the HTTP listener
 sixm-directory = { path = "../crates/sixm-directory" }
 sixm-assets = { path = "../crates/sixm-assets" } # SixM v0.4: resource files and streamed assets
+sixm-config = { path = "../crates/sixm-config" } # SixM v0.6: single settings of sixm-server.toml (shared with the launcher)
 sixm-crash = { path = "../crates/sixm-crash" } # SixM v0.6: crash report redaction and capture event names (shared with the client)
 # SixM v0.6: the web admin dashboard (docs/sixm/dashboard.md).
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }  # MIT OR Apache-2.0: operator passwords

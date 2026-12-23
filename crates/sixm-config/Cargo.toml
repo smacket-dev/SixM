@@ -1,0 +1,7 @@
+[package]
+name = "sixm-config"
+version = "0.0.92"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Edits single settings of sixm-server.toml and leaves every other byte alone (used by the server's dashboard and the launcher)"

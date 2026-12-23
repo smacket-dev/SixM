@@ -46,11 +46,14 @@
 
   <section id="app" hidden>
     <nav id="tabs">
+      <button data-tab="wizard" data-host>Setup</button>
       <button data-tab="players">Players</button>
       <button data-tab="console" data-host>Console</button>
       <button data-tab="resources" data-host>Resources</button>
       <button data-tab="perf">Performance</button>
       <button data-tab="updates" data-host>Updates</button>
+      <button data-tab="settings" data-host>Settings</button>
+      <button data-tab="backups" data-host>Backups</button>
       <button data-tab="bans">Bans</button>
       <button data-tab="cheats">Cheats</button>
       <button data-tab="screenshots">Screenshots</button>
@@ -58,7 +61,96 @@
       <button data-tab="audit" data-host>Audit log</button>
       <button data-tab="operators" data-host>Operators</button>
     </nav>
+    <div id="restart-note" class="note" hidden>
+      <span id="restart-text"></span>
+      <button id="restart-now">Restart now</button>
+    </div>
     <p id="flash" role="status"></p>
+
+    <div class="tab" id="tab-wizard">
+      <h2 id="wizard-title">Set up this server</h2>
+      <p class="muted">Answer these, look at the changes, then save. Nothing is written before that, and your own lines, comments and resources stay as they are.</p>
+      <form id="wizard-form" class="wizard" autocomplete="off">
+        <fieldset>
+          <legend>Your server</legend>
+          <label>Name <input name="name" required maxlength="64"></label>
+          <label>Description <input name="description" maxlength="200" placeholder="Shown in the server list"></label>
+        </fieldset>
+        <fieldset>
+          <legend>Who can join</legend>
+          <label>Player limit <input name="max_players" type="number" min="1" required></label>
+          <label>Password
+            <select name="password_mode">
+              <option value="keep">Keep the password it has</option>
+              <option value="none">No password: anyone with the address can join</option>
+              <option value="new">A new password</option>
+            </select>
+          </label>
+          <label id="wizard-password">New password <input name="password" type="password" autocomplete="new-password" maxlength="128"></label>
+          <label>Listing
+            <select name="lobby">
+              <option value="local">Not listed: friends join with the address</option>
+              <option value="private">Private: friends join with a code</option>
+              <option value="public">Public: in the directory's server list</option>
+            </select>
+          </label>
+          <label id="wizard-directory">Server directory <input name="directory" placeholder="host:port" maxlength="255"></label>
+        </fieldset>
+        <fieldset>
+          <legend>Stock resources</legend>
+          <div id="wizard-stock"></div>
+        </fieldset>
+        <fieldset>
+          <legend>Start from</legend>
+          <label class="pick"><input type="radio" name="template" value="freeroam"><span><b>Free roam</b> A small game type of your own to change: a greeting, join messages, /players, and shared traffic and people.</span></label>
+          <label class="pick"><input type="radio" name="template" value="empty"><span><b>Empty</b> Only the stock resources you ticked.</span></label>
+        </fieldset>
+        <div class="row"><button type="submit">Show the changes</button></div>
+      </form>
+      <div id="wizard-review" hidden>
+        <h3>What changes</h3>
+        <div id="wizard-changes"></div>
+        <div class="row"><button id="wizard-save">Save</button> <button id="wizard-back" class="quiet">Change the answers</button></div>
+      </div>
+    </div>
+
+    <div class="tab" id="tab-settings">
+      <div class="row files">
+        <button class="quiet" data-file="config">Server config</button>
+        <button class="quiet" data-file="startup">Startup file</button>
+        <span class="muted" id="settings-name"></span>
+      </div>
+      <p class="muted">Passwords and tokens are hidden: leave a <code>"&lt;hidden 1&gt;"</code> as it is to keep the value, or type a new one over it.</p>
+      <textarea id="settings-text" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="File text"></textarea>
+      <div class="row">
+        <button id="settings-check">Check</button>
+        <button id="settings-save" disabled>Save</button>
+        <button id="settings-undo" class="quiet">Undo the last save</button>
+        <button id="settings-reload" class="quiet">Reload the file</button>
+      </div>
+      <div id="settings-review"></div>
+    </div>
+
+    <div class="tab" id="tab-backups">
+      <p class="note"><span><b>A backup holds the server key and its passwords.</b> Anyone who has the file can pretend to be this server. Keep copies where only you can read them.</span></p>
+      <div class="row"><button id="backup-make">Back up now</button> <span class="muted" id="backups-plan"></span></div>
+      <p id="backups-last"></p>
+      <ul id="backups-notes" class="muted"></ul>
+      <div id="backups-pending" class="note" hidden><span id="backups-pending-text"></span><button id="backup-cancel" class="quiet">Cancel the restore</button></div>
+      <table><thead><tr><th>Made</th><th>Why</th><th>Size</th><th>File</th><th></th></tr></thead><tbody id="backups"></tbody></table>
+      <p class="muted" id="backups-empty">No backups yet.</p>
+      <form id="restore-form" class="panel" hidden>
+        <h3>Restore <span id="restore-file"></span></h3>
+        <label class="pick"><input type="checkbox" name="config" checked><span><b>Settings</b> The config and startup files, with their passwords.</span></label>
+        <label class="pick"><input type="checkbox" name="resources" checked><span><b>Resources</b> The whole resources folder.</span></label>
+        <label class="pick"><input type="checkbox" name="bans" checked><span><b>Bans and allowlist</b></span></label>
+        <label class="pick"><input type="checkbox" name="kvp" checked><span><b>Stored data</b> What resources saved (KVP).</span></label>
+        <label class="pick"><input type="checkbox" name="key"><span><b>Server key</b> Only when moving to a new computer or after losing the key.</span></label>
+        <p class="muted">The backup is checked first. The change happens at the next restart, after a backup of how things are then.</p>
+        <div class="row"><button type="submit">Check and restore</button> <button type="button" class="quiet" id="restore-close">Close</button></div>
+      </form>
+      <p class="muted">Not in a backup: dashboard accounts, logs, screenshots and installed updates. Change the schedule with <code>backup_hours</code>, <code>backup_keep</code> and <code>backup_max_mib</code> on the Settings page.</p>
+    </div>
 
     <div class="tab" id="tab-players">
       <table><thead><tr><th>ID</th><th>Name</th><th>Identifier</th><th>Runs on</th><th></th></tr></thead><tbody id="players"></tbody></table>

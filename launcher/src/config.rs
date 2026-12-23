@@ -29,6 +29,9 @@ pub struct Settings {
     pub library: Vec<PathBuf>,
     pub extra: String,
     pub hosting: HostSettings,
+    /// SixM v0.6: the SHA-256 of the hosted server's file as the launcher knows it. Another one: somebody else (the
+    /// setup page of a server started by hand) changed it.
+    pub host_file: String,
     /// A121: two games side by side on this PC.
     pub split: crate::split::SplitSettings,
     /// A139: Settings > Themes ("original", "slate", "daylight", "leonida-dusk", "warming").
@@ -86,6 +89,7 @@ impl Default for Settings {
             library: Vec::new(),
             extra: String::new(),
             hosting: HostSettings::default(),
+            host_file: String::new(),
             split: crate::split::SplitSettings::default(),
             theme: "sixm".into(), // SixM: SixM's theme by default
             favourites: Vec::new(),

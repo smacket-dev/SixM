@@ -17,6 +17,7 @@ members = [
     "crates/sixm-nui",
     "crates/sixm-relay",
     "crates/sixm-crash",
+    "crates/sixm-config",
     "client",
     "server",
     "bot",
