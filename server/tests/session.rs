@@ -1323,6 +1323,10 @@ mod netid;
 #[path = "session/map.rs"]
 mod map;
 
+// SixM v0.2 (protocol 26): the server's pickups.
+#[path = "session/pickups.rs"]
+mod pickups;
+
 // SixM v0.2: state bags over the encoded wire.
 #[path = "session/statebag.rs"]
 mod statebag;

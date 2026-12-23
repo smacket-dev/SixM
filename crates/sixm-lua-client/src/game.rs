@@ -19,6 +19,7 @@ use crate::ClientSide;
 
 pub(crate) mod anim; // SixM v0.2 (protocol 13): animations, scenarios, props and attachments
 mod map; // SixM v0.2 (protocol 12)
+pub(crate) mod pickup; // SixM v0.2 (protocol 26): props of the server's pickups
 mod screen;
 pub(crate) mod sound; // SixM v0.2 (protocol 15): game sounds, networked ones too
 mod population; // SixM v0.2

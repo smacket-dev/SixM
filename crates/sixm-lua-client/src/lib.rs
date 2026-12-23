@@ -134,6 +134,8 @@ pub(crate) struct ClientSide {
     fx: RefCell<effects::Fx>,
     /// SixM v0.2 (protocol 13): animations, scenarios, props and attachments (game/anim.rs).
     anims: RefCell<game::anim::Book>,
+    /// SixM v0.2 (protocol 26): the server's pickups and their props (game/pickup.rs).
+    pickups: RefCell<game::pickup::Props>,
     /// SixM v0.2 (protocol 17): other players' wanted levels as the server relays them, the wanted rules of this
     /// player's routing bucket (max, services off), and the limits client scripts set on top of them.
     wanted_seen: RefCell<BTreeMap<u8, u8>>,
@@ -359,6 +361,7 @@ impl ClientScripts {
             assets_ready: Cell::new(false),
             fx: RefCell::default(),
             anims: RefCell::default(),
+            pickups: RefCell::default(),
             wanted_seen: RefCell::new(BTreeMap::new()),
             wanted_server: Cell::new((revived_net::proto::MAX_WANTED_LEVEL, 0)),
             wanted_script: Cell::new((revived_net::proto::MAX_WANTED_LEVEL, 0)),
@@ -613,6 +616,7 @@ impl ClientScripts {
                 effects::reset(&self.side); // SixM v0.2 (protocol 18)
                 self.crash_on_join();
                 game::anim::reset(&self.side);
+                game::pickup::reset(&self.side);
                 game::sound::reset_remote(&self.side);
                 self.side.wanted_reset();
             }
@@ -620,6 +624,7 @@ impl ClientScripts {
                 self.latent_reset();
                 self.side.wanted_reset();
                 game::anim::reset(&self.side);
+                game::pickup::reset(&self.side);
                 game::sound::reset_remote(&self.side);
                 self.side.me.set(None);
                 self.side.players.borrow_mut().clear();
@@ -663,6 +668,8 @@ impl ClientScripts {
                     self.server_event(&name, &payload);
                 }
             }
+            // SixM v0.2 (protocol 26): pickups; a routing bucket's go with its map state.
+            LinkEvent::Event(e @ (Event::Pickup { .. } | Event::PickupOut { .. } | Event::MapReset)) => game::pickup::on_event(&self.side, e),
             // SixM v0.2 (protocol 13): other players' and server scripts' animations and attachments.
             LinkEvent::Event(e) if game::anim::server_event(&self.side, e) => {}
             LinkEvent::Event(e) => {
@@ -761,11 +768,18 @@ impl ClientScripts {
         game::anim::copies(&self.side)
     }
 
+    /// SixM v0.2 (protocol 26): pickups the player's routing bucket has out now, and how many of them this game shows.
+    pub fn pickups(&self) -> (usize, usize) {
+        game::pickup::counts(&self.side)
+    }
+
     /// Once a frame: runs due threads and timeouts at `now_ms` (what `GetGameTimer` returns), then returns
     /// the events to send to the server, in order.
     pub fn tick(&mut self, now_ms: u64) -> Vec<Event> {
         self.side.host.borrow_mut().begin_frame();
         game::anim::tick(&self.side, now_ms);
+        game::pickup::tick(&self.side, now_ms);
+        self.log.append(&mut self.side.pickups.borrow_mut().log);
         // Draws made since the last tick (also by events and commands between ticks) belong to this frame.
         self.poll_keys();
         game::sound::tick(&self.side, now_ms);

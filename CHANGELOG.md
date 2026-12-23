@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Pickups held by the server (docs/sixm/pickups.md), **protocol 26** (events 112-113; protocols 0-25 are refused). Server
+  scripts make weapon, ammo, health, armour and custom pickups per routing bucket with FiveM's `CreatePickup`,
+  `CreatePickupRotate`, `CreateAmbientPickup`, `SetPickupRegenerationTime` and their readers, in Lua, JavaScript and C#.
+  The server decides who collects one and gives the reward. Scripts can cancel `sixm:pickupCollecting` and hear
+  `sixm:pickupCollected`. The game shows a prop. `resources/pickup-example` shows them all, and `revived-bot` logs what it
+  could collect. Not verified in game.
+- Fixed: in a routing bucket first used after the server started, `weaponDamageEvent`, `explosionEvent` and the other
+  cancelable game events didn't run, so scripts couldn't refuse anything there.
 - Vehicle extras (docs/sixm/vehicles.md), **protocol 25** (event 57; protocols 0-24 are refused). Players see each other's
   engine on or off, headlights, high beams, indicators and sirens, including a siren that flashes without sound. Long guns
   show on players' backs (docs/sixm/weapons.md "Guns on the back"), and a networked aircraft belongs to the player flying

@@ -30,7 +30,7 @@ pub use voice::VoiceHost;
 pub use http::{describe as describe_http_policy, CONVAR_ALLOWED as HTTP_CONVAR_ALLOWED, CONVAR_PRIVATE as HTTP_CONVAR_PRIVATE};
 pub use sixm_http::{Incoming as HttpIncoming, Policy as HttpPolicy, Reply as HttpReply};
 
-pub use world::{hash_key, AnimTarget, CombatInfo, EntityInfo, Lockdown, MapChange, PlayerInfo, VehicleView, WantedRules, WeaponOp, WorldOp, MAX_EXEMPT_MS, MAX_FIRE_CHILDREN, MAX_FIRE_RADIUS};
+pub use world::{hash_key, AnimTarget, CombatInfo, EntityInfo, Lockdown, MapChange, PickupChange, PickupReward, PickupSpec, PlayerInfo, VehicleView, WantedRules, WeaponOp, WorldOp, MAX_EXEMPT_MS, MAX_FIRE_CHILDREN, MAX_FIRE_RADIUS};
 
 /// The server's Lua: what only server scripts have, then the entity, player and bucket natives (world.rs).
 const SERVER_PRELUDE: &str = concat!(include_str!("server.lua"), "\n", include_str!("natives.lua"));
@@ -815,6 +815,22 @@ impl LuaRuntime {
     /// on it does nothing from now on.
     pub fn world_fire_gone(&mut self, handle: u32) {
         self.side.world.borrow_mut().fire_gone(handle);
+    }
+
+    /// SixM v0.2 (protocol 26): the server refused to make pickup `id`.
+    pub fn world_pickup_gone(&mut self, id: u32) {
+        self.side.world.borrow_mut().pickup_gone(id);
+    }
+
+    /// SixM v0.2 (protocol 26): a player just collected pickup `id`, for the handlers about to run.
+    pub fn world_pickup_taken(&mut self, id: u32) {
+        self.side.world.borrow_mut().pickup_taken(id);
+    }
+
+    /// SixM v0.2 (protocol 26): every pickup the server holds, and whether it is collected and not back yet. Call
+    /// once the operations scripts queued are applied.
+    pub fn world_pickups(&mut self, held: &std::collections::BTreeMap<u32, bool>) {
+        self.side.world.borrow_mut().sync_pickups(held);
     }
 
     /// SixM v0.2 (protocol 18): fire handles scripts still hold.

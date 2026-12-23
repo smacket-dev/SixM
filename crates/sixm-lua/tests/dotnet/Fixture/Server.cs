@@ -98,6 +98,16 @@ namespace Fixture
         [Command("console")]
         private void ConsoleOut() => Console.WriteLine("via console");
 
+        [Command("pickup")]
+        private void Pickup()
+        {
+            var p = API.CreatePickup("PICKUP_WEAPON_PISTOL", 1.0f, 2.0f, 3.0f, 0, 12, false, 0);
+            API.SetPickupRegenerationTime(p, 1000);
+            var there = API.DoesPickupExist(p) && !API.HasPickupBeenCollected(p) && API.SetPickupReward(p, "ammo", 5);
+            API.RemovePickup(p);
+            Debug.WriteLine($"pickup {there} {API.DoesPickupExist(p)}");
+        }
+
         [Command("latent")]
         private void Latent()
         {

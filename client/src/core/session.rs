@@ -595,6 +595,7 @@ impl Session {
                 map_rules::map(|m| m.apply(&e));
                 (!std::mem::replace(&mut self.map_noted, true)).then(|| "server map state received".to_string())
             }
+            FromNet::Event(Event::Pickup { .. } | Event::PickupOut { .. }) => None, // SixM v0.2: shown by the script runtime (above)
             FromNet::Event(Event::Latent { .. }) => None, // SixM v0.4: for the scripts (above), up to 4 MiB of parts
             FromNet::Event(e) => Some(format!("event: {e:?}")),
             FromNet::Clock { offset_us, rtt_us } => {

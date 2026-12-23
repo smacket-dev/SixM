@@ -901,7 +901,7 @@ pub struct Scripts {
     nui: Option<crate::sixm::nui::Link>,
     nui_tried: bool,
     nui_log: Arc<Mutex<Vec<String>>>,
-    /// SixM v0.2 (protocol 18): the server sent an explosion, fire or effect this session: the game side runs even
+    /// SixM v0.2 (protocol 18): the server sent an explosion, fire, effect or pickup this session: the game side runs even
     /// without client resources, so the game shows it.
     fx_seen: bool,
     /// SixM v0.6: what the upload threads said.
@@ -975,7 +975,7 @@ impl Scripts {
     /// One link event the net thread passed on.
     pub fn on_link_event(&mut self, ev: &LinkEvent) {
         match ev {
-            LinkEvent::Event(Event::Explosion { .. } | Event::Fire { .. } | Event::FireClear { .. } | Event::Ptfx { .. }) => self.fx_seen = true,
+            LinkEvent::Event(Event::Explosion { .. } | Event::Fire { .. } | Event::FireClear { .. } | Event::Ptfx { .. } | Event::Pickup { .. }) => self.fx_seen = true,
             LinkEvent::Closed(_) => self.fx_seen = false,
             _ => {}
         }

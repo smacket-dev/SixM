@@ -25,7 +25,8 @@ pub mod netevent; // SixM v0.4: script network events (protocol 5)
 pub mod map; // SixM v0.2: interiors and map state per routing bucket (protocol 12)
 pub mod mods; // SixM v0.5: the client mod policy (protocol 19)
 pub mod netid; // SixM v0.2: server-issued network ids
-pub mod perf; // SixM: tick timing and traffic reports
+pub mod perf;
+pub mod pickups; // SixM v0.2: pickups the server holds (protocol 26) // SixM: tick timing and traffic reports
 pub mod pvp;
 pub mod record;
 pub mod restart; // SixM v0.6: scheduled restarts with warnings
@@ -230,7 +231,7 @@ fn same_subject(ev: &Event, live: &Event) -> bool {
         (Event::AmbientOutfit { key: a, .. }, Event::AmbientOutfit { key: b, .. }) => a == b,
         (Event::VehicleLook { key: a, .. }, Event::VehicleLook { key: b, .. }) => a == b,
         (Event::StateSet { bag: a, key: k, .. }, Event::StateSet { bag: b, key: l, .. }) => a == b && k == l, // SixM v0.2
-        _ => map::same_map_subject(ev, live), // SixM v0.2 (protocol 12)
+        _ => map::same_map_subject(ev, live) || pickups::same_pickup(ev, live), // SixM v0.2 (protocols 12 and 26)
     }
 }
 
@@ -356,6 +357,11 @@ pub struct Server {
     /// SixM v0.2 (protocol 12): this world's IPLs, interior entity sets and doors (map.rs).
     pub map: map::MapState,
     pub map_stats: map::MapStats,
+    /// SixM v0.2 (protocol 26): this world's pickups by number, what they did, and those collected since
+    /// [`Server::take_pickups_collected`] (pickups.rs).
+    pub pickups: BTreeMap<u32, pickups::Pickup>,
+    pub pickup_stats: pickups::PickupStats,
+    pickups_taken: Vec<weapons::GameEvent>,
     /// SixM v0.2 (protocol 17): this world's wanted rules (`SetMaxWantedLevel`, `SetDispatchServiceActive`).
     wanted_rules: wanted::Rules,
     pub wanted_stats: wanted::WantedStats,
@@ -521,6 +527,9 @@ impl Server {
             lockdown: Default::default(),
             map: Default::default(),
             map_stats: Default::default(),
+            pickups: Default::default(),
+            pickup_stats: Default::default(),
+            pickups_taken: Vec::new(),
             wanted_rules,
             wanted_stats: Default::default(),
             stance_stats: Default::default(),
@@ -808,6 +817,7 @@ impl Server {
                 self.watch_motion(id, now_us);
                 self.watch_weapon(id, state.weapon, "held", now_us);
                 self.stance_state(id, &state); // SixM v0.2 (protocol 24)
+                self.pickup_claims(id, &state, now_us); // SixM v0.2 (protocol 26)
             }
             Message::Ping { t0 } => {
                 let pong = pl.conn.build(Message::Pong { t0, t1: now_us });
@@ -1529,6 +1539,7 @@ impl Server {
                     backlog.extend(self.net_backlog()); // SixM v0.2
                     backlog.extend(self.state_backlog()); // SixM v0.2: bounded state replay
                     backlog.extend(self.anim_backlog(now_us)); // SixM v0.2 (protocol 13): what still plays and hangs
+                    backlog.extend(self.pickup_backlog()); // SixM v0.2 (protocol 26)
                     let pl = self.players.get_mut(&id).unwrap();
                     pl.conn = conn;
                     pl.position_epoch = next_position_epoch();
@@ -1642,6 +1653,7 @@ impl Server {
         backlog.extend(self.net_backlog());
         backlog.extend(self.state_backlog()); // SixM v0.2: bounded state replay after the entities
         backlog.extend(self.anim_backlog(now_us)); // SixM v0.2 (protocol 13): animations and attachments
+        backlog.extend(self.pickup_backlog()); // SixM v0.2 (protocol 26)
         self.broadcast(Event::Join { id, name: name.clone() }, None);
         self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), // SixM: fresh scope
             id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), settling: Settling::Sending, latent_turn: false, bulk_broken: 0,
@@ -1734,8 +1746,8 @@ impl Server {
                 // B121: a new source makes the old one's keys meaningless, pending ones too. B124: object
                 // states name their object by model and place, so they stay.
                 // SixM v0.2: network entities don't belong to an ambient source either.
-                // SixM v0.2 (protocol 12): nor does the bucket's map state.
-                p.backlog.retain(|e| matches!(e, Event::WorldObject { .. } | Event::NetSpawn { .. } | Event::NetVehicle { .. }) || map::is_map_event(e));
+                // SixM v0.2 (protocol 12): nor does the bucket's map state, nor (protocol 26) its pickups.
+                p.backlog.retain(|e| matches!(e, Event::WorldObject { .. } | Event::NetSpawn { .. } | Event::NetVehicle { .. }) || map::is_map_event(e) || pickups::is_pickup_event(e));
                 p.backlog.extend(outfits.into_iter().map(|(key, items)| Event::AmbientOutfit { key, items }));
                 p.backlog.extend(looks.into_iter().map(|(key, items)| Event::VehicleLook { id: 0, key, items }));
             }
@@ -1951,6 +1963,7 @@ impl Server {
             }
         }
         self.expire_fires(now_us); // SixM v0.2 (protocol 18)
+        self.pickups_tick(now_us); // SixM v0.2 (protocol 26)
         // SixM v0.4 (protocol 23): once a tick, however many packets were broken.
         let broken: Vec<u8> = self
             .players

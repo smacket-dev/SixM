@@ -356,6 +356,7 @@ impl Server {
             w.script_commands = self.script_commands.clone();
             w.voice_channels = self.voice_channels.clone(); // SixM v0.3
             w.chat_to_scripts = self.chat_to_scripts; // SixM v0.4: stock chat
+            w.script_gate = self.script_gate; // SixM v0.2: its hits and pickups wait for scripts too
             let global: Vec<(String, statebag::Entry)> = self.state.keys(BagId::Global).map(|(k, e)| (k.to_owned(), e.clone())).collect();
             for (k, e) in global {
                 let _ = w.apply_state(BagId::Global, &k, Some(e.value), e.replicated, Some(e.rev), 0);
@@ -623,6 +624,7 @@ impl Server {
         backlog.extend(self.net_backlog());
         backlog.extend(self.state_backlog());
         backlog.extend(self.anim_backlog(now_us)); // SixM v0.2 (protocol 13)
+        backlog.extend(self.pickup_backlog()); // SixM v0.2 (protocol 26)
         p.backlog = backlog;
         p.settling = crate::Settling::Sending;
         let carried = std::mem::take(&mut p.anims_carry);
