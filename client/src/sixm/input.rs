@@ -164,8 +164,8 @@ pub fn key_down(k: &Key, pad: u32) -> Result<bool, String> {
     if let Some(why) = unreadable(k) {
         return Err(why.to_string());
     }
-    // SixM v0.5: nor while a browser UI page has the keyboard.
-    if BLOCKED.load(Relaxed) || crate::sixm::nui::BLOCKS_INPUT.load(Relaxed) || !foreground() {
+    // SixM v0.5: nor while a browser UI page or the text box has the keyboard.
+    if BLOCKED.load(Relaxed) || crate::overlay::text_box::open() || crate::sixm::nui::BLOCKS_INPUT.load(Relaxed) || !foreground() {
         return Ok(false);
     }
     Ok(match k.mapper {

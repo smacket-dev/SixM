@@ -95,6 +95,11 @@ impl FocusState {
     pub fn blocks_game_input(&self) -> bool {
         self.view.is_some() && (self.keyboard || self.cursor) && !self.keep_input
     }
+
+    /// The page has the keyboard, so nothing else can take text.
+    pub fn has_keyboard(&self) -> bool {
+        self.view.is_some() && self.keyboard && !self.keep_input
+    }
 }
 
 /// An answer to a page's request. The browser adds the CORS headers for the page's own origin.

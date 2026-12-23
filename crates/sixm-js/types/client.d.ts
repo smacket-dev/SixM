@@ -139,6 +139,22 @@ declare function EndTextCommandPrint(duration: number, drawImmediately: boolean)
 declare function SetTextEntry_2(text: string): void;
 declare function DrawSubtitleTimed(time: number, p1: boolean): void;
 declare function ClearPrints(): void;
+// SixM v0.5: the on-screen text box. One at a time; only the resource that asked reads its status and text.
+/** `windowTitle` is a label from AddTextEntry or the text itself; keyboardType 2 shows dots; at most 256 characters. */
+declare function DisplayOnscreenKeyboard(keyboardType: number, windowTitle: string, description: string, defaultText: string, defaultConcat1: string, defaultConcat2: string, defaultConcat3: string, maxInputLength: number): void;
+/** The same with more default text, for at most 500 characters. */
+declare function DisplayOnscreenKeyboardWithLongerInitialString(keyboardType: number, windowTitle: string, description: string, defaultText: string, defaultConcat1: string, defaultConcat2: string, defaultConcat3: string, defaultConcat4: string, defaultConcat5: string, defaultConcat6: string, defaultConcat7: string, maxInputLength: number): void;
+/** -1 never asked, 0 typing, 1 accepted, 2 cancelled, 3 refused. */
+declare function UpdateOnscreenKeyboard(): number;
+/** What the player typed, once UpdateOnscreenKeyboard returns 1. */
+declare function GetOnscreenKeyboardResult(): string | null;
+declare function CancelOnscreenKeyboard(): void;
+declare function ForceCloseTextInputBox(): void;
+/** The game's language: 0 en-US, 1 fr-FR, 2 de-DE, 3 it-IT, 4 es-ES, 5 pt-BR, 6 pl-PL, 7 ru-RU, 8 ko-KR, 9 zh-TW, 10 ja-JP, 11 es-MX, 12 zh-CN. */
+declare function GetCurrentLanguage(): number;
+/** Windows' display language, by the same numbers. */
+declare function LocalizationGetSystemLanguage(): number;
+
 // Map blips. Handles from 65536 up; sprites and colours are FiveM's numbers. Removed when the resource stops.
 declare function AddBlipForCoord(x: number, y: number, z: number): number;
 declare function AddBlipForEntity(entity: number): number;

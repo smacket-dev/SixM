@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Client scripts can ask the player for text and read the player's language (docs/sixm/scripting.md "Text input and
+  language"), in Lua and JavaScript. No protocol change. `DisplayOnscreenKeyboard`, `UpdateOnscreenKeyboard`,
+  `GetOnscreenKeyboardResult` and `CancelOnscreenKeyboard` show SixM's own text box, with Unicode, paste and Windows input
+  methods. Only the resource that asked gets the text. `GetCurrentLanguage` reads the game's language, or Windows' while the
+  game's isn't known. `resources/localization` now also translates on the client. Push-to-talk ignores keys typed into
+  the box. Not verified in game.
 - Players on VODKA and larp can share a server (docs/sixm/hosts.md), **protocol 29** (AuthProof grows; protocols 0-28 are
   refused). The launcher finds, prepares and starts larp again beside VODKA, with its game folder and console under
   Settings > Game. The game tells the server its host, versions and whether it has the add-on mod loader.
