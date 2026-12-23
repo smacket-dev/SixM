@@ -30,6 +30,7 @@
 pub mod audit;
 pub mod auth;
 pub mod http;
+pub mod manage;
 
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
@@ -251,6 +252,8 @@ pub struct Dashboard {
     clock: Box<dyn Fn() -> u64 + Send>,
     /// SixM v0.6: the server's folder, where `screenshots/` and `crash-reports/clients/` are.
     base: std::path::PathBuf,
+    /// SixM v0.6: settings, setup and backups.
+    manage: Option<manage::Manage>,
 }
 
 impl Dashboard {
@@ -271,6 +274,7 @@ impl Dashboard {
             log,
             clock: Box::new(now_unix),
             base: dir.to_path_buf(),
+            manage: None,
         };
         Ok((d, pin))
     }
@@ -290,6 +294,12 @@ impl Dashboard {
     /// SixM v0.8: uses an audit log the main loop writes too (the anticheat's judgements).
     pub fn with_shared_audit(mut self, audit: audit::SharedAudit) -> Self {
         self.audit = audit;
+        self
+    }
+
+    /// SixM v0.6: turns on the Setup, Settings and Backups pages.
+    pub fn with_manage(mut self, manage: manage::Manage) -> Self {
+        self.manage = Some(manage);
         self
     }
 
@@ -375,6 +385,8 @@ impl Dashboard {
             // SixM v0.6: screenshots for moderators, players' crash reports for hosts.
             "/api/screenshots" | "/api/screenshot" => "dashboard.screenshots",
             "/api/crashes" | "/api/crash" => "dashboard.crashes",
+            "/api/settings" | "/api/wizard" => manage::SETTINGS,
+            "/api/backups" => manage::BACKUPS,
             _ => return Response::error(404, "not found"),
         };
         if let Err(r) = self.allow(&s, object, &format!("view {}", &path[5..])) {
@@ -393,6 +405,9 @@ impl Dashboard {
                 )
             });
             return Response::json(200, format!("{{\"records\":{rows}}}"));
+        }
+        if let Some(r) = self.read_manage(req, path) {
+            return r;
         }
         if let Some(r) = self.read_captures(&s, req, path) {
             return r;
@@ -697,7 +712,15 @@ impl Dashboard {
                 self.record(&s.operator, "sessions.revoke", Outcome::Ok, &detail);
                 Response::json(200, "{\"ok\":true}")
             }
-            _ => Response::error(404, "not found"),
+            // SixM v0.6: applies saved settings and restores.
+            "/api/restart" => {
+                let delay = f("delay");
+                if delay.is_empty() || delay.len() > 4 || !delay.bytes().all(|b| b.is_ascii_digit()) {
+                    return Response::error(400, "delay must be a number of minutes");
+                }
+                self.job(&s, "restart", "command.restart_server", format!("restart_server {delay} {}", reason_arg(&f("reason"))))
+            }
+            _ => self.change_manage(&s, req, path).unwrap_or_else(|| Response::error(404, "not found")),
         }
     }
 

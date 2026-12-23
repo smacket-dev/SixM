@@ -9,6 +9,8 @@ use std::time::Duration;
 pub const MAX_HEAD: usize = 8 * 1024;
 /// The largest request body read.
 pub const MAX_BODY: usize = 16 * 1024;
+/// The largest body for the settings editor: a whole 64 KiB file, form-encoded.
+pub const MAX_SETTINGS_BODY: usize = 256 * 1024;
 /// How long one client may take to send its request or read the answer.
 pub const IO_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -193,7 +195,8 @@ pub fn read(stream: &mut TcpStream) -> std::io::Result<Result<Option<Request>, R
         .find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("content-length")).map(|(_, v)| v.trim().parse::<usize>()))
         .unwrap_or(Ok(0));
     let Ok(length) = length else { return Ok(Err(Response::error(400, "bad Content-Length"))) };
-    if length > MAX_BODY {
+    let limit = if head.starts_with("POST /api/settings/") { MAX_SETTINGS_BODY } else { MAX_BODY };
+    if length > limit {
         return Ok(Err(Response::error(413, "request too large")));
     }
     if head.split("\r\n").any(|l| l.to_ascii_lowercase().starts_with("transfer-encoding:")) {

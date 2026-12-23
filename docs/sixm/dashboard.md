@@ -2,14 +2,23 @@
 
 SixM v0.6 gives a server operator a web dashboard in the spirit of FiveM's
 [txAdmin](https://docs.fivem.net/docs/resources/txAdmin/): a live console, the player list with
-kick and ban, resource start and stop, performance, the ban list, a redacted audit log and
-operator accounts. It is built into `sixm-server` as plain HTML, CSS and JavaScript (no
+kick and ban, resource start and stop, performance, the ban list, a setup wizard, config editing,
+backups, a redacted audit log and operator accounts. It is built into `sixm-server` as plain HTML, CSS and JavaScript (no
 libraries, no CDN, nothing fetched from anywhere else). It was written from txAdmin's public
 documentation and behaviour, not its source. There is no game protocol change.
 
 It is off until it is configured, it only answers on this computer, and nothing leaves the machine.
 
 ## Turning it on
+
+For a new server, make an empty folder and run in it:
+
+```
+sixm-server --supervise --setup
+```
+
+`--setup` turns the dashboard on in `sixm-server.toml` (it makes the file if there is none) and starts the server.
+In the launcher, press **Set up in the browser** on the Host page. By hand it is one line:
 
 ```toml
 dashboard_port = 40120   # 0 (the default) turns it off
@@ -26,6 +35,46 @@ Open the address, type the PIN, a name and a password of 10 characters or more. 
 first **host** account and signs it in. The PIN works once. If it ran out, type `dashboard_pin`
 in the server console for a new one (that also lets you add a host if every host password was lost).
 
+## Setup
+
+A host who signs in to a server that nobody set up yet lands on the **Setup** page. It asks for the server's name and
+description, player limit, password, listing ([directory.md](directory.md)), which
+[stock resources](stock-resources.md) to use, and what to start from:
+
+- **Free roam**: a small game type of your own to change (`resources/freeroam`): a greeting, join and leave messages,
+  `/players`, and shared traffic and people.
+- **Empty**: only the stock resources you ticked.
+
+**Show the changes** lists every line and file it would write, and **Save** writes them. The stock resources are built into
+the server, so nothing is downloaded.
+
+It works on a server that is set up already, too. Then it changes only the settings on the page. Comments, your own lines
+and your own resources stay, and a resource that is there is never overwritten. One you untick stays on the disk with its
+`ensure` line commented out.
+
+## Settings
+
+The **Settings** page edits `sixm-server.toml` and the startup file that `server_cfg` names.
+
+- **Check** reads the file as the next start would and names each mistake with its line. A file with a mistake is not
+  saved. Things that only look wrong (a missing resource, a command the server doesn't know) are warnings.
+- The changes are shown as a diff before you save them.
+- **Undo the last save** goes back to the version before it, kept beside the file as `<file>.undo`. Undoing twice
+  brings the change back.
+- If the file changed since you opened it, the save is refused, so nobody's edit is lost.
+- Values that look like a secret (by a name such as password, token, secret, webhook or `..._key`, or by how they are
+  written) never leave the server, with any comment on a password's line in the config. They show as `"<hidden 1>"`: leave that to keep
+  the value, or type a new one over it. The undo copy holds them, like the file itself.
+
+Setup and Settings change the files. The running server uses them **after a restart**, and a note says so until then.
+**Restart now** warns players like any planned restart. It needs something that starts the server again: `--supervise`
+([monitoring.md](monitoring.md#supervisor)) or the launcher. Without that, stop and start the server yourself.
+
+## Backups
+
+The **Backups** page makes, checks, restores and deletes backups: [backups.md](backups.md). They hold the server key and
+passwords.
+
 ## Roles
 
 There are two roles, and they never mix.
@@ -41,6 +90,8 @@ There are two roles, and they never mix.
 | Live console (read and type commands) | yes | no |
 | Resources: start, stop, restart | yes | no |
 | Updates: check, install, go back ([updates.md](updates.md)) | yes | no |
+| Setup and Settings, and the restart they need | yes | no |
+| Backups ([backups.md](backups.md)) | yes | no |
 | Audit log | yes | no |
 | Operators and sessions | yes | no |
 
@@ -74,9 +125,12 @@ add_ace group.dashboard_moderator dashboard.screenshots allow
 | `dashboard.audit` | The audit log |
 | `dashboard.operators` | Operators and sessions |
 | `dashboard.updates` | The Updates page |
+| `dashboard.settings` | Setup and Settings, reading and changing |
+| `dashboard.backups` | Backups, reading and changing |
 | `command.clientkick`, `command.ban`, `command.unban`, `command.banlist` | Kicks and bans |
 | `command.start`, `stop`, `restart`, `ensure` | Resource buttons |
 | `command.update_server` | Update buttons |
+| `command.restart_server` | **Restart now** |
 | `command.<word>` | A line typed into the live console |
 
 Deny wins, as everywhere, so `server.cfg` can narrow any operator or role:
@@ -84,7 +138,11 @@ Deny wins, as everywhere, so `server.cfg` can narrow any operator or role:
 ```
 add_ace operator.kim command.ban deny     # kim can kick but not ban
 add_ace group.dashboard_host command.quit deny
+add_ace operator.sam dashboard.backups deny
 ```
+
+A host who may edit the settings can grant itself anything there, so denying single commands to a host with
+`dashboard.settings` or the live console is a reminder, not a wall.
 
 A change is checked twice: by the dashboard when the request arrives, and again on the server's
 main loop with the live ACL just before it runs. A line typed into the live console runs with
@@ -116,7 +174,7 @@ are recorded as made by `<name> (dashboard)`.
   sends them, a loopback `Origin` and `Sec-Fetch-Site: same-origin`. Reads never change anything.
 - The page has a strict Content Security Policy (scripts and styles from itself only, no frames),
   and it shows everything from the server as text, never as HTML.
-- Requests are limited to 8 KiB of headers and 16 KiB of body, with 3-second timeouts, on the
+- Requests are limited to 8 KiB of headers and 16 KiB of body (256 KiB for a settings file), with 3-second timeouts, on the
   dashboard's own thread, so a slow browser can't delay a server tick.
 - The player list never shows addresses.
 
@@ -138,6 +196,7 @@ Every sign-in (right or wrong), sign-out, revocation, refused request and change
 Columns: Unix time, operator, action, `ok`/`denied`/`failed`, detail. IP addresses are written as
 `<ip>`, and `set`, `setr` and `sets` lines keep only the convar's name (`sets sv_licenseKey
 <value hidden>`). Passwords, PINs and tokens never reach it.
+Saved settings are listed by name only (`settings.save ok config: password, max_players`).
 
 The [anticheat](anticheat.md) writes its judgements here too, as operator `anticheat` (`anticheat detect`,
 `anticheat kick`, `anticheat ban`), even when the dashboard is off.
@@ -146,8 +205,7 @@ The [anticheat](anticheat.md) writes its judgements here too, as operator `antic
 
 - Not verified in game: checked with unit tests, the real server binary in a browser, and a bot
   kicked from the Players page.
-- Still open from the v0.6 roadmap: the setup wizard for a new server, configuration editing,
-  backups and warnings. Screenshots and players' crash reports are on their own pages ([screenshots.md](screenshots.md)). The allowlist and scheduled restarts
+- Screenshots and players' crash reports are on their own pages ([screenshots.md](screenshots.md)). The allowlist and scheduled restarts
   work from the live console (`allowlist add ...`, `restart_server 10 reason`).
 
 ### Inspect a running resource

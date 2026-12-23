@@ -90,7 +90,8 @@ Collection does not change script deadlines or limits.
 `server_cfg = "server.cfg"` in `sixm-server.toml` runs that file at boot, before anyone can
 join, exactly as `exec server.cfg` would. It no longer needs `resources`, since it can hold
 convars and ACE lines too. Each printed line starts with `file:line:`. A failed line does not
-stop the lines after it.
+stop the lines after it. A comment (`#` or `//`) needs a line of its own. The dashboard's
+[Settings page](dashboard.md#settings) checks the file before it saves it.
 
 ```cfg
 set sv_hostname "Drift night"

@@ -13,6 +13,10 @@ client and server from this ZIP.
 4. After a test, use **Settings > Game > Create log ZIP on Desktop**. Review the ZIP before
    sharing it. The launcher does not upload it.
 
+To pick resources, a starter game type and more for your server, press **Set up in the browser** on the launcher's Host
+page. It opens a page that only this PC can reach; type the PIN the launcher shows. The same pages edit the server's files
+and make backups (`docs/sixm/dashboard.md`).
+
 For another session close VODKA or larp first. Each player needs a separate PC. Set graphics and console
 options in VODKA, or for larp under **Settings > Game**. To update, select **Test builds** and click **Check now** under **Settings > Updates**, or extract the next ZIP into a new folder.
 
@@ -37,6 +41,7 @@ For a manual local server run `server\sixm-server.exe --config server\sixm-serve
 from the extracted folder. The example accepts local clients on `127.0.0.1:7777`.
 For a private network copy the example to a separate configuration, set the bind
 address and password and pass that file with `--config`. Type `quit` to stop.
+Or start `sixm-server.exe --supervise --setup` in the `server` folder and set it up in the browser.
 
 **After a crash or a test:** double-click **`Send-Logs-Vodka.cmd`**. It puts your logs into one ZIP on your
 Desktop. Review the contents and remove local paths, names, addresses and any sensitive data before sharing.

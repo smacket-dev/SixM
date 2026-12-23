@@ -2044,6 +2044,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sixm-assets",
+ "sixm-config",
  "sixm-directory",
  "tempfile",
  "toml",
@@ -2299,6 +2300,10 @@ dependencies = [
  "sha2",
  "sixm-resources",
 ]
+
+[[package]]
+name = "sixm-config"
+version = "0.0.92"
 
 [[package]]
 name = "sixm-directory"

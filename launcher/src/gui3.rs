@@ -1212,7 +1212,7 @@ impl App {
                 egui::Frame::NONE.stroke(Stroke::new(1.0, LINE())).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(strong("Require a password", 14.5, INK()));
-                    ui.label(text("Players type it on the Join page. Never saved.", 12.5, MUTED()));
+                    ui.label(text("Players type it on the Join page. Kept only in the server's own file.", 12.5, MUTED()));
                     field(ui, &mut self.s.hosting.password, 260.0, "no password", true);
                 });
                 ui.add_space(8.0);
@@ -1405,8 +1405,10 @@ impl App {
             if sized_button(ui, "STOP SERVER", ui.available_width(), true, false).clicked() {
                 if let Some(mut s) = self.server.take() {
                     s.stop();
+                    self.adopt_from(&s);
                 }
                 self.split_server = false;
+                self.open_setup = false;
                 self.server_note = Some((MUTED(), "Server stopped.".into()));
             }
             ui.add_space(6.0);
@@ -1418,28 +1420,10 @@ impl App {
                 *join = Some((host, self.s.hosting.port, name));
             }
         } else if sized_button(ui, "START SERVER", ui.available_width(), problems.is_empty(), true).clicked() && problems.is_empty() {
-            if let Some(exe) = self.server_exe.clone() {
-                match host::Server::start(&exe, &self.s.hosting, &self.s.directory) {
-                    Ok(s) => {
-                        self.server_bind = self.s.hosting.bind.clone();
-                        self.split_server = false;
-                        self.server_note = Some((
-                            GOOD(),
-                            format!(
-                                "Running. Friends join with {}:{}{}. Windows may ask to let sixm-server.exe through the firewall: allow it on Private networks.", // SixM: name
-                                self.s.hosting.bind,
-                                self.s.hosting.port,
-                                if self.s.hosting.password.is_empty() { "" } else { " and the password" }
-                            ),
-                        ));
-                        self.server_lines.clear();
-                        self.server = Some(s);
-                        self.servers.list.updated = None; // list it at once
-                    }
-                    Err(e) => self.server_note = Some((BAD(), format!("Couldn't start the server: {e}"))),
-                }
-            }
+            self.start_server();
         }
+        ui.add_space(6.0);
+        self.dashboard_card(ui, running, problems.is_empty());
         if !running {
             for p in &problems {
                 status_line(ui, WARN(), p);
@@ -1463,9 +1447,9 @@ impl App {
                             if p.settings.splitscreen { format!(" · splitscreen {}", p.settings.split_layout.label().to_lowercase()) } else { String::new() }
                         );
                         if ui.selectable_label(false, summary).clicked() {
-                            let keep = (self.s.hosting.bind.clone(), self.s.hosting.port, self.s.hosting.password.clone());
+                            let keep = (self.s.hosting.bind.clone(), self.s.hosting.port, self.s.hosting.password.clone(), self.s.hosting.dashboard);
                             self.s.hosting = p.settings.clone();
-                            (self.s.hosting.bind, self.s.hosting.port, self.s.hosting.password) = keep;
+                            (self.s.hosting.bind, self.s.hosting.port, self.s.hosting.password, self.s.hosting.dashboard) = keep;
                             self.server_note = Some((GOOD(), format!("Loaded preset {}.", p.name)));
                         }
                     }
@@ -1485,6 +1469,68 @@ impl App {
                     }
                 }
             });
+        });
+    }
+
+    fn start_server(&mut self) {
+        if let Some(t) = self.changed_server_file() {
+            // Starting would write the form over it.
+            self.adopt_server_file(&t);
+            self.open_setup = false;
+            self.server_note = Some((WARN(), "The server's file was changed outside the launcher. The form shows it now: check it and start again.".into()));
+            return;
+        }
+        if let Some(exe) = self.server_exe.clone() {
+            match host::Server::start(&exe, &self.s.hosting, &self.s.directory) {
+                Ok(s) => {
+                    self.s.host_file = std::fs::read_to_string(&s.config).map(|t| host::fingerprint(&t)).unwrap_or_default();
+                    self.server_bind = self.s.hosting.bind.clone();
+                    self.split_server = false;
+                    self.server_note = Some((
+                        GOOD(),
+                        format!(
+                            "Running. Friends join with {}:{}{}. Windows may ask to let sixm-server.exe through the firewall: allow it on Private networks.", // SixM: name
+                            self.s.hosting.bind,
+                            self.s.hosting.port,
+                            if self.s.hosting.password.is_empty() { "" } else { " and the password" }
+                        ),
+                    ));
+                    self.server_lines.clear();
+                    self.server = Some(s);
+                    self.servers.list.updated = None; // list it at once
+                }
+                Err(e) => self.server_note = Some((BAD(), format!("Couldn't start the server: {e}"))),
+            }
+        }
+    }
+
+    /// SixM v0.6: the server's web dashboard. Its Setup page names the server and picks its resources.
+    fn dashboard_card(&mut self, ui: &mut Ui, running: bool, ready: bool) {
+        let url = self.setup_url().filter(|_| running && !self.split_server);
+        let pin = url.as_ref().and_then(|_| host::setup_pin(&self.server_lines));
+        egui::Frame::NONE.stroke(Stroke::new(1.0, LINE())).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(strong("Setup, settings and backups", 14.5, INK()));
+            ui.label(text("In your browser, on this PC only: pick resources and a starter game type, edit the server's files and back them up.", 12.5, MUTED()));
+            if let Some(pin) = &pin {
+                ui.horizontal(|ui| {
+                    ui.label(text("Setup PIN for the first sign-in:", 13.0, SILVER()));
+                    ui.label(RichText::new(pin).family(FontFamily::Monospace).size(15.0).color(INK()));
+                });
+            }
+            if sized_button(ui, "Set up in the browser", ui.available_width(), url.is_some() || (!running && ready), false).clicked() {
+                match &url {
+                    Some(u) => open_url(u),
+                    None => {
+                        self.s.hosting.dashboard = true;
+                        self.open_setup = true;
+                        self.start_server();
+                    }
+                }
+            }
+            if running && url.is_none() && !self.open_setup {
+                ui.label(text("Stop the server first: this starts it with its dashboard on.", 12.5, FAINT()));
+            }
         });
     }
 
