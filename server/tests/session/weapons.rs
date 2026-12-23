@@ -312,6 +312,27 @@ fn loadouts_gate_shots_and_scripts_win() {
     assert!(a.w.server.weapon_stats().loadouts_ignored >= 1);
 }
 
+/// A game that never reports its weapons, as SixM's own today: what scripts give and take says nothing about the rest.
+#[test]
+fn gifts_and_removals_leave_an_unreported_loadouts_other_weapons_alone() {
+    use revived_server::weapons::WeaponChange as C;
+    let mut a = Arena::new(Config::default(), &["ann", "bob"]);
+    let ann = a.id(0);
+    let mut heard = 0;
+    let mut shoot = |a: &mut Arena, weapon: u32| {
+        a.w.clients[0].link.send_event(Event::Shot { id: 0, origin: [0.0, 0.0, 11.0], dir: [0.0, 1.0, 0.0], weapon });
+        a.run(5);
+        let n = a.w.clients[1].events.iter().filter(|e| matches!(e, LinkEvent::Event(Event::Shot { .. }))).count();
+        std::mem::replace(&mut heard, n) < n
+    };
+    assert!(a.w.server.change_weapons(ann, C::Give { weapon: 0x11, ammo: 9, in_hand: false }));
+    assert!(shoot(&mut a, 0x77) && shoot(&mut a, 0x11));
+    assert!(a.w.server.change_weapons(ann, C::Remove { weapon: 0x11 }));
+    assert!(shoot(&mut a, 0x77) && !shoot(&mut a, 0x11));
+    assert!(a.w.server.change_weapons(ann, C::RemoveAll));
+    assert!(!shoot(&mut a, 0x77));
+}
+
 /// SixM v0.2 (protocol 25): long guns on the back: relayed on a change, given to late joiners, limited to the loadout,
 /// taken off by a script's removal, and forgotten when their player leaves.
 #[test]

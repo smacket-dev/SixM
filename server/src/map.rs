@@ -188,10 +188,6 @@ pub(crate) fn same_map_subject(a: &Event, b: &Event) -> bool {
     }
 }
 
-pub(crate) fn is_map_event(ev: &Event) -> bool {
-    matches!(ev, Event::MapIpl { .. } | Event::MapEntitySet { .. } | Event::MapDoor { .. } | Event::MapReset)
-}
-
 impl Server {
     /// This world's map state, for a joiner's backlog: ahead of everything else in it (interiors and doors
     /// before the entities that stand in them).

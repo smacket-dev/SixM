@@ -186,6 +186,44 @@ namespace CitizenFX.Core.Native
         public static int GetRoutingBucketDoorState(object bucket, object doorHash) => Native.Invoke<int>("GetRoutingBucketDoorState", new object?[] { bucket, doorHash });
         /// <remarks>From server.d.ts: <c>GetRoutingBucketDoorOpenRatio(bucket: number, doorHash: number | string): number</c></remarks>
         public static int GetRoutingBucketDoorOpenRatio(object bucket, object doorHash) => Native.Invoke<int>("GetRoutingBucketDoorOpenRatio", new object?[] { bucket, doorHash });
+        /// <summary>Makes a pickup in routing bucket 0 and returns its handle, 0 when the bucket is full. The server gives the weapon, ammo, health or armour its type names (PICKUP_WEAPON_PISTOL); any other type gives nothing and is for scripts (`sixm:pickupCollected`). `value` 0 or less: the type's default. `modelHash` 0: no prop.</summary>
+        /// <remarks>From server.d.ts: <c>CreatePickup(pickupHash: number | string, posX: number, posY: number, posZ: number, p4: number, value: number, p6: boolean, modelHash: number | string): number</c></remarks>
+        public static int CreatePickup(object pickupHash, object posX, object posY, object posZ, object p4, object value, bool p6, object modelHash) => Native.Invoke<int>("CreatePickup", new object?[] { pickupHash, posX, posY, posZ, p4, value, p6, modelHash });
+        /// <summary>Only rotZ shows; the flags do nothing yet.</summary>
+        /// <remarks>From server.d.ts: <c>CreatePickupRotate(pickupHash: number | string, posX: number, posY: number, posZ: number, rotX: number, rotY: number, rotZ: number, flag: number, amount: number, p9: number, p10: boolean, modelHash: number | string): number</c></remarks>
+        public static int CreatePickupRotate(object pickupHash, object posX, object posY, object posZ, object rotX, object rotY, object rotZ, object flag, object amount, object p9, bool p10, object modelHash) => Native.Invoke<int>("CreatePickupRotate", new object?[] { pickupHash, posX, posY, posZ, rotX, rotY, rotZ, flag, amount, p9, p10, modelHash });
+        /// <summary>Gone for good once collected.</summary>
+        /// <remarks>From server.d.ts: <c>CreateAmbientPickup(pickupHash: number | string, posX: number, posY: number, posZ: number, flags: number, value: number, modelHash: number | string, returnHandle: boolean, p8: boolean): number</c></remarks>
+        public static int CreateAmbientPickup(object pickupHash, object posX, object posY, object posZ, object flags, object value, object modelHash, bool returnHandle, bool p8) => Native.Invoke<int>("CreateAmbientPickup", new object?[] { pickupHash, posX, posY, posZ, flags, value, modelHash, returnHandle, p8 });
+        /// <remarks>From server.d.ts: <c>RemovePickup(pickup: number): void</c></remarks>
+        public static void RemovePickup(object pickup) => Native.InvokeVoid("RemovePickup", new object?[] { pickup });
+        /// <remarks>From server.d.ts: <c>RemoveAllPickupsOfType(pickupHash: number | string): void</c></remarks>
+        public static void RemoveAllPickupsOfType(object pickupHash) => Native.InvokeVoid("RemoveAllPickupsOfType", new object?[] { pickupHash });
+        /// <remarks>From server.d.ts: <c>DoesPickupExist(pickup: number): boolean</c></remarks>
+        public static bool DoesPickupExist(object pickup) => Native.Invoke<bool>("DoesPickupExist", new object?[] { pickup });
+        /// <summary>True from the moment a player has it until it comes back.</summary>
+        /// <remarks>From server.d.ts: <c>HasPickupBeenCollected(pickup: number): boolean</c></remarks>
+        public static bool HasPickupBeenCollected(object pickup) => Native.Invoke<bool>("HasPickupBeenCollected", new object?[] { pickup });
+        /// <remarks>From server.d.ts: <c>GetPickupCoords(pickup: number): number[]</c></remarks>
+        public static dynamic GetPickupCoords(object pickup) => Native.Invoke<dynamic>("GetPickupCoords", new object?[] { pickup });
+        /// <summary>Milliseconds after it was collected; 0 or less: it stays away (the default).</summary>
+        /// <remarks>From server.d.ts: <c>SetPickupRegenerationTime(pickup: number, duration: number): void</c></remarks>
+        public static void SetPickupRegenerationTime(object pickup, object duration) => Native.InvokeVoid("SetPickupRegenerationTime", new object?[] { pickup, duration });
+        /// <remarks>From server.d.ts: <c>ForcePickupRegenerate(pickup: number): void</c></remarks>
+        public static void ForcePickupRegenerate(object pickup) => Native.InvokeVoid("ForcePickupRegenerate", new object?[] { pickup });
+        /// <summary>The weapon a pickup type gives, 0 for none.</summary>
+        /// <remarks>From server.d.ts: <c>GetWeaponTypeFromPickupType(pickupHash: number | string): number</c></remarks>
+        public static int GetWeaponTypeFromPickupType(object pickupHash) => Native.Invoke<int>("GetWeaponTypeFromPickupType", new object?[] { pickupHash });
+        /// <summary>SixM: what it gives. `ammo` without a weapon is for the one in hand.</summary>
+        /// <remarks>From server.d.ts: <c>SetPickupReward(pickup: number, reward: string, amount?: number, weaponHash?: number | string): boolean</c></remarks>
+        public static bool SetPickupReward(object pickup, string reward, object? amount = null, object? weaponHash = null) => Native.Invoke<bool>("SetPickupReward", new object?[] { pickup, reward, amount, weaponHash });
+        /// <summary>SixM: how near a player must come, 0.1 to 50 metres (2 by default).</summary>
+        /// <remarks>From server.d.ts: <c>SetPickupCollectionRadius(pickup: number, radius: number): boolean</c></remarks>
+        public static bool SetPickupCollectionRadius(object pickup, object radius) => Native.Invoke<bool>("SetPickupCollectionRadius", new object?[] { pickup, radius });
+        /// <remarks>From server.d.ts: <c>SetPickupRoutingBucket(pickup: number, bucket: number): boolean</c></remarks>
+        public static bool SetPickupRoutingBucket(object pickup, object bucket) => Native.Invoke<bool>("SetPickupRoutingBucket", new object?[] { pickup, bucket });
+        /// <remarks>From server.d.ts: <c>GetPickupRoutingBucket(pickup: number): number</c></remarks>
+        public static int GetPickupRoutingBucket(object pickup) => Native.Invoke<int>("GetPickupRoutingBucket", new object?[] { pickup });
         /// <summary>SixM v0.2: off stops every player's game in the bucket from making NPCs and traffic.</summary>
         /// <remarks>From server.d.ts: <c>SetRoutingBucketPopulationEnabled(bucket: number, mode: boolean): void</c></remarks>
         public static void SetRoutingBucketPopulationEnabled(object bucket, bool mode) => Native.InvokeVoid("SetRoutingBucketPopulationEnabled", new object?[] { bucket, mode });

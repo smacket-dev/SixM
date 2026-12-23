@@ -22,6 +22,9 @@
 use std::collections::BTreeMap;
 use std::rc::Weak;
 
+mod pickups;
+pub use pickups::{PickupChange, PickupReward, PickupSpec};
+
 use sixm_lua_core::mlua::{self, IntoLuaMulti, Lua, MultiValue, Table, Value};
 
 use sixm_lua_core::ResHandle;
@@ -101,6 +104,9 @@ pub enum WorldOp {
     Anim { target: AnimTarget, to: Option<AnimTarget>, event: revived_proto::Event },
     /// SixM v0.2 (protocol 12): a change to a routing bucket's map state (`SetRoutingBucketIpl` and the others).
     Map { bucket: u8, change: MapChange },
+    /// SixM v0.2 (protocol 26): a pickup of routing bucket `bucket` (`CreatePickup` and the others). `id` is its
+    /// script handle.
+    Pickup { bucket: u8, id: u32, change: PickupChange },
 }
 
 /// SixM v0.2 (protocol 13): an entity a server script's animation call names.
@@ -248,6 +254,8 @@ pub(crate) struct World {
     fires: BTreeMap<u32, String>,
     /// SixM v0.2 (protocol 12): every bucket's map state as scripts set it (scripts are its only writers).
     maps: BTreeMap<u8, MapView>,
+    /// SixM v0.2 (protocol 26): the pickups scripts made, by handle.
+    pickups: BTreeMap<u32, pickups::Held>,
     /// SixM v0.2 (protocol 17): players' wanted levels, and buckets' wanted rules (others have `wanted_default`).
     wanted: BTreeMap<u8, u8>,
     wanted_rules: BTreeMap<u8, WantedRules>,
@@ -387,6 +395,7 @@ impl World {
             self.fires.remove(&h);
             self.ops.push(WorldOp::FireOut { handle: h });
         }
+        self.release_pickups(resource); // SixM v0.2 (protocol 26)
     }
 
     /// SixM v0.2 (protocol 18): the server put out the fire behind `handle` (cleared, burnt out, refused).
@@ -1153,6 +1162,7 @@ pub(crate) fn install(n: &Table, lua: &Lua, sh: Weak<Shared>, handle: &ResHandle
         Ok(())
     })?)?;
 
+    pickups::install(n, lua, handle, ctx.clone())?; // SixM v0.2 (protocol 26)
     install_map(n, lua, ctx)
 }
 

@@ -4,7 +4,11 @@ Implemented in `crates/revived-proto` (encoding) and `crates/revived-net` (acks,
 clock sync, interpolation). Any wire change bumps `PROTO` (`revived_proto::PROTO`) in the same commit
 as this file. Client and server refuse a different `PROTO`.
 
-**SixM protocol 25 (v0.2 lights, sirens and guns on the back):** `PROTO` is 25. VehicleExt gains a 13th byte, `lights`
+**SixM protocol 26 (v0.2 pickups):** `PROTO` is 26. Adds events 112 (Pickup) and 113 (PickupOut; below, "Pickups"): the
+pickups the server holds per routing bucket. The server decides who collects one, so clients never send either. Older
+builds (protocols 0-25) are refused with WrongVersion in their own version.
+
+**SixM protocol 25 (v0.2 lights, sirens and guns on the back):** `PROTO` was 25. VehicleExt gains a 13th byte, `lights`
 (headlights, high beams, indicators, siren), and road vehicles carry VehicleExt too, for their engine and lights. Adds
 event 57 (BackWeapons): the long guns a player carries on its back. The server gives a network aircraft to the player
 flying it (below, "Vehicle classes"). Older builds (protocols 0-24) are refused with WrongVersion in their own version.
@@ -241,6 +245,8 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 96 | Latent | id u32 (the sender's number for the event), part u8 (0 first, 1 more, 2 cancel); first: name str ≤ 128, total u32 (1 to 4 MiB); first and more: len u16 (1-1120) + bytes. Both ways, in the bulk lane: one part of a latent script event (protocol 21; below, "Latent events") |
 | 104 | Sit | id u8, scenario u32 (the game's scenario type hash; 0 = up again). Both ways: a player sits, leans or otherwise uses a scenario of the world (protocol 24; below, "Stance") |
 | 105 | WeaponLook | id u8, weapon u32, count u8 (≤ 16), count × item hash u32. Both ways: what is fitted to the weapon the player holds (protocol 24; below, "Stance") |
+| 112 | Pickup | pickup u32, model u32 (0 = no prop), pos f32×3, heading f32 (degrees, 0 to under 360). s→c: a pickup of the receiver's bucket can be collected; the same number again replaces it (protocol 26; below, "Pickups") |
+| 113 | PickupOut | pickup u32. s→c: it was collected or removed (protocol 26) |
 
 Ids in Chat, Outfit, Shot and Hit are the sender's: clients send 0, the server fills them in.
 
@@ -576,6 +582,15 @@ others drop), or change bucket (carried to the new bucket); and an entity's when
   then entity sets, then doors. A player moving buckets gets MapReset, then the new bucket's state.
 - State 0 (clear) means the bucket stops holding a state: the receiver puts back what its game had before the
   server's first state for that IPL or set. Door state 255 takes the door out of the door system.
+
+## Pickups (SixM v0.2, protocol 26; `revived_proto::pickup`, `server/src/pickups.rs`, docs/sixm/pickups.md)
+- The server holds at most 512 pickups per routing bucket, collected ones included. Only server scripts make, change and
+  remove them. A client's Pickup or PickupOut is dropped. A place that isn't finite or lies outside the world, or a
+  heading outside 0 to 360, is refused on decode.
+- **Collection.** With each newest State the server looks which pickups the player stands at. The first living player on
+  foot within the radius that has a use for the reward gets it, through Loadout or Health. Scripts may refuse first.
+- A change goes to every player of the bucket, replacing a still-queued copy for the same pickup in a joiner's backlog. A
+  joiner (and a restarted session) gets the pickups that can be collected. MapReset clears them on a bucket move.
 
 ## PlayerState (53 bytes on foot, 129 in a vehicle, 133 with vehicle colours; +13 with vehicle ext; +4 with aim)
 ```

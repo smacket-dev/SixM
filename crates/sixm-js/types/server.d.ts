@@ -91,6 +91,34 @@ declare function IsRoutingBucketDoorRegistered(bucket: number, doorHash: number 
 /** -1 if the bucket has no such door. */
 declare function GetRoutingBucketDoorState(bucket: number, doorHash: number | string): number;
 declare function GetRoutingBucketDoorOpenRatio(bucket: number, doorHash: number | string): number;
+
+// SixM v0.2 (protocol 26): pickups the server holds (docs/sixm/pickups.md).
+/**
+ * Makes a pickup in routing bucket 0 and returns its handle, 0 when the bucket is full. The server gives the
+ * weapon, ammo, health or armour its type names (PICKUP_WEAPON_PISTOL); any other type gives nothing and is for
+ * scripts (`sixm:pickupCollected`). `value` 0 or less: the type's default. `modelHash` 0: no prop. */
+declare function CreatePickup(pickupHash: number | string, posX: number, posY: number, posZ: number, p4: number, value: number, p6: boolean, modelHash: number | string): number;
+/** Only rotZ shows; the flags do nothing yet. */
+declare function CreatePickupRotate(pickupHash: number | string, posX: number, posY: number, posZ: number, rotX: number, rotY: number, rotZ: number, flag: number, amount: number, p9: number, p10: boolean, modelHash: number | string): number;
+/** Gone for good once collected. */
+declare function CreateAmbientPickup(pickupHash: number | string, posX: number, posY: number, posZ: number, flags: number, value: number, modelHash: number | string, returnHandle: boolean, p8: boolean): number;
+declare function RemovePickup(pickup: number): void;
+declare function RemoveAllPickupsOfType(pickupHash: number | string): void;
+declare function DoesPickupExist(pickup: number): boolean;
+/** True from the moment a player has it until it comes back. */
+declare function HasPickupBeenCollected(pickup: number): boolean;
+declare function GetPickupCoords(pickup: number): number[];
+/** Milliseconds after it was collected; 0 or less: it stays away (the default). */
+declare function SetPickupRegenerationTime(pickup: number, duration: number): void;
+declare function ForcePickupRegenerate(pickup: number): void;
+/** The weapon a pickup type gives, 0 for none. */
+declare function GetWeaponTypeFromPickupType(pickupHash: number | string): number;
+/** SixM: what it gives. `ammo` without a weapon is for the one in hand. */
+declare function SetPickupReward(pickup: number, reward: string, amount?: number, weaponHash?: number | string): boolean;
+/** SixM: how near a player must come, 0.1 to 50 metres (2 by default). */
+declare function SetPickupCollectionRadius(pickup: number, radius: number): boolean;
+declare function SetPickupRoutingBucket(pickup: number, bucket: number): boolean;
+declare function GetPickupRoutingBucket(pickup: number): number;
 /** SixM v0.2: off stops every player's game in the bucket from making NPCs and traffic. */
 declare function SetRoutingBucketPopulationEnabled(bucket: number, mode: boolean): void;
 /** FiveM's ePopulationType: 2 parked, 4 scenario, 5 ambient (in entityCreating), 7 script entities, else 0. */

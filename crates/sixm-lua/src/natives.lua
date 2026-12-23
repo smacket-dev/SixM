@@ -181,6 +181,55 @@ function GetRoutingBucketDoorOpenRatio(bucket, doorHash)
     return ratio or 0.0
 end
 
+-- SixM v0.2 (protocol 26): pickups. FiveM's names and arguments, but the server holds them: it decides who collects
+-- one by where the players are, and gives the weapon, ammo, health or armour itself. New ones are in routing bucket 0.
+-- A type SixM doesn't know is a custom pickup: it gives nothing, scripts handle its event. value 0 or less: the
+-- type's default. modelHash 0: no prop.
+function CreatePickup(pickupHash, x, y, z, _p4, value, _p6, modelHash)
+    return N.pickup_create(pickupHash, x, y, z, 0.0, value, modelHash, false)
+end
+
+-- Only rotZ shows; the flags (place on the ground, spin) do nothing yet.
+function CreatePickupRotate(pickupHash, x, y, z, _rotX, _rotY, rotZ, _flag, amount, _p9, _p10, modelHash)
+    return N.pickup_create(pickupHash, x, y, z, rotZ, amount, modelHash, false)
+end
+
+-- Gone for good once collected.
+function CreateAmbientPickup(pickupHash, x, y, z, _flags, value, modelHash, _returnHandle, _p8)
+    return N.pickup_create(pickupHash, x, y, z, 0.0, value, modelHash, true)
+end
+
+function RemovePickup(pickup) N.pickup_set('remove', pickup) end
+RemoveAllPickupsOfType = N.pickup_remove_type
+function DoesPickupExist(pickup) return N.pickup_get(pickup) ~= nil end
+
+-- True from the moment a player has it until it comes back.
+function HasPickupBeenCollected(pickup)
+    local _, _, _, _, collected = N.pickup_get(pickup)
+    return collected == true
+end
+
+function GetPickupCoords(pickup)
+    local _, x, y, z = N.pickup_get(pickup)
+    return vector3(x or 0.0, y or 0.0, z or 0.0)
+end
+
+-- Milliseconds after it was collected; 0 or less: it stays away (the default).
+function SetPickupRegenerationTime(pickup, duration) N.pickup_set('regen', pickup, duration) end
+function ForcePickupRegenerate(pickup) N.pickup_set('regenerate', pickup) end
+GetWeaponTypeFromPickupType = N.pickup_weapon
+
+-- SixM's own: what it gives ('weapon', 'ammo', 'health', 'armour' or 'custom'; ammo without a weapon is for the one
+-- in hand), how near a player must come (2 metres), and its routing bucket. True if the server takes it.
+function SetPickupReward(pickup, reward, amount, weaponHash) return N.pickup_set('reward', pickup, reward, amount, weaponHash) end
+function SetPickupCollectionRadius(pickup, radius) return N.pickup_set('radius', pickup, radius) end
+function SetPickupRoutingBucket(pickup, bucket) return N.pickup_set('bucket', pickup, bucket) end
+
+function GetPickupRoutingBucket(pickup)
+    local _, _, _, _, _, bucket = N.pickup_get(pickup)
+    return bucket or 0
+end
+
 -- SixM v0.2 (protocol 17): wanted levels and police. The server holds every player's wanted level; a level is
 -- capped at the player's routing bucket's maximum. SetMaxWantedLevel and SetDispatchServiceActive set a routing
 -- bucket's rules for every player in it (an optional last argument names the bucket; 0 when left out).

@@ -10,6 +10,9 @@
 - **In-world pages.** Pages drawn on screens in the world show through walls and peds, because SixM's overlay draws them
   and can't see the game's depth. They need the overlay (`SIXM_OVERLAY=1`), and the game's own textures can't be
   replaced ([browser UI](nui.md#in-world-pages)). Not verified in game.
+- **Pickups.** The game shows [pickups](pickups.md) and the server gives their reward, but the game client doesn't apply the
+  server's weapons, health and armour yet, so the player's own game doesn't show what it got. Custom pickups, rewarded by
+  scripts, aren't affected. Only server scripts can make pickups. Not verified in game.
 - **Event order.** Latent and ordinary events keep no order between them ([scripting](scripting.md)).
 
 ## Experimental 0.0.92-sixm.6

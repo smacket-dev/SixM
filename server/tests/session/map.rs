@@ -133,3 +133,45 @@ fn clients_cannot_write_map_state_and_bad_values_are_refused() {
     assert_eq!(w.server.set_map_door_state(0, 1, door_state::LOCKED), Err(MapError::NoDoor));
     assert!(!w.server.remove_map_door(0, 1));
 }
+
+/// No player owns a door: lock state and open ratio outlive whoever was there when a script set them, and a player
+/// who joins later, over a bad link, gets both.
+#[test]
+fn door_lock_and_open_state_outlive_the_players_who_saw_them_set() {
+    let mut w = World::new(Config::default());
+    w.loss = 0.2;
+    w.reorder = true;
+    let (first, second) = (w.add(cfg("First", "")), w.add(cfg("Second", "")));
+    still(&mut w, 40);
+    let s = &mut w.server;
+    s.add_map_door(0, 1, 0x11, [1.0, 0.0, 0.0]).unwrap();
+    s.add_map_door(0, 2, 0x22, [2.0, 0.0, 0.0]).unwrap();
+    s.set_map_door_state(0, 1, door_state::LOCKED).unwrap();
+    s.set_map_door_ratio(0, 2, Some(0.75)).unwrap();
+    still(&mut w, 40);
+    assert_eq!(view(&w.clients[first]), bucket_view(&w, 0));
+    // The first player goes, and is silent long enough to be removed; the second still has both doors.
+    let gone = id_of(&w.clients[first]);
+    w.clients[first].cut = true;
+    still(&mut w, 400);
+    assert!(w.server.player_names().iter().all(|(id, _)| *id != gone));
+    assert_eq!(view(&w.clients[second]), bucket_view(&w, 0));
+    let late = w.add(cfg("Late", ""));
+    still(&mut w, 60);
+    // Then nobody is left who saw them set.
+    w.clients[second].cut = true;
+    still(&mut w, 400);
+    let last = w.add(cfg("Last", ""));
+    still(&mut w, 60);
+    for c in [late, last] {
+        let doors = view(&w.clients[c]).doors;
+        assert_eq!((doors[&1].state, doors[&1].ratio), (door_state::LOCKED, None));
+        assert_eq!((doors[&2].state, doors[&2].ratio), (door_state::UNLOCKED, Some(0.75)));
+    }
+    // And changes reach those who are there now.
+    w.server.set_map_door_state(0, 1, door_state::UNLOCKED).unwrap();
+    w.server.set_map_door_ratio(0, 2, None).unwrap();
+    still(&mut w, 40);
+    assert_eq!(view(&w.clients[late]), bucket_view(&w, 0));
+    assert_eq!(view(&w.clients[last]), bucket_view(&w, 0));
+}

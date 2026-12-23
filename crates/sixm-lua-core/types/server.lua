@@ -359,6 +359,102 @@ function GetRoutingBucketDoorState(bucket, doorHash) end
 ---@return number
 function GetRoutingBucketDoorOpenRatio(bucket, doorHash) end
 
+---Makes a pickup in routing bucket 0 and returns its handle, 0 when the bucket is full. The server gives the weapon, ammo, health or armour its type names (PICKUP_WEAPON_PISTOL); any other type gives nothing and is for scripts (`sixm:pickupCollected`). `value` 0 or less: the type's default. `modelHash` 0: no prop.
+---@param pickupHash number|string
+---@param posX number
+---@param posY number
+---@param posZ number
+---@param p4 number
+---@param value number
+---@param p6 boolean
+---@param modelHash number|string
+---@return number
+function CreatePickup(pickupHash, posX, posY, posZ, p4, value, p6, modelHash) end
+
+---Only rotZ shows; the flags do nothing yet.
+---@param pickupHash number|string
+---@param posX number
+---@param posY number
+---@param posZ number
+---@param rotX number
+---@param rotY number
+---@param rotZ number
+---@param flag number
+---@param amount number
+---@param p9 number
+---@param p10 boolean
+---@param modelHash number|string
+---@return number
+function CreatePickupRotate(pickupHash, posX, posY, posZ, rotX, rotY, rotZ, flag, amount, p9, p10, modelHash) end
+
+---Gone for good once collected.
+---@param pickupHash number|string
+---@param posX number
+---@param posY number
+---@param posZ number
+---@param flags number
+---@param value number
+---@param modelHash number|string
+---@param returnHandle boolean
+---@param p8 boolean
+---@return number
+function CreateAmbientPickup(pickupHash, posX, posY, posZ, flags, value, modelHash, returnHandle, p8) end
+
+---@param pickup number
+function RemovePickup(pickup) end
+
+---@param pickupHash number|string
+function RemoveAllPickupsOfType(pickupHash) end
+
+---@param pickup number
+---@return boolean
+function DoesPickupExist(pickup) end
+
+---True from the moment a player has it until it comes back.
+---@param pickup number
+---@return boolean
+function HasPickupBeenCollected(pickup) end
+
+---@param pickup number
+---@return number[]
+function GetPickupCoords(pickup) end
+
+---Milliseconds after it was collected; 0 or less: it stays away (the default).
+---@param pickup number
+---@param duration number
+function SetPickupRegenerationTime(pickup, duration) end
+
+---@param pickup number
+function ForcePickupRegenerate(pickup) end
+
+---The weapon a pickup type gives, 0 for none.
+---@param pickupHash number|string
+---@return number
+function GetWeaponTypeFromPickupType(pickupHash) end
+
+---SixM: what it gives. `ammo` without a weapon is for the one in hand.
+---@param pickup number
+---@param reward string
+---@param amount? number
+---@param weaponHash? number|string
+---@return boolean
+function SetPickupReward(pickup, reward, amount, weaponHash) end
+
+---SixM: how near a player must come, 0.1 to 50 metres (2 by default).
+---@param pickup number
+---@param radius number
+---@return boolean
+function SetPickupCollectionRadius(pickup, radius) end
+
+---@param pickup number
+---@param bucket number
+---@return boolean
+function SetPickupRoutingBucket(pickup, bucket) end
+
+---@param pickup number
+---@return number
+function GetPickupRoutingBucket(pickup) end
+
 ---SixM v0.2: off stops every player's game in the bucket from making NPCs and traffic.
 ---@param bucket number
 ---@param mode boolean
