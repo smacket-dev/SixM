@@ -193,8 +193,7 @@ pub fn run(
                     FromNet::Event(ev)
                 }
                 LinkEvent::Ambient { server_time_us, entities } => FromNet::Ambient { server_time_us, entities },
-                // SixM v0.2: the game does not create network entities yet (docs/sixm/KNOWN-ISSUES.md).
-                LinkEvent::Entities { .. } => continue,
+                LinkEvent::Entities { server_time_us, writes } => FromNet::Entities { server_time_us, writes },
                 // SixM v0.3: voice frames went to the voice engine above.
                 LinkEvent::Voice { .. } => continue,
                 LinkEvent::Closed(why) => {
@@ -263,6 +262,11 @@ pub fn run(
                 Ok(ToNet::VehicleStatus { key, bits }) => link.send_event(Event::VehicleStatus { id: 0, key, doors_open: bits[0], doors_broken: bits[1], tyres: bits[2], windows: bits[3], body: bits[4], engine: bits[5] }),
                 Ok(ToNet::Ambient(entities)) => {
                     for p in link.send_ambient(&entities, now()) {
+                        send(&sock, &p);
+                    }
+                }
+                Ok(ToNet::Entities(writes)) => {
+                    for p in link.send_entities(&writes, now()) {
                         send(&sock, &p);
                     }
                 }

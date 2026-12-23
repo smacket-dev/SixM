@@ -17,3 +17,9 @@ function RegisterNuiCallback(callbackType, callback) end
 ---@param name string
 ---@return number
 function joaat(name) end
+
+---A network entity's state bag (this game's handle). Its owner's writes reach everyone; `state:set(key, value, false)`
+---stays in this game.
+---@param handle integer
+---@return { state: StateBag }
+function Entity(handle) end

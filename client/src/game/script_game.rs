@@ -166,7 +166,6 @@ pub(super) fn validate(base: usize) {
     off.insert(Feature::BlipRoutes, "GTA VI's GPS route to a blip isn't mapped for build 1.0.2.1 yet".into());
     off.insert(Feature::Spectate, "GTA VI's spectator camera isn't mapped for build 1.0.2.1 yet".into());
     off.insert(Feature::PlayerControl, "SET_PLAYER_CONTROL isn't named for GTA VI yet".into());
-    off.insert(Feature::NetVehicles, "SixM doesn't show vehicles a server script made in the game yet".into());
     SUBTITLES_OK.store([g::SUBTITLE_MGR_READ, g::SUBTITLE_REC_INIT, g::SUBTITLE_ADD, g::SUBTITLE_REMOVE].iter().all(site_ok), Relaxed);
     for site in [g::WEATHER_INDEX, g::WEATHER_CLEAR_PERSIST] {
         let mut bytes = vec![0; site.bytes.len()];
@@ -178,10 +177,10 @@ pub(super) fn validate(base: usize) {
 }
 
 /// A script entity in this game.
-struct Ent {
-    ptr: usize,
-    slot: Option<u32>,
-    kind: EntityKind,
+pub(super) struct Ent {
+    pub(super) ptr: usize,
+    pub(super) slot: Option<u32>,
+    pub(super) kind: EntityKind,
 }
 
 /// A script blip on the game's map.
@@ -211,7 +210,9 @@ pub(super) struct ScriptGame {
     blip_types: Option<BTreeSet<u32>>,
     /// The game subtitle up now, to take down when another replaces it.
     subtitle: Option<u32>,
-    ents: BTreeMap<Entity, Ent>,
+    pub(super) ents: BTreeMap<Entity, Ent>,
+    /// SixM v0.2: network entities, on top of being in `ents` (`net_game.rs`).
+    pub(super) net: super::net_game::NetGame,
     /// Model requests scripts hold: full hash -> request word.
     requests: BTreeMap<u64, u16>,
     models: Option<Arc<ModelIndex>>,
@@ -234,20 +235,20 @@ pub(super) struct ScriptGame {
     /// SixM v0.5: the game's language, read every few seconds.
     language: Option<(Instant, Option<i32>)>,
     /// SixM v0.6: entities `FreezeEntityPosition` holds, and where.
-    frozen: BTreeMap<Entity, Vec3>,
+    pub(super) frozen: BTreeMap<Entity, Vec3>,
     /// SixM v0.2: animation dictionaries asked for and in memory; animations waiting for theirs; what each ped
     /// plays (for `ClearPedSecondaryTask`, which SHVI doesn't name).
     dicts_wanted: BTreeSet<String>,
     dicts_loaded: BTreeSet<String>,
     anims_waiting: Vec<(Entity, AnimPlay, Instant)>,
-    playing: BTreeMap<Entity, Vec<AnimPlay>>,
+    pub(super) playing: BTreeMap<Entity, Vec<AnimPlay>>,
     pub(super) log: Vec<String>,
 }
 
 impl ScriptGame {
     /// SixM v0.2: the game pointers of scripts' entities (population control leaves them alone).
     pub(super) fn ent_ptrs(&self) -> impl Iterator<Item = usize> + '_ {
-        self.ents.values().map(|e| e.ptr)
+        self.ents.values().map(|e| e.ptr).chain(self.net.emptying())
     }
 }
 
@@ -342,6 +343,8 @@ impl World {
 
     /// Once a world tick, with the local ped (0 if none).
     pub(super) fn script_tick(&mut self, local: usize) {
+        // SAFETY: the game thread, inside the tick hook.
+        unsafe { self.net_emptying_step() };
         if !bridge::ACTIVE.load(Relaxed) {
             if self.script.active {
                 self.script_stop();
@@ -377,6 +380,7 @@ impl World {
         unsafe {
             self.script_arm_step(local);
             self.script_enter_step(local);
+            self.net_step(local);
             self.script_hold_step(local);
             self.script_anim_step(local);
         }
@@ -481,19 +485,14 @@ impl World {
         let local = engine::local_ped();
         let live = self.script_ent(local, e);
         let Some(x) = self.script.ents.remove(&e) else { return Err(format!("delete {e}: not a script entity")) };
+        self.script.net.forget(e);
+        self.script.frozen.remove(&e);
         let Some((ptr, kind)) = live else { return Ok(()) };
         self.script.playing.remove(&e);
-        self.class_forget(ptr);
         match kind {
             EntityKind::Ped => engine::delete_ped(ptr),
             EntityKind::Object => engine::delete_object(ptr),
-            _ => {
-                if let Some(i) = self.test_cars.iter().position(|c| c.ptr == x.ptr) {
-                    self.test_cars.remove(i).remove();
-                } else {
-                    release_and_delete(ptr);
-                }
-            }
+            EntityKind::Vehicle => self.net_delete_vehicle(x),
         }
         Ok(())
     }
@@ -512,6 +511,21 @@ impl World {
                 }
                 self.class_control(ptr, *c)?;
             }
+            Op::Networked(e) => self.net_mark(*e),
+            Op::Place(e, m) => {
+                let (ptr, kind) = ent(self, *e)?;
+                if let Some(held) = self.script.frozen.get_mut(e) {
+                    *held = Vec3::new(m.pos[0] as f32, m.pos[1] as f32, m.pos[2] as f32);
+                }
+                self.net_put(*e, ptr, kind, m);
+            }
+            Op::GetOut(p, v) => {
+                let ((ped, _), (veh, _)) = (ent(self, *p)?, ent(self, *v)?);
+                if engine::ped_vehicle(ped) == Some(veh) {
+                    leave_vehicle(ped, veh, true);
+                }
+            }
+            Op::VehicleState(e, class, ext) => self.net_vehicle_state(*e, *class, *ext),
             Op::Velocity(v) => {
                 let (ptr, _) = ent(self, LOCAL_PED)?;
                 let n = self.native(N_SET_ENTITY_VELOCITY).ok_or("SET_ENTITY_VELOCITY missing")?;
@@ -1268,10 +1282,12 @@ impl World {
         let mut entities = BTreeMap::new();
         let mut weapons = BTreeMap::new();
         let mut vehicles = BTreeMap::new();
+        let mut motions = BTreeMap::new();
         for e in handles {
             let Some(info) = self.script_info(local, e, armour_on) else {
                 if e != LOCAL_PED {
                     self.script.ents.remove(&e); // gone (the game removed it)
+                    self.script.net.forget(e);
                     self.script.borrowed.remove(&e);
                 }
                 continue;
@@ -1291,6 +1307,12 @@ impl World {
                 if let Some((ptr, _)) = self.script_ent(local, e) {
                     // SAFETY: a live vehicle, on the game thread.
                     vehicles.insert(e, unsafe { self.class_read(ptr) });
+                }
+            }
+            if self.script.ents.contains_key(&e) {
+                if let Some((ptr, _)) = self.script_ent(local, e) {
+                    // SAFETY: a live entity, on the game thread.
+                    motions.insert(e, unsafe { self.net_motion(e, ptr) });
                 }
             }
             entities.insert(e, info);
@@ -1337,6 +1359,7 @@ impl World {
             weather,
             language,
             vehicles,
+            motions,
             ..Snapshot::default()
         };
         self.map_fx_snapshot(&mut snap);
@@ -1347,7 +1370,7 @@ impl World {
 /// The group an op belongs to (`None`: always allowed, such as letting go of a hold).
 fn op_group(op: &Op) -> Option<Feature> {
     Some(match op {
-        Op::SetCoords(..) | Op::SetHeading(..) => Feature::Entities,
+        Op::SetCoords(..) | Op::SetHeading(..) | Op::Place(..) | Op::VehicleState(..) => Feature::Entities,
         Op::Freeze(..) => Feature::Freeze,
         Op::SetHealth(..) => Feature::Health,
         Op::SetArmour(..) => Feature::Armour,
@@ -1359,7 +1382,7 @@ fn op_group(op: &Op) -> Option<Feature> {
         Op::RequestModel(..) => Feature::Models,
         Op::Create { kind: EntityKind::Object, .. } => Feature::Objects,
         Op::Create { .. } => Feature::Spawning,
-        Op::EnterVehicle { .. } => Feature::EnterVehicle,
+        Op::EnterVehicle { .. } | Op::GetOut(..) => Feature::EnterVehicle,
         Op::SetClock(..) => Feature::Clock,
         Op::SetWeather(..) => Feature::Weather,
         Op::Notify(..) | Op::Help(..) | Op::Subtitle(..) => Feature::Text,
@@ -1376,7 +1399,7 @@ fn op_group(op: &Op) -> Option<Feature> {
         Op::Scenario(..) => Feature::ScenarioTasks,
         Op::Attach(..) | Op::Detach(..) => Feature::Attachments,
         Op::Vehicle(_, c) => c.feature(),
-        Op::ReleaseModel(..) | Op::Delete(..) | Op::ReleaseClock | Op::ReleaseWeather | Op::RemoveBlip(..) | Op::RemoveAnimDict(..) | Op::FireOut(..) | Op::PtfxAsset(_, false) | Op::PtfxStop(..) | Op::RemoveDoor(..) => return None,
+        Op::ReleaseModel(..) | Op::Delete(..) | Op::Networked(..) | Op::ReleaseClock | Op::ReleaseWeather | Op::RemoveBlip(..) | Op::RemoveAnimDict(..) | Op::FireOut(..) | Op::PtfxAsset(_, false) | Op::PtfxStop(..) | Op::RemoveDoor(..) => return None,
     })
 }
 

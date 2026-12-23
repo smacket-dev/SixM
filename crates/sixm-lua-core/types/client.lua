@@ -22,6 +22,12 @@ function RegisterNuiCallback(callbackType, callback) end
 ---@return number
 function joaat(name) end
 
+---A network entity's state bag (this game's handle). Its owner's writes reach everyone; `state:set(key, value, false)`
+---stays in this game.
+---@param handle integer
+---@return { state: StateBag }
+function Entity(handle) end
+
 ---@param eventName string
 ---@param ... any
 function TriggerServerEvent(eventName, ...) end
@@ -1962,3 +1968,91 @@ function PlaySoundFromCoord(soundId, audioName, x, y, z, audioRef, isNetwork, ra
 ---@param isNetwork boolean
 ---@param p5? number
 function PlaySoundFromEntity(soundId, audioName, entity, audioRef, isNetwork, p5) end
+
+---This game's handle for a network ID; 0 while the entity isn't here (too far away, still loading, or gone).
+---@param netId number
+---@return number
+function NetworkGetEntityFromNetworkId(netId) end
+
+---The network ID of an entity; 0 for one that only this game has.
+---@param entity number
+---@return number
+function NetworkGetNetworkIdFromEntity(entity) end
+
+---@param netId number
+---@return number
+function NetToVeh(netId) end
+
+---@param netId number
+---@return number
+function NetToPed(netId) end
+
+---@param netId number
+---@return number
+function NetToObj(netId) end
+
+---@param netId number
+---@return number
+function NetToEnt(netId) end
+
+---@param vehicle number
+---@return number
+function VehToNet(vehicle) end
+
+---@param ped number
+---@return number
+function PedToNet(ped) end
+
+---@param object number
+---@return number
+function ObjToNet(object) end
+
+---Whether the server has an entity with this network ID, here or far away.
+---@param netId number
+---@return boolean
+function NetworkDoesNetworkIdExist(netId) end
+
+---Whether the entity with this network ID is in this game now.
+---@param netId number
+---@return boolean
+function NetworkDoesEntityExistWithNetworkId(netId) end
+
+---@param entity number
+---@return boolean
+function NetworkGetEntityIsNetworked(entity) end
+
+---@param entity number
+---@return boolean
+function NetworkGetEntityIsLocal(entity) end
+
+---The player whose game decides where the entity is (-1: no such entity).
+---@param entity number
+---@return number
+function NetworkGetEntityOwner(entity) end
+
+---@param entity number
+---@return boolean
+function NetworkHasControlOfEntity(entity) end
+
+---@param netId number
+---@return boolean
+function NetworkHasControlOfNetworkId(netId) end
+
+---The server gives control on its own (to who drives a vehicle, or is near it); this answers whether you have it now.
+---@param entity number
+---@return boolean
+function NetworkRequestControlOfEntity(entity) end
+
+---@param netId number
+---@return boolean
+function NetworkRequestControlOfNetworkId(netId) end
+
+---The entity of a bag named `entity:<network ID>`; 0 if it isn't here.
+---@param bagName string
+---@return number
+function GetEntityFromStateBagName(bagName) end
+
+---The player of a bag named `player:<server ID>`; 0 if there is none.
+---@param bagName string
+---@return number
+function GetPlayerFromStateBagName(bagName) end

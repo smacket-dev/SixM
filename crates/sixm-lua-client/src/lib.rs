@@ -28,7 +28,7 @@ use std::sync::mpsc;
 use revived_net::latent::{LatentReceiver, LatentSender};
 use revived_net::proto::netevent::{pack, split, unpack, Arg, Reassembly, AMBIENT_REMOVE_EVENT, MAX_EVENT_PAYLOAD};
 use revived_net::proto::convar::ConvarView;
-use revived_net::proto::{BagId, Event, Value as Wire};
+use revived_net::proto::{BagId, EntityWrite, Event, NetId, Value as Wire};
 use revived_net::resources::{ClientResources, ResourceAction};
 use revived_net::statebag::{StateChange, StateView};
 use revived_net::LinkEvent;
@@ -43,6 +43,7 @@ pub mod captures; // SixM v0.6: screenshots and crash reports
 mod voice; // SixM v0.3: voice natives (protocol 9)
 mod orders; // SixM v0.4: what server scripts have this game do (protocol 31)
 mod fighter; // SixM v0.2: the server's health and weapons in this game
+mod entities; // SixM v0.2: the server's network entities in this game
 mod effects; // SixM v0.2: explosions, fires and particle effects (protocol 18)
 mod game;
 mod nui; // SixM v0.5: browser UI natives
@@ -51,6 +52,7 @@ mod host;
 pub mod map; // SixM v0.2 (protocol 12): the server's map state for the player's routing bucket
 pub mod keys;
 
+pub use entities::{RemoteVehicle, KEEP_M as NET_ENTITY_KEEP_M, MAKES_PER_FRAME, MAX_SHOWN as MAX_NET_ENTITIES_SHOWN, REMOVES_PER_FRAME, SHOW_M as NET_ENTITY_SHOW_M};
 pub use effects::{DEFAULT_PTFX_ASSET, MAX_TRACKED as MAX_TRACKED_EFFECTS};
 pub use fighter::Vitals;
 pub use game::{hash_key, MAX_BLIPS, MAX_DRAWS};
@@ -60,7 +62,7 @@ pub use sixm_nui;
 pub use host::{
     remote_ped, remote_player, AnimPlay, AttachTo, ScenarioPlay, BONE_TAG, REMOTE_PED_BASE,
     Align, Anchor, Blip, BlipAt, BlipInfo, ClearArea, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, Frame, FxAt, GameHost, HostError, HostResult, Key, LocalBody, Mapper, Marker,
-    MockArms, MockHost, ModelInfo, Ptfx, SoundHandle, SoundSource, SoundSpec, TextBoxEnd, TextBoxSpec, TextStyle, VehicleControl, Weather, FIRST_BLIP, LOCAL_PED,
+    MockArms, MockHost, ModelInfo, Motion, Ptfx, SoundHandle, SoundSource, SoundSpec, TextBoxEnd, TextBoxSpec, TextStyle, VehicleControl, Weather, FIRST_BLIP, LOCAL_PED,
 };
 pub use keys::{Device, KeyMapping, Rebind};
 pub use map::MapSync;
@@ -97,7 +99,7 @@ fn bag_id(b: Bag) -> Option<BagId> {
     match b {
         Bag::Global => Some(BagId::Global),
         Bag::Player(id) => Some(BagId::Player(id)),
-        Bag::Entity(_) => None,
+        Bag::Entity(id) => NetId::from_script(i64::from(id)).map(BagId::Entity),
     }
 }
 
@@ -144,6 +146,8 @@ pub(crate) struct ClientSide {
     anims: RefCell<game::anim::Book>,
     /// SixM v0.2 (protocol 26): the server's pickups and their props (game/pickup.rs).
     pickups: RefCell<game::pickup::Props>,
+    /// SixM v0.2: network entities and their copies in this game (entities.rs).
+    net: RefCell<entities::NetEntities>,
     /// SixM v0.2: the server's health and weapons for the local player (fighter.rs).
     fighter: RefCell<fighter::Fighter>,
     /// SixM v0.4 (protocol 31): what the server's scripts have this game do (orders.rs).
@@ -191,8 +195,18 @@ impl Extension for ClientExt {
             Bag::Player(id) if self.0.me.get() == Some(id) => Ok(()),
             Bag::Player(_) => Err("a client may only write its own player's state bag (LocalPlayer.state)".into()),
             Bag::Global => Err("GlobalState is read-only on clients".into()),
-            Bag::Entity(_) => Err("entity state is available only to server Lua".into()),
+            Bag::Entity(id) => {
+                let n = self.0.net.borrow();
+                match NetId::from_script(i64::from(id)).and_then(|id| n.view().get(id)) {
+                    None => Err("there is no such network entity any more".into()),
+                    Some(e) if Some(e.owner) == self.0.me.get() => Ok(()),
+                    Some(_) => Err("only the player who owns an entity may write its replicated state (state:set(key, value, false) keeps a value here)".into()),
+                }
+            }
         }
+    }
+    fn can_read_entity_state(&self, handle: u32) -> bool {
+        NetId::from_script(i64::from(handle)).is_some_and(|id| self.0.net.borrow().view().get(id).is_some())
     }
 }
 
@@ -378,6 +392,7 @@ impl ClientScripts {
             fx: RefCell::default(),
             anims: RefCell::default(),
             pickups: RefCell::default(),
+            net: RefCell::default(),
             fighter: RefCell::default(),
             orders: RefCell::default(),
             wanted_seen: RefCell::new(BTreeMap::new()),
@@ -646,6 +661,8 @@ impl ClientScripts {
                 p.insert(*player_id, String::new());
                 drop(p);
                 self.state.clear();
+                entities::reset(&self.side);
+                self.engine.clear_entity_bags();
                 self.state.me = Some(*player_id);
                 self.reassembly.reset();
                 self.latent_reset();
@@ -659,6 +676,9 @@ impl ClientScripts {
             }
             LinkEvent::Closed(_) => {
                 self.latent_reset();
+                entities::reset(&self.side);
+                self.state.clear();
+                self.engine.clear_entity_bags();
                 textbox::reset(&self.side);
                 self.side.wanted_reset();
                 game::anim::reset(&self.side);
@@ -717,7 +737,17 @@ impl ClientScripts {
                 }
             }
             LinkEvent::Event(e) => {
+                entities::on_event(&self.side, e);
                 self.state.apply_event(e);
+                // Another bucket may use the same id at once: the old entity's state must not show on it.
+                if let Event::NetDelete { net } = e {
+                    self.flush();
+                    self.engine.clear_bag(Bag::Entity(net.to_script() as u32));
+                }
+            }
+            LinkEvent::Entities { server_time_us, writes } => {
+                entities::on_writes(&self.side, *server_time_us, writes);
+                return; // nothing else listens to these, and they come many times a second
             }
             _ => {}
         }
@@ -823,6 +853,28 @@ impl ClientScripts {
         game::pickup::counts(&self.side)
     }
 
+    /// SixM v0.2: network entities of the player's routing bucket, and how many of them this game shows.
+    pub fn network_entities(&self) -> (usize, usize) {
+        entities::counts(&self.side)
+    }
+
+    /// SixM v0.2: this game's handle for a network entity, while it shows it.
+    pub fn network_entity(&self, net: NetId) -> Option<Entity> {
+        self.side.net.borrow().entity(net)
+    }
+
+    /// SixM v0.2: the vehicles other players sit in now, from their states. Tell it before every
+    /// [`ClientScripts::tick`], so a network vehicle one of them drives isn't shown twice.
+    pub fn set_remote_vehicles(&mut self, all: Vec<RemoteVehicle>) {
+        entities::set_remote_vehicles(&self.side, all);
+    }
+
+    /// SixM v0.2: where the network entities this player owns are, for `ClientLink::send_entities` after every
+    /// [`ClientScripts::tick`].
+    pub fn take_entity_writes(&mut self) -> Vec<EntityWrite> {
+        std::mem::take(&mut self.side.net.borrow_mut().writes)
+    }
+
     /// SixM v0.2: what the player's states must say about its health and life; `None` while the game hasn't applied
     /// the server's yet. The revision goes to [`revived_net::ClientLink::health_applied`].
     pub fn vitals(&self) -> Option<Vitals> {
@@ -851,6 +903,8 @@ impl ClientScripts {
         game::anim::tick(&self.side, now_ms);
         game::pickup::tick(&self.side, now_ms);
         self.log.append(&mut self.side.pickups.borrow_mut().log);
+        entities::tick(&self.side, now_ms);
+        self.log.append(&mut self.side.net.borrow_mut().log);
         // Draws made since the last tick (also by events and commands between ticks) belong to this frame.
         self.poll_keys();
         self.text_box_tick();
@@ -1089,7 +1143,7 @@ impl ClientScripts {
                 let bag = match c.bag {
                     BagId::Global => Bag::Global,
                     BagId::Player(id) => Bag::Player(id),
-                    BagId::Entity(_) => continue, // no Entity(...).state for scripts yet
+                    BagId::Entity(net) => Bag::Entity(net.to_script() as u32),
                 };
                 self.engine.state_changed(bag, &c.key, c.value.as_ref().map(from_wire), c.replicated);
             }
@@ -1113,6 +1167,10 @@ impl ClientScripts {
                     Err(e) => self.log.push(format!("[{res}] TriggerServerEvent {name}: {e}")),
                 }
             }
+            // SixM v0.2: vehicle state of the player's network vehicles, and entities scripts deleted.
+            let net = std::mem::take(&mut self.side.net.borrow_mut().out);
+            busy |= !net.is_empty();
+            self.outbox.extend(net);
             // SixM v0.2 (protocol 18): explosions, fires and effects for the server.
             let fx = std::mem::take(&mut self.side.fx.borrow_mut().out);
             if !fx.is_empty() {

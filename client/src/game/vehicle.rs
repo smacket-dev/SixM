@@ -228,6 +228,18 @@ pub fn quat_from_rows(r: [f32; 3], f: [f32; 3], u: [f32; 3]) -> [f32; 4] {
     if n > 0.0 { [q[0] / n, q[1] / n, q[2] / n, q[3] / n] } else { [0.0, 0.0, 0.0, 1.0] }
 }
 
+/// How an entity is turned, as a quaternion (x, y, z, w).
+pub fn rotation(entity: usize) -> [f32; 4] {
+    // SAFETY: fault-safe reads of an entity's transform.
+    unsafe { quat_from_rows(mem::vec3(entity + ROW_RIGHT), mem::vec3(entity + ROW_FORWARD), mem::vec3(entity + ROW_UP)) }
+}
+
+/// Where an entity is.
+pub fn place(entity: usize) -> [f64; 3] {
+    // SAFETY: fault-safe reads of an entity's transform.
+    unsafe { mem::packed_position(entity + POSITION) }
+}
+
 /// The upward part of an entity's up direction: 1 upright, 0 on its side, -1 upside down.
 pub fn upright(entity: usize) -> f32 {
     // SAFETY: a fault-safe read of an entity's transform.

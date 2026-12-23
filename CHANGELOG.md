@@ -2,13 +2,19 @@
 
 ## Unreleased
 
+- Vehicles, peds and props that server scripts create now appear in the players' games (docs/sixm/entity-sync.md). No
+  protocol change. Each game shows those within 300 m, a few per frame, and follows their owner. A vehicle belongs to
+  whoever drives it, and an entity far from its owner goes to a player near it. A script's move is repeated until it is seen.
+  Client scripts get `NetworkGetEntityFromNetworkId`, `NetworkGetNetworkIdFromEntity`, the ownership functions and
+  `Entity(handle).state`, in Lua and JavaScript, and a server script's `TaskWarpPedIntoVehicle` puts a player in one. Not verified in game.
+- Fixed: a ped a client script made was hidden and deleted while another player supplied the area's traffic and pedestrians,
+  and was sent to others as a pedestrian of the game's own.
 - Server scripts can act on players (docs/sixm/player-control.md), **protocol 31** (events 120-121, and State names the newest
   order done; protocols 0-30 are refused). `SetEntityCoords`, `SetEntityHeading`, `FreezeEntityPosition`,
   `SetEntityVelocity`, `SetPlayerModel` and `TaskLeaveVehicle` work on a player's ped in Lua, JavaScript and C#, and
   `GetVehiclePedIsIn`, `IsEntityPositionFrozen` and `GetEntityModel` read back. The player's own game does each in order.
   Late reports don't pull a teleported player back, and the cheat checks let only that jump through. If a game
-  can't do something, the server logs why. `SetPlayerControl` and `TaskWarpPedIntoVehicle` are there but off
-  in GTA VI for now. Not verified in game.
+  can't do something, the server logs why. `SetPlayerControl` is there but off in GTA VI for now. Not verified in game.
 - Set up, edit and back up a server in the browser (docs/sixm/dashboard.md, docs/sixm/backups.md), no protocol change.
   `sixm-server --setup`, or **Set up in the browser** on the launcher's Host page, opens a wizard for the name, password,
   player limit, listing, stock resources (now built into the server) and an empty or free roam start. The Settings page

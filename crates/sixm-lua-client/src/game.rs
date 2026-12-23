@@ -11,10 +11,11 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use revived_net::proto::NetId;
 use sixm_lua_core::mlua::{self, Lua, Table, Value};
 use sixm_lua_core::{script_error as lua_err, ResHandle};
 
-use crate::host::{Entity, EntityInfo, EntityKind, GameHost, HostError, HostResult};
+use crate::host::{remote_ped, remote_player, Entity, EntityInfo, EntityKind, GameHost, HostError, HostResult, LOCAL_PED};
 use crate::ClientSide;
 
 pub(crate) mod anim; // SixM v0.2 (protocol 13): animations, scenarios, props and attachments
@@ -507,6 +508,15 @@ pub(crate) fn natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Tab
     n.set("delete", lua.create_function(move |_, (native, e): (String, Value)| {
         let side = c.get()?;
         let e = entity(&e);
+        // SixM v0.2: a network entity goes for everyone, once the server says so; only its owner may ask.
+        match crate::entities::delete(&side, e) {
+            Some(true) => return Ok(true),
+            Some(false) => {
+                c.host(&native, |_| Err::<(), _>(HostError::failed("another player owns this network entity (NetworkHasControlOfEntity); the server can delete it")))?;
+                return Ok(false);
+            }
+            None => {}
+        }
         let done = c.host(&native, |h| h.delete_entity(e))?.is_some();
         if done {
             anim::forget_entity(&side, e); // SixM v0.2: a prop comes off for everyone
@@ -520,6 +530,60 @@ pub(crate) fn natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Tab
     n.set("enter_vehicle", lua.create_function(move |_, (native, ped, veh, seat, warp): (String, Value, Value, Value, bool)| {
         let seat = num(&seat, -1.0).unwrap_or(-1.0).clamp(-2.0, 32.0) as i32;
         Ok(c.host(&native, |h| h.enter_vehicle(entity(&ped), entity(&veh), seat, warp))?.is_some())
+    })?)?;
+
+    // SixM v0.2: network entities (docs/sixm/entity-sync.md). A player's ped goes by the player's server ID, as on
+    // the server.
+    let c = cx.clone();
+    n.set("net_id", lua.create_function(move |_, e: Value| {
+        let side = c.get()?;
+        let e = entity(&e);
+        if e == LOCAL_PED {
+            return Ok(side.me.get().map_or(0, i64::from));
+        }
+        if let Some(id) = remote_player(e) {
+            return Ok(i64::from(id));
+        }
+        let id = side.net.borrow().net_id(e).map_or(0, |n| n.to_script());
+        Ok(id)
+    })?)?;
+    let c = cx.clone();
+    n.set("net_entity", lua.create_function(move |_, id: Value| {
+        let side = c.get()?;
+        let id = entity(&id);
+        if let Ok(p) = u8::try_from(id) {
+            return Ok(if side.me.get() == Some(p) {
+                LOCAL_PED
+            } else if side.players.borrow().contains_key(&p) {
+                remote_ped(p)
+            } else {
+                0
+            });
+        }
+        let e = NetId::from_script(id).and_then(|n| side.net.borrow().entity(n)).unwrap_or(0);
+        Ok(e)
+    })?)?;
+    // Whether the server has it, shown here or not.
+    let c = cx.clone();
+    n.set("net_known", lua.create_function(move |_, id: Value| {
+        let side = c.get()?;
+        let id = entity(&id);
+        if let Ok(p) = u8::try_from(id) {
+            return Ok(side.players.borrow().contains_key(&p));
+        }
+        let known = NetId::from_script(id).is_some_and(|n| side.net.borrow().view().get(n).is_some());
+        Ok(known)
+    })?)?;
+    // The owner's server ID by network ID; -1 for nobody or no such entity.
+    let c = cx.clone();
+    n.set("net_owner", lua.create_function(move |_, id: Value| {
+        let side = c.get()?;
+        let id = entity(&id);
+        if let Ok(p) = u8::try_from(id) {
+            return Ok(if side.players.borrow().contains_key(&p) { i64::from(p) } else { -1 });
+        }
+        let owner = NetId::from_script(id).and_then(|n| side.net.borrow().view().get(n).map(|e| e.owner)).filter(|o| *o != 0);
+        Ok(owner.map_or(-1, i64::from))
     })?)?;
 
     // Clock.

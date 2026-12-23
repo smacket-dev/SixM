@@ -350,3 +350,60 @@ fn a_false_claim_takes_nothing_and_a_true_one_deletes_nothing() {
     steps(&mut w, 20, fly);
     assert!(w.server.net.get(net).is_some());
 }
+
+/// SixM v0.2: a car is its driver's like an aircraft its pilot's, whether its class is known or not; a train isn't.
+#[test]
+fn a_driver_owns_the_network_car_it_drives() {
+    let mut w = World::new(Config::default());
+    w.loss = 0.1;
+    let (a, b) = (w.add(cfg("alice", "")), w.add(cfg("bob", "")));
+    let sit = |x: f64, veh_type: u8| {
+        let mut s = at([x, 0.0, 10.0], Some(0));
+        s.vehicle.as_mut().unwrap().veh_type = veh_type;
+        s
+    };
+    let foot = |ci: usize, _| Some(at([ci as f64 * 3.0, 0.0, 10.0], None));
+    steps(&mut w, 30, foot);
+    let (ia, ib) = (w.clients[a].link.player_id().unwrap(), w.clients[b].link.player_id().unwrap());
+    let now = w.now;
+    let car = w.server.create_entity(net_kind::VEHICLE, 0x4E11, [0.0, 0.0, 10.0], now).unwrap();
+    let owner = |w: &World, n: NetId| w.server.net.get(n).unwrap().owner;
+    assert_eq!(owner(&w, car), ia);
+    // Bob drives one of the same model further off: another car.
+    steps(&mut w, 40, |ci, t| if ci == b { Some(sit(9.0, veh_class::CAR)) } else { foot(ci, t) });
+    assert_eq!(owner(&w, car), ia);
+    steps(&mut w, 20, foot);
+    let drive = |ci: usize, t: u64| if ci == b { Some(sit(2.0, veh_class::CAR)) } else { foot(ci, t) };
+    let train = VehicleInfo { class: veh_class::TRAIN, ext: VehicleExt::default(), engine: NetId::NONE };
+    assert!(w.server.set_vehicle_info(car, train));
+    steps(&mut w, 40, drive);
+    assert_eq!(owner(&w, car), ia, "a train's owner is a script's choice");
+    assert!(w.server.set_vehicle_info(car, VehicleInfo { class: veh_class::UNKNOWN, ..train }));
+    steps(&mut w, 20, foot);
+    steps(&mut w, 40, drive);
+    assert_eq!(owner(&w, car), ib);
+}
+
+/// SixM v0.2: a script's vehicle whose owner went far away passes to a player beside it, not the other way round, and
+/// one a player made stays theirs.
+#[test]
+fn a_far_owner_hands_a_scripts_entity_to_a_near_player() {
+    let mut w = World::new(Config::default());
+    let (a, b) = (w.add(cfg("alice", "")), w.add(cfg("bob", "")));
+    let near = |ci: usize, _| Some(at([ci as f64 * 3.0, 0.0, 10.0], None));
+    steps(&mut w, 30, near);
+    let (ia, ib) = (w.clients[a].link.player_id().unwrap(), w.clients[b].link.player_id().unwrap());
+    let now = w.now;
+    let net = w.server.create_entity(net_kind::VEHICLE, 0x4E11, [0.0, 0.0, 10.0], now).unwrap();
+    w.clients[a].link.send_event(Event::NetCreate { req: 1, kind: net_kind::VEHICLE, model: 0x4E11, pos: [0.0, 0.0, 10.0] });
+    steps(&mut w, 30, near);
+    let own = created(&w, a, 1);
+    let owner = |w: &World, n: NetId| w.server.net.get(n).unwrap().owner;
+    assert_eq!((owner(&w, net), owner(&w, own)), (ia, ia));
+    let apart = |ci: usize, _| Some(at([if ci == a { 400.0 } else { 3.0 }, 0.0, 10.0], None));
+    steps(&mut w, 60, apart);
+    assert_eq!((owner(&w, net), owner(&w, own)), (ib, ia));
+    // Both far: it stays with who had it.
+    steps(&mut w, 60, |_, _| Some(at([900.0, 0.0, 10.0], None)));
+    assert_eq!(owner(&w, net), ib);
+}

@@ -10,7 +10,7 @@ pub mod ambient;
 pub mod backup; // SixM v0.6: backups of the whole server and restoring them (docs/sixm/backups.md)
 pub mod carry; // SixM v0.2: long guns on the back (protocol 25)
 pub mod orders; // SixM v0.4: what server scripts have a player's game do (protocol 31)
-pub mod pilots; // SixM v0.2: network aircraft belong to their pilot (protocol 25)
+pub mod pilots; // SixM v0.2: network vehicles belong to their driver or pilot (protocol 25)
 pub mod anims; // SixM v0.2: scripted animations and attachments (protocol 13)
 pub mod combat;
 pub mod config;
@@ -102,6 +102,13 @@ const SHOT_BEHIND: usize = revived_net::proto::MAX_RELIABLE_IN_FLIGHT;
 const SHOT_NEAR_M: f64 = 60.0;
 /// SixM v0.3: with `scoped_sync`, network entities out of a player's interest radius are sent to it this often.
 const FAR_ENTITIES_EVERY_US: u64 = 1_000_000;
+/// SixM v0.2: entities at rest a player is told of again each time ([`netid::Registry::refresh`]): one packet's worth
+/// a second, and more, more often, for the first [`REFRESH_QUICK_ROUNDS`] in a world, when it has heard of none.
+const REFRESH_EVERY_US: u64 = 250_000;
+const REFRESH_SLOW_ROUNDS: u8 = 4;
+const REFRESH_ENTITIES: usize = MAX_WRITES_PER_MSG;
+const REFRESH_ENTITIES_QUICK: usize = 2 * MAX_WRITES_PER_MSG;
+const REFRESH_QUICK_ROUNDS: u8 = 40;
 /// Most packets a tick that carry only reliable events, for one player.
 const EVENT_PACKETS: usize = 2;
 
@@ -132,6 +139,8 @@ struct Player {
     ambient_budget: snapshot::Budget,
     /// SixM v0.3: network entities outside its interest radius that moved since it was last told.
     far_entities: std::collections::BTreeSet<NetId>,
+    /// SixM v0.2: the slot its entity refresh goes on after, and rounds so far.
+    refresh: (u16, u8),
     id: u8,
     name: String,
     addr: SocketAddr,
@@ -218,7 +227,7 @@ struct Player {
     back: Vec<u32>,
     loadout_reported: bool,
     backs: combat::Bucket,
-    /// SixM v0.2 (protocol 25): the network aircraft it took over by flying it (pilots.rs).
+    /// SixM v0.2 (protocol 25): the network vehicle it took over by driving or flying it (pilots.rs).
     flying: Option<NetId>,
     /// The model it sits at the controls of, and since when (server clock).
     controls: Option<(u32, u64)>,
@@ -356,6 +365,9 @@ pub struct Server {
     /// A137: when PvP states were last checked.
     last_pvp_us: u64,
     last_far_us: u64,
+    /// SixM v0.2: when entities at rest were last repeated, and far owners looked for.
+    last_refresh_us: u64,
+    refresh_round: u8,
     /// A139: the first time the server saw (its first tick or packet), for the uptime in status answers.
     started_us: u64,
     /// Things worth a log line, drained by the caller.
@@ -540,6 +552,8 @@ impl Server {
             last_clock_us: 0,
             last_pvp_us: 0,
             last_far_us: 0,
+            last_refresh_us: 0,
+            refresh_round: 0,
             started_us: 0,
             log: Vec::new(),
             dropped_events: 0,
@@ -1328,6 +1342,9 @@ impl Server {
         if let Some(owner) = owner {
             self.net.set_owner(net, owner);
         }
+        // Its owner waits for this before it says where the entity is: the spawn names no heading, and a script may
+        // turn it (`CreateVehicle`'s heading) before anyone hears.
+        self.net.server_move(net, None, None, now_us);
         self.announce_spawn(net, None);
         Ok(net)
     }
@@ -1629,6 +1646,7 @@ impl Server {
                     pl.pvp_known.clear();
                     pl.scope = Default::default(); // SixM: new receiver has no prior samples
                     pl.far_entities.clear();
+                    pl.refresh = (0, 0);
                     pl.script_in.reset(); // SixM v0.4: a half-sent script event died with the old session
                     // SixM v0.2 (protocol 7): the new session's game starts its health revisions over; give it ours.
                     pl.fighter.rev = 0;
@@ -1739,7 +1757,7 @@ impl Server {
         backlog.extend(self.anim_backlog(now_us)); // SixM v0.2 (protocol 13): animations and attachments
         backlog.extend(self.pickup_backlog()); // SixM v0.2 (protocol 26)
         self.broadcast(Event::Join { id, name: name.clone() }, None);
-        self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), movement: Default::default(), ambient_budget: Default::default(), far_entities: Default::default(), // SixM: fresh scope
+        self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), movement: Default::default(), ambient_budget: Default::default(), far_entities: Default::default(), refresh: (0, 0), // SixM: fresh scope
             id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, game_host: game_host.clone(), pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), settling: Settling::Sending, latent_turn: false, bulk_broken: 0,
             key, auth_nonce, identifiers: identifiers.clone(), placed: false, chat_muted: false,
             fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), stance: Default::default(), sounds: combat::Bucket::new(sound::SOUND_BURST), carried: Vec::new(), confiscated: Vec::new(), back: Vec::new(), loadout_reported: false, backs: combat::Bucket::new(carry::BACK_BURST), flying: None, controls: None, took_off_us: None, orders: Default::default() });
@@ -2145,6 +2163,13 @@ impl Server {
                 }
             }
         }
+        // SixM v0.2: a script's move, until its owner's writes show it.
+        for (owner, moves) in self.net.repeat_moves(now_us, 2 * MAX_WRITES_PER_MSG) {
+            let Some(p) = self.players.get_mut(&owner) else { continue };
+            for chunk in moves.chunks(MAX_WRITES_PER_MSG) {
+                out.push((p.conn.build(Message::Entities { time_us: now_us, writes: chunk.to_vec() }), p.addr));
+            }
+        }
         // SixM v0.3: what moved out of a player's interest radius, now and then, where it is by now.
         if now_us.saturating_sub(self.last_far_us) >= FAR_ENTITIES_EVERY_US {
             self.last_far_us = now_us;
@@ -2162,6 +2187,25 @@ impl Server {
                 for chunk in far.chunks(MAX_WRITES_PER_MSG) {
                     out.push((p.conn.build(Message::Entities { time_us: now_us, writes: chunk.to_vec() }), p.addr));
                 }
+            }
+        }
+        // SixM v0.2: and what lies still, a few at a time: the write that put it there may have been lost.
+        if now_us.saturating_sub(self.last_refresh_us) >= REFRESH_EVERY_US {
+            self.last_refresh_us = now_us;
+            self.refresh_round = self.refresh_round.wrapping_add(1);
+            let slow = self.refresh_round % REFRESH_SLOW_ROUNDS == 0;
+            for p in self.players.values_mut().filter(|p| p.backlog.is_empty() && (slow || p.refresh.1 < REFRESH_QUICK_ROUNDS)) {
+                let own = p.state.as_ref().filter(|_| self.cfg.scoped_sync).map(|(_, s)| s.pos);
+                let near = |pos| own.is_none_or(|own| self.cfg.streaming.interest().in_focus(true, own, pos));
+                let most = if p.refresh.1 < REFRESH_QUICK_ROUNDS { REFRESH_ENTITIES_QUICK } else { REFRESH_ENTITIES };
+                let (writes, next) = self.net.refresh(p.id, p.refresh.0, most, now_us, near);
+                p.refresh = (next, p.refresh.1.saturating_add(1));
+                for chunk in writes.chunks(MAX_WRITES_PER_MSG) {
+                    out.push((p.conn.build(Message::Entities { time_us: now_us, writes: chunk.to_vec() }), p.addr));
+                }
+            }
+            if slow {
+                self.owners_tick();
             }
         }
         self.pilots_tick(now_us); // SixM v0.2 (protocol 25)

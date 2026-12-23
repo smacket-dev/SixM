@@ -35,7 +35,7 @@ pub use auth::{
 };
 pub use codec::{Error, Reader, Result, Writer};
 pub use delta::StateDelta;
-pub use entity::{net_kind, net_refuse, EntityWrite, NetId, ENTITY_WRITE_LEN, MAX_NET_ENTITIES, MAX_WRITES_PER_MSG};
+pub use entity::{in_world, net_kind, net_refuse, EntityWrite, NetId, ENTITY_WRITE_LEN, HEALTH_UNKNOWN, MAX_NET_ENTITIES, MAX_WRITES_PER_MSG};
 pub use order::PlayerOrder;
 pub use packet::*;
 pub use statebag::{state_refuse, valid_key, BagId, Value, MAX_STATE_KEY, MAX_STATE_VALUE};

@@ -84,6 +84,30 @@ pub struct AttachTo {
     pub flags: u8,
 }
 
+/// SixM v0.2: where an entity is and how it moves, as the wire's entity writes carry it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Motion {
+    pub pos: [f64; 3],
+    /// Quaternion (x, y, z, w).
+    pub rot: [f32; 4],
+    /// m/s.
+    pub vel: [f32; 3],
+}
+
+impl Motion {
+    /// Upright and still, facing `heading` degrees (0 = +y, counter-clockwise).
+    pub fn still(pos: [f64; 3], heading: f64) -> Self {
+        let h = heading.to_radians() * 0.5;
+        Motion { pos, rot: [0.0, 0.0, h.sin() as f32, h.cos() as f32], vel: [0.0; 3] }
+    }
+
+    /// Degrees, 0..360.
+    pub fn heading(&self) -> f64 {
+        let [x, y, z, w] = self.rot.map(f64::from);
+        (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z)).to_degrees().rem_euclid(360.0)
+    }
+}
+
 /// What an entity is, numbered as FiveM's `GetEntityType` (1 ped, 2 vehicle, 3 object).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EntityKind {
@@ -932,6 +956,39 @@ pub trait GameHost {
         Err(HostError::unsupported("this game host doesn't implement it"))
     }
 
+    /// SixM v0.2: which entities the runtime made are this game's copies of network entities, whenever that changed.
+    /// What [`GameHost::net_entity`] answers from.
+    fn networked(&mut self, _all: &BTreeMap<revived_net::proto::NetId, Entity>) {}
+
+    /// SixM v0.2: where a vehicle, ped or prop the runtime made is and how it moves; `None` while the game has none.
+    fn motion(&self, _e: Entity) -> Option<Motion> {
+        None
+    }
+
+    /// SixM v0.2: puts such an entity at `m` at once. The game's physics goes on from there.
+    fn place(&mut self, _e: Entity, _m: &Motion) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// SixM v0.2: once a frame, every entity another player's game moves and where it is now. An entity no longer
+    /// in the list is the local game's again.
+    fn follow(&mut self, _all: &[(Entity, Motion)]) {}
+
+    /// SixM v0.2: once a frame, the network vehicles other players drive: (server ID, vehicle). The game shows
+    /// that player in this vehicle and moves it by the player's own state, not by [`GameHost::follow`], instead of
+    /// making a car for them.
+    fn net_drivers(&mut self, _all: &[(u8, Entity)]) {}
+
+    /// SixM v0.2: gets `ped` out of `vehicle` at once, onto the ground beside it.
+    fn eject(&mut self, _ped: Entity, _vehicle: Entity) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// SixM v0.2: brings a vehicle in line with what its owner reported (engine, lights, siren, gear, rotors...).
+    fn set_vehicle_state(&mut self, _veh: Entity, _class: u8, _ext: &revived_net::proto::VehicleExt) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
     /// The game clock: [hours, minutes, seconds].
     fn clock(&self) -> HostResult<[u8; 3]> {
         Err(HostError::unsupported("this game host doesn't implement it"))
@@ -1390,6 +1447,15 @@ pub struct MockHost {
     /// menu is open, and the game's (`None`: not read) and the system's language.
     pub text_box: Option<TextBoxSpec>,
     pub text_box_end: Option<TextBoxEnd>,
+    /// SixM v0.2: rotation and speed of entities the runtime placed (others are still and upright), the ones another
+    /// player's game moves, those other players drive, and every `eject` (ped, vehicle).
+    pub motions: BTreeMap<Entity, ([f32; 4], [f32; 3])>,
+    pub following: BTreeMap<Entity, Motion>,
+    pub net_drivers: BTreeMap<u8, Entity>,
+    pub left: Vec<(Entity, Entity)>,
+    /// Entities made and deleted in the current frame, and the most of each in any frame.
+    pub churn: (usize, usize),
+    pub churn_max: (usize, usize),
     pub text_boxes_closed: u32,
     pub paused: bool,
     pub language: Option<i32>,
@@ -1489,6 +1555,12 @@ impl Default for MockHost {
             bodies: Default::default(),
             text_box: None,
             text_box_end: None,
+            motions: BTreeMap::new(),
+            following: BTreeMap::new(),
+            net_drivers: BTreeMap::new(),
+            left: Vec::new(),
+            churn: (0, 0),
+            churn_max: (0, 0),
             text_boxes_closed: 0,
             paused: false,
             language: None,
@@ -1556,6 +1628,8 @@ impl MockHost {
         }
         let h = self.next_handle;
         self.next_handle += 1;
+        self.churn.0 += 1;
+        self.churn_max.0 = self.churn_max.0.max(self.churn.0);
         let health = if kind == EntityKind::Ped { 200 } else { 1000 };
         self.entities.insert(h, EntityInfo { kind, model: full, pos, heading: heading.rem_euclid(360.0), health, max_health: health, armour: 0, vehicle: 0, weapon: 0, upright: 1.0 });
         if kind == EntityKind::Vehicle {
@@ -1604,6 +1678,7 @@ impl GameHost for MockHost {
     }
     fn begin_frame(&mut self) {
         self.frames += 1;
+        self.churn = (0, 0);
         for (at, weapon, rounds) in std::mem::take(&mut self.ammo_coming) {
             if at > self.frames {
                 self.ammo_coming.push((at, weapon, rounds));
@@ -1741,6 +1816,9 @@ impl GameHost for MockHost {
         }
         let i = self.entities.get_mut(&e).ok_or_else(|| HostError::failed(format!("no entity {e}")))?;
         i.heading = degrees.rem_euclid(360.0);
+        if let Some(m) = self.motions.get_mut(&e) {
+            m.0 = Motion::still(i.pos, i.heading).rot;
+        }
         Ok(())
     }
     fn freeze(&mut self, e: Entity, on: bool) -> HostResult<()> {
@@ -1899,6 +1977,12 @@ impl GameHost for MockHost {
     fn delete_entity(&mut self, e: Entity) -> HostResult<()> {
         self.on(Feature::Spawning)?;
         self.entities.remove(&e).ok_or_else(|| HostError::failed(format!("entity {e} wasn't made by a script")))?;
+        self.churn.1 += 1;
+        self.churn_max.1 = self.churn_max.1.max(self.churn.1);
+        self.motions.remove(&e);
+        self.following.remove(&e);
+        self.net_drivers.retain(|_, v| *v != e);
+        self.vehicle_states.remove(&e);
         self.arms.remove(&e);
         self.playing.remove(&e);
         self.scenarios.remove(&e);
@@ -1931,6 +2015,52 @@ impl GameHost for MockHost {
         } else if let Some(i) = self.entities.get_mut(&ped) {
             i.vehicle = vehicle;
         }
+        Ok(())
+    }
+    fn motion(&self, e: Entity) -> Option<Motion> {
+        let i = self.entities.get(&e)?;
+        let still = Motion::still(i.pos, i.heading);
+        Some(self.motions.get(&e).map_or(still, |(rot, vel)| Motion { rot: *rot, vel: *vel, ..still }))
+    }
+    fn place(&mut self, e: Entity, m: &Motion) -> HostResult<()> {
+        self.on(Feature::Entities)?;
+        let i = self.entities.get_mut(&e).ok_or_else(|| HostError::failed(format!("no entity {e}")))?;
+        (i.pos, i.heading) = (m.pos, m.heading());
+        self.motions.insert(e, (m.rot, m.vel));
+        Ok(())
+    }
+    fn follow(&mut self, all: &[(Entity, Motion)]) {
+        self.following = all.iter().copied().collect();
+        for (e, m) in all {
+            let _ = self.place(*e, m);
+        }
+    }
+    fn networked(&mut self, all: &BTreeMap<revived_net::proto::NetId, Entity>) {
+        self.net_entities = all.clone();
+    }
+    fn net_drivers(&mut self, all: &[(u8, Entity)]) {
+        self.net_drivers = all.iter().copied().collect();
+    }
+    fn eject(&mut self, ped: Entity, vehicle: Entity) -> HostResult<()> {
+        self.on(Feature::EnterVehicle)?;
+        self.left.push((ped, vehicle));
+        if ped == LOCAL_PED {
+            if std::mem::take(&mut self.local_vehicle) != 0 {
+                if let Some(p) = &mut self.player {
+                    p.set_vehicle(None);
+                }
+            }
+        } else if let Some(i) = self.entities.get_mut(&ped) {
+            i.vehicle = 0;
+        }
+        Ok(())
+    }
+    fn set_vehicle_state(&mut self, veh: Entity, class: u8, ext: &revived_net::proto::VehicleExt) -> HostResult<()> {
+        self.on(Feature::Entities)?;
+        let s = self.vehicle_states.get_mut(&veh).ok_or_else(|| HostError::failed(format!("entity {veh} is not a vehicle")))?;
+        // A game's vehicle keeps its class, whatever anyone calls it.
+        let _ = class;
+        s.1 = *ext;
         Ok(())
     }
     fn clock(&self) -> HostResult<[u8; 3]> {
@@ -2403,7 +2533,14 @@ forward! {
     entity_set_active(&self, interior: i64, name: &str) -> HostResult<bool>;
     door(&self, hash: u32) -> HostResult<Option<(u8, f32)>>;
     wanted_level(&self) -> HostResult<u8>;
+    motion(&self, e: Entity) -> Option<Motion>;
     ;
+    place(&mut self, e: Entity, m: &Motion) -> HostResult<()>;
+    networked(&mut self, all: &BTreeMap<revived_net::proto::NetId, Entity>) -> ();
+    follow(&mut self, all: &[(Entity, Motion)]) -> ();
+    net_drivers(&mut self, all: &[(u8, Entity)]) -> ();
+    eject(&mut self, ped: Entity, vehicle: Entity) -> HostResult<()>;
+    set_vehicle_state(&mut self, veh: Entity, class: u8, ext: &revived_net::proto::VehicleExt) -> HostResult<()>;
     open_text_box(&mut self, spec: &TextBoxSpec) -> HostResult<()>;
     poll_text_box(&mut self) -> Option<TextBoxEnd>;
     close_text_box(&mut self, to_page: bool) -> ();

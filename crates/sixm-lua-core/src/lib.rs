@@ -978,7 +978,11 @@ impl Shared {
 
     fn state_set_copied(&self, res: &str, bag: &str, key: String, value: Option<ScriptValue>, replicated: bool) -> Result<(), String> {
         let bag = Bag::parse(bag).ok_or_else(|| format!("unknown state bag {bag:?}"))?;
-        self.ext.check_state_write(bag)?;
+        match bag {
+            // On a client anyone may keep a value of their own on an entity; one everyone gets is the owner's to write.
+            Bag::Entity(h) if self.side == Side::Client && !replicated && self.ext.can_read_entity_state(h) => {}
+            _ => self.ext.check_state_write(bag)?,
+        }
         let value = value.filter(|v| *v != ScriptValue::Nil);
         if matches!(value, Some(ScriptValue::Table(_))) {
             return Err("state bag values are nil, booleans, numbers or strings in SixM, not a table".into());
@@ -1303,7 +1307,7 @@ fn natives(sh: &Rc<Shared>, lua: &Lua, me: &str) -> mlua::Result<Table> {
     n.set("state_get", lua.create_function(move |lua, (bag, key): (String, String)| {
         let (sh, _) = c()?;
         let Some(bag) = Bag::parse(&bag) else { return Ok(Value::Nil) };
-        if matches!(bag, Bag::Entity(_)) && sh.ext.check_state_write(bag).is_err() { return Ok(Value::Nil) }
+        if matches!(bag, Bag::Entity(h) if sh.ext.check_state_write(bag).is_err() && !sh.ext.can_read_entity_state(h)) { return Ok(Value::Nil) }
         let v = sh.state.borrow().get(&(bag, key)).cloned();
         v.map_or(Ok(Value::Nil), |v| v.to_lua(lua))
     })?)?;
@@ -1596,7 +1600,7 @@ pub trait Extension {
     /// Whether scripts on this side may write `bag` now. The error is the script's error message.
     fn check_state_write(&self, bag: Bag) -> Result<(), String>;
 
-    /// Whether a foreign server script may read this entity's state mirror now.
+    /// Whether scripts may read this entity's state mirror now: JavaScript on a server, any script on a client.
     fn can_read_entity_state(&self, _handle: u32) -> bool { false }
 
     /// Whether this exact author still holds an accepted entity it created.
@@ -1893,7 +1897,7 @@ impl Host {
         let sh = self.sh.upgrade()?;
         let bag = Bag::parse(bag)?;
         if let Bag::Entity(handle) = bag {
-            if sh.side != Side::Server || !sh.ext.can_read_entity_state(handle) {
+            if !sh.ext.can_read_entity_state(handle) {
                 return None;
             }
         }
@@ -1910,11 +1914,11 @@ impl Host {
 
     /// A state bag write by `res` (`None` removes the key).
     pub fn state_set(&self, res: &str, bag: &str, key: &str, value: Option<ScriptValue>, replicated: bool) -> Result<(), String> {
-        self.res(res)?;
-        if matches!(Bag::parse(bag), Some(Bag::Entity(_))) {
+        let (sh, _) = self.res(res)?;
+        if sh.side == Side::Server && matches!(Bag::parse(bag), Some(Bag::Entity(_))) {
             return Err("entity state is available only to server Lua".into());
         }
-        self.sh()?.state_set_copied(res, bag, key.to_string(), value, replicated)
+        sh.state_set_copied(res, bag, key.to_string(), value, replicated)
     }
 
     /// `AddStateBagChangeHandler` for `res`; the engine calls it through [`Foreign::call`] with
@@ -2456,7 +2460,7 @@ impl Engine {
             let f = match self.sh.callee(&res, id) {
                 Some(Callee::Lua(f)) => f,
                 Some(Callee::Foreign(rt)) => {
-                    if matches!(bag, Bag::Entity(_)) { continue }
+                    if self.sh.side == Side::Server && matches!(bag, Bag::Entity(_)) { continue }
                     let args = vec![
                         ScriptValue::str(&bag_name),
                         ScriptValue::str(key),
@@ -2504,6 +2508,13 @@ impl Engine {
             self.sh.retire_owned_write(write);
             false
         });
+    }
+
+    /// [`Engine::clear_bag`] for every entity's bag (a client's session ended).
+    pub fn clear_entity_bags(&mut self) {
+        let mut bags: Vec<Bag> = self.sh.state.borrow().keys().map(|(b, _)| *b).filter(|b| matches!(b, Bag::Entity(_))).collect();
+        bags.extend(self.sh.state_writes.borrow().iter().map(|w| w.write.bag).filter(|b| matches!(b, Bag::Entity(_))));
+        bags.into_iter().for_each(|b| self.clear_bag(b));
     }
 
     /// Running resources.

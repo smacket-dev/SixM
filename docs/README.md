@@ -33,6 +33,7 @@
 
 - [Weapons and damage](sixm/weapons.md)
 - [Crouching, cover, sitting, drive-bys and weapon attachments](sixm/stance.md)
+- [Vehicles, peds and props from the server](sixm/entity-sync.md)
 - [Vehicles: engine, lights, sirens, boats, aircraft and trains](sixm/vehicles.md)
 - [Animations and attachments](sixm/animations.md)
 - [Explosions, fire and particle effects](sixm/effects.md)

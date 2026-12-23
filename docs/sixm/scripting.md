@@ -80,7 +80,7 @@ the server log as `[hello] ...`.
 | Exports | `exports('name', fn)` to offer one, `exports.resource:name(...)` or `exports['resource'].name(...)` to call one |
 | Commands | `RegisterCommand(name, fn(source, args, rawCommand), restricted)`, `ExecuteCommand(line)` |
 | Convars | `GetConvar(name, default)`, `GetConvarInt`, `GetConvarFloat`, `GetConvarBool`, `AddConvarChangeListener(filter, fn(name, reserved))`, `RemoveConvarChangeListener(cookie)`, and on the server `SetConvar(name, value)`, `SetConvarReplicated`, `SetConvarServerInfo` |
-| State bags | `GlobalState.key`, `GlobalState:set(key, value, replicated)`, `Player(id).state` and server Lua `Entity(handle).state` (same), server JavaScript `Entity(handle).state` (reads only), `AddStateBagChangeHandler(key, bagName, fn(bagName, key, value, reserved, replicated))`, `RemoveStateBagChangeHandler` |
+| State bags | `GlobalState.key`, `GlobalState:set(key, value, replicated)`, `Player(id).state` and server Lua `Entity(handle).state` (same), server JavaScript `Entity(handle).state` (reads only), client `Entity(handle).state` for [network entities](entity-sync.md#client-functions), `AddStateBagChangeHandler(key, bagName, fn(bagName, key, value, reserved, replicated))`, `RemoveStateBagChangeHandler` |
 | Players and resources | `GetPlayers` (IDs as strings), `GetPlayerName`, `GetPlayerIdentifiers`, `GetNumPlayerIdentifiers`, `GetPlayerIdentifier`, `GetPlayerIdentifierByType`, `DropPlayer(source, reason)` ([admin.md](admin.md)), `IsPlayerAceAllowed(source, object)` ([admin-menu.md](admin-menu.md#new-script-functions)), `SixM.AuditLog`, `GetCurrentResourceName`, `GetInvokingResource`, `GetResourceState` |
 | [Players' peds](player-control.md) | `SetEntityCoords`, `SetEntityHeading`, `FreezeEntityPosition`, `IsEntityPositionFrozen`, `SetEntityVelocity`, `SetPlayerModel`, `SetPlayerControl`, `TaskWarpPedIntoVehicle`, `SetPedIntoVehicle`, `TaskLeaveVehicle`, `GetVehiclePedIsIn` |
 | Entities | `CreateVehicle`, `CreateVehicleServerSetter`, `CreatePed`, `CreateObject`/`CreateObjectNoOffset`, `DeleteEntity`, `DoesEntityExist`, `GetEntityCoords`, `SetEntityCoords`, `GetEntityHeading`, `SetEntityHeading`, `GetEntityModel`, `GetEntityType`, `GetPlayerPed`, `NetworkGetNetworkIdFromEntity`, `NetworkGetEntityFromNetworkId`, `NetworkGetEntityOwner`, `GetHashKey`, `vector3` |
@@ -523,6 +523,9 @@ end, false)
   `GetEntityType`, `GetEntityRoutingBucket`, `NetworkGetEntityOwner`) see the server's newest
   values, refreshed every server pass, or the script's own newer change. An unknown handle reads
   as zeros (`NetworkGetEntityOwner` -1). `NetworkGetEntityOwner` is -1 while the server holds it.
+- **In the game.** Players near an entity see it, and one of them owns it: see
+  [entity-sync.md](entity-sync.md), also for the client's side (`NetworkGetEntityFromNetworkId`, ownership,
+  `Entity(handle).state`).
 - **Moves.** `SetEntityCoords` and `SetEntityHeading` update the server's entity and send the
   new place to every player in its bucket, its owner included. The alive, dead, ragdoll and
   clear-area flags do nothing yet.
@@ -941,12 +944,11 @@ A change that adds a native adds it to the JavaScript typings, then rewrites the
   FiveM: use `vector_length(v)`. No `quat`; vectors travel between resources and over the network
   as plain tables.
 - Client natives beyond the [game control groups](#game-control-on-the-client), handles for other
-  players' peds and the game's own entities, client `Entity(...).state`, client KVP. Browser UI (`ui_page`, `SendNUIMessage`, NUI callbacks and focus) and pages on screens in the world (`CreateDui`) are in [nui.md](nui.md).
+  players' peds and the game's own entities, client KVP. Browser UI (`ui_page`, `SendNUIMessage`, NUI callbacks and focus) and pages on screens in the world (`CreateDui`) are in [nui.md](nui.md).
   GPS routes to blips and large message screens.
 - `Citizen.Await`, `ClearTimeout`, and server game
   natives beyond the entity, player and routing functions above (health, weapons, vehicles, time,
-  weather). Script entities exist on the server and in its network IDs, but the game client doesn't
-  spawn network entities yet.
+  weather).
 - `GetResourceState` reports `starting`, `started`, `stopping` or `stopped`; it can't tell a
   stopped resource from a missing one.
 - Functions in event arguments and between JavaScript and Lua (Lua exports take them; see

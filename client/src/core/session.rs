@@ -45,6 +45,8 @@ pub enum FromNet {
     Clock { offset_us: i64, rtt_us: u64 },
     /// B99: one relay message of the ambient host's entities near us.
     Ambient { server_time_us: u64, entities: Vec<AmbientEntity> },
+    /// SixM v0.2: owners' writes about network entities, one relay message.
+    Entities { server_time_us: u64, writes: Vec<revived_net::proto::EntityWrite> },
     /// The session ended; `None` when the net thread could not open a socket at all.
     Closed(Option<revived_net::CloseReason>),
 }
@@ -71,6 +73,8 @@ pub enum ToNet {
     AmbientOffer(bool),
     /// B99: our ambient entities, as the host (5 Hz).
     Ambient(Vec<AmbientEntity>),
+    /// SixM v0.2: where the network entities this player owns are.
+    Entities(Vec<revived_net::proto::EntityWrite>),
     /// B111: the outfit of our ambient ped `key`, as the host (once per ped, from game::AMBIENT_OUTFITS_OUT).
     AmbientOutfit { key: u16, items: Vec<[u32; 2]> },
     /// A110: our copy of the host's ambient ped `key` died here (from game::AMBIENT_KILLS_OUT).
@@ -289,6 +293,7 @@ impl Session {
             let ev = match &m {
                 FromNet::Joined { player_id, players } => Some(revived_net::LinkEvent::Joined { player_id: *player_id, players: players.clone() }),
                 FromNet::Event(e) => Some(revived_net::LinkEvent::Event(e.clone())),
+                FromNet::Entities { server_time_us, writes } => Some(revived_net::LinkEvent::Entities { server_time_us: *server_time_us, writes: writes.clone() }),
                 FromNet::Closed(Some(why)) => Some(revived_net::LinkEvent::Closed(*why)),
                 FromNet::Closed(None) => Some(revived_net::LinkEvent::Closed(revived_net::CloseReason::Silent)),
                 _ => None,
@@ -298,6 +303,7 @@ impl Session {
             }
         }
         match m {
+            FromNet::Entities { .. } => None, // the script runtime took it above
             FromNet::Joined { player_id, players } => {
                 self.phase = Phase::Joined;
                 crate::game::reset_wanted(); // SixM v0.2 (protocol 17): this server sends its own rules next
@@ -799,7 +805,19 @@ impl Session {
             let in_world = self.in_world.then_some(local).flatten();
             // The camera is last tick's (read below); scripts project world points with it.
             let camera = if self.in_world { self.camera } else { None };
+            // SixM v0.2: who sits in what (as last tick drew it), so a network vehicle someone drives isn't shown twice.
+            s.set_remote_vehicles(
+                self.views
+                    .iter()
+                    .filter(|v| !v.state.has(revived_proto::flags::DEAD) && self.body_scope.contains(v.id)) // the game shows no body of theirs at a wheel
+                    .filter_map(|v| v.state.vehicle.map(|c| sixm_lua_client::RemoteVehicle { player: v.id, model: c.model, seat: c.seat, pos: c.pos, vel: c.vel }))
+                    .collect(),
+            );
             from_scripts = s.tick(in_world, camera, now_us);
+            let writes = s.take_entity_writes();
+            if !writes.is_empty() && self.phase == Phase::Joined {
+                out.push(ToNet::Entities(writes));
+            }
         }
         // B103/B105: take the game's shots every tick, so none pile up before the join or during loading
         // and go out later as a burst from old positions. Sent below only when joined. SixM v0.2: taken after the scripts
