@@ -115,15 +115,40 @@ pub mod ext_bits {
     pub const ALL: u8 = 0x1f;
 }
 
+/// SixM v0.2 (protocol 25): [`VehicleExt::lights`]: a vehicle's headlights, indicators and siren.
+pub mod light_bits {
+    /// Bits 0-1, `SET_VEHICLE_LIGHTS`: [`AUTO`], [`OFF`] or [`ON`] (3 is refused on decode).
+    pub const HEADLIGHTS: u8 = 0b11;
+    /// The game decides (dark outside, or the driver's own switch).
+    pub const AUTO: u8 = 0;
+    /// Held off.
+    pub const OFF: u8 = 1;
+    /// Held on.
+    pub const ON: u8 = 2;
+    /// `SET_VEHICLE_FULLBEAM`.
+    pub const FULLBEAM: u8 = 1 << 2;
+    /// `SET_VEHICLE_INDICATOR_LIGHTS`; both are the hazard lights.
+    pub const LEFT: u8 = 1 << 3;
+    pub const RIGHT: u8 = 1 << 4;
+    /// The siren's lights flash (`SET_VEHICLE_SIREN`).
+    pub const SIREN: u8 = 1 << 5;
+    /// The siren makes no sound (`SET_VEHICLE_HAS_MUTED_SIRENS`), on or not.
+    pub const SIREN_MUTED: u8 = 1 << 6;
+
+    pub fn valid(l: u8) -> bool {
+        l & 0x80 == 0 && l & HEADLIGHTS != 3
+    }
+}
+
 /// Rotor health on the wire: 0..=250 steps of 4 (0..1000, the game's scale); 255 = not known.
 pub const ROTOR_HEALTH_UNKNOWN: u8 = 0xff;
 /// Train cruise speeds past this (m/s, either way) are refused on decode.
 pub const MAX_TRAIN_SPEED: f32 = 200.0;
 /// Bytes one [`VehicleExt`] takes on the wire.
-pub const VEHICLE_EXT_LEN: usize = 12;
+pub const VEHICLE_EXT_LEN: usize = 13;
 
-/// What a boat, aircraft or train has beyond its transform. Fields that don't apply to a class keep their
-/// "none" values; receivers ignore them.
+/// What a vehicle has beyond its transform: its engine, lights and siren, and what makes it a boat, aircraft or
+/// train. Fields that don't apply to a class keep their "none" values; receivers ignore them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VehicleExt {
     /// [`gear`] state.
@@ -143,6 +168,8 @@ pub struct VehicleExt {
     pub carriage: u8,
     /// A train's cruise speed, m/s (`SET_TRAIN_CRUISE_SPEED`); 0 otherwise.
     pub cruise: f32,
+    /// SixM v0.2 (protocol 25): [`light_bits`].
+    pub lights: u8,
 }
 
 impl Default for VehicleExt {
@@ -157,6 +184,7 @@ impl Default for VehicleExt {
             track: 0xff,
             carriage: 0xff,
             cruise: 0.0,
+            lights: 0,
         }
     }
 }
@@ -172,6 +200,29 @@ impl VehicleExt {
         } else {
             self.bits &= !bit;
         }
+    }
+
+    /// SixM v0.2 (protocol 25): whether every bit of `bits` ([`light_bits`], not the headlights) is on.
+    pub fn lit(&self, bits: u8) -> bool {
+        self.lights & bits == bits
+    }
+
+    pub fn set_light(&mut self, bits: u8, on: bool) {
+        if on {
+            self.lights |= bits;
+        } else {
+            self.lights &= !bits;
+        }
+    }
+
+    /// [`light_bits::AUTO`], [`light_bits::OFF`] or [`light_bits::ON`].
+    pub fn headlights(&self) -> u8 {
+        self.lights & light_bits::HEADLIGHTS
+    }
+
+    /// Anything that isn't one of the three is [`light_bits::AUTO`].
+    pub fn set_headlights(&mut self, mode: u8) {
+        self.lights = self.lights & !light_bits::HEADLIGHTS | if mode <= light_bits::ON { mode } else { light_bits::AUTO };
     }
 
     /// Rotor speed as the game takes it, 0.0..=1.0.
@@ -206,6 +257,7 @@ impl VehicleExt {
             && self.bits & !ext_bits::ALL == 0
             && (self.main_rotor <= 250 || self.main_rotor == ROTOR_HEALTH_UNKNOWN)
             && (self.tail_rotor <= 250 || self.tail_rotor == ROTOR_HEALTH_UNKNOWN)
+            && light_bits::valid(self.lights)
             && self.cruise.is_finite()
             && self.cruise.abs() <= MAX_TRAIN_SPEED
     }
@@ -230,6 +282,7 @@ impl VehicleExt {
         w.u8(self.track);
         w.u8(self.carriage);
         w.f32(self.cruise);
+        w.u8(self.lights);
     }
 
     pub(crate) fn decode(r: &mut Reader) -> Result<Self> {
@@ -243,6 +296,7 @@ impl VehicleExt {
             track: r.u8()?,
             carriage: r.u8()?,
             cruise: r.f32()?,
+            lights: r.u8()?,
         };
         if !e.is_valid() {
             return Err(Error::BadValue("vehicle ext"));
@@ -264,7 +318,7 @@ mod tests {
 
     #[test]
     fn round_trips_and_has_its_length() {
-        let mut e = VehicleExt { gear: gear::RETRACTED, rotor: 200, nozzle: 128, main_rotor: 250, tail_rotor: 10, track: 3, carriage: 2, cruise: -12.5, ..Default::default() };
+        let mut e = VehicleExt { gear: gear::RETRACTED, rotor: 200, nozzle: 128, main_rotor: 250, tail_rotor: 10, track: 3, carriage: 2, cruise: -12.5, lights: light_bits::ON | light_bits::SIREN, ..Default::default() };
         e.set(ext_bits::ENGINE_ON | ext_bits::TRAIN_FORWARD, true);
         let mut w = Writer::default();
         e.encode(&mut w);
@@ -280,12 +334,30 @@ mod tests {
             VehicleExt { main_rotor: 251, ..Default::default() },
             VehicleExt { cruise: f32::NAN, ..Default::default() },
             VehicleExt { cruise: 500.0, ..Default::default() },
+            VehicleExt { lights: 3, ..Default::default() },
+            VehicleExt { lights: 0x80, ..Default::default() },
         ];
         for e in bad {
             let mut w = Writer::default();
             e.encode(&mut w);
             assert_eq!(VehicleExt::decode(&mut Reader::new(&w.buf)), Err(Error::BadValue("vehicle ext")), "{e:?}");
         }
+    }
+
+    #[test]
+    fn lights_and_siren_are_independent_and_worth_sending() {
+        let mut x = VehicleExt::default();
+        x.set_headlights(light_bits::ON);
+        x.set_light(light_bits::LEFT | light_bits::RIGHT, true);
+        x.set_light(light_bits::SIREN, true);
+        assert!(x.is_valid() && x.differs(&VehicleExt::default()));
+        assert!(x.lit(light_bits::LEFT) && x.lit(light_bits::LEFT | light_bits::RIGHT) && !x.lit(light_bits::SIREN | light_bits::SIREN_MUTED));
+        x.set_light(light_bits::RIGHT, false);
+        x.set_headlights(light_bits::OFF);
+        assert_eq!(x.lights, light_bits::OFF | light_bits::LEFT | light_bits::SIREN);
+        x.set_headlights(7);
+        assert_eq!(x.headlights(), light_bits::AUTO);
+        assert!(x.is_valid());
     }
 
     #[test]

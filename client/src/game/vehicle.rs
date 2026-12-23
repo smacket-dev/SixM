@@ -228,6 +228,13 @@ pub fn quat_from_rows(r: [f32; 3], f: [f32; 3], u: [f32; 3]) -> [f32; 4] {
     if n > 0.0 { [q[0] / n, q[1] / n, q[2] / n, q[3] / n] } else { [0.0, 0.0, 0.0, 1.0] }
 }
 
+/// The upward part of an entity's up direction: 1 upright, 0 on its side, -1 upside down.
+pub fn upright(entity: usize) -> f32 {
+    // SAFETY: a fault-safe read of an entity's transform.
+    let up = unsafe { mem::vec3(entity + ROW_UP) };
+    if up[2].is_finite() { up[2].clamp(-1.0, 1.0) } else { 1.0 }
+}
+
 /// The vehicle part of the local player's state: seat, type, transform. Model hash, velocities, steering and
 /// pedals are not found yet (0).
 pub fn vehicle_state(base: usize, player: usize) -> Option<VehicleState> {
@@ -259,15 +266,15 @@ pub fn vehicle_state(base: usize, player: usize) -> Option<VehicleState> {
 }
 
 /// SixM v0.2 (protocol 11): Packs a local ext for [`super::LOCAL_VEH_EXT`]: bit 63 valid, bits 0..8 gear, 8..16 rotor, 16..24 bits,
-/// 24..32 nozzle.
+/// 24..32 nozzle, 32..40 lights.
 pub fn pack(ext: &revived_proto::VehicleExt) -> u64 {
-    1 << 63 | u64::from(ext.gear) | u64::from(ext.rotor) << 8 | u64::from(ext.bits) << 16 | u64::from(ext.nozzle) << 24
+    1 << 63 | u64::from(ext.gear) | u64::from(ext.rotor) << 8 | u64::from(ext.bits) << 16 | u64::from(ext.nozzle) << 24 | u64::from(ext.lights) << 32
 }
 
 /// The inverse of [`pack`]; `None` when not valid.
 pub fn unpack(v: u64) -> Option<revived_proto::VehicleExt> {
-    (v >> 63 != 0).then(|| revived_proto::VehicleExt { gear: v as u8, rotor: (v >> 8) as u8, bits: (v >> 16) as u8 & revived_proto::ext_bits::ALL, nozzle: (v >> 24) as u8, ..Default::default() })
-        .filter(|e| revived_proto::gear::valid(e.gear))
+    (v >> 63 != 0).then(|| revived_proto::VehicleExt { gear: v as u8, rotor: (v >> 8) as u8, bits: (v >> 16) as u8 & revived_proto::ext_bits::ALL, nozzle: (v >> 24) as u8, lights: (v >> 32) as u8, ..Default::default() })
+        .filter(|e| revived_proto::gear::valid(e.gear) && revived_proto::light_bits::valid(e.lights))
 }
 
 #[cfg(test)]
@@ -276,7 +283,7 @@ mod tests {
 
     #[test]
     fn local_ext_packs_and_unpacks() {
-        let mut e = revived_proto::VehicleExt { gear: revived_proto::gear::RETRACTED, rotor: 255, nozzle: 9, ..Default::default() };
+        let mut e = revived_proto::VehicleExt { gear: revived_proto::gear::RETRACTED, rotor: 255, nozzle: 9, lights: revived_proto::light_bits::ON | revived_proto::light_bits::SIREN, ..Default::default() };
         e.set(revived_proto::ext_bits::ENGINE_ON, true);
         assert_eq!(unpack(pack(&e)), Some(e));
         assert_eq!(unpack(0), None);

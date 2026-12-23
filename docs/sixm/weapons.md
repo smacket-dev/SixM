@@ -39,7 +39,7 @@ AddEventHandler('weaponDamageEvent', function(sender, data)
 end)
 
 AddEventHandler('explosionEvent', function(sender, ev)
-    if #(vector3(ev.posX, ev.posY, ev.posZ) - vector3(300.0, -580.0, 43.0)) < 100.0 then CancelEvent() end
+    if vector_length(vector3(ev.posX, ev.posY, ev.posZ) - vector3(300.0, -580.0, 43.0)) < 100.0 then CancelEvent() end
 end)
 
 AddEventHandler('sixm:playerDied', function(killer, weapon)
@@ -74,6 +74,22 @@ end, true)
   values as of the start of the pass, plus the script's own changes; other handles read as 0.
   `GiveWeaponToPed(ped, hash, ammo, isHidden, forceInHand)` adds ammo to a weapon already held; `isHidden` is
   ignored. `SetPedArmour` does nothing to the dead. `GetPedSourceOfDeath` returns the killer's ped, 0 for none.
+
+## Guns on the back
+
+SixM v0.2, protocol 25. Players see each other's long guns: rifles, shotguns, sniper rifles, machine guns, launchers. The
+player's game says which of its weapons those are, since the server keeps no weapon list, and sends up to two when they
+change. Once a game has reported its loadout, the server shows only guns in it. It tells the others in the routing bucket, gives
+the list to late joiners, and takes a gun off when a script removes it, until a script gives
+it back or the player finds another. Other games put the guns in the player's body's
+inventory without drawing them, and GTA VI shows them on the body. The one in the player's hands isn't shown twice.
+
+- Client scripts: `SixM.ShowBackWeapons(false)` takes this player's guns off its back for everyone until it is called
+  with `true` or the resource stops. Guns stay hidden while any resource hides them.
+- Server scripts: `SixM.GetPlayerBackWeapons(player)` returns the hashes.
+- The game tells long guns by weapon group or English name; in another language a gun with an unknown group isn't shown.
+- Code: [carry.rs](../../server/src/carry.rs), [back.rs](../../client/src/game/back.rs). Test with
+  `revived-bot --back-weapons HEX,HEX`. Not verified in game.
 
 ## Tests
 

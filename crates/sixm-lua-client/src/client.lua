@@ -104,6 +104,39 @@ function GetIsVehicleEngineRunning(vehicle)
     local s = N.vehicle_state('GetIsVehicleEngineRunning', vehicle)
     return s ~= nil and s.engineOn
 end
+-- SixM v0.2 (protocol 25): siren, headlights and indicators, seen by everyone when this player drives the vehicle.
+-- GTA VI names no reader for headlights, indicators or a muted siren: those read as a script here set them.
+function SetVehicleSiren(vehicle, toggle) N.vehicle_control('SetVehicleSiren', vehicle, 'siren', toggle) end
+function IsVehicleSirenOn(vehicle)
+    local s = N.vehicle_state('IsVehicleSirenOn', vehicle)
+    return s ~= nil and s.siren
+end
+function SetVehicleHasMutedSirens(vehicle, toggle) N.vehicle_control('SetVehicleHasMutedSirens', vehicle, 'siren_muted', toggle) end
+function IsVehicleSirenAudioOn(vehicle)
+    local s = N.vehicle_state('IsVehicleSirenAudioOn', vehicle)
+    return s ~= nil and s.siren and not s.sirenMuted
+end
+function SetVehicleLights(vehicle, state) N.vehicle_control('SetVehicleLights', vehicle, 'headlights', state) end
+function SetVehicleFullbeam(vehicle, toggle) N.vehicle_control('SetVehicleFullbeam', vehicle, 'fullbeam', toggle) end
+function GetVehicleLightsState(vehicle)
+    local s = N.vehicle_state('GetVehicleLightsState', vehicle)
+    if s == nil then return false, 0, 0 end
+    return true, s.headlights == 2 and 1 or 0, s.fullbeam and 1 or 0
+end
+-- turnSignal: 1 left, 0 right. Both on are the hazard lights.
+function SetVehicleIndicatorLights(vehicle, turnSignal, toggle) N.vehicle_control('SetVehicleIndicatorLights', vehicle, 'indicator', turnSignal, toggle) end
+function GetVehicleIndicatorLights(vehicle)
+    local s = N.vehicle_state('GetVehicleIndicatorLights', vehicle)
+    return s and (s.left and 1 or 0) + (s.right and 2 or 0) or 0
+end
+function SetVehicleOnGroundProperly(vehicle) return N.vehicle_control('SetVehicleOnGroundProperly', vehicle, 'on_ground') end
+-- 1.0 upright, 0.0 on its side, -1.0 upside down.
+function GetEntityUprightValue(entity) return N.upright('GetEntityUprightValue', entity) or 0.0 end
+function IsEntityUpsidedown(entity) return (N.upright('IsEntityUpsidedown', entity) or 1.0) < 0.0 end
+function IsEntityUpright(entity, angle)
+    local up = N.upright('IsEntityUpright', entity)
+    return up ~= nil and up >= math.cos(math.rad(tonumber(angle) or 90.0))
+end
 function SetTrainSpeed(train, speed) N.vehicle_control('SetTrainSpeed', train, 'train_speed', speed) end
 function SetTrainCruiseSpeed(train, speed) N.vehicle_control('SetTrainCruiseSpeed', train, 'train_cruise', speed) end
 function SetTrainStopsForStations(train, toggle) N.vehicle_control('SetTrainStopsForStations', train, 'train_stops', toggle) end
@@ -445,6 +478,8 @@ SixM.CancelLatentEvent = N.latent_cancel
 function SixM.SpectatePlayer(serverId) return N.spectate(serverId) end
 function SixM.StopSpectating() return N.spectate(nil) end
 function SixM.SpectatedPlayer() return N.spectating() end
+-- SixM v0.2 (protocol 25): long guns carried on this player's back, for everyone (on unless a resource hides them).
+function SixM.ShowBackWeapons(toggle) N.show_back(toggle) end
 function NetworkSetInSpectatorMode(toggle, _ped)
     if not toggle then N.spectate(nil) return end
     error('NetworkSetInSpectatorMode: other players\' peds have no handles in SixM yet; use SixM.SpectatePlayer(serverId)', 2)

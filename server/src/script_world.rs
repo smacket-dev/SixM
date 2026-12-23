@@ -319,6 +319,7 @@ pub fn sync_combat(rt: &mut LuaRuntime, server: &Server) {
                     weapons: l.to_wire(),
                     killer: f.death_cause.0,
                     cause: f.death_cause.1,
+                    back: server.back_weapons(id).to_vec(),
                 },
             );
         }
