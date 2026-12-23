@@ -291,6 +291,8 @@ pub struct Marker {
     /// [`crate::cache::server_key`] of the server.
     pub server: String,
     pub files: BTreeMap<String, Digest>,
+    /// Files the server offers that couldn't be placed on this PC (too long a path, a bad header).
+    pub left_out: BTreeMap<String, Digest>,
 }
 
 impl Marker {
@@ -298,6 +300,9 @@ impl Marker {
         let mut s = format!("{MARKER_HEADER}\nserver {}\n", self.server);
         for (name, d) in &self.files {
             s.push_str(&format!("file {} {name}\n", hex(d)));
+        }
+        for (name, d) in &self.left_out {
+            s.push_str(&format!("left-out {} {name}\n", hex(d)));
         }
         s
     }
@@ -309,8 +314,14 @@ impl Marker {
         }
         let mut m = Marker { server: lines.next()?.strip_prefix("server ")?.to_string(), ..Default::default() };
         for l in lines {
-            let (d, name) = l.strip_prefix("file ")?.split_once(' ')?;
-            m.files.insert(name.to_string(), crate::from_hex(d)?);
+            let (word, rest) = l.split_once(' ')?;
+            let (d, name) = rest.split_once(' ')?;
+            let to = match word {
+                "file" => &mut m.files,
+                "left-out" => &mut m.left_out,
+                _ => return None,
+            };
+            to.insert(name.to_string(), crate::from_hex(d)?);
         }
         Some(m)
     }
@@ -341,6 +352,17 @@ pub struct Staging {
 
 fn other(m: impl Into<String>) -> io::Error {
     io::Error::other(m.into())
+}
+
+/// Renames a folder. An antivirus or Explorer may hold a new file for a moment on Windows: try for half a second.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    for _ in 0..10 {
+        match fs::rename(from, to) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => std::thread::sleep(std::time::Duration::from_millis(50)),
+            r => return r,
+        }
+    }
+    fs::rename(from, to)
 }
 
 /// Every file name (lowercase) under `dir`, to a depth of 8. Links are not followed.
@@ -399,7 +421,7 @@ impl Staging {
         }
         // Out of the loader's sight with one rename, then deleted.
         let old = self.work("addons-old")?;
-        fs::rename(&dir, &old)?;
+        rename(&dir, &old)?;
         let _ = fs::remove_dir_all(&old); // what stays is deleted next time
         Ok(true)
     }
@@ -417,6 +439,7 @@ impl Staging {
     /// Puts the add-ons of a downloaded set in place of any before it. With none, the folder is just cleared.
     pub fn stage(&self, set: &ActiveSet, server: &str) -> io::Result<Staged> {
         let mut plan = Plan::of(&set.manifest);
+        let mut left_out = plan.contents();
         let new = self.work("addons-new")?;
         let stream = new.join("stream");
         fs::create_dir_all(&stream)?;
@@ -451,19 +474,21 @@ impl Staging {
             let _ = fs::remove_dir_all(&new);
             return Err(e);
         }
-        if plan.addons.is_empty() {
+        if left_out.is_empty() {
             let _ = fs::remove_dir_all(&new);
             self.clear()?;
             return Ok(Staged { plan, shadowed: Vec::new() });
         }
-        let marker = Marker { server: server.to_string(), files: plan.contents() };
+        let files = plan.contents();
+        left_out.retain(|n, _| !files.contains_key(n));
+        let marker = Marker { server: server.to_string(), files, left_out };
         let mut f = fs::File::create(new.join(MARKER))?;
         f.write_all(marker.render().as_bytes())?;
         f.sync_all()?;
         drop(f);
         self.clear()?;
         fs::create_dir_all(self.mods.join("loose"))?;
-        fs::rename(&new, self.folder())?;
+        rename(&new, &self.folder())?;
         let shadowed = self.shadowed(&marker);
         Ok(Staged { plan, shadowed })
     }
@@ -510,16 +535,19 @@ pub enum Status {
 /// Compares the server's `plan` with the set in place when the game started and what the loader registered.
 pub fn status(plan: &Plan, at_start: Option<&Marker>, registered: &[Registered]) -> Status {
     let offered = plan.addons.len();
-    let Some(m) = at_start.filter(|m| !m.files.is_empty()) else {
+    let Some(m) = at_start else {
         return if offered == 0 { Status::None } else { Status::NotLoaded { offered } };
     };
-    if m.files != plan.contents() {
+    let mut all = m.files.clone();
+    all.extend(m.left_out.iter().map(|(n, d)| (n.clone(), *d)));
+    if all != plan.contents() {
         return Status::Different { offered };
     }
     let names: BTreeMap<(String, u32), bool> = registered.iter().map(|r| ((r.name.to_ascii_lowercase(), r.code), r.replaced)).collect();
     let hits: Vec<bool> = plan
         .addons
         .iter()
+        .filter(|a| m.files.contains_key(&a.name))
         .filter_map(|a| names.get(&(split_name(&a.name).0, a.kind.code)).copied())
         .collect();
     Status::Loaded { offered, loaded: hits.len(), replaced: hits.iter().filter(|r| **r).count() }
@@ -600,7 +628,7 @@ mod tests {
 
     #[test]
     fn markers_round_trip_and_refuse_junk() {
-        let m = Marker { server: "127.0.0.1_7777".into(), files: [("a.zdr".to_string(), [9; 32])].into() };
+        let m = Marker { server: "127.0.0.1_7777".into(), files: [("a.zdr".to_string(), [9; 32])].into(), left_out: [("b.zdr".to_string(), [8; 32])].into() };
         assert_eq!(Marker::parse(&m.render()), Some(m));
         for bad in ["", "sixm-addons 2\nserver x\n", "sixm-addons 1\n", "sixm-addons 1\nserver x\nfile zz a\n"] {
             assert_eq!(Marker::parse(bad), None);
@@ -611,13 +639,16 @@ mod tests {
     fn status_compares_contents_and_what_the_game_registered() {
         let plan = Plan::of(&manifest(&[("cars", "stream/Banshee.zft", 1), ("cars", "stream/sign.zdr", 2)]));
         let reg = |name: &str, code, replaced| Registered { name: name.into(), code, replaced };
-        let m = Marker { server: "s".into(), files: plan.contents() };
+        let m = Marker { server: "s".into(), files: plan.contents(), left_out: BTreeMap::new() };
         assert_eq!(status(&Plan::default(), None, &[]), Status::None);
         assert_eq!(status(&plan, None, &[]), Status::NotLoaded { offered: 2 });
         assert_eq!(status(&plan, Some(&m), &[]), Status::Loaded { offered: 2, loaded: 0, replaced: 0 });
         let r = [reg("banshee", 3, true), reg("sign", 5, false)];
         assert_eq!(status(&plan, Some(&m), &r), Status::Loaded { offered: 2, loaded: 1, replaced: 1 }, "the type counts too");
         assert_eq!(status(&Plan::default(), Some(&m), &r), Status::Different { offered: 0 });
+        let mut part = m.clone();
+        part.left_out.extend(part.files.remove_entry("sign.zdr"));
+        assert_eq!(status(&plan, Some(&part), &r), Status::Loaded { offered: 2, loaded: 1, replaced: 1 }, "joining again wouldn't help");
         let mut other = m.clone();
         other.files.insert("sign.zdr".into(), [8; 32]);
         assert_eq!(status(&plan, Some(&other), &r), Status::Different { offered: 2 });

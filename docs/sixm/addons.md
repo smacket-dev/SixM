@@ -30,22 +30,29 @@ The game's own number and name for each file type, and how loose files are laid 
    `vicerpf_mods.dll` in the `mods` folder beside `vodka.exe`. VODKA can't load added files without it. It is a separate
    project under the MIT licence; SixM doesn't include or download it.
 2. In the SixM launcher, open **Settings > Game** and turn on **Load servers' add-ons**. It is off by default: the game
-   reads these files directly, outside SixM's script sandbox, so a harmful file could attack your PC. Only use it with
-   servers you trust.
-3. Join from the launcher. It downloads the server's files, puts them in `mods\loose\!sixm`, and starts VODKA. **Join
-   without add-ons** skips the wait.
+   reads these files directly, outside SixM's script sandbox, so a harmful file could attack your PC.
+3. Join from the launcher. The first time a server has add-ons, it says what they are and asks before it downloads
+   them. **Load them** is remembered for that address; **Forget** in Settings undoes it. The launcher then puts them in
+   `mods\loose\!sixm` and starts VODKA. **Join without add-ons** skips them, also halfway through a download.
+
+Only say yes to a server **and a network** you trust. Downloads are not encrypted or signed, so someone who controls the
+network between you and the server could swap the files. A checksum catches damage, not that.
+
 
 - When the game closes, the launcher takes the files out. If you closed the launcher first, it does so the next time
-  it opens or joins. Until then, a game started from VODKA itself still has them.
+  it opens or joins. Until then, a game started from VODKA itself still has them. If it can't take them out, it doesn't
+  start the game and says why.
 - Without the setting or the loader you can still join; the server's content is missing for you, and the chat says so.
 - If the server's add-ons change while you play, the chat asks you to join again. The game can't change them while it runs.
 - Files in your own `mods\loose` folders with the same name as one of the server's aren't used on that server. The
-  launcher names them. Nothing of yours is changed.
+  launcher names them. Nothing of yours is changed. It also names files it had to leave out, such as those with too long
+  a path for the mod loader.
 - A server with a [client mod policy](client-mods.md) sees `vicerpf_mods.dll` as one of your mods.
 
 ## For server owners
 
-Put the files anywhere under a resource's `stream/` folder:
+Put the files anywhere under a resource's `stream/` folder. They don't need to be in `files`, and it does no harm if
+they are:
 
 ```
 resources/
@@ -117,6 +124,10 @@ three bots joined one server with 10% packet loss on the game connection:
 | `stop cars` | The bot still playing says a restart is needed, and its files don't change |
 | A third bot joins | It gets the 4 files in use now, with the other resource's `banshee.zft` |
 | All leave | No files left in either mods folder |
+
+The launcher window was driven on Linux against the same server the same day: it asked first and downloaded nothing until
+**Load them**, placed the 5 files, took them out again when the game couldn't start (there is no VODKA there), and didn't
+ask a second time.
 
 To check in game: a replaced vehicle texture, a new prop with its `.ztyp`, a `.zmap`, replaced clothing, that all of it is
 gone after leaving, and joining a second server with other add-ons.

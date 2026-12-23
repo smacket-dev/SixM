@@ -342,7 +342,7 @@ pub fn prepare(req: &JoinRequest, plan: &Plan, cache: &Path) -> io::Result<Vec<S
         match crate::addons::clear(&req.larp_root) {
             Ok(true) => notes.push("Took out the last server's add-ons".into()),
             Ok(false) => {}
-            Err(e) => notes.push(format!("Couldn't take the last server's add-ons out: {e}")),
+            Err(e) => return Err(io::Error::other(format!("the last server's add-ons can't be taken out: {e}"))),
         }
     }
     if crate::vodka::is_vodka(&req.larp_root) { // SixM: avoid loading two multiplayer mods

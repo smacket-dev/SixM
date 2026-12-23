@@ -113,7 +113,12 @@ pub fn start(server: SocketAddr, dir: PathBuf, stop: Arc<AtomicBool>, log: impl 
                     ));
                 }
             };
-            match cache.sync(&fetch, &key, &SyncOptions::default(), &mut progress) {
+            let synced = cache.sync(&fetch, &key, &SyncOptions::default(), &mut progress);
+            if matches!(synced, Err(SyncError::NoAssets)) {
+                addons.set(&Default::default());
+                addons_known = true;
+            }
+            match synced {
                 Ok(r) if r.activated => {
                     quiet_until_change = false;
                     publish_ui(&fetch, &log);
@@ -144,10 +149,9 @@ pub fn start(server: SocketAddr, dir: PathBuf, stop: Arc<AtomicBool>, log: impl 
                     publish_ui(&fetch, &log);
                     READY.store(true, Ordering::Relaxed);
                 }
-                Err(e @ (SyncError::NoAssets | SyncError::Network(_))) if !quiet_until_change => {
+                Err(SyncError::NoAssets) | Err(SyncError::Network(_)) if !quiet_until_change => {
                     READY.store(true, Ordering::Relaxed);
                     quiet_until_change = true;
-                    addons_known |= matches!(e, SyncError::NoAssets);
                     log(format!("assets: none from {server} (an older server or assets off); trying again every {} s", POLL.as_secs()));
                 }
                 Err(SyncError::NoAssets) | Err(SyncError::Network(_)) => {}

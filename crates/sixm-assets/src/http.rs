@@ -105,6 +105,26 @@ pub fn get(
     get_observed(addr, path, from, max_body, timeout, sink, &mut true)
 }
 
+/// Longest wait for a whole response head, and for a whole body up to the manifest's size. The socket's timeout only
+/// limits each read, so a server sending a byte now and then could otherwise hold a download for hours.
+const HEAD_TIME: Duration = Duration::from_secs(30);
+const SMALL_BODY_TIME: Duration = Duration::from_secs(120);
+
+/// A reader that gives up at a time that can move.
+struct Until<'a, R> {
+    inner: R,
+    end: &'a std::cell::Cell<Option<std::time::Instant>>,
+}
+
+impl<R: Read> Read for Until<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.end.get().is_some_and(|t| std::time::Instant::now() >= t) {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "the server answers too slowly"));
+        }
+        self.inner.read(buf)
+    }
+}
+
 /// Marks failures retryable by phase only during the exchange before the first response byte.
 pub(crate) fn get_observed(
     addr: SocketAddr,
@@ -128,7 +148,15 @@ pub(crate) fn get_observed(
     *outside_pre_response = false;
     let sent = write!(s, "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: SixM\r\n{range}Connection: close\r\n\r\n");
     // A busy server answers 503 and closes without reading: the write may fail, but its answer is there.
-    read_response(&mut s, sent, max_body, sink, outside_pre_response)
+    let now = std::time::Instant::now();
+    let end = std::cell::Cell::new(Some(now + HEAD_TIME));
+    // Files may be large: their time is up to the caller, who sees every piece.
+    let body_end = (!path.starts_with(crate::BLOB_PREFIX)).then(|| now + SMALL_BODY_TIME);
+    let mut sink = |b: &[u8]| {
+        end.set(body_end);
+        sink(b)
+    };
+    read_response(&mut Until { inner: s, end: &end }, sent, max_body, &mut sink, outside_pre_response)
 }
 
 fn read_response(
@@ -244,6 +272,18 @@ mod tests {
             }, |_| panic!("unexpected retry"));
             assert!(matches!(r, Err(SyncError::Network(ref e)) if e.kind() == expected), "{r:?}");
         }
+    }
+
+    #[test]
+    fn a_trickling_server_is_given_up_on() {
+        let end = std::cell::Cell::new(Some(std::time::Instant::now() + Duration::from_secs(60)));
+        let mut r = Until { inner: &b"HTTP"[..], end: &end };
+        let mut b = [0u8; 1];
+        assert_eq!(r.read(&mut b).unwrap(), 1);
+        end.set(Some(std::time::Instant::now()));
+        assert_eq!(r.read(&mut b).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        end.set(None);
+        assert_eq!(r.read(&mut b).unwrap(), 1);
     }
 
     #[test]
