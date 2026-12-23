@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Pickups held by the server (docs/sixm/pickups.md), **protocol 26** (events 112-113; protocols 0-25 are refused). Server
+  scripts make weapon, ammo, health, armour and custom pickups per routing bucket with FiveM's `CreatePickup`,
+  `CreatePickupRotate`, `CreateAmbientPickup`, `SetPickupRegenerationTime` and their readers, in Lua, JavaScript and C#.
+  The server decides who collects one and gives the reward. Scripts can cancel `sixm:pickupCollecting` and hear
+  `sixm:pickupCollected`. The game shows a prop. `resources/pickup-example` shows them all, and `revived-bot` logs what it
+  could collect. The game client doesn't apply weapons, health and armour from the server yet, so those rewards count on
+  the server only. Not verified in game.
+- Fixed: a player who was still joining when its area host changed, or when a script switched the bucket's population, lost
+  the state bags, animations and vehicle states it hadn't received yet.
+- Fixed: a script's `GiveWeaponToPed` or `RemoveWeaponFromPed` no longer hides the shots of the player's other weapons from
+  everyone else.
+- Fixed: an animation or prop that stopped while a player was still joining could reach that player after its stop and stay.
+- Fixed: in a routing bucket first used after the server started, `weaponDamageEvent`, `explosionEvent` and the other
+  cancelable game events didn't run, so scripts couldn't refuse anything there.
 - Limits per resource (docs/sixm/resource-limits.md), no protocol change. The server measures each Lua, JavaScript and C#
   resource's time per tick and memory, warns about one that stays over 10 ms or 64 MiB, and stops it after 30 seconds.
   `resource_limit` in `server.cfg` or the console changes that for all or one resource, and can turn it off. `resmon` and

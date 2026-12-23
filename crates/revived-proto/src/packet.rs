@@ -42,7 +42,8 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"RVV0");
 /// to the weapon in hand (`WeaponLook`; events 104-105).
 /// 25 (SixM v0.2): engine, lights and siren of every vehicle (`VehicleExt::lights`, 13 bytes, road vehicles too) and
 /// long guns carried on the back (`BackWeapons`; event 57).
-/// 26 (SixM): encrypted sessions. The server proves its key first (`KeyRequest`, `ServerKey`; messages 21-22), every other
+/// 26 (SixM v0.2): pickups the server holds (`Pickup`, `PickupOut`; events 112-113).
+/// 27 (SixM v0.3): encrypted sessions. The server proves its key first (`KeyRequest`, `ServerKey`; messages 21-22), every other
 /// packet travels sealed (`revived_net::secure`), and the password hash and the identity proof cover the channel.
 /// The header, Hello (kind 1) and Refuse (kind 4) keep their v0 layout in every version, so a
 /// server can read a Hello of any version and answer it with a Refuse the sender can read
@@ -778,6 +779,13 @@ pub enum Event {
     /// `SetMaxWantedLevel`); `dispatch_off`: bit n set = dispatch service n is off (`SetDispatchServiceActive`,
     /// FiveM's service numbers, see [`dispatch`]). A client script may lower these further, never raise them.
     WantedRules { max: u8, dispatch_off: u32 },
+    /// SixM v0.2 (protocol 26), s→c: pickup `id` of the receiver's routing bucket lies at `pos` and can be collected.
+    /// The receiver shows a prop of `model` there (0: none), turned to `heading` (degrees, 0..360). The server
+    /// decides who collects it ([`crate::pickup`]). Sent again with the same `id`, it replaces the earlier one.
+    Pickup { id: u32, model: u32, pos: [f32; 3], heading: f32 },
+    /// SixM v0.2 (protocol 26), s→c: pickup `id` was collected or removed. A `Pickup` with the same `id` follows if
+    /// it comes back.
+    PickupOut { id: u32 },
 }
 
 /// SixM v0.2 (protocol 17): the highest wanted level (the game's own free-roam maximum is 6 in this build).
@@ -971,6 +979,8 @@ impl Event {
             Event::WantedRules { .. } => 89,
             Event::Sit { .. } => 104,
             Event::WeaponLook { .. } => 105,
+            Event::Pickup { .. } => 112,
+            Event::PickupOut { .. } => 113,
         }
     }
 
@@ -1093,6 +1103,13 @@ impl Event {
                 }
             }
             Event::MapReset => {}
+            Event::Pickup { id, model, pos, heading } => {
+                w.u32(*id);
+                w.u32(*model);
+                w.f32s(pos);
+                w.f32(*heading);
+            }
+            Event::PickupOut { id } => w.u32(*id),
             Event::VoiceMuted { id, muted } => {
                 w.u8(*id);
                 w.u8(*muted);
@@ -1579,6 +1596,17 @@ impl Event {
                 Event::MapDoor { hash, model, pos, state, ratio }
             }
             67 => Event::MapReset,
+            112 => {
+                let (id, model, pos, heading) = (r.u32()?, r.u32()?, [r.f32()?, r.f32()?, r.f32()?], r.f32()?);
+                if !crate::pickup::valid_place(&pos) {
+                    return Err(Error::BadValue("pickup place"));
+                }
+                if !(0.0..360.0).contains(&heading) {
+                    return Err(Error::BadValue("pickup heading"));
+                }
+                Event::Pickup { id, model, pos, heading }
+            }
+            113 => Event::PickupOut { id: r.u32()? },
             80 => {
                 let (id, sound, at) = (r.u8()?, r.u16()?, crate::sound::SoundAt::decode(r)?);
                 let (name, set) = (r.str(crate::sound::MAX_SOUND_NAME)?, r.str(crate::sound::MAX_SOUND_NAME)?);
@@ -2079,6 +2107,8 @@ mod tests {
             Event::MapDoor { hash: 0xDEAD_BEEF, model: 0x1234_5678, pos: [1.0, 2.0, 3.0], state: crate::map::door_state::LOCKED, ratio: None },
             Event::MapDoor { hash: 7, model: 8, pos: [0.0; 3], state: crate::map::door_state::REMOVED, ratio: Some(-0.5) },
             Event::MapReset,
+            Event::Pickup { id: 70_000, model: 0xDEAD_BEEF, pos: [-1266.8, -3014.8, -48.5], heading: 359.5 },
+            Event::PickupOut { id: 70_000 },
             Event::SoundPlay { id: 0, sound: 7, at: crate::sound::SoundAt::Coord([1.0, -2.5, 30.0]), name: "Beep".into(), set: "HUD_SOUNDS".into(), range: 0.0 },
             Event::SoundPlay { id: 3, sound: 65535, at: crate::sound::SoundAt::Player { id: 3, pos: [4.0, 5.0, 6.0] }, name: "Horn".into(), set: String::new(), range: 500.0 },
             Event::SoundPlay { id: 2, sound: 1, at: crate::sound::SoundAt::Entity { net: NetId { index: 12, gen: 4 }, pos: [0.0; 3] }, name: "Alarm".into(), set: "S".into(), range: 25.5 },
@@ -2132,6 +2162,22 @@ mod tests {
         assert_eq!(decode(door.clone(), &|b| b[21] = 7), Err(Error::BadValue("door state")));
         assert_eq!(decode(door.clone(), &|b| { let n = b.len(); b[n - 4..].copy_from_slice(&1.5f32.to_le_bytes()); }), Err(Error::BadValue("door open ratio")));
         assert_eq!(decode(door, &|b| b[22] = 2), Err(Error::BadValue("door open ratio tag")));
+    }
+
+    /// SixM v0.2 (protocol 26): a pickup lies at a place on a map and faces a direction.
+    #[test]
+    fn pickup_events_refuse_places_and_headings_no_game_has() {
+        let decode = |pos, heading| {
+            let p = Packet { header: Header::default(), events: vec![(1, Event::Pickup { id: 1, model: 2, pos, heading })], msg: Message::Events };
+            Packet::decode(&p.encode().unwrap()).map(|p| p.events.len())
+        };
+        assert_eq!(decode([1.0, 2.0, 3.0], 0.0), Ok(1));
+        for bad in [f32::NAN, f32::INFINITY, 2.0e6] {
+            assert_eq!(decode([1.0, bad, 3.0], 0.0), Err(Error::BadValue("pickup place")));
+        }
+        for bad in [f32::NAN, -1.0, 360.0] {
+            assert_eq!(decode([0.0; 3], bad), Err(Error::BadValue("pickup heading")));
+        }
     }
 
     /// SixM v0.2 (protocol 17): a wanted level past the maximum and unknown dispatch services are refused.

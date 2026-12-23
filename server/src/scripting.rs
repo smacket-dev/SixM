@@ -318,9 +318,30 @@ impl Scripting {
         }
         for ev in game {
             let Some(m) = &mut console.resources else { break };
-            let (name, data) = crate::weapons::script_data(&ev);
-            let canceled = m.runtime_mut().trigger_game_event(ev.sender(), name, data);
+            let rt = m.runtime_mut();
+            // SixM v0.2 (protocol 26): a pickup scripts took away since, or take away while they are asked, stays
+            // ungiven, although the server hears of that only after this loop.
+            let there = |rt: &LuaRuntime| match &ev {
+                crate::weapons::GameEvent::Pickup { bucket, pickup, .. } => rt.world_pickup_lies(*bucket, *pickup),
+                _ => true,
+            };
+            let canceled = !there(rt) || {
+                let (name, data) = crate::weapons::script_data(&ev);
+                rt.trigger_game_event(ev.sender(), name, data)
+            } || !there(rt);
             server.resolve_game_event(ev, canceled, self.now_us);
+        }
+        // SixM v0.2 (protocol 26): what was collected, with the reward given.
+        let collected = server.take_pickups_collected();
+        if let (Some(m), false) = (&mut console.resources, collected.is_empty()) {
+            let rt = m.runtime_mut();
+            crate::script_world::sync_combat(rt, server);
+            for ev in collected {
+                if let crate::weapons::GameEvent::Pickup { pickup, .. } = ev {
+                    rt.world_pickup_taken(pickup);
+                }
+                rt.trigger_game_event(ev.sender(), "sixm:pickupCollected", crate::weapons::script_data(&ev).1);
+            }
         }
         // SixM v0.2: a host's new NPCs and cars wait for `entityCreating` handlers while a resource has one.
         if let Some(m) = &mut console.resources {

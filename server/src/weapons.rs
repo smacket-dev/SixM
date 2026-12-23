@@ -20,7 +20,8 @@
 //! - **Weapons.** Each player's loadout is what its game last reported, changed by scripts. A script change
 //!   raises the loadout revision and goes to the player; reports about an older revision are ignored, so a
 //!   removed weapon doesn't come back from a report already on its way. Shots with a weapon the loadout
-//!   doesn't hold are dropped; ammo is counted down per shot.
+//!   doesn't hold are dropped; ammo is counted down per shot. Until a game has reported its loadout nobody knows what
+//!   else the player holds, so only shots with weapons scripts took away are dropped.
 
 use std::collections::BTreeMap;
 
@@ -101,6 +102,10 @@ pub struct Combatant {
     pub death_cause: (u8, u32),
     /// `None` until the player's game reports its weapons or a script gives one.
     pub loadout: Option<Loadout>,
+    /// Only scripts filled the loadout: the game never said what else the player holds, so other weapons may shoot,
+    /// except those scripts took away (`denied`).
+    scripts_only: bool,
+    denied: std::collections::BTreeSet<u32>,
     /// Raised by every script change of the loadout.
     pub loadout_rev: u16,
     last_correction_us: Option<u64>,
@@ -122,6 +127,8 @@ impl Default for Combatant {
             last_attacker: None,
             death_cause: (0, 0),
             loadout: None,
+            scripts_only: false,
+            denied: Default::default(),
             loadout_rev: 0,
             last_correction_us: None,
             given: Default::default(),
@@ -267,6 +274,8 @@ impl Combatant {
             return false;
         }
         self.loadout = Some(Loadout::from_wire(current, weapons));
+        self.scripts_only = false;
+        self.denied.clear();
         true
     }
 
@@ -282,7 +291,7 @@ impl Combatant {
                 *ammo = ammo.saturating_sub(1);
                 true
             }
-            None => false,
+            None => self.scripts_only && !self.denied.contains(&weapon),
         }
     }
 
@@ -293,6 +302,8 @@ impl Combatant {
 
     /// `GiveWeaponToPed`: adds the weapon (or its ammo to the one held); `in_hand` makes it the current one.
     pub fn give(&mut self, weapon: u32, ammo: u16, in_hand: bool) {
+        self.scripts_only |= self.loadout.is_none();
+        self.denied.remove(&weapon);
         let l = self.loadout_mut();
         let a = l.weapons.entry(weapon).or_insert(0);
         *a = a.saturating_add(ammo);
@@ -304,6 +315,10 @@ impl Combatant {
 
     /// `RemoveWeaponFromPed`.
     pub fn remove(&mut self, weapon: u32) {
+        self.scripts_only |= self.loadout.is_none();
+        if self.scripts_only {
+            self.denied.insert(weapon);
+        }
         let l = self.loadout_mut();
         l.weapons.remove(&weapon);
         if l.current == weapon {
@@ -314,6 +329,8 @@ impl Combatant {
 
     /// `RemoveAllPedWeapons`.
     pub fn remove_all(&mut self) {
+        self.scripts_only = false;
+        self.denied.clear();
         let l = self.loadout_mut();
         l.weapons.clear();
         l.current = 0;
@@ -344,6 +361,8 @@ pub enum GameEvent {
     Fire { bucket: u8, sender: u8, handle: u16, pos: [f64; 3], children: u8, gas: bool },
     /// SixM v0.2 (protocol 18): `ptFxEvent` (effects.rs).
     Ptfx { bucket: u8, sender: u8, handle: u16, asset: u32, effect: u32, pos: [f64; 3], rot: [f32; 3], scale: f32, entity: u32, axis: u8, flags: u8 },
+    /// SixM v0.2 (protocol 26): the player stands at a pickup it can collect (`sixm:pickupCollecting`, pickups.rs).
+    Pickup { bucket: u8, sender: u8, pickup: u32, spec: sixm_lua::PickupSpec },
 }
 
 impl GameEvent {
@@ -353,7 +372,8 @@ impl GameEvent {
             | GameEvent::Explosion { bucket, .. }
             | GameEvent::Projectile { bucket, .. }
             | GameEvent::Fire { bucket, .. }
-            | GameEvent::Ptfx { bucket, .. } => *bucket,
+            | GameEvent::Ptfx { bucket, .. }
+            | GameEvent::Pickup { bucket, .. } => *bucket,
         }
     }
 
@@ -363,7 +383,8 @@ impl GameEvent {
             | GameEvent::Explosion { sender, .. }
             | GameEvent::Projectile { sender, .. }
             | GameEvent::Fire { sender, .. }
-            | GameEvent::Ptfx { sender, .. } => *sender,
+            | GameEvent::Ptfx { sender, .. }
+            | GameEvent::Pickup { sender, .. } => *sender,
         }
     }
 }
@@ -491,6 +512,23 @@ pub fn script_data(ev: &GameEvent) -> (&'static str, sixm_lua::ScriptValue) {
                 ("commandFireSingleBullet", V::Bool(false)),
             ]),
         ),
+        // SixM's own: FiveM has no server event for pickups.
+        GameEvent::Pickup { pickup, spec, .. } => {
+            let (weapon, amount) = spec.reward.parts();
+            (
+                "sixm:pickupCollecting",
+                table(vec![
+                    ("pickup", V::Int(i64::from(*pickup))),
+                    ("pickupHash", hash(spec.hash)),
+                    ("reward", V::str(spec.reward.name())),
+                    ("weaponHash", hash(weapon)),
+                    ("amount", V::Int(i64::from(amount))),
+                    ("posX", V::Num(f64::from(spec.pos[0]))),
+                    ("posY", V::Num(f64::from(spec.pos[1]))),
+                    ("posZ", V::Num(f64::from(spec.pos[2]))),
+                ]),
+            )
+        }
         // SixM v0.2 (protocol 18). FiveM documents `fireEvent` by name only: `data` is a list of fires (SixM sends
         // one per event) with SixM's field names.
         GameEvent::Fire { pos, children, gas, .. } => (
@@ -551,7 +589,7 @@ impl Server {
     }
 
     /// Player `id`'s health and armor, to everyone in its world.
-    fn send_health(&mut self, id: u8) {
+    pub(crate) fn send_health(&mut self, id: u8) {
         if let Some(ev) = self.health_event(id) {
             for p in self.players.values_mut() {
                 p.conn.send_event(ev.clone());
@@ -715,14 +753,17 @@ impl Server {
     }
 
     /// A checked game event: to the scripts first while they run, else applied now.
-    pub(crate) fn gate(&mut self, ev: GameEvent, now_us: u64) {
+    /// False: refused, because too many wait already.
+    pub(crate) fn gate(&mut self, ev: GameEvent, now_us: u64) -> bool {
         if !self.script_gate {
             self.apply_game_event(ev, now_us);
         } else if self.game_events.len() >= MAX_PENDING || self.game_events.iter().filter(|e| e.sender() == ev.sender()).count() >= MAX_PENDING_PER_SENDER {
             self.weapons.pending_full += 1;
+            return false;
         } else {
             self.game_events.push(ev);
         }
+        true
     }
 
     /// Applies a game event in this world. Checks again what may have changed while it waited.
@@ -763,6 +804,7 @@ impl Server {
             }
             GameEvent::Fire { sender, handle, pos, children, gas, .. } => self.apply_fire(sender, handle, pos, children, gas, now_us),
             ev @ GameEvent::Ptfx { .. } => self.apply_ptfx(ev),
+            GameEvent::Pickup { sender, pickup, spec, .. } => self.pickup_collected(sender, pickup, spec, now_us),
             GameEvent::Projectile { sender, weapon, model, origin, vel, .. } => {
                 self.weapons.projectiles_relayed += 1;
                 let ev = Event::Projectile { id: sender, weapon, model, origin, vel };
@@ -811,6 +853,7 @@ impl Server {
                 // SixM v0.2 (protocol 18): a refused fire goes out in its starter's game too.
                 GameEvent::Fire { sender, handle, .. } => w.fire_refused(sender, handle),
                 GameEvent::Ptfx { .. } => w.effects.stats.ptfx_dropped += 1,
+                GameEvent::Pickup { sender, pickup, .. } => w.pickup_refused(sender, pickup, now_us),
                 _ => {}
             }
         } else {
@@ -984,6 +1027,15 @@ mod tests {
     fn loadout_reports_and_script_changes() {
         let mut c = Combatant::default();
         assert!(c.fire(77), "unknown loadout: anything goes");
+        let mut gifted = Combatant::default();
+        gifted.give(5, 10, false);
+        assert!(gifted.fire(77), "a gift says nothing about the player's other weapons");
+        gifted.remove(5);
+        assert!(gifted.fire(77) && !gifted.fire(5), "taking one back leaves the others");
+        gifted.give(5, 1, false);
+        assert!(gifted.fire(5));
+        gifted.remove_all();
+        assert!(!gifted.fire(77));
         assert!(c.report_loadout(0, 77, &[(77, 2)]));
         assert!(c.fire(77) && c.fire(77) && c.fire(77));
         assert_eq!(c.loadout.as_ref().unwrap().weapons[&77], 0, "ammo counts down to 0");

@@ -366,6 +366,7 @@ impl Server {
             w.script_commands = self.script_commands.clone();
             w.voice_channels = self.voice_channels.clone(); // SixM v0.3
             w.chat_to_scripts = self.chat_to_scripts; // SixM v0.4: stock chat
+            w.script_gate = self.script_gate; // SixM v0.2: its hits and pickups wait for scripts too
             let global: Vec<(String, statebag::Entry)> = self.state.keys(BagId::Global).map(|(k, e)| (k.to_owned(), e.clone())).collect();
             for (k, e) in global {
                 let _ = w.apply_state(BagId::Global, &k, Some(e.value), e.replicated, Some(e.rev), 0);
@@ -472,7 +473,7 @@ impl Server {
             if let Some(p) = w.players.get_mut(&id) {
                 p.conn.send_event(Event::AmbientHost { id: host });
                 p.scope.clear_appearances();
-                p.backlog.retain(|e| matches!(e, Event::WorldObject { .. } | Event::NetSpawn { .. }));
+                p.backlog.retain(|e| !crate::names_ambient(e));
                 p.backlog.extend(outfits.into_iter().map(|(key, items)| Event::AmbientOutfit { key, items }));
                 p.backlog.extend(looks.into_iter().map(|(key, items)| Event::VehicleLook { id: 0, key, items }));
             }
@@ -579,7 +580,7 @@ impl Server {
         self.effects_left(id, Some(&mut p.conn));
         for other in self.players.values_mut() {
             other.scope.forget(id);
-            other.backlog.retain(|ev| !matches!(ev, Event::StateSet { bag: BagId::Player(b), .. } if *b == id));
+            other.backlog.retain(|ev| !matches!(ev, Event::StateSet { bag: BagId::Player(b), .. } if *b == id) && !crate::anims::about(ev, |e| e.player() == Some(id)));
         }
         self.pvp.leave(&p.name, now_us);
         self.broadcast(Event::Leave { id }, None);
@@ -633,6 +634,7 @@ impl Server {
         backlog.extend(self.net_backlog());
         backlog.extend(self.state_backlog());
         backlog.extend(self.anim_backlog(now_us)); // SixM v0.2 (protocol 13)
+        backlog.extend(self.pickup_backlog()); // SixM v0.2 (protocol 26)
         p.backlog = backlog;
         p.settling = crate::Settling::Sending;
         let carried = std::mem::take(&mut p.anims_carry);

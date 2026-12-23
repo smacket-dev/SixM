@@ -232,6 +232,18 @@ impl ScriptWorld {
                         out.push(format!("routing bucket {bucket} map change {change:?} was refused: {why}"));
                     }
                 }
+                // SixM v0.2 (protocol 26): pickups. Checked against the runtime's mirror, as map changes are.
+                WorldOp::Pickup { bucket, id, change } => {
+                    if let Err(why) = server.change_pickup(bucket, id, change) {
+                        // Gone meanwhile (an ambient pickup somebody just collected) is no news.
+                        if why != crate::pickups::PickupError::Unknown {
+                            out.push(format!("pickup {id}: {why}"));
+                        }
+                        if matches!(change, sixm_lua::PickupChange::Create(_)) {
+                            rt.world_pickup_gone(id);
+                        }
+                    }
+                }
                 WorldOp::Lockdown { bucket, mode } => server.set_lockdown(
                     bucket,
                     match mode {
@@ -276,6 +288,7 @@ impl ScriptWorld {
         });
         sync_combat(rt, server);
         sync_wanted(rt, server);
+        rt.world_pickups(&server.all_pickups().map(|(_, id, p)| (id, p.taken_us.is_some())).collect()); // SixM v0.2 (protocol 26)
     }
 }
 

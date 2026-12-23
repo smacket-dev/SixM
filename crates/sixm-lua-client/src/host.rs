@@ -1535,8 +1535,9 @@ impl GameHost for MockHost {
         Ok(())
     }
     fn release_model(&mut self, hash: u64) {
-        if let Some(full) = self.full(hash) {
-            self.released.push(full);
+        // As the real game: requests are known by the full hash only.
+        if self.models.contains_key(&hash) {
+            self.released.push(hash);
         }
     }
     fn create_vehicle(&mut self, model: u64, pos: [f64; 3], heading: f64) -> HostResult<Entity> {

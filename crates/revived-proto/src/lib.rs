@@ -15,6 +15,7 @@ pub mod map; // SixM v0.2: interiors and map state per routing bucket (protocol 
 pub mod mods; // SixM v0.5: client mod reports (protocol 19)
 pub mod netevent; // SixM v0.4: script network events (protocol 5)
 mod packet;
+pub mod pickup; // SixM v0.2: pickups the server holds (protocol 26)
 pub mod resource; // SixM v0.4: client scripts sent to players (protocol 6)
 mod state;
 mod statebag; // SixM v0.2: state bags (protocol 2)

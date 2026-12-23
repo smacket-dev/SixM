@@ -910,6 +910,9 @@ fn main() -> ExitCode {
     let mut map_sync = sixm_lua_client::MapSync::default();
     let mut map_game = sixm_lua_client::MockHost { interiors_everywhere: true, ..Default::default() };
     let mut map_dirty = false;
+    // SixM v0.2 (protocol 26): the pickups lying in our routing bucket, summed up once per change.
+    let mut pickups = revived_net::proto::pickup::Pickups::default();
+    let mut pickups_said = 0;
     // SixM v0.4: network events.
     let mut script_events = revived_net::netevent::ClientEvents::default();
     for n in &args.listen {
@@ -1155,6 +1158,7 @@ fn main() -> ExitCode {
                     joined_at = Some(now_us());
                     back_sent = false;
                     map_sync.reset(&mut map_game); // SixM v0.2 (protocol 12): the server sends its state again
+                    pickups = Default::default();
                     net_view.clear();
                     state_view.clear();
                     state_view.me = Some(player_id);
@@ -1301,8 +1305,14 @@ fn main() -> ExitCode {
                     }
                     log(format!("#{id} respawned at ({:.1}, {:.1}, {:.1})", pos[0], pos[1], pos[2]));
                 }
-                // SixM v0.2 (protocol 12): map events are summed up once per pass, below.
-                LinkEvent::Event(ev) if map_sync.apply(&ev, &mut map_game) => map_dirty = true,
+                // SixM v0.2 (protocols 12 and 26): map and pickup events are summed up once per pass, below.
+                LinkEvent::Event(ev @ (Event::Pickup { .. } | Event::PickupOut { .. })) => {
+                    pickups.apply(&ev);
+                }
+                LinkEvent::Event(ev) if map_sync.apply(&ev, &mut map_game) => {
+                    pickups.apply(&ev); // a MapReset
+                    map_dirty = true;
+                }
                 LinkEvent::Event(ev) => {
                     net_view.apply_event(&ev);
                     // SixM v0.2: state sets are counted in the status line, not logged one by one.
@@ -1365,6 +1375,10 @@ fn main() -> ExitCode {
                 g.doors.len(),
                 g.doors.values().filter(|d| d.2 == revived_net::proto::map::door_state::LOCKED).count()
             ));
+        }
+        if pickups.0.len() != pickups_said {
+            pickups_said = pickups.0.len();
+            log(format!("pickups: {pickups_said} to collect: {:?}", pickups.0.keys().take(8).collect::<Vec<_>>()));
         }
         if let Some(c) = stop {
             break c;

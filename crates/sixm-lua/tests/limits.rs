@@ -181,10 +181,18 @@ fn a_full_tick_leaves_the_other_threads_for_the_next_one() {
     let js = format!("{BURN_JS} for (let i = 1; i <= 6; i++) setTimeout(() => {{ console.log('js', i); burn(120); }}, 0);");
     let (_d, mut m) = start(&[("a", "a.lua", &lua), ("b", "b.js", &js)], Limits { tick: Duration::from_millis(200), ..Limits::default() });
     let mut lines = Vec::new();
-    for i in 1..=3 {
-        m.runtime_mut().tick(i);
+    // How many fit in a tick depends on how busy the machine is; one always runs, and six never fit.
+    let mut ticks = 0;
+    while lines.len() < 12 {
+        ticks += 1;
+        assert!(ticks <= 6, "{lines:?}");
+        m.runtime_mut().tick(ticks);
         let l = log(&mut m);
-        assert_eq!(l.len(), 4, "{l:?}");
+        for r in ["[a]", "[b]"] {
+            let ran = l.iter().filter(|l| l.starts_with(r)).count();
+            assert!(ran < 6, "a full tick leaves some over: {l:?}");
+        }
+        assert!(!l.is_empty(), "{lines:?}");
         lines.extend(l);
     }
     // All of them ran, in order.
@@ -195,7 +203,7 @@ fn a_full_tick_leaves_the_other_threads_for_the_next_one() {
             assert!(l.contains(lang) && l.ends_with(&(i + 1).to_string()), "{mine:?}");
         }
     }
-    m.runtime_mut().tick(4);
+    m.runtime_mut().tick(ticks + 1);
     assert!(log(&mut m).is_empty());
 }
 

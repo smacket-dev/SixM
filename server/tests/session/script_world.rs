@@ -2117,3 +2117,170 @@ fn scripts_set_bucket_map_state_for_players_and_late_joiners() {
     assert_eq!(a, b);
     assert_eq!((a.ipls.len(), a.doors.len()), (1, 0));
 }
+
+const PICKUPS: &str = r#"
+    local refuse, regen = false, nil
+    AddEventHandler('sixm:pickupCollecting', function(sender, data)
+        print('asking', source == sender, data.reward, data.amount)
+        if refuse then CancelEvent() end
+    end)
+    AddEventHandler('sixm:pickupCollected', function(sender, data)
+        print('collected', sender, data.pickupHash == GetHashKey('PICKUP_WEAPON_PISTOL'), data.weaponHash == GetHashKey('WEAPON_PISTOL'),
+            HasPickupBeenCollected(data.pickup), DoesPickupExist(data.pickup))
+    end)
+    RegisterCommand('gun', function(_, args)
+        refuse = args[2] == 'refuse'
+        gun = CreatePickup(GetHashKey('PICKUP_WEAPON_PISTOL'), tonumber(args[1]), 0.0, 10.0, 0, 24, true, GetHashKey('prop_gun'))
+        SetPickupCollectionRadius(gun, 20.0)
+        SetPickupRegenerationTime(gun, 1000)
+        print('gun', DoesPickupExist(gun), HasPickupBeenCollected(gun), GetPickupCoords(gun).x == tonumber(args[1]), GetPickupRoutingBucket(gun))
+    end)
+    RegisterCommand('move', function(_, args) print('move', SetPickupRoutingBucket(gun, tonumber(args[1]))) end)
+    RegisterCommand('allow', function() refuse = false end)
+    RegisterCommand('state', function() print('state', DoesPickupExist(gun), HasPickupBeenCollected(gun)) end)
+    RegisterCommand('away', function() RemovePickup(gun) print('away', DoesPickupExist(gun), HasPickupBeenCollected(gun)) end)
+    RegisterCommand('more', function()
+        local a = CreatePickupRotate('PICKUP_HEALTH_STANDARD', 9000.0, 0.0, 0.0, 0.0, 0.0, -90.0, 512, 0, 0, false, 0)
+        local b = CreateAmbientPickup('PICKUP_MONEY_CASE', 9000.0, 0.0, 0.0, 0, 5000, 0, false, true)
+        print('more', SetPickupRoutingBucket(a, 4), GetPickupRoutingBucket(a), SetPickupReward(b, 'ammo', 5, 'WEAPON_SMG'),
+            SetPickupReward(424242, 'custom'), GetWeaponTypeFromPickupType('PICKUP_WEAPON_SMG') == GetHashKey('WEAPON_SMG'),
+            GetWeaponTypeFromPickupType(GetHashKey('PICKUP_AMMO_SMG')))
+        print('bad', (pcall(SetPickupReward, b, 'money')), (pcall(SetPickupReward, b, 'weapon', 5)), (pcall(SetPickupCollectionRadius, b, 0)),
+            (pcall(CreatePickup, 'X', 0 / 0, 0, 0, 0, 0, false, 0)), DoesPickupExist(0), DoesPickupExist(nil))
+        CreatePickup('PICKUP_MONEY_CASE', 9000.0, 0.0, 0.0, 0, 0, false, 0)
+        RemoveAllPickupsOfType('PICKUP_MONEY_CASE')
+        print('typed', DoesPickupExist(a), DoesPickupExist(b))
+    end)
+    RegisterCommand('fill', function()
+        local n = 0
+        for i = 1, 600 do if CreatePickup('PICKUP_CUSTOM_SCRIPT', 9000.0 + i, 0.0, 0.0, 0, 0, false, 0) ~= 0 then n = n + 1 end end
+        print('fill', n)
+    end)
+"#;
+
+/// SixM v0.2 (protocol 26): a script makes a pickup, may refuse a player, hears who collected it, and reads its state;
+/// the server gives the weapon.
+#[test]
+fn scripts_make_pickups_refuse_players_and_hear_who_collected_them() {
+    const JS: &str = r#"
+        RegisterCommand('js-pickup', () => {
+            const p = CreatePickup('PICKUP_ARMOUR_STANDARD', 9000, 0, 0, 0, 50, false, 0);
+            console.log('js=' + [DoesPickupExist(p), GetPickupCoords(p)[0], SetPickupReward(p, 'health', 10)].join());
+            RemovePickup(p);
+            console.log('js=' + DoesPickupExist(p));
+        }, false);
+        on('sixm:pickupCollected', (sender, data) => console.log('js-collected ' + data.reward + ' ' + data.amount));
+    "#;
+    let (mut w, mut console, mut s) = setup_scripts("pickups", PICKUPS, Some(JS));
+    let a = w.add(cfg("Ann", ""));
+    run(&mut w, &mut console, &mut s, 10);
+    let id = id_of(&w.clients[a]);
+    // Ann walks along x at 1 m/s from now's second.
+    let line = format!("gun {} refuse", w.now as f64 / 1e6 + 5.0);
+    let log = cmd(&mut w, &mut console, &mut s, &line);
+    assert_eq!(log, ["[garage] gun\ttrue\tfalse\ttrue\t0", "[garage] asking\ttrue\tweapon\t24"], "{log:?}");
+    // Refused: asked again a second later, not at every report.
+    let log = run(&mut w, &mut console, &mut s, 20);
+    assert_eq!(log, ["[garage] asking\ttrue\tweapon\t24"], "{log:?}");
+    assert!(w.server.fighter(id).unwrap().loadout.is_none());
+    console.run(Source::Console, "allow");
+    let log = run(&mut w, &mut console, &mut s, 25);
+    assert_eq!(
+        log,
+        [
+            "[garage] asking\ttrue\tweapon\t24".to_string(),
+            format!("[garage] collected\t{id}\ttrue\ttrue\ttrue\ttrue"),
+            "[garage] js-collected weapon 24".to_string(),
+        ],
+        "{log:?}"
+    );
+    assert_eq!(cmd(&mut w, &mut console, &mut s, "state"), ["[garage] state\ttrue\ttrue"]);
+    // It comes back after a second, and she walks into it again.
+    let ammo = |w: &World| w.server.fighter(id).unwrap().loadout.iter().flat_map(|l| &l.weapons)
+.map(|(_, ammo)| u32::from(*ammo)).collect::<Vec<_>>();
+    assert_eq!(ammo(&w), [24]);
+    let log = run(&mut w, &mut console, &mut s, 25);
+    assert!(log.iter().any(|l| l.starts_with("[garage] collected")), "{log:?}");
+    assert_eq!(ammo(&w), [48]);
+    assert_eq!(cmd(&mut w, &mut console, &mut s, "away"), ["[garage] away\tfalse\tfalse"]);
+    assert_eq!(w.server.all_pickups().count(), 0);
+    let log = cmd(&mut w, &mut console, &mut s, "more");
+    assert_eq!(
+        log,
+        [
+            "[garage] more\ttrue\t4\ttrue\tfalse\ttrue\t0",
+            "[garage] bad\tfalse\tfalse\tfalse\tfalse\tfalse\tfalse",
+            "[garage] typed\ttrue\tfalse",
+        ],
+        "{log:?}"
+    );
+    let left: Vec<_> = w.server.all_pickups().map(|(b, _, p)| (b, p.spec.heading)).collect();
+    assert_eq!(left, [(4, 270.0)]);
+    let log = cmd(&mut w, &mut console, &mut s, "js-pickup");
+    assert_eq!(log, ["[garage] js=true,9000,true", "[garage] js=false"], "{log:?}");
+}
+
+/// A stopped resource takes its pickups along, a routing bucket holds only so many, and scripts decide in buckets
+/// they made themselves too.
+#[test]
+fn pickups_go_with_their_resource_stay_within_the_limit_and_ask_scripts_in_every_bucket() {
+    let (mut w, mut console, mut s) = setup_scripts("pickup-limits", PICKUPS, None);
+    let a = w.add(cfg("Ann", ""));
+    run(&mut w, &mut console, &mut s, 10);
+    // Bucket 7 is made now, long after the scripts were attached.
+    assert!(w.server.set_player_bucket(id_of(&w.clients[a]), 7, w.now));
+    let line = format!("gun {} refuse", w.now as f64 / 1e6 + 5.0);
+    cmd(&mut w, &mut console, &mut s, &line);
+    let log = cmd(&mut w, &mut console, &mut s, "move 7");
+    assert_eq!(log, ["[garage] move\ttrue", "[garage] asking\ttrue\tweapon\t24"], "{log:?}");
+    let log = cmd(&mut w, &mut console, &mut s, "fill");
+    assert!(log.iter().any(|l| l == "[garage] fill\t512"), "{log:?}");
+    assert!(log.iter().any(|l| l.contains("the routing bucket holds 512 pickups already")), "{log:?}");
+    assert_eq!(w.server.all_pickups().count(), 513);
+    console.run(Source::Console, "stop garage");
+    run(&mut w, &mut console, &mut s, 5);
+    assert_eq!(w.server.all_pickups().count(), 0);
+}
+
+/// `resources/pickup-example` runs as shipped: five pickups, and a money case only its script rewards, once a player.
+#[test]
+fn the_pickup_example_places_pickups_and_keeps_a_second_money_case_from_the_same_player() {
+    let (mut w, mut console, mut s) = setup_scripts("pickup-example", include_str!("../../../resources/pickup-example/server.lua"), None);
+    let a = w.add(cfg("Ann", ""));
+    run(&mut w, &mut console, &mut s, 10);
+    // The money case is the last of the row, 6 m along x: where she is in a second.
+    let line = format!("pickups {} 0 10", w.now as f64 / 1e6 - 5.0);
+    let log = cmd(&mut w, &mut console, &mut s, &line);
+    assert!(log.contains(&"[garage] 5 pickups placed".to_owned()), "{log:?}");
+    let log = [log, run(&mut w, &mut console, &mut s, 40)].concat();
+    assert_eq!(log.iter().filter(|l| *l == "[garage] Ann collected custom 0").count(), 1, "{log:?}");
+    assert_eq!(w.server.all_pickups().filter(|(_, _, p)| p.taken_us.is_some()).count(), 1);
+    assert!(w.server.fighter(id_of(&w.clients[a])).unwrap().alive());
+    assert_eq!(cmd(&mut w, &mut console, &mut s, "pickups"), ["[garage] pickups removed"]);
+    assert_eq!(w.server.all_pickups().count(), 0);
+}
+
+/// What a script takes away while a player's claim waits isn't given too, and an ambient pickup is gone by the time
+/// its handlers run.
+#[test]
+fn a_pickup_taken_away_while_scripts_are_asked_is_not_given() {
+    const LUA: &str = r#"
+        AddEventHandler('sixm:pickupCollecting', function(_, data)
+            if data.reward == 'weapon' then RemovePickup(data.pickup) end
+        end)
+        AddEventHandler('sixm:pickupCollected', function(_, data) print('collected', data.reward, DoesPickupExist(data.pickup)) end)
+        RegisterCommand('two', function(_, args)
+            for _, name in ipairs({ 'PICKUP_WEAPON_PISTOL', 'PICKUP_MONEY_CASE' }) do
+                SetPickupCollectionRadius(CreateAmbientPickup(name, tonumber(args[1]), 0.0, 10.0, 0, 0, 0, true, false), 20.0)
+            end
+        end)
+    "#;
+    let (mut w, mut console, mut s) = setup_scripts("pickup-withdrawn", LUA, None);
+    let a = w.add(cfg("Ann", ""));
+    run(&mut w, &mut console, &mut s, 10);
+    let line = format!("two {}", w.now as f64 / 1e6);
+    let log = [cmd(&mut w, &mut console, &mut s, &line), run(&mut w, &mut console, &mut s, 30)].concat();
+    assert_eq!(log, ["[garage] collected\tcustom\tfalse"], "{log:?}");
+    assert!(w.server.fighter(id_of(&w.clients[a])).unwrap().loadout.is_none());
+    assert_eq!(w.server.all_pickups().count(), 0);
+}
