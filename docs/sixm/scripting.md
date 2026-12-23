@@ -420,6 +420,48 @@ What differs from FiveM, and why:
   routines differ (area blips also need the area blip routine), each refused native logs once, and a
   stopped resource's blips are taken off the map.
 
+## Text input and language
+
+Client scripts ask the player for text with FiveM's natives, in Lua and JavaScript
+([`textbox.rs`](../../crates/sixm-lua-client/src/textbox.rs)):
+
+```lua
+AddTextEntry('car_name', 'Name your car')
+DisplayOnscreenKeyboard(1, 'car_name', '', 'Comet', '', '', '', 30)
+while UpdateOnscreenKeyboard() == 0 do Wait(0) end
+if UpdateOnscreenKeyboard() == 1 then
+    print('Named it ' .. GetOnscreenKeyboardResult())
+end
+```
+
+| Native | What it does |
+|---|---|
+| `DisplayOnscreenKeyboard` | Opens the box: type (2 shows dots, the others take any text), title, unused, default text and three more parts of it, longest text (1 to 256) |
+| `DisplayOnscreenKeyboardWithLongerInitialString` | The same with seven more parts and up to 500 characters |
+| `UpdateOnscreenKeyboard` | -1 never asked, 0 typing, 1 accepted, 2 cancelled, 3 refused |
+| `GetOnscreenKeyboardResult` | The text while the status is 1, else nil (null in JavaScript) |
+| `CancelOnscreenKeyboard`, `ForceCloseTextInputBox` | Close this resource's box; its status becomes 2 |
+| `GetCurrentLanguage` | The game's language: 0 en-US, 1 fr-FR, 2 de-DE, 3 it-IT, 4 es-ES, 5 pt-BR, 6 pl-PL, 7 ru-RU, 8 ko-KR, 9 zh-TW, 10 ja-JP, 11 es-MX, 12 zh-CN |
+| `LocalizationGetSystemLanguage` | Windows' display language by the same numbers; 0 for a language not in the list |
+
+- **The box** is SixM's own, over the game, with a Windows text field in it. Enter accepts and Esc cancels. The caret,
+  selecting, copy and paste, Unicode and input methods for Chinese, Japanese and Korean are Windows' own.
+  It is the window in front while it is open, so Windows sends the keys to it and not to the game. Key mappings, the
+  F8 menu and push-to-talk ignore them too. A controller still reaches the game. An emoji counts as two characters.
+- **One box at a time.** While one is open, another resource's request is refused (status 3). A second request
+  from the same resource leaves its box as it is. A request is also refused while a browser page has the keyboard.
+- **Who reads it.** Only the resource that asked. Its status and text stay until it asks again or stops.
+- **It closes on its own**, with status 2, when the pause menu opens, a page takes the keyboard with `SetNuiFocus`
+  or the player switches to another program. When the resource stops or the player disconnects, it closes and the
+  text is dropped.
+- **Titles** are a label from `AddTextEntry` or the text itself. GTA V's own labels, such as `FMMC_KEY_TIP8`, aren't
+  in GTA VI and show "Enter text".
+- **The language** comes from the game's own function, matched by its public name. Until that answers, or if its answer
+  isn't one of these numbers, it is Windows' display language. [`resources/localization`](../../resources/localization/README.md)
+  uses it to pick each player's translations.
+
+Not verified in game: that the game hears nothing while the box is open, input methods, and the game's language numbers.
+
 ## Key mappings
 
 `RegisterKeyMapping(command, description, mapper, key)` binds a client command to a key the player can

@@ -50,8 +50,9 @@
   identified for this game build yet ([details](sounds.md)).
 - **HTTP.** [Script HTTP](http.md) is tested on loopback only, not behind public HTTPS.
 - **C#.** Only [server scripts](scripting.md#c) can use C#, and the host needs .NET 10.
-- **Not built yet.** On-screen text input, pages drawn on in-world surfaces, add-on vehicles, maps and
-  clothing, Discord linking and full vehicle tuning.
+- **Text box.** The [on-screen text box](scripting.md#text-input-and-language) takes the keyboard but not a
+  controller, which still moves the player while it is open. Input methods were not tested.
+- **Not built yet.** Discord linking and full vehicle tuning.
 - **Client mods.** The [client mod policy](client-mods.md) trusts the list a player's own game reports. It is not
   cheat protection, and the list has not been verified in game.
 

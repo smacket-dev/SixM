@@ -488,6 +488,52 @@ function DrawSubtitleTimed(time, p1) end
 
 function ClearPrints() end
 
+---`windowTitle` is a label from AddTextEntry or the text itself; keyboardType 2 shows dots; at most 256 characters.
+---@param keyboardType number
+---@param windowTitle string
+---@param description string
+---@param defaultText string
+---@param defaultConcat1 string
+---@param defaultConcat2 string
+---@param defaultConcat3 string
+---@param maxInputLength number
+function DisplayOnscreenKeyboard(keyboardType, windowTitle, description, defaultText, defaultConcat1, defaultConcat2, defaultConcat3, maxInputLength) end
+
+---The same with more default text, for at most 500 characters.
+---@param keyboardType number
+---@param windowTitle string
+---@param description string
+---@param defaultText string
+---@param defaultConcat1 string
+---@param defaultConcat2 string
+---@param defaultConcat3 string
+---@param defaultConcat4 string
+---@param defaultConcat5 string
+---@param defaultConcat6 string
+---@param defaultConcat7 string
+---@param maxInputLength number
+function DisplayOnscreenKeyboardWithLongerInitialString(keyboardType, windowTitle, description, defaultText, defaultConcat1, defaultConcat2, defaultConcat3, defaultConcat4, defaultConcat5, defaultConcat6, defaultConcat7, maxInputLength) end
+
+----1 never asked, 0 typing, 1 accepted, 2 cancelled, 3 refused.
+---@return number
+function UpdateOnscreenKeyboard() end
+
+---What the player typed, once UpdateOnscreenKeyboard returns 1.
+---@return string|nil
+function GetOnscreenKeyboardResult() end
+
+function CancelOnscreenKeyboard() end
+
+function ForceCloseTextInputBox() end
+
+---The game's language: 0 en-US, 1 fr-FR, 2 de-DE, 3 it-IT, 4 es-ES, 5 pt-BR, 6 pl-PL, 7 ru-RU, 8 ko-KR, 9 zh-TW, 10 ja-JP, 11 es-MX, 12 zh-CN.
+---@return number
+function GetCurrentLanguage() end
+
+---Windows' display language, by the same numbers.
+---@return number
+function LocalizationGetSystemLanguage() end
+
 ---@param x number
 ---@param y number
 ---@param z number
