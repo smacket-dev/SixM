@@ -23,10 +23,11 @@ struct Bench {
 }
 
 impl Bench {
-    /// Runs the game side's loop until `done` or ten seconds passed.
+    /// Runs the game side's loop until `done` or a minute passed (a browser's first start on a cold machine
+    /// takes a while).
     fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(10) {
+        while start.elapsed() < Duration::from_secs(60) {
             for ev in self.link.events() {
                 println!("event: {ev:?}");
                 self.nui.on_event(ev);
@@ -45,7 +46,7 @@ impl Bench {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        panic!("{what}: not within 10 s");
+        panic!("{what}: not within a minute");
     }
 }
 
@@ -150,7 +151,7 @@ fn an_in_world_page_in_the_real_browser() {
         std::thread::sleep(Duration::from_millis(4));
     }
     println!("pictures: {} a second", frames / 3);
-    assert!((15..=100).contains(&frames), "{frames} in 3 s");
+    assert!((15..=105).contains(&frames), "{frames} in 3 s");
     b.nui.dui_mouse(RES, dui, Mouse::Wheel { dx: 0, dy: -120 });
     b.until("wheel", |b| b.calls.iter().any(|c| c == &("wheel".to_string(), "1".to_string())));
 

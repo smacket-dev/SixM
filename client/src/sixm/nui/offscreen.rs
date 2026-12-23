@@ -76,11 +76,11 @@ impl Offscreen {
 fn graphics() -> Result<Graphics> {
     // SAFETY: a dispatcher queue for this thread, which runs a message loop (win.rs `run`) and has none yet:
     // this is called once, before the first compositor.
-    eprintln!("DBG {} graphics", super::super::now_ms()); let queue = unsafe {
+    let queue = unsafe {
         CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_NONE })?
     };
-    eprintln!("DBG {} queue", super::super::now_ms()); let compositor = Compositor::new()?;
-    eprintln!("DBG {} device", super::super::now_ms()); let (device, context) = device(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| device(D3D_DRIVER_TYPE_WARP))?;
+    let compositor = Compositor::new()?;
+    let (device, context) = device(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| device(D3D_DRIVER_TYPE_WARP))?;
     // SAFETY: wraps our own live device for the capture API.
     let winrt = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)? }.cast()?;
     Ok(Graphics { _queue: queue, compositor, device, context, winrt })
@@ -112,7 +112,7 @@ pub(super) fn open(st: &Shared, view: ViewId, url: &str, init_script: &str, size
     }
     match make(st, &env, &view, url, init_script, size, devtools) {
         Ok(v) => {
-            eprintln!("DBG {} opened", super::super::now_ms()); surfaces(|s, now| s.open(id, now));
+            surfaces(|s, now| s.open(id, now));
             st.borrow_mut().views.insert(view, v);
             // SAFETY: a timer on our own message window; setting it again only restarts it.
             unsafe { SetTimer(Some(wake), CAPTURE_TIMER, CAPTURE_MS, None) };
@@ -122,14 +122,14 @@ pub(super) fn open(st: &Shared, view: ViewId, url: &str, init_script: &str, size
 }
 
 fn make(st: &Shared, env: &ICoreWebView2Environment, view: &ViewId, url: &str, init_script: &str, size: (u32, u32), devtools: bool) -> Result<View> {
-    eprintln!("DBG {} make", super::super::now_ms()); let env: ICoreWebView2Environment3 = env.cast()?;
+    let env: ICoreWebView2Environment3 = env.cast()?;
     // SAFETY: a message-only window of our own class: it is never shown and only names the page's parent.
     let hwnd = unsafe {
         let instance = GetModuleHandleW(None)?;
         CreateWindowExW(WINDOW_EX_STYLE::default(), VIEW_CLASS, PCWSTR::null(), WINDOW_STYLE::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(instance.into()), None)?
     };
-    eprintln!("DBG {} hwnd made", super::super::now_ms()); let made = controller(&env, hwnd).and_then(|composition| {
-        eprintln!("DBG {} controller made", super::super::now_ms()); let controller: ICoreWebView2Controller = composition.cast()?;
+    let made = controller(&env, hwnd).and_then(|composition| {
+        let controller: ICoreWebView2Controller = composition.cast()?;
         let made = attach(st, composition, &controller, size).and_then(|o| Ok((set_up(&controller, view, url, init_script, devtools), o)));
         match made {
             Ok((Ok(webview), o)) => Ok(View { hwnd, controller, webview, interactive: false, offscreen: Some(o) }),
@@ -197,7 +197,7 @@ fn attach(st: &Shared, composition: ICoreWebView2CompositionController, controll
         controller.SetBounds(RECT { left: 0, top: 0, right: w, bottom: h })?;
         controller.SetIsVisible(true)?;
     }
-    eprintln!("DBG {} visual attached", super::super::now_ms()); let item = GraphicsCaptureItem::CreateFromVisual(&root)?;
+    let item = GraphicsCaptureItem::CreateFromVisual(&root)?;
     // Three buffers: one may wait for its turn while the page draws the next.
     let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&g.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 3, SizeInt32 { Width: w, Height: h })?;
     let session = pool.CreateCaptureSession(&item)?;
@@ -217,7 +217,7 @@ fn attach(st: &Shared, composition: ICoreWebView2CompositionController, controll
     // SAFETY: a texture on our own device; only writes our out-parameter.
     unsafe { g.device.CreateTexture2D(&desc, None, Some(&mut staging))? };
     let staging = staging.ok_or(windows::Win32::Foundation::E_POINTER)?;
-    eprintln!("DBG {} start capture", super::super::now_ms()); session.StartCapture()?;
+    session.StartCapture()?;
     Ok(Offscreen { size, composition, _root: root, pool, session, staging, held: None, visible: true, at: POINT::default(), buttons: 0 })
 }
 

@@ -129,8 +129,8 @@ impl Surfaces {
             .filter(|(id, _)| self.visible(*id, now))
             .filter_map(|(id, px)| {
                 let last = self.map.get(id)?.copied;
-                // The browser's timer isn't exact: half a frame early is on time.
-                last.is_none_or(|t| now.saturating_sub(t) >= FRAME_MS / 2).then_some((last.map_or(0, |t| t + 1), *id, *px))
+                // The browser's timer isn't exact: a little early is on time.
+                last.is_none_or(|t| now.saturating_sub(t) + 6 >= FRAME_MS).then_some((last.map_or(0, |t| t + 1), *id, *px))
             })
             .collect();
         due.sort_unstable();
@@ -190,7 +190,7 @@ mod tests {
         let mut s = Surfaces::new();
         s.open(1, 0);
         assert_eq!(s.pick(&[(1, 100), (2, 100)], 10), [1], "an unknown surface is never copied");
-        assert!(s.pick(&[(1, 100)], 20).is_empty(), "too soon");
+        assert!(s.pick(&[(1, 100)], 30).is_empty(), "too soon");
         assert_eq!(s.pick(&[(1, 100)], 45), [1]);
         assert!(!s.visible(1, IDLE_MS) && s.pick(&[(1, 100)], IDLE_MS).is_empty(), "nobody looks at it");
         let f = Arc::new(Frame::new(1, 1, vec![7]).unwrap());
