@@ -154,7 +154,7 @@ fn worker(dir: &str, id: &Identity, jobs: &Receiver<Job>, stop: &Receiver<Sender
         }
         match job {
             Job::Beat { info, port, listed, relay } => {
-                let r = client::heartbeat(dir, &sign, &Heartbeat { api: API_VERSION, time: stamp(), port, listed, info, relay });
+                let r = client::heartbeat(dir, &sign, &Heartbeat { api: API_VERSION, time: stamp(), port, listed, info, relay, server_key: revived_net::proto::hex32(&id.server_key()) });
                 match r {
                     Ok(reg) => {
                         if state.as_ref().is_none_or(|s| s.is_err()) || code.as_deref() != Some(&reg.code) {

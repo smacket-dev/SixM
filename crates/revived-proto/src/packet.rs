@@ -43,10 +43,12 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"RVV0");
 /// 25 (SixM v0.2): engine, lights and siren of every vehicle (`VehicleExt::lights`, 13 bytes, road vehicles too) and
 /// long guns carried on the back (`BackWeapons`; event 57).
 /// 26 (SixM v0.2): pickups the server holds (`Pickup`, `PickupOut`; events 112-113).
+/// 27 (SixM v0.3): encrypted sessions. The server proves its key first (`KeyRequest`, `ServerKey`; messages 21-22), every other
+/// packet travels sealed (`revived_net::secure`), and the password hash and the identity proof cover the channel.
 /// The header, Hello (kind 1) and Refuse (kind 4) keep their v0 layout in every version, so a
 /// server can read a Hello of any version and answer it with a Refuse the sender can read
 /// ([`Packet::decode_mismatched`], [`Packet::encode_as`]).
-pub const PROTO: u16 = 26;
+pub const PROTO: u16 = 27;
 /// Largest UDP payload we send or accept.
 pub const MAX_PACKET: usize = 1200;
 /// Header bytes before the reliable part and the body.
@@ -87,6 +89,9 @@ pub struct Header {
     pub seq: u16,
     pub ack: u16,
     pub ack_bits: u32,
+    /// SixM (protocol 27): the encrypted channel this packet came in on or must go out on. Never on the wire: the
+    /// socket fills it in and reads it. All zeros without a socket (tests, simulations).
+    pub channel: crate::ChannelId,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,7 +233,7 @@ pub enum Message {
     /// is fresh for this join attempt and good once, for [`AUTH_CHALLENGE_TTL_US`].
     AuthChallenge { scope: [u8; 32], nonce: [u8; 32] },
     /// SixM v0.3, c→s: the answer: the nonce echoed, the player's public key for this server and its Ed25519
-    /// signature of [`crate::JOIN_PROOF_CONTEXT`] ‖ scope ‖ nonce.
+    /// signature of [`crate::JOIN_PROOF_CONTEXT`] ‖ scope ‖ nonce ‖ channel.
     AuthProof { nonce: [u8; 32], key: [u8; 32], signature: [u8; 64] },
     /// SixM v0.3 (protocol 8), s→c: the identity proof was accepted and the join is still going on: server scripts
     /// are checking it (FiveM's connection deferrals) or the server is full and the player waits in its queue.
@@ -258,7 +263,16 @@ pub enum Message {
     /// SixM v0.4 (protocol 23), both ways, outside the sequence too: every segment before `next` arrived, and bit `i` of
     /// `sack` (byte `i / 8`, lowest bit first) says whether segment `next + 1 + i` did.
     BulkAck { next: u32, sack: [u8; crate::bulk::SACK_BYTES] },
+    /// SixM (protocol 27), c→s, in the clear and first of all: open an encrypted channel. `key` is the client's one-time
+    /// X25519 key; nothing in it says who asks. Padded to the size of the answer ([`KEY_REQUEST_PAD`]).
+    KeyRequest { key: [u8; 32] },
+    /// SixM (protocol 27), s→c, in the clear: the server's key ([`crate::server_public_key`]), its one-time X25519 key, and
+    /// its signature of the channel they make with the client's ([`crate::sign_channel`]).
+    ServerKey { server: [u8; 32], key: [u8; 32], signature: [u8; 64] },
 }
+
+/// Zero bytes after a [`Message::KeyRequest`]'s key, so a request with a forged address never draws a larger answer.
+pub const KEY_REQUEST_PAD: usize = 96;
 
 /// SixM v0.3: how long an [`Message::AuthChallenge`] nonce stays good.
 pub const AUTH_CHALLENGE_TTL_US: u64 = 10_000_000;
@@ -286,6 +300,8 @@ impl Message {
             Message::ModsReport { .. } => 18,
             Message::Bulk { .. } => 19,
             Message::BulkAck { .. } => 20,
+            Message::KeyRequest { .. } => 21,
+            Message::ServerKey { .. } => 22,
         }
     }
 
@@ -298,6 +314,15 @@ impl Message {
                 w.bytes(exe_sha256);
             }
             Message::Challenge { salt } => w.bytes(salt),
+            Message::KeyRequest { key } => {
+                w.bytes(key);
+                w.bytes(&[0; KEY_REQUEST_PAD]);
+            }
+            Message::ServerKey { server, key, signature } => {
+                w.bytes(server);
+                w.bytes(key);
+                w.bytes(signature);
+            }
             Message::Welcome { player_id, tick_rate, server_time_us, players, max_players, more } => {
                 w.u8(*player_id);
                 w.u8(*tick_rate);
@@ -400,6 +425,14 @@ impl Message {
                 exe_sha256: r.array()?,
             },
             2 => Message::Challenge { salt: r.array()? },
+            21 => {
+                let key = r.array()?;
+                if r.array::<KEY_REQUEST_PAD>()? != [0; KEY_REQUEST_PAD] {
+                    return Err(Error::BadValue("key request padding"));
+                }
+                Message::KeyRequest { key }
+            }
+            22 => Message::ServerKey { server: r.array()?, key: r.array()?, signature: r.array()? },
             3 => {
                 let (player_id, tick_rate, server_time_us) = (r.u8()?, r.u8()?, r.u64()?);
                 let n = r.u8()?;
@@ -1741,7 +1774,7 @@ impl Packet {
         }
         let kind = r.u8()?;
         let flags = r.u8()?;
-        let header = Header { session: r.u32()?, seq: r.u16()?, ack: r.u16()?, ack_bits: r.u32()? };
+        let header = Header { session: r.u32()?, seq: r.u16()?, ack: r.u16()?, ack_bits: r.u32()?, ..Default::default() };
         let mut events = Vec::new();
         if flags & FLAG_RELIABLE != 0 {
             let n = r.u8()? as usize;
@@ -1805,7 +1838,7 @@ mod tests {
             player_id: MAX_PLAYERS, tick_rate: 20, server_time_us: u64::MAX, players: peers[..fit].to_vec(),
             max_players: MAX_PLAYERS, more: (peers.len() - fit) as u8,
         };
-        let header = Header { session: 1, seq: 0, ack: 0, ack_bits: 0 };
+        let header = Header { session: 1, ..Default::default() };
         let len = Packet { header, events: Vec::new(), msg: msg.clone() }.encode().unwrap().len();
         assert!(len + 200 <= MAX_PACKET, "{len}");
         let decoded = Packet::decode(&Packet { header, events: Vec::new(), msg: msg.clone() }.encode().unwrap()).unwrap();
@@ -1850,6 +1883,8 @@ mod tests {
             Message::Ambient { time_us: 5, entities: (0..12).map(ambient).collect() },
             Message::Entities { time_us: 6, writes: (1..=16).map(write).collect() },
             Message::AuthChallenge { scope: [4; 32], nonce: [5; 32] },
+            Message::KeyRequest { key: [9; 32] },
+            Message::ServerKey { server: [1; 32], key: [2; 32], signature: [3; 64] },
             Message::AuthProof { nonce: [5; 32], key: [6; 32], signature: [8; 64] },
             Message::Connecting { text: "Checking your connection: 3 of 7".into(), position: 2, queued: 9 },
             Message::Voice { speaker: 2, gen: 1, epoch: 4, target: 0, range_dm: 150, seq: 7, frame: vec![1, 2, 3] },
@@ -2223,7 +2258,7 @@ mod tests {
     fn every_message_round_trips() {
         for (i, msg) in all_messages().into_iter().enumerate() {
             let p = Packet {
-                header: Header { session: 0xC0FFEE, seq: i as u16, ack: 65535, ack_bits: 0xF0F0_0001 },
+                header: Header { session: 0xC0FFEE, seq: i as u16, ack: 65535, ack_bits: 0xF0F0_0001, ..Default::default() },
                 events: vec![],
                 msg,
             };

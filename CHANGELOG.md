@@ -31,6 +31,15 @@
   now spread over ticks instead of freezing one. Scripts can no longer get past the `sixm_http*` guard of
   `ExecuteCommand` with quotes or `exec`. Lua `__gc` finalizers no longer run, because an endless one hung the server.
   JavaScript frees cyclic garbage before a nearly full heap runs out. Not verified in game.
+- Servers now prove who they are, and sessions are encrypted (docs/sixm/server-identity.md), **protocol 27** (messages 21-22;
+  protocols 0-26 are refused). A server signs with its own key before the game sends a name, password or identity, and a
+  proof or password given to one server is useless on any other. The launcher and the game remember each server's key in
+  `known-servers.txt`. If it changes, they show the old and the new one, and nothing is sent until the player accepts.
+  Relays can't read, change or take over a session. Directory listings carry the key, so a first join by code is checked
+  too. Hosts: back up `sixm-server.key`, and post the `server key` line from the log. The game takes files and pages
+  only from the server that proved its key, and only signed with it. Add-on lists are signed with the same key, so
+  launchers ask about add-ons once more. The server no longer starts if that file can't be read. `revived-bot
+  --server-key` checks a server's key. Not verified in game.
 - Vehicle extras (docs/sixm/vehicles.md), **protocol 25** (event 57; protocols 0-24 are refused). Players see each other's
   engine on or off, headlights, high beams, indicators and sirens, including a siren that flashes without sound. Long guns
   show on players' backs (docs/sixm/weapons.md "Guns on the back"), and a networked aircraft belongs to the player flying

@@ -33,7 +33,7 @@ fn challenge(w: &mut World, name: &str, from: SocketAddr) -> [u8; 32] {
 }
 
 fn proof(id: &Identity, nonce: [u8; 32]) -> Packet {
-    let (key, signature) = id.sign(&SCOPE, &nonce);
+    let (key, signature) = id.sign(&SCOPE, &nonce, &[0; 32]);
     revived_net::raw(Message::AuthProof { nonce, key, signature })
 }
 
@@ -63,12 +63,12 @@ fn a_join_without_a_valid_proof_is_never_admitted() {
     // Someone else's public key with my signature: claiming their identity.
     let victim = Identity::for_bot("victim");
     let nonce = challenge(&mut w, "mallory", from);
-    let (_, signature) = me.sign(&SCOPE, &nonce);
+    let (_, signature) = me.sign(&SCOPE, &nonce, &[0; 32]);
     let p = revived_net::raw(Message::AuthProof { nonce, key: victim.public_key(&SCOPE), signature });
     assert_eq!(refused(&ask(&mut w, p, from)), Some(RefuseReason::Identity));
     // Signed for another server (scope): useless here.
     let nonce = challenge(&mut w, "mallory", from);
-    let (key, signature) = me.sign(&[1; 32], &nonce);
+    let (key, signature) = me.sign(&[1; 32], &nonce, &[0; 32]);
     let p = revived_net::raw(Message::AuthProof { nonce, key, signature });
     assert_eq!(refused(&ask(&mut w, p, from)), Some(RefuseReason::Identity));
     // All zeros, and a proof nobody asked this address for.
@@ -194,8 +194,15 @@ fn the_same_key_comes_back_as_the_same_player() {
     w.run(5);
     assert_eq!(w.clients[back].link.player_id(), Some(id));
     assert_ne!(w.clients[back].link.conn().session, session);
-    // Another key from that address is someone else: the old player goes, the new one joins as itself.
-    w.clients[back].link = ClientLink::new(ClientConfig { identity: Identity::for_bot("stranger"), ..cfg("Ann (again)", "") });
+    // Another key from that address is someone else, who can't push out a player still there (protocol 27). Once it has
+    // gone quiet the new one joins as itself.
+    let stranger = || ClientLink::new(ClientConfig { identity: Identity::for_bot("stranger"), ..cfg("Ann (again)", "") });
+    w.clients[back].link = stranger();
+    w.run(5);
+    assert!(matches!(w.clients[back].link.state(), LinkState::Refused { reason: RefuseReason::Identity, .. }));
+    assert_eq!(w.server.identifiers(id).unwrap()[0], before[0], "ann is still in");
+    w.run(25);
+    w.clients[back].link = stranger();
     w.run(5);
     let id2 = w.clients[back].link.player_id().expect("joined");
     assert_ne!(w.server.identifiers(id2).unwrap()[0], before[0]);

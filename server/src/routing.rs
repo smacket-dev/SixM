@@ -3,7 +3,7 @@
 //! No routing identifier is accepted from the wire.
 
 use super::{clean_name, netid, statebag, BagId, Config, Event, LogLine, Message, NetId, Packet, Player, RefuseReason, Server, SocketAddr, Value};
-use revived_net::proto::{net_refuse, state_refuse, AMBIENT_POPULATION_OFF};
+use revived_net::proto::{ChannelId, net_refuse, state_refuse, AMBIENT_POPULATION_OFF};
 use super::ambient;
 
 /// SixM v0.2: see [`revived_net::proto::netevent::AMBIENT_REMOVE_EVENT`].
@@ -115,6 +115,11 @@ impl Server {
         self.worlds().flat_map(|(_, world)| world.players.values())
     }
 
+    /// SixM (protocol 27): the encrypted channels of every player and waiting join.
+    pub fn channels(&self) -> Vec<revived_net::proto::ChannelId> {
+        self.worlds().flat_map(|(_, w)| w.players.values().map(|p| p.conn.channel).chain(w.connecting.iter().map(|p| p.channel))).collect()
+    }
+
     /// Per-world membership for the operator. Never included in discovery replies.
     pub fn bucket_rosters(&self) -> impl Iterator<Item = (u8, Vec<(u8, &str)>)> {
         self.worlds().map(|(id, world)| {
@@ -142,7 +147,12 @@ impl Server {
         if self.worlds().any(|(_, w)| !w.connecting.is_empty()) {
             self.expire_connecting(now_us);
         }
+        let channel = p.header.channel;
         let mut out = self.route(p, from, now_us);
+        // SixM (protocol 27): an answer to a packet outside a session goes back on the channel it came in on.
+        for (q, _) in out.iter_mut().filter(|(q, to)| *to == from && q.header.channel == ChannelId::default()) {
+            q.header.channel = channel;
+        }
         out.extend(self.run_queue(now_us)); // SixM v0.3: a join that just passed may go straight in
         self.dispatch_state_changes(); // SixM v0.2
         out

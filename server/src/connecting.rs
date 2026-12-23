@@ -22,7 +22,7 @@
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use revived_net::proto::{Message, Packet, RefuseReason, MAX_CONNECTING_TEXT};
+use revived_net::proto::{ChannelId, Message, Packet, RefuseReason, MAX_CONNECTING_TEXT};
 use revived_net::proto::mods::ModEntry;
 use revived_net::raw;
 
@@ -82,6 +82,8 @@ pub(crate) struct Pending {
     pub salt: [u8; 16],
     pub key: [u8; 32],
     pub nonce: [u8; 32],
+    /// SixM (protocol 27): the encrypted channel the proof came in on.
+    pub channel: ChannelId,
     pub identifiers: Vec<String>,
     pub last_heard_us: u64,
     pub stage: Stage,
@@ -104,6 +106,11 @@ impl Pending {
         if matches!(self.stage, Stage::Mods { .. }) { format!("{why} ({:?} from {}, mods not checked yet)", self.name, self.addr) } else { why.into() }
     }
 
+    /// This join's answer now, for its channel.
+    fn packet(&self) -> (Packet, SocketAddr) {
+        (on_channel(raw(self.message()), self.channel), self.addr)
+    }
+
     fn message(&self) -> Message {
         if matches!(self.stage, Stage::Mods { .. }) {
             return Message::ModsRequest { nonce: self.nonce };
@@ -111,6 +118,12 @@ impl Pending {
         let (text, position, queued) = self.sent.clone().unwrap_or_else(|| (self.text.clone(), 0, 0));
         Message::Connecting { text, position, queued }
     }
+}
+
+/// SixM (protocol 27): `p` for the encrypted channel `channel`.
+pub(crate) fn on_channel(mut p: Packet, channel: ChannelId) -> Packet {
+    p.header.channel = channel;
+    p
 }
 
 /// What counts as one host for [`MAX_CHECKING_PER_HOST`].
@@ -166,6 +179,7 @@ impl Server {
         salt: [u8; 16],
         key: [u8; 32],
         nonce: [u8; 32],
+        channel: ChannelId,
         identifiers: Vec<String>,
         now_us: u64,
         out: &mut Vec<(Packet, SocketAddr)>,
@@ -180,7 +194,8 @@ impl Server {
                 priority = old.priority;
             }
             if old.addr != from {
-                out.push(self.refuse(old.addr, RefuseReason::Identity, "you started joining again from another place".into()));
+                let (p, to) = self.refuse(old.addr, RefuseReason::Identity, "you started joining again from another place".into());
+                out.push((on_channel(p, old.channel), to));
             }
             self.log.push(LogLine::ConnectEnded { temp: old.temp, why: "joined again".into() });
         }
@@ -202,6 +217,7 @@ impl Server {
             salt,
             key,
             nonce,
+            channel,
             identifiers,
             last_heard_us: now_us,
             stage: Stage::Mods { deadline_us: now_us.saturating_add(mods::REPORT_TIMEOUT_US) },
@@ -213,7 +229,7 @@ impl Server {
             warning: None,
         };
         if self.cfg.mods.active() {
-            out.push((raw(p.message()), from));
+            out.push(p.packet());
             self.connecting.push(p);
         } else {
             self.connecting_checked(p, now_us, out);
@@ -226,7 +242,7 @@ impl Server {
             p.stage = Stage::Deferring { deadline_us: now_us.saturating_add(u64::from(self.cfg.deferral_timeout_s) * 1_000_000) };
             p.text = CHECKING_TEXT.into();
             p.sent = Some((p.text.clone(), 0, 0));
-            out.push((raw(p.message()), p.addr));
+            out.push(p.packet());
         } else {
             p.stage = Stage::Queued;
             p.text = QUEUED_TEXT.into();
@@ -239,8 +255,8 @@ impl Server {
     /// SixM v0.5 (protocol 19): part of a waiting player's mod report. The last one decides: refused with the mods'
     /// names, or on to scripts and the queue (with a warning to show in the game). Anything else is ignored.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn mods_report(&mut self, from: SocketAddr, nonce: &[u8; 32], total: u16, part: u8, list: Vec<ModEntry>, now_us: u64, out: &mut Vec<(Packet, SocketAddr)>) {
-        let asked = |p: &Pending| p.addr == from && p.nonce == *nonce && matches!(p.stage, Stage::Mods { .. });
+    pub(crate) fn mods_report(&mut self, from: SocketAddr, nonce: &[u8; 32], channel: &ChannelId, total: u16, part: u8, list: Vec<ModEntry>, now_us: u64, out: &mut Vec<(Packet, SocketAddr)>) {
+        let asked = |p: &Pending| p.addr == from && p.nonce == *nonce && p.channel == *channel && matches!(p.stage, Stage::Mods { .. });
         let Some(i) = self.connecting.iter().position(asked) else { return };
         self.connecting[i].last_heard_us = now_us;
         if !self.connecting[i].mods.add(total, part, list) {
@@ -250,7 +266,7 @@ impl Server {
         let verdict = self.cfg.mods.judge(&std::mem::take(&mut p.mods));
         self.log.push(LogLine::Mods { name: p.name.clone(), addr: from, mods: verdict.log });
         if let Some(text) = verdict.refuse {
-            out.push(self.refuse_pending((from, p.nonce), RefuseReason::Rejected, text, now_us));
+            out.push(self.refuse_pending((from, p.nonce, p.channel), RefuseReason::Rejected, text, now_us));
             return;
         }
         p.warning = verdict.warn;
@@ -258,26 +274,27 @@ impl Server {
     }
 
     /// A waiting player resent its proof: it is still there. `true`: it was waiting here (answered).
-    pub(crate) fn connecting_proof(&mut self, from: SocketAddr, nonce: &[u8; 32], key: &[u8; 32], now_us: u64, out: &mut Vec<(Packet, SocketAddr)>) -> bool {
-        let Some(p) = self.connecting.iter_mut().find(|p| p.addr == from && p.nonce == *nonce && p.key == *key) else {
+    pub(crate) fn connecting_proof(&mut self, from: SocketAddr, nonce: &[u8; 32], key: &[u8; 32], channel: &ChannelId, now_us: u64, out: &mut Vec<(Packet, SocketAddr)>) -> bool {
+        let Some(p) = self.connecting.iter_mut().find(|p| p.addr == from && p.nonce == *nonce && p.key == *key && p.channel == *channel) else {
             return false;
         };
         p.last_heard_us = now_us;
-        out.push((raw(p.message()), from));
+        out.push(p.packet());
         true
     }
 
     /// A Bye (session 0) from a waiting player: it left.
-    pub(crate) fn connecting_bye(&mut self, from: SocketAddr) -> bool {
-        let Some(i) = self.connecting.iter().position(|p| p.addr == from) else { return false };
+    pub(crate) fn connecting_bye(&mut self, from: SocketAddr, channel: &ChannelId) -> bool {
+        let Some(i) = self.connecting.iter().position(|p| p.addr == from && p.channel == *channel) else { return false };
         let p = self.connecting.remove(i);
         self.log.push(LogLine::ConnectEnded { temp: p.temp, why: p.ended("left while connecting") });
         true
     }
 
     /// A Refuse that ends a waiting join: sent, and kept so a proof resent because it was lost hears it again.
-    pub(crate) fn refuse_pending(&mut self, p: (SocketAddr, [u8; 32]), reason: RefuseReason, text: String, now_us: u64) -> (Packet, SocketAddr) {
+    pub(crate) fn refuse_pending(&mut self, p: (SocketAddr, [u8; 32], ChannelId), reason: RefuseReason, text: String, now_us: u64) -> (Packet, SocketAddr) {
         let (pkt, to) = self.refuse(p.0, reason, text);
+        let pkt = on_channel(pkt, p.2);
         if self.auth_refused.len() >= 64 {
             self.auth_refused.pop_front();
         }
@@ -306,7 +323,7 @@ impl Server {
         }
         p.text = clean_text(text);
         p.sent = Some((p.text.clone(), 0, 0));
-        let pkt = (raw(p.message()), p.addr);
+        let pkt = p.packet();
         self.outbox.push(pkt);
         true
     }
@@ -333,7 +350,7 @@ impl Server {
                 let p = world.connecting.remove(i);
                 let reason = clean_text(&reason);
                 let text = if reason.trim().is_empty() { "a server script refused your connection".to_string() } else { reason };
-                let pkt = world.refuse_pending((p.addr, p.nonce), RefuseReason::Rejected, text.clone(), now_us);
+                let pkt = world.refuse_pending((p.addr, p.nonce, p.channel), RefuseReason::Rejected, text.clone(), now_us);
                 world.outbox.push(pkt);
                 world.log.push(LogLine::ConnectEnded { temp, why: format!("refused by a script: {text}") });
             }
@@ -410,7 +427,7 @@ impl Server {
                     if now_us >= deadline_us {
                         let p = w.connecting.remove(i);
                         let text = text.to_string();
-                        let pkt = w.refuse_pending((p.addr, p.nonce), RefuseReason::Rejected, text, now_us);
+                        let pkt = w.refuse_pending((p.addr, p.nonce, p.channel), RefuseReason::Rejected, text, now_us);
                         w.outbox.push(pkt);
                         w.log.push(LogLine::ConnectEnded { temp: p.temp, why: p.ended(why) });
                         continue;
@@ -466,14 +483,14 @@ impl Server {
                 } else {
                     format!("server is full ({} players) and so is its queue ({size})", w.cfg.max_players)
                 };
-                out.push(w.refuse_pending((p.addr, p.nonce), RefuseReason::Full, text, now_us));
+                out.push(w.refuse_pending((p.addr, p.nonce, p.channel), RefuseReason::Full, text, now_us));
                 w.log.push(LogLine::ConnectEnded { temp, why: "server and queue full".into() });
             } else {
                 let p = &mut w.connecting[at];
                 let now = (p.text.clone(), u16::try_from(i + 1).unwrap_or(u16::MAX), total);
                 if p.sent.as_ref() != Some(&now) {
                     p.sent = Some(now);
-                    out.push((raw(p.message()), p.addr));
+                    out.push(p.packet());
                 }
             }
             if world != 0 {

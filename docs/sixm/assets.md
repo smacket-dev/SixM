@@ -88,10 +88,11 @@ A client that sends `X-SixM-Nonce` (64 hex digits, fresh each time) gets `X-SixM
 "SixM asset manifest v1\0" ‖ nonce ‖ SHA-256 of the manifest
 ```
 
-The key is derived from the secret seed in `sixm-server.key`, apart from the
-[directory](directory.md) key. Checks are strict, as for directory requests. The launcher uses this for
-[add-ons](addons.md) and remembers each server's key. The game client doesn't ask for it yet: for ordinary `files`, a
-checksum shows damage, not a swap by someone on the network.
+The key is the one the server [proves to players](server-identity.md), derived from the secret seed in
+`sixm-server.key`. Checks are strict, as for directory requests. The launcher uses this for
+[add-ons](addons.md) and the game for every list: it must be signed with the key the server proved.
+The UI index (`GET /sixm/assets/v1/ui`) is signed the same way, over its own SHA-256. The game asks for neither before
+the server proved its key, so a server the player didn't accept can't show pages.
 
 ## The client cache
 

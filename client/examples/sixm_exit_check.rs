@@ -20,7 +20,7 @@ fn child(port: u16) -> ! {
         eprintln!("child: {note}");
     }
     let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
-    revived::core::parting::arm(sock, ([127, 0, 0, 1], port).into(), &raw(Message::Bye { reason: 3 }));
+    revived::core::parting::arm(sock, ([127, 0, 0, 1], port).into(), raw(Message::Bye { reason: 3 }).encode().unwrap());
     // SAFETY: ends this process, as VODKA's `end()` does.
     unsafe {
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};

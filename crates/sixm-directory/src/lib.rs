@@ -135,6 +135,10 @@ pub struct Heartbeat {
     /// direct address.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub relay: String,
+    /// SixM (protocol 27): the key the server proves on join (64 hex digits, docs/sixm/server-identity.md), so a player's
+    /// first join is checked too. Empty: not said.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server_key: String,
 }
 
 /// `POST /v1/withdraw`: leave the directory now (the listing and its invitations go).
@@ -198,6 +202,10 @@ pub struct Listing {
     /// direct address.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub relay: String,
+    /// SixM (protocol 27): the key the server proves on join (64 hex digits, docs/sixm/server-identity.md), so a player's
+    /// first join is checked too. Empty: not said.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server_key: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -222,6 +230,10 @@ pub struct Resolved {
     /// direct address.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub relay: String,
+    /// SixM (protocol 27): the key the server proves on join (64 hex digits, docs/sixm/server-identity.md), so a player's
+    /// first join is checked too. Empty: not said.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server_key: String,
 }
 
 /// Any refusal: the HTTP status says which kind, `error` says why in words a player can read.

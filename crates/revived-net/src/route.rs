@@ -129,6 +129,16 @@ impl Route {
         }
     }
 
+    /// The server's key answer came from `from` first, and the encrypted channel belongs to that path: it is the session's,
+    /// also when the direct answer was only late and the relay is being tried by now.
+    pub fn answered(&mut self, from: SocketAddr) {
+        if Some(from) == self.relay {
+            self.path = Path::Relayed;
+        } else if from == self.given || Some(from) == self.learned {
+            (self.path, self.learned) = (Path::Direct, Some(from));
+        }
+    }
+
     /// A game packet arrived from `from`. True if it is from the server (on either path); the first one on the
     /// direct path settles it.
     pub fn heard(&mut self, from: SocketAddr) -> bool {
@@ -184,6 +194,23 @@ mod tests {
         assert_eq!(r.target(DIRECT_TRY_US * 2), a("25.1.2.3:40000"), "settled");
         assert!(r.extra(DIRECT_TRY_US * 2).is_empty());
         assert!(!r.heard(a("25.5.5.5:7801")));
+    }
+
+    #[test]
+    fn the_path_that_answered_first_is_the_sessions() {
+        let (given, learned, relay) = (a("25.1.2.3:7777"), a("25.1.2.3:40000"), a("25.5.5.5:7801"));
+        for (from, path) in [(given, Path::Direct), (learned, Path::Direct), (relay, Path::Relayed)] {
+            let mut r = Route::new(given, Some(relay));
+            r.extra(0);
+            r.relay_datagram(&info(&r, "25.1.2.3:40000"), relay);
+            // The direct answer comes when the relay is already being tried.
+            assert_eq!(r.target(DIRECT_TRY_US), relay);
+            r.answered(a("25.9.9.9:1"));
+            assert_eq!(r.path(), Path::Relayed, "from somewhere else");
+            r.answered(from);
+            assert_eq!((r.path(), r.target(DIRECT_TRY_US * 2)), (path, from));
+            assert!(r.heard(from));
+        }
     }
 
     #[test]

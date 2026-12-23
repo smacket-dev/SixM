@@ -52,6 +52,7 @@ struct Server {
     expires_at: u64,
     last_beat: u64,
     relay: String,
+    server_key: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -179,6 +180,9 @@ impl Directory {
         if !hb.relay.is_empty() && !crate::valid_relay(&hb.relay) {
             return Response::err(400, "relay: expected host:port");
         }
+        if !hb.server_key.is_empty() && parse_hex32(&hb.server_key).is_none() {
+            return Response::err(400, "server_key: expected 64 hex digits");
+        }
         match self.servers.get(&key) {
             Some(s) if now.saturating_sub(s.last_beat) < MIN_HEARTBEAT_GAP_S => {
                 return Response::err(429, format!("heartbeats at most every {MIN_HEARTBEAT_GAP_S}s"));
@@ -196,7 +200,7 @@ impl Directory {
         let code = server_code(&key);
         self.servers.insert(
             key,
-            Server { ip: r.peer, port: hb.port, listed: hb.listed, info: hb.info.cleaned(), code: code.clone(), expires_at: now + self.ttl_s, last_beat: now, relay: hb.relay },
+            Server { ip: r.peer, port: hb.port, listed: hb.listed, info: hb.info.cleaned(), code: code.clone(), expires_at: now + self.ttl_s, last_beat: now, relay: hb.relay, server_key: hb.server_key },
         );
         Response::ok(&Registered { api: API_VERSION, code: display_code(&code), listed: hb.listed, expires_in: self.ttl_s })
     }
@@ -260,7 +264,7 @@ impl Directory {
             .servers
             .values()
             .filter(|s| s.listed && s.expires_at > now)
-            .map(|s| Listing { address: addr(s.ip, s.port), code: display_code(&s.code), info: s.info.clone(), relay: s.relay.clone() })
+            .map(|s| Listing { address: addr(s.ip, s.port), code: display_code(&s.code), info: s.info.clone(), relay: s.relay.clone(), server_key: s.server_key.clone() })
             .collect();
         servers.sort_by(|a, b| b.info.players.cmp(&a.info.players).then_with(|| a.info.name.cmp(&b.info.name)).then_with(|| a.address.cmp(&b.address)));
         List { api: API_VERSION, servers }
@@ -350,6 +354,7 @@ fn resolved(s: &Server, kind: &str) -> Resolved {
         name: s.info.name.clone(),
         password: s.info.password,
         relay: s.relay.clone(),
+        server_key: s.server_key.clone(),
     }
 }
 
@@ -412,7 +417,7 @@ mod tests {
     }
 
     fn beat(dir: &mut Directory, s: u8, listed: bool, time: u64, now: u64) -> Response {
-        let hb = Heartbeat { api: API_VERSION, time, port: 7777, listed, info: Info { name: format!("srv{s}"), players: s, max_players: 16, ..Default::default() }, relay: String::new() };
+        let hb = Heartbeat { api: API_VERSION, time, port: 7777, listed, info: Info { name: format!("srv{s}"), players: s, max_players: 16, ..Default::default() }, relay: String::new(), server_key: String::new() };
         signed(dir, seed(s), "/v1/heartbeat", &serde_json::to_string(&hb).unwrap(), IP, now)
     }
 
@@ -445,7 +450,7 @@ mod tests {
     #[test]
     fn forged_replayed_and_stale_heartbeats_are_refused() {
         let mut d = Directory::new(DEFAULT_TTL_S);
-        let hb = serde_json::to_string(&Heartbeat { api: API_VERSION, time: T0, port: 7777, listed: true, info: Info::default(), relay: String::new() }).unwrap();
+        let hb = serde_json::to_string(&Heartbeat { api: API_VERSION, time: T0, port: 7777, listed: true, info: Info::default(), relay: String::new(), server_key: String::new() }).unwrap();
         // Signed by one key, presented as another's.
         let (_, sig) = revived_proto::sign_directory(&seed(1), "/v1/heartbeat", hb.as_bytes());
         let other = hex32(&revived_proto::directory_public_key(&seed(2)));
@@ -479,7 +484,7 @@ mod tests {
     #[test]
     fn other_api_versions_are_refused_by_name() {
         let mut d = Directory::new(DEFAULT_TTL_S);
-        let body = serde_json::to_string(&Heartbeat { api: 2, time: T0, port: 7777, listed: true, info: Info::default(), relay: String::new() }).unwrap();
+        let body = serde_json::to_string(&Heartbeat { api: 2, time: T0, port: 7777, listed: true, info: Info::default(), relay: String::new(), server_key: String::new() }).unwrap();
         let r = signed(&mut d, seed(1), "/v1/heartbeat", &body, IP, T0);
         assert_eq!(r.status, 400);
         assert!(r.body.contains("version 2") && r.body.contains("version 1"), "{}", r.body);
@@ -614,7 +619,7 @@ mod tests {
     #[test]
     fn a_relay_named_in_the_heartbeat_reaches_the_list_and_lookups() {
         let mut d = Directory::new(DEFAULT_TTL_S);
-        let hb = |relay: &str, time: u64| Heartbeat { api: API_VERSION, time, port: 7777, listed: true, info: Info::default(), relay: relay.into() };
+        let hb = |relay: &str, time: u64| Heartbeat { api: API_VERSION, time, port: 7777, listed: true, info: Info::default(), relay: relay.into(), server_key: if relay.is_empty() { String::new() } else { "ab".repeat(32) } };
         for (i, bad) in ["nohost", "relay.example:0", "a b:7801", "http://x:1", &format!("{}:1", "x".repeat(300))].iter().enumerate() {
             let r = signed(&mut d, seed(1), "/v1/heartbeat", &serde_json::to_string(&hb(bad, T0 + i as u64)).unwrap(), IP, T0);
             assert_eq!(r.status, 400, "{bad:?}");
@@ -626,9 +631,12 @@ mod tests {
         assert_eq!(list.servers[0].relay, "relay.example:7801");
         let res: Resolved = serde_json::from_str(&get(&mut d, &format!("/v1/resolve/{}", reg.code), IP, T0).body).unwrap();
         assert_eq!((res.address.as_str(), res.relay.as_str()), ("25.1.2.3:7777", "relay.example:7801"));
+        assert_eq!((&list.servers[0].server_key, &res.server_key), (&"ab".repeat(32), &"ab".repeat(32)));
+        let r = signed(&mut d, seed(2), "/v1/heartbeat", &serde_json::to_string(&Heartbeat { server_key: "ab".into(), ..hb("", T0 + 10) }).unwrap(), IP, T0);
+        assert_eq!(r.status, 400, "not a key");
         // Without one, the field is left out, so version-1 readers see what they always did.
         let body = serde_json::to_string(&hb("", T0)).unwrap();
-        assert!(!body.contains("relay"));
+        assert!(!body.contains("relay") && !body.contains("server_key"));
         let old: Resolved = serde_json::from_str(r#"{"api":1,"address":"25.1.2.3:7777","code":"X","kind":"server","name":"n","password":false}"#).unwrap();
         assert_eq!(old.relay, "");
     }
