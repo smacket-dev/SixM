@@ -883,7 +883,7 @@ A change that adds a native adds it to the JavaScript typings, then rewrites the
   FiveM: use `vector_length(v)`. No `quat`; vectors travel between resources and over the network
   as plain tables.
 - Client natives beyond the [game control groups](#game-control-on-the-client), handles for other
-  players' peds and the game's own entities, client `Entity(...).state`, client KVP. Browser UI (`ui_page`, `SendNUIMessage`, NUI callbacks and focus) is in [nui.md](nui.md).
+  players' peds and the game's own entities, client `Entity(...).state`, client KVP. Browser UI (`ui_page`, `SendNUIMessage`, NUI callbacks and focus) and pages on screens in the world (`CreateDui`) are in [nui.md](nui.md).
   GPS routes to blips and large message screens.
 - `Citizen.Await`, `ClearTimeout`, `SetConvar`, and server game
   natives beyond the entity, player and routing functions above (health, weapons, vehicles, time,

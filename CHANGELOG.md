@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Browser pages on screens in the world (docs/sixm/nui.md#in-world-pages), FiveM's DUI, no protocol change: `CreateDui`,
+  `DestroyDui`, `IsDuiAvailable`, `SetDuiUrl`, `GetDuiHandle`, `SendDuiMessage`, `SendDuiMouse*`, runtime textures from
+  them, `DrawSpritePoly` and `DrawSprite`, in Lua and JavaScript. Pages render off screen, stop when nobody draws them,
+  share a copy budget and close with their resource. `resources/screen-example` shows one. The overlay draws them, so
+  they show through walls. Browser fixes on the way: pages opened while the browser is still starting no longer
+  fail, a page that fails to load is closed, and a page stopped from leaving its site isn't treated as failed.
+  Pages can no longer reach the player's local network, and a resource's callbacks answer only its own pages, not web
+  pages or frames from elsewhere. Web pages on in-world screens keep no cookies. Not verified in game.
 - Add-on vehicles, maps and clothing (docs/sixm/addons.md), no protocol change. Resources stream models, textures and map
   files in GTA VI formats. The launcher puts a server's files in place before the game starts and takes them out when it
   closes. It is off until the player turns it on in Settings > Game, asks once per server, and needs vicerpf's
