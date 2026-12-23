@@ -142,6 +142,9 @@ pub enum Event {
     Loaded(ViewId),
     /// The view's page failed to load or its renderer crashed. The view is gone.
     Failed { view: ViewId, why: String },
+    /// An in-world page's picture was lost through no fault of its own (the graphics driver restarted): it
+    /// opens again.
+    Lost { view: ViewId, why: String },
     /// The browser can't run at all (no runtime, or it went away). Every view is gone.
     Gone(String),
     /// The page asked for its resource's callback `name` (request id from the browser).
@@ -473,6 +476,15 @@ impl Nui {
                     if !view.loadscreen && view.surface.is_none() {
                         self.drop_focus(&r);
                     }
+                }
+            }
+            Event::Lost { view, why } => {
+                if self.views.remove(&view).is_some() {
+                    self.out.push(Command::Close { view: view.clone() });
+                    if self.duis.reopen(&view) {
+                        self.note_once(format!("lost:{}", view.resource), &view.resource, format!("page {view} opens again: {why}"));
+                    }
+                    self.reconcile();
                 }
             }
             Event::Gone(why) => {

@@ -79,7 +79,7 @@ impl Browser {
 
     /// `fetch(url, { method: 'POST', body })` from `from`'s page. Returns the request id, or the refusal.
     fn fetch(&mut self, c: &mut ClientScripts, from: &str, url: &str, body: &str) -> Result<u64, u16> {
-        match route(&self.snap, from, &Request { method: "POST".into(), url: url.into() }) {
+        match route(&self.snap, from, &Request { method: "POST".into(), url: url.into(), origin: Some(format!("https://sixm-nui-{from}")) }) {
             Route::Callback { name } => {
                 self.next += 1;
                 let request = self.next;
@@ -171,7 +171,7 @@ fn pages_are_kept_apart() {
     let _ = c.tick(10);
     b.pump(&mut c);
     assert_eq!(b.fetch(&mut c, "hud", "https://bank/withdraw", "{}"), Err(403), "another resource's callbacks");
-    assert_eq!(route(&b.snap, "hud", &Request { method: "GET".into(), url: "https://sixm-nui-bank/ui/index.html".into() }).clone(), Route::Refuse { status: 403, why: "hud's page may not read the files of resource bank".into() });
+    assert_eq!(route(&b.snap, "hud", &Request { method: "GET".into(), url: "https://sixm-nui-bank/ui/index.html".into(), origin: None }).clone(), Route::Refuse { status: 403, why: "hud's page may not read the files of resource bank".into() });
     let id = b.fetch(&mut c, "bank", "https://bank/withdraw", "{}").unwrap();
     assert_eq!(b.answer(id), Some((200, serde_json::json!({ "money": 1000 }))));
     // A script can't answer another resource's request.

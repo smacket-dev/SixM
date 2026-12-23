@@ -8,12 +8,14 @@
 //! | URL | from resource `R`'s page |
 //! |---|---|
 //! | `https://sixm-nui-R/path` (or `https://cfx-nui-R/path`, for pages written for FiveM) | `R`'s delivered file, `GET`/`HEAD` |
-//! | `https://R/name` (one label, no port) | `R`'s callback `name` (`POST`, also `GET`; `OPTIONS` preflight answered) |
+//! | `https://R/name` (one label, no port) | `R`'s callback `name` (`POST`, also `GET`; `OPTIONS` preflight answered), from `R`'s own origin only ([`own_origin`]) |
 //! | the same for another resource `S` | refused, 403: pages are kept apart |
 //! | any other one-label host | 404 (never sent to the network) |
+//! | this computer or the player's own network, by address | refused, 403 |
 //! | anything else | not ours: the browser fetches it as usual |
 
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 
 use sixm_assets::{ActiveSet, AssetKind, PageSource, UiIndex};
@@ -24,6 +26,8 @@ pub const FILE_HOST_PREFIX: &str = "sixm-nui-";
 pub const COMPAT_HOST_PREFIX: &str = "cfx-nui-";
 /// Longest callback name.
 pub const MAX_CALLBACK_NAME: usize = 128;
+/// Why a page's request to a private address is refused.
+pub const PRIVATE: &str = "pages may not reach this computer or the local network";
 /// Largest callback request body.
 pub const MAX_CALLBACK_BODY: usize = 1024 * 1024;
 
@@ -119,6 +123,8 @@ pub(crate) fn decode_path(p: &str) -> Option<String> {
 pub struct Request {
     pub method: String,
     pub url: String,
+    /// Its `Origin` header: the page or frame that asked. Browsers send it with every callback `fetch`.
+    pub origin: Option<String>,
 }
 
 /// What to do with it.
@@ -157,23 +163,96 @@ pub(crate) fn split_url(url: &str) -> Option<(bool, String, bool, String)> {
     Some((https, host.to_ascii_lowercase(), port, path.to_string()))
 }
 
-/// This computer: pages never reach it (the local dashboard and other local services live there).
-pub(crate) fn loopback(host: &str) -> bool {
+/// This computer, or one on the player's own network: pages never reach those (the local dashboard, routers,
+/// other devices). `host` is a URL's host. A name says nothing about where it leads, except `localhost`: see
+/// [`inside`] for the addresses behind it.
+pub(crate) fn private_host(host: &str) -> bool {
     let host = host.trim_end_matches('.');
     if let Some(v6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
         // Unreadable ones are refused too: no page needs them.
-        return v6.parse::<std::net::Ipv6Addr>().map_or(true, |ip| {
-            ip.is_loopback() || ip.is_unspecified() || ip.to_ipv4().is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
-        });
+        return v6.parse::<Ipv6Addr>().map_or(true, |ip| inside(ip.into()));
     }
-    host == "localhost" || host.ends_with(".localhost") || host.starts_with("127.") || host == "0.0.0.0"
+    let last = host.rsplit('.').next().unwrap_or("");
+    if last.starts_with(|c: char| c.is_ascii_digit()) && (last.bytes().all(|b| b.is_ascii_digit()) || last.starts_with("0x")) {
+        return ipv4(host).is_none_or(|ip| inside(ip.into()));
+    }
+    host == "localhost" || host.ends_with(".localhost")
+}
+
+/// An IPv4 address the ways browsers read one: `192.168.1.1`, but also `0xc0.168.257` and `3232235777`.
+fn ipv4(host: &str) -> Option<Ipv4Addr> {
+    let parts: Vec<u64> = host
+        .split('.')
+        .map(|p| match p.strip_prefix("0x") {
+            Some("") => Some(0),
+            Some(hex) => u64::from_str_radix(hex, 16).ok(),
+            None if p.len() > 1 && p.starts_with('0') => u64::from_str_radix(p, 8).ok(),
+            None => p.parse().ok(),
+        })
+        .collect::<Option<_>>()?;
+    let (last, first) = parts.split_last()?;
+    if first.len() > 3 || first.iter().any(|p| *p > 255) || *last >= 1 << (8 * (4 - first.len())) {
+        return None;
+    }
+    let ip = first.iter().enumerate().fold(*last, |ip, (i, p)| ip | p << (8 * (3 - i)));
+    u32::try_from(ip).ok().map(Ipv4Addr::from)
+}
+
+/// An address that isn't on the internet: this computer, a home or office network, link-local, a provider's
+/// shared range or multicast.
+pub fn inside(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_multicast() || v4.is_broadcast() || a == 0 || (a == 100 && b & 0xC0 == 64)
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            // IPv4 inside IPv6: mapped, compatible (`::1` and `::` too) and through NAT64.
+            let low = Ipv4Addr::from(u32::from(s[6]) << 16 | u32::from(s[7]));
+            if s[..5] == [0; 5] && (s[5] == 0 || s[5] == 0xFFFF) || s[..6] == [0x64, 0xFF9B, 0, 0, 0, 0] {
+                return inside(low.into());
+            }
+            // Unique local, link-local and the old site-local.
+            v6.is_multicast() || s[0] & 0xFE00 == 0xFC00 || s[0] & 0xFFC0 == 0xFE80 || s[0] & 0xFFC0 == 0xFEC0
+        }
+    }
+}
+
+/// The name to look up before a page may open `url`, as only its address says whether it leads [`inside`].
+pub fn name_to_check(url: &str) -> Option<String> {
+    let (_, host, ..) = split_url(url)?;
+    let named = !host.starts_with('[') && ipv4(host.trim_end_matches('.')).is_none();
+    (named && host.contains('.')).then_some(host)
+}
+
+/// Whether a request's `Origin` is `resource`'s own: its files, or the web address its manifest gives as
+/// `ui_page`. Only those may use its callbacks and read the answers. A web page a script opened in the world,
+/// and frames (ads, say) inside any page, may not.
+pub fn own_origin(snap: &Snapshot, resource: &str, from: &str) -> bool {
+    let r = resource.to_ascii_lowercase();
+    if [FILE_HOST_PREFIX, COMPAT_HOST_PREFIX].iter().any(|p| from.eq_ignore_ascii_case(&format!("https://{p}{r}"))) {
+        return true;
+    }
+    snap.ui.page(resource).is_some_and(|e| matches!(&e.source, PageSource::Url(u) if web_origin(u).is_some_and(|o| from.eq_ignore_ascii_case(&o))))
+}
+
+/// `scheme://host[:port]` as a browser writes it in `Origin`.
+fn web_origin(url: &str) -> Option<String> {
+    let (https, host, ..) = split_url(url)?;
+    let (scheme, usual) = if https { ("https", ":443") } else { ("http", ":80") };
+    let rest = &url[scheme.len() + 3..];
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let port = authority.get(host.len()..).filter(|p| *p != usual && *p != ":").unwrap_or("");
+    Some(format!("{scheme}://{host}{port}"))
 }
 
 /// Routes a request made by `view_resource`'s page.
 pub fn route(snap: &Snapshot, view_resource: &str, req: &Request) -> Route {
     let Some((https, host, port, path)) = split_url(&req.url) else { return Route::Pass };
-    if loopback(&host) {
-        return Route::Refuse { status: 403, why: "pages may not reach this computer's own services".into() };
+    if private_host(&host) {
+        return Route::Refuse { status: 403, why: PRIVATE.into() };
     }
     let own = view_resource.to_ascii_lowercase();
     let method = req.method.to_ascii_uppercase();
@@ -211,6 +290,9 @@ pub fn route(snap: &Snapshot, view_resource: &str, req: &Request) -> Route {
     }
     if host != own {
         return Route::Refuse { status: 403, why: format!("{view_resource}'s page may not call the callbacks of {host}") };
+    }
+    if !req.origin.as_deref().is_some_and(|o| own_origin(snap, view_resource, o)) {
+        return Route::Refuse { status: 403, why: format!("only {view_resource}'s own pages may call its callbacks, not {}", req.origin.as_deref().unwrap_or("a request without an origin")) };
     }
     if method == "OPTIONS" {
         return Route::Preflight;
@@ -268,7 +350,11 @@ mod tests {
     }
 
     fn r(method: &str, url: &str) -> Request {
-        Request { method: method.into(), url: url.into() }
+        from("https://sixm-nui-hud", method, url)
+    }
+
+    fn from(origin: &str, method: &str, url: &str) -> Request {
+        Request { method: method.into(), url: url.into(), origin: Some(origin.into()) }
     }
 
     #[test]
@@ -303,13 +389,44 @@ mod tests {
         assert_eq!(route(&s, "hud", &r("GET", "https://fonts.example.com/a.css")), Route::Pass);
         assert!(matches!(route(&s, "hud", &r("GET", "http://hud/close")), Route::Refuse { status: 404, .. }));
         assert!(matches!(route(&s, "hud", &r("GET", "http://router/admin")), Route::Refuse { status: 404, .. }));
-        for local in ["http://localhost:30120/x", "https://127.0.0.1/", "http://[::1]:80/", "http://app.localhost/", "http://localhost.:30120/", "http://127.0.0.1./", "http://[::1]/", "http://[::ffff:127.0.0.1]/", "http://[::]/x"] {
+        for local in ["http://localhost:30120/x", "https://127.0.0.1/", "http://[::1]:80/", "http://app.localhost/", "http://localhost.:30120/", "http://127.0.0.1./", "http://[::1]/", "http://[::ffff:127.0.0.1]/", "http://[::]/x", "http://192.168.1.1/", "http://10.0.0.5:8080/", "http://172.16.3.4/", "http://169.254.169.254/x", "http://100.64.0.1/", "http://0.0.0.0/", "http://3232235777/", "http://0xc0.0250.257/", "http://127.1/", "http://192.168.1.1./", "http://300.1.1.1/", "http://[fd00::1]/", "http://[fe80::1]/", "http://[::ffff:192.168.0.1]/", "http://[64:ff9b::a00:1]/", "http://[nonsense]/"] {
             assert!(matches!(route(&s, "hud", &r("GET", local)), Route::Refuse { status: 403, .. }), "{local}");
         }
-        assert_eq!(route(&s, "hud", &r("GET", "https://[2606:4700::1111]:443/x")), Route::Pass);
+        for web in ["https://[2606:4700::1111]:443/x", "http://1.1.1.1/", "http://172.32.0.1/", "http://100.128.0.1/", "http://25.1.2.3/", "https://10.example.com/", "https://1password.com/"] {
+            assert_eq!(route(&s, "hud", &r("GET", web)), Route::Pass, "{web}");
+        }
         assert_eq!(route(&s, "hud", &r("GET", "https://user@hud/x")), Route::Callback { name: "x".into() });
         assert!(matches!(route(&s, "hud", &r("GET", "https://x@bank/y")), Route::Refuse { status: 403, .. }));
         assert_eq!(route(&s, "hud", &r("GET", "data:text/plain,hi")), Route::Pass);
+    }
+
+    #[test]
+    fn only_a_resources_own_pages_use_its_callbacks() {
+        let mut s = snap();
+        let call = |s: &Snapshot, resource: &str, origin: Option<&str>, method: &str| {
+            route(s, resource, &Request { method: method.into(), url: format!("https://{resource}/close"), origin: origin.map(Into::into) })
+        };
+        assert!(matches!(call(&s, "hud", Some("https://CFX-nui-hud"), "POST"), Route::Callback { .. }));
+        for other in [None, Some("null"), Some(""), Some("https://ads.example"), Some("https://sixm-nui-bank"), Some("http://sixm-nui-hud"), Some("https://sixm-nui-hud:1"), Some("https://sixm-nui-hud.example")] {
+            for method in ["POST", "GET", "OPTIONS"] {
+                assert!(matches!(call(&s, "hud", other, method), Route::Refuse { status: 403, .. }), "{other:?} {method}");
+            }
+        }
+        // A `ui_page` on the web is the resource's own page; what it frames isn't.
+        for (page, origin) in [("https://Ui.example:443/hud?x", "https://ui.example"), ("http://u@ui.example:8080", "http://ui.example:8080")] {
+            s.ui.entries = vec![UiEntry { resource: "shop".into(), source: PageSource::Url(page.into()), loadscreen: false, manual_shutdown: false }];
+            assert!(matches!(call(&s, "shop", Some(origin), "POST"), Route::Callback { .. }), "{page}");
+            assert!(matches!(call(&s, "shop", Some("https://ads.example"), "POST"), Route::Refuse { .. }));
+            assert!(matches!(call(&s, "hud", Some(origin), "POST"), Route::Refuse { .. }));
+        }
+    }
+
+    #[test]
+    fn names_are_looked_up() {
+        assert_eq!(name_to_check("https://user@Example.com:8443/x").as_deref(), Some("example.com"));
+        for none in ["https://1.1.1.1/", "http://[2606:4700::1111]/", "https://hud/x", "about:blank"] {
+            assert_eq!(name_to_check(none), None, "{none}");
+        }
     }
 
     #[test]

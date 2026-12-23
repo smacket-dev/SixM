@@ -5,7 +5,7 @@
 //! The page is an ordinary view of its resource: same files, callbacks and isolation as its `ui_page`, but no
 //! window, no keyboard and no focus. Everything a resource opened closes when it stops.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::route::{self, Snapshot, COMPAT_HOST_PREFIX, FILE_HOST_PREFIX};
 use crate::{Command, Nui, ViewId, ViewState};
@@ -26,6 +26,8 @@ pub const OPEN_EVERY_MS: u64 = 500;
 pub const MAX_URL: usize = 8 * 1024;
 /// Runtime texture dictionaries, and textures, over all resources.
 pub const MAX_TEXTURES: usize = 256;
+/// Runtime texture dictionaries, and textures, one resource may have.
+pub const MAX_TEXTURES_PER_RESOURCE: usize = 64;
 /// Longest texture or dictionary name.
 pub const MAX_NAME: usize = 128;
 
@@ -60,8 +62,8 @@ struct Dui {
 #[derive(Debug, Default)]
 pub(crate) struct Duis {
     open: BTreeMap<u32, Dui>,
-    /// Runtime texture dictionaries: name -> (the resource that made it, its number).
-    dicts: BTreeMap<String, (String, u32)>,
+    /// Runtime texture dictionaries: name -> (the resources that made it, its number).
+    dicts: BTreeMap<String, (BTreeSet<String>, u32)>,
     /// Opens each resource still has, and since when.
     opens: BTreeMap<String, (u32, u64)>,
     textures: BTreeMap<(String, String), (String, u32)>,
@@ -73,7 +75,22 @@ impl Duis {
     pub(crate) fn resource_stopped(&mut self, resource: &str) {
         self.open.retain(|_, d| d.view.resource != resource);
         self.textures.retain(|_, (r, _)| r != resource);
-        self.dicts.retain(|_, (r, _)| r != resource);
+        self.dicts.retain(|_, (users, _)| {
+            users.remove(resource);
+            !users.is_empty()
+        });
+    }
+
+    /// The browser lost the page's picture, not the page's fault: it opens again as a new page, when the
+    /// resource may open one. False if `view` isn't an open in-world page.
+    pub(crate) fn reopen(&mut self, view: &ViewId) -> bool {
+        let Some(n) = self.open.iter().find(|(_, d)| d.view == *view).map(|(n, _)| *n) else { return false };
+        let fresh = ViewId::surface(&view.resource, self.next());
+        self.open.entry(n).and_modify(|d| {
+            d.view = fresh;
+            d.started = false;
+        });
+        true
     }
 
     /// Takes one of `resource`'s opens, if it has any left.
@@ -160,8 +177,8 @@ fn page_url(resource: &str, url: &str) -> Result<String, String> {
     let Some((https, host, port, _)) = route::split_url(url) else {
         return Err("expected an http://, https:// or nui:// address".into());
     };
-    if route::loopback(&host) {
-        return Err("pages may not reach this computer's own services".into());
+    if route::private_host(&host) {
+        return Err(route::PRIVATE.into());
     }
     if let Some(r) = host.strip_prefix(FILE_HOST_PREFIX).or_else(|| host.strip_prefix(COMPAT_HOST_PREFIX)).filter(|r| !r.contains('.')) {
         if !https || port {
@@ -274,18 +291,24 @@ impl Nui {
         true
     }
 
-    /// `CreateRuntimeTxd`: the dictionary's number (the same for the same name). It goes with the resource that
-    /// made it first.
+    /// `CreateRuntimeTxd`: the dictionary's number (the same for the same name). It stays while a
+    /// resource that made it runs.
     pub fn create_txd(&mut self, resource: &str, dict: &str) -> Result<u32, String> {
         let dict = name("texture dictionary", dict)?;
-        if let Some((_, n)) = self.duis.dicts.get(&dict) {
+        let mine = self.duis.dicts.values().filter(|(users, _)| users.contains(resource)).count();
+        let known = self.duis.dicts.get(&dict);
+        if mine >= MAX_TEXTURES_PER_RESOURCE && !known.is_some_and(|(users, _)| users.contains(resource)) {
+            return Err(format!("the resource already made {MAX_TEXTURES_PER_RESOURCE} texture dictionaries"));
+        }
+        if let Some((users, n)) = self.duis.dicts.get_mut(&dict) {
+            users.insert(resource.to_string());
             return Ok(*n);
         }
         if self.duis.dicts.len() >= MAX_TEXTURES {
             return Err(format!("scripts already made {MAX_TEXTURES} texture dictionaries"));
         }
         let n = self.duis.next();
-        self.duis.dicts.insert(dict, (resource.to_string(), n));
+        self.duis.dicts.insert(dict, (BTreeSet::from([resource.to_string()]), n));
         Ok(n)
     }
 
@@ -304,8 +327,13 @@ impl Nui {
         if self.duis.textures.get(&key).is_some_and(|(r, _)| r != resource) {
             return Err(format!("another resource already has the texture {}/{}", key.0, key.1));
         }
-        if self.duis.textures.len() >= MAX_TEXTURES && !self.duis.textures.contains_key(&key) {
-            return Err(format!("scripts already made {MAX_TEXTURES} textures"));
+        if !self.duis.textures.contains_key(&key) {
+            if self.duis.textures.values().filter(|(r, _)| r == resource).count() >= MAX_TEXTURES_PER_RESOURCE {
+                return Err(format!("the resource already made {MAX_TEXTURES_PER_RESOURCE} textures"));
+            }
+            if self.duis.textures.len() >= MAX_TEXTURES {
+                return Err(format!("scripts already made {MAX_TEXTURES} textures"));
+            }
         }
         self.duis.textures.insert(key, (resource.to_string(), dui));
         Ok(())
@@ -355,6 +383,7 @@ mod tests {
         for bad in [
             "nui://bank/ui.html", "https://cfx-nui-bank/ui.html", "http://cfx-nui-tv/a.html", "https://cfx-nui-tv:1/a.html", "nui://tv/../a", "nui://tv/%2e%2e/a",
             "file:///C:/a", "javascript:alert(1)", "data:text/html,x", "", "http://localhost:30120/", "https://127.0.0.1/", "https://a.b/\n",
+            "http://192.168.1.1/", "http://3232235777/", "http://[fd00::1]:80/",
         ] {
             assert!(page_url("tv", bad).is_err(), "{bad}");
         }
@@ -398,7 +427,55 @@ mod tests {
         n.resource_stopped("tv");
         assert_eq!(n.take_commands(), vec![Command::Close { view }]);
         assert_eq!((n.texture_surface("screens", "wall"), n.dui_count()), (None, 0));
-        assert!(!n.has_txd("screens"), "its dictionaries go too");
+        assert!(n.has_txd("screens"), "another resource made it too");
+        n.resource_stopped("bank");
+        assert!(!n.has_txd("screens"), "dictionaries go with the last resource that made them");
+    }
+
+    #[test]
+    fn a_resource_cant_take_every_texture_name() {
+        let mut n = nui();
+        let d = n.dui_create("tv", "about:blank", 64, 64).unwrap();
+        let h = n.dui_handle("tv", d).unwrap();
+        for i in 0..MAX_TEXTURES_PER_RESOURCE {
+            let txd = n.create_txd("tv", &format!("d{i}")).unwrap();
+            n.create_dui_texture("tv", txd, "t", &h).unwrap();
+        }
+        assert!(n.create_txd("tv", "more").is_err());
+        let shared = n.create_txd("bank", "more").unwrap();
+        assert!(n.create_txd("tv", "more").is_err() && n.create_dui_texture("tv", shared, "t", &h).is_err());
+        assert!(n.create_txd("tv", "d0").is_ok(), "one it has already");
+    }
+
+    #[test]
+    fn a_page_whose_picture_was_lost_opens_again() {
+        let mut n = nui();
+        n.tick(1_000);
+        let d = n.dui_create("tv", "https://example.com/", 100, 100).unwrap();
+        let txd = n.create_txd("tv", "s").unwrap();
+        n.create_dui_texture("tv", txd, "t", &n.dui_handle("tv", d).unwrap()).unwrap();
+        let first = opened(&n.take_commands())[0].0.clone();
+        n.on_event(Event::Loaded(first.clone()));
+        n.on_event(Event::Lost { view: first.clone(), why: "x".into() });
+        let c = n.take_commands();
+        assert_eq!(c[0], Command::Close { view: first.clone() });
+        let mut now = opened(&c)[0].0.clone();
+        assert!(now != first && n.failed.is_empty());
+        assert_eq!(n.texture_surface("s", "t"), now.surface);
+        // Again and again: as slowly as new addresses.
+        let mut opens = 0;
+        for t in 0..1_000u64 {
+            n.on_event(Event::Lost { view: now.clone(), why: "x".into() });
+            n.tick(1_000 + t * 10);
+            if let Some(o) = opened(&n.take_commands()).pop() {
+                (now, opens) = (o.0, opens + 1);
+            }
+        }
+        assert!((25..=40).contains(&opens), "{opens} in ten seconds");
+        n.dui_destroy("tv", d);
+        n.take_commands();
+        n.on_event(Event::Lost { view: now, why: "x".into() });
+        assert!(n.take_commands().is_empty(), "a closed page stays closed");
     }
 
     #[test]

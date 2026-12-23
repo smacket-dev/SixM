@@ -4,9 +4,14 @@
 //!
 //! `cargo test -p revived --lib browser_test -- --ignored --nocapture`
 //!
+//! It needs the internet (example.com), and a name that leads to this computer: `127.0.0.1 inside.sixm.test` in the
+//! hosts file.
+//!
 //! `SIXM_BROWSER_TEST_OUT=<folder>` keeps what the page and a screen in perspective looked like, as BMP files.
 
+use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sixm_lua_client::sixm_nui::raster::{Painter, Target, Vertex};
@@ -121,7 +126,41 @@ fn an_in_world_page_in_the_real_browser() {
     let dui = nui.dui_create(RES, "nui://screen-example/html/screen.html", SIZE.0, SIZE.1).unwrap();
     let gone = nui.dui_create(RES, "about:blank", 64, 64).unwrap();
     nui.dui_destroy(RES, gone);
-    let link = super::start(|l| println!("browser: {l}")).expect("the browser starts");
+    // A local service. No page may send it a request, whatever name it goes by.
+    let service = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = service.local_addr().unwrap().port();
+    let named = std::net::ToSocketAddrs::to_socket_addrs(&("inside.sixm.test", port)).map(|a| a.collect::<Vec<_>>());
+    assert!(named.is_ok_and(|a| a.iter().any(|a| a.ip().is_loopback())), "add `127.0.0.1 inside.sixm.test` to the hosts file");
+    let reached = Arc::new(Mutex::new(Vec::new()));
+    let heard = reached.clone();
+    std::thread::spawn(move || {
+        for mut s in service.incoming().flatten() {
+            let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut b = [0u8; 256];
+            let n = s.read(&mut b).unwrap_or(0);
+            if n > 0 {
+                heard.lock().unwrap().push(String::from_utf8_lossy(&b[..n]).lines().next().unwrap_or("").to_string());
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi");
+            }
+        }
+    });
+    // On a page from the web: green once everything it must not do has failed, red if something worked, blue if the
+    // page isn't plain http (the browser would then block some of this by itself).
+    *super::win::PROBE.lock().unwrap() = r#"if (location.hostname === 'example.com') addEventListener('load', async () => {
+        const paint = (c) => { document.documentElement.innerHTML = `<body style="margin:0;width:100vw;height:100vh;background:${c}">`; };
+        if (location.protocol !== 'http:') return paint('#0000ff');
+        const get = (url, mode) => fetch(url, { mode, method: 'POST', body: 'stolen' }).then(() => true, () => false);
+        const socket = () => new Promise((done) => { const w = new WebSocket('ws://inside.sixm.test:PORT/socket'); w.onopen = () => done(true); w.onerror = () => done(false); });
+        const worked = [await get('http://inside.sixm.test:PORT/fetch', 'no-cors'), await get('https://screen-example/pressed', 'cors'), await socket()];
+        paint(worked.includes(true) ? '#ff0000' : '#00ff00');
+    });"#.replace("PORT", &port.to_string());
+    let said = Arc::new(Mutex::new(String::new()));
+    let hear = said.clone();
+    let link = super::start(move |l| {
+        println!("browser: {l}");
+        hear.lock().unwrap().push_str(&l);
+    })
+    .expect("the browser starts");
     let mut b = Bench { nui, link, calls: Vec::new() };
     b.until("page loaded", |b| b.nui.dui_available(RES, dui));
     let txd = b.nui.create_txd(RES, "t").unwrap();
@@ -185,6 +224,29 @@ fn an_in_world_page_in_the_real_browser() {
         b.calls.iter().any(|c| c.1 == "visible")
     });
     assert!(still > 0, "the last picture stays while it's hidden");
+
+    // The graphics driver restarts: the page opens again with a new picture.
+    super::win::LOSE.store(true, std::sync::atomic::Ordering::Relaxed);
+    b.until("picture after a lost device", |b| b.nui.texture_surface("t", "page").is_some_and(|id| id != id2 && super::look_at(id).is_some()));
+    assert!(super::look_at(id2).is_none());
+
+    // A page from the web reaches neither the local service nor the resource's callbacks.
+    b.calls.clear();
+    b.nui.dui_set_url(RES, dui, "http://example.com/").unwrap();
+    let id = b.nui.texture_surface("t", "page").unwrap();
+    let mut colour = 0;
+    b.until("web page tried", |_| {
+        colour = super::look_at(id).map_or(0, |f| at(f.full(), 640, 300));
+        [0xFF00_FF00, 0xFFFF_0000, 0xFF00_00FF].contains(&colour)
+    });
+    println!("web page: {colour:08X}, the service heard {:?}, callbacks {:?}", reached.lock().unwrap(), b.calls);
+    assert_eq!(colour, 0xFF00_FF00);
+    assert!(b.calls.is_empty());
+    // Nor can a page be opened there by a name that hides the address.
+    b.nui.dui_set_url(RES, dui, &format!("http://inside.sixm.test:{port}/page")).unwrap();
+    b.until("local page refused", |_| said.lock().unwrap().contains("refused a request to inside.sixm.test"));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(reached.lock().unwrap().is_empty(), "{:?}", reached.lock().unwrap());
 
     b.nui.resource_stopped(RES);
     b.until("closed", |_| super::surfaces(|s, _| s.is_empty()));

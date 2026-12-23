@@ -45,8 +45,16 @@ natives (`RegisterNuiCallback(name, (data, cb) => ...)`, `SendNUIMessage(object)
   resource's callbacks. A request to another resource's files or callbacks is refused (403) whatever the URL
   says: the page is known by the view it runs in. Streamed game assets are never served to pages. Unlike
   FiveM, one resource's page can't load another resource's pictures; ship them in the resource that uses them.
-- **This computer is off limits.** Requests to `localhost`, `127.x` and `[::1]` are refused, so a server's page
-  can't reach SixM's local dashboard or other local services. Other internet addresses load as on any web page.
+- **This computer and the local network are off limits.** Requests to `localhost`, `127.x`, `[::1]` and private
+  addresses (`192.168.x`, `10.x`, `172.16.x` to `172.31.x`, `169.254.x`, `100.64.x` to `100.127.x`, IPv6 local ones) are
+  refused, so a server's page can't reach SixM's local dashboard, the player's router or other devices. A page or
+  frame that goes to a web address opens only if its name doesn't lead to one of those. For everything else a page
+  asks for by name, and for WebSockets and WebRTC, SixM turns on the browser's own Local Network Access checks and
+  denies the permission. Those checks are a WebView2 feature flag that Microsoft may change, and a name whose address
+  changes between SixM's look-up and the browser's still opens. Other internet addresses load as on any web page.
+- **Callbacks are for the resource's own pages.** They are answered only for its own files
+  (`https://sixm-nui-<resource>`, `https://cfx-nui-<resource>`) and, if the manifest's `ui_page` is a web address, for that
+  site. Frames from elsewhere (ads, say) and web pages opened with `CreateDui` get 403.
 - **Focus always comes back.** The game gets its keyboard and cursor back when the script lets go, the page fails
   to load or crashes, its resource stops, the session ends, or the browser goes away. Script key mappings and
   SixM's F8 menu don't react to keys typed into a page.
@@ -83,8 +91,10 @@ DrawSpritePoly(x1, y1, z1, x2, y2, z2, x3, y3, z3, 255, 255, 255, 255, 'my_tv', 
 | `DrawSpritePoly(...)` (also `DrawTexturedPoly`) | The texture on a triangle in the world, this frame. It shows from one side only, as in FiveM. |
 | `DrawSprite(dict, name, x, y, width, height, heading, r, g, b, a)` | The texture on the player's screen, this frame. |
 
-Pages call back with `fetch('https://<resource>/<name>')` and `RegisterNUICallback`, like any page, and follow the
-same rules about files, other resources and this computer. They never get the keyboard.
+Pages from the resource's own files call back with `fetch('https://<resource>/<name>')` and `RegisterNUICallback`, like
+any page. All follow the same rules about files, other resources, this computer and the local network. They never
+get the keyboard. A page from the web can't use callbacks (unlike FiveM), and runs in the browser's InPrivate mode:
+its cookies and storage are gone once such pages close, so the next server doesn't see them.
 
 **Frame budget.** Screens can't take the game's frame rate with them:
 
@@ -95,10 +105,13 @@ same rules about files, other resources and this computer. They never get the ke
 - The overlay draws up to 1.5 million screen pixels of pages at full detail, then in 2x2 blocks, and at most 3
   million samples a repaint, the nearest pages first, on its own thread.
 - A resource may open 16 pages in a row, then two a second; until then a page waits and only its newest address counts.
-- 8 pages a resource, 16 in all, and at most eight full HD pages' worth of pixels.
+- 8 pages a resource, 16 in all, and at most eight full HD pages' worth of pixels. 64 texture dictionaries and 64
+  textures a resource, 256 of each in all.
 
 **Cleanup.** A resource's pages, pictures and textures go when it stops, when the session ends, or when the browser
-goes away. A page that fails to load or crashes closes, with a line in the log.
+goes away. A page that fails to load or crashes closes, with a line in the log. A texture dictionary that several
+resources made stays until the last of them stops. If the graphics driver restarts, pages open again from their address;
+messages sent before that have to be sent again (`IsDuiAvailable` is false until the page is back).
 
 **What differs from FiveM:**
 
@@ -160,7 +173,8 @@ See [LEGAL.md](../../LEGAL.md) sections 8 and 10.
 - In-world pages: addresses, limits, messages, mouse and cleanup, the copy budget and the rasterizer in
   `cargo test -p sixm-nui`; the example screen and JavaScript against the mock browser; and
   [`browser_test.rs`](../../client/src/sixm/nui/browser_test.rs) opens the example screen in the real WebView2, checks its picture,
-  a message, a click, the picture rate, hiding and closing. It runs in the `browser` suite of the
+  a message, a click, the picture rate, hiding, a lost graphics device and closing, and that a page from the web reaches
+  neither a local service nor the resource's callbacks. It runs in the `browser` suite of the
   [headless Windows workflow](../../.github/workflows/sixm-windows-headless.yml).
 
 **Not verified in game yet.** To check on a VODKA PC: pages show over the game and are see-through; clicks pass

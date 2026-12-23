@@ -18,7 +18,8 @@
 //!   the game wants it.
 //! - **Requests.** Every request a page makes passes [`route`]: its own files are answered from the asset cache
 //!   on this thread, its own callbacks are held (a WebView2 deferral) until its script answers, other
-//!   resources' files and callbacks and this computer's services are refused, and the rest goes out as usual.
+//!   resources' files and callbacks, this computer and the local network are refused, and the rest goes out as
+//!   usual (a page's or frame's own address once its name is looked up).
 //! - **Hardening.** No pop-up windows, downloads, permission prompts (camera, microphone, location...),
 //!   script dialogs, context menus, zoom or status bar; navigation away from a file page's own origin is
 //!   cancelled; SmartScreen reputation checks are off (the pages are the server's own files, and this keeps
@@ -54,9 +55,23 @@ const WAKE_CLASS: PCWSTR = windows::core::w!("SixMNuiWake");
 /// The overlay's class (client/src/overlay/win.rs): never mistaken for the game's window.
 const OVERLAY_CLASS: &str = "ReVIvedOverlay";
 const FOLLOW_TIMER: usize = 1;
+/// To the wake window: a name was looked up ([`Check`]).
+const WM_CHECKED: u32 = WM_APP + 1;
+/// Names looked up at once. More page openings than that are refused.
+const MAX_CHECKS: usize = 16;
+/// The browser's own guard for what we don't see (WebSockets, WebRTC, and names that lead to another address by the
+/// time it connects): pages from the web need a permission to reach private addresses, and every permission is denied
+/// (`hook`). Off in WebView2 unless asked for.
+const BROWSER_ARGS: &str = "--autoplay-policy=no-user-gesture-required --enable-features=msWebViewAllowLocalNetworkAccessChecks,LocalNetworkAccessChecks,LocalNetworkAccessChecksWebSockets,LocalNetworkAccessChecksWebTransport,LocalNetworkAccessChecksWebRTC";
 
 #[path = "offscreen.rs"]
 mod offscreen;
+#[cfg(test)]
+pub(super) use offscreen::LOSE;
+
+/// Tests run this in every page, also those from the web.
+#[cfg(test)]
+pub(super) static PROBE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 type Log = Box<dyn Fn(String) + Send + Sync>;
 
@@ -94,7 +109,16 @@ struct Pending {
     view: ViewId,
     args: ICoreWebView2WebResourceRequestedEventArgs,
     deferral: ICoreWebView2Deferral,
-    origin: String,
+    /// The page's origin, if it may read the answer.
+    origin: Option<String>,
+}
+
+/// A page or frame that is about to open an address on the web, while its name is looked up.
+struct Check {
+    view: ViewId,
+    host: String,
+    args: ICoreWebView2WebResourceRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
 }
 
 struct State {
@@ -104,6 +128,9 @@ struct State {
     /// Views waiting for the game's window to exist.
     waiting: Vec<(ViewId, String, String)>,
     pending: HashMap<u64, Pending>,
+    checks: HashMap<u64, Check>,
+    /// Look-ups that finished: the check and whether the name leads to a private address.
+    checked: (mpsc::Sender<(u64, bool)>, mpsc::Receiver<(u64, bool)>),
     next_request: u64,
     focus: FocusState,
     cursor_shown: bool,
@@ -115,6 +142,8 @@ struct State {
     /// This thread's own message window, and what in-world pages share (made for the first one).
     wake: HWND,
     graphics: Option<offscreen::Graphics>,
+    /// Declared after `graphics`, so its compositor goes first.
+    queue: Option<windows::System::DispatcherQueueController>,
 }
 
 type Shared = Rc<RefCell<State>>;
@@ -159,6 +188,8 @@ fn run(cmds: mpsc::Receiver<Command>, events: mpsc::Sender<Event>, ready: mpsc::
         views: HashMap::new(),
         waiting: Vec::new(),
         pending: HashMap::new(),
+        checks: HashMap::new(),
+        checked: mpsc::channel(),
         next_request: 1,
         focus: FocusState::default(),
         cursor_shown: false,
@@ -169,6 +200,7 @@ fn run(cmds: mpsc::Receiver<Command>, events: mpsc::Sender<Event>, ready: mpsc::
         devtools,
         wake,
         graphics: None,
+        queue: None,
     }));
     STATE.with(|s| *s.borrow_mut() = Some((state.clone(), cmds)));
     let _ = ready.send(Ok(wake.0 as isize));
@@ -220,7 +252,7 @@ fn environment() -> Result<ICoreWebView2Environment, String> {
     let folder = wide(&folder.to_string_lossy());
     let options = CoreWebView2EnvironmentOptions::default();
     // SAFETY: setting a string option before the options object is handed to WebView2.
-    unsafe { options.set_additional_browser_arguments("--autoplay-policy=no-user-gesture-required".into()) };
+    unsafe { options.set_additional_browser_arguments(BROWSER_ARGS.into()) };
     let options: ICoreWebView2EnvironmentOptions = options.into();
     let (tx, rx) = mpsc::channel();
     CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
@@ -242,6 +274,10 @@ extern "system" fn wake_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT
     match msg {
         WM_APP => {
             drain();
+            LRESULT(0)
+        }
+        WM_CHECKED => {
+            checked();
             LRESULT(0)
         }
         WM_TIMER if w.0 == FOLLOW_TIMER => {
@@ -561,6 +597,8 @@ fn set_up(controller: &ICoreWebView2Controller, view: &ViewId, url: &str, init_s
             let _ = s8.SetIsReputationCheckingRequired(false);
         }
         add_script(&webview, init_script)?;
+        #[cfg(test)]
+        add_script(&webview, &PROBE.lock().unwrap())?;
         webview.AddWebResourceRequestedFilter(&wide("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
         hook(&webview, view, url)?;
         webview.Navigate(&wide(url))?;
@@ -756,10 +794,10 @@ fn read_body(stream: Option<IStream>, max: usize) -> Vec<u8> {
     out
 }
 
-fn cors(origin: &str, content_type: &str) -> String {
-    format!(
-        "Content-Type: {content_type}\r\nAccess-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nCache-Control: no-store"
-    )
+/// Answer headers. Only the resource's own origin may read the answer from another host name.
+fn cors(origin: Option<&str>, content_type: &str) -> String {
+    let allow = origin.map(|o| format!("\r\nAccess-Control-Allow-Origin: {o}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type")).unwrap_or_default();
+    format!("Content-Type: {content_type}\r\nCache-Control: no-store{allow}")
 }
 
 fn reason(status: u16) -> &'static str {
@@ -803,43 +841,104 @@ fn on_request(st: &Shared, view: &ViewId, args: ICoreWebView2WebResourceRequeste
         let Some(env) = s.env.clone() else { return };
         (s.snap.clone(), env)
     };
-    let origin = header(&req, "Origin").filter(|o| !o.is_empty() && o != "null").or_else(|| route::origin(&view.resource).map(|o| o.trim_end_matches('/').to_string())).unwrap_or_else(|| "*".into());
-    match route(&snap, &view.resource, &Request { method, url: uri }) {
-        Route::Pass => {}
+    let from = header(&req, "Origin").filter(|o| !o.is_empty());
+    let own = from.clone().filter(|o| route::own_origin(&snap, &view.resource, o));
+    let origin = own.as_deref();
+    match route(&snap, &view.resource, &Request { method, url: uri.clone(), origin: from }) {
+        Route::Pass => {
+            let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT(0);
+            // SAFETY: a query on the live event.
+            let page = unsafe { args.ResourceContext(&mut context) }.is_ok() && context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT;
+            if let Some(host) = route::name_to_check(&uri).filter(|_| page) {
+                check(st, &env, view, host, args);
+            }
+        }
         Route::File { path, mime, head } => {
             let body = match std::fs::metadata(&path) {
-                Ok(m) if m.len() > MAX_FILE => return answer(&env, &args, 413, &cors(&origin, "text/plain"), b"file too large"),
+                Ok(m) if m.len() > MAX_FILE => return answer(&env, &args, 413, &cors(origin, "text/plain"), b"file too large"),
                 Ok(_) if head => Ok(Vec::new()),
                 Ok(_) => std::fs::read(&path),
                 Err(e) => Err(e),
             };
             match body {
-                Ok(b) => answer(&env, &args, 200, &cors(&origin, mime), &b),
-                Err(_) => answer(&env, &args, 404, &cors(&origin, "text/plain"), b"not in the cache"),
+                Ok(b) => answer(&env, &args, 200, &cors(origin, mime), &b),
+                Err(_) => answer(&env, &args, 404, &cors(origin, "text/plain"), b"not in the cache"),
             }
         }
-        Route::Preflight => answer(&env, &args, 204, &cors(&origin, "text/plain"), b""),
+        Route::Preflight => answer(&env, &args, 204, &cors(origin, "text/plain"), b""),
         Route::Refuse { status, why } => {
             let s = st.borrow();
             (s.log)(format!("nui: [{}] refused a request: {why}", view.resource));
             drop(s);
-            answer(&env, &args, status, &cors(&origin, "text/plain; charset=utf-8"), why.as_bytes());
+            answer(&env, &args, status, &cors(origin, "text/plain; charset=utf-8"), why.as_bytes());
         }
         Route::Callback { name } => {
             // SAFETY: reading the body stream of the live request.
             let body = read_body(unsafe { req.Content() }.ok(), MAX_CALLBACK_BODY);
             if body.len() > MAX_CALLBACK_BODY {
-                return answer(&env, &args, 413, &cors(&origin, "text/plain"), b"callback body too large");
+                return answer(&env, &args, 413, &cors(origin, "text/plain"), b"callback body too large");
             }
             // SAFETY: a deferral keeps the request open until `respond` completes it.
             let Ok(deferral) = (unsafe { args.GetDeferral() }) else { return };
             let mut s = st.borrow_mut();
             let request = s.next_request;
             s.next_request += 1;
-            s.pending.insert(request, Pending { view: view.clone(), args, deferral, origin });
+            s.pending.insert(request, Pending { view: view.clone(), args, deferral, origin: own });
             let _ = s.events.send(Event::Callback { request, view: view.clone(), name, body });
         }
     }
+}
+
+/// Holds a page's or frame's opening until its host's name is looked up: the browser's own guard is about what
+/// a page asks for, not about where it goes itself.
+fn check(st: &Shared, env: &ICoreWebView2Environment, view: &ViewId, host: String, args: ICoreWebView2WebResourceRequestedEventArgs) {
+    if st.borrow().checks.len() >= MAX_CHECKS {
+        return answer(env, &args, 429, &cors(None, "text/plain"), b"too many pages are opening");
+    }
+    // SAFETY: a deferral keeps the request open until `finish_check` completes it.
+    let Ok(deferral) = (unsafe { args.GetDeferral() }) else { return };
+    let mut s = st.borrow_mut();
+    let id = s.next_request;
+    s.next_request += 1;
+    let (done, wake) = (s.checked.0.clone(), s.wake.0 as isize);
+    s.checks.insert(id, Check { view: view.clone(), host: host.clone(), args, deferral });
+    drop(s);
+    let started = std::thread::Builder::new().name("sixm-nui-name".into()).spawn(move || {
+        use std::net::ToSocketAddrs;
+        // A name that can't be looked up here (a proxy may do it) is left to the browser.
+        let private = (host.as_str(), 443).to_socket_addrs().is_ok_and(|mut all| all.any(|a| route::inside(a.ip())));
+        let _ = done.send((id, private));
+        // SAFETY: posting a message to our own message-only window; a stale handle just fails.
+        let _ = unsafe { PostMessageW(Some(HWND(wake as *mut _)), WM_CHECKED, WPARAM(0), LPARAM(0)) };
+    });
+    if started.is_err() {
+        finish_check(st, id, Some("the address couldn't be checked"));
+    }
+}
+
+fn checked() {
+    let Some(st) = shared() else { return };
+    let done: Vec<(u64, bool)> = st.borrow().checked.1.try_iter().collect();
+    for (id, private) in done {
+        finish_check(&st, id, private.then_some(route::PRIVATE));
+    }
+}
+
+/// Lets a held page go on, or refuses it. Nothing if it is over already.
+fn finish_check(st: &Shared, id: u64, refuse: Option<&str>) {
+    let (c, env) = {
+        let mut s = st.borrow_mut();
+        let Some(c) = s.checks.remove(&id) else { return };
+        if let Some(why) = refuse {
+            (s.log)(format!("nui: [{}] refused a request to {}: {why}", c.view.resource, c.host));
+        }
+        (c, s.env.clone())
+    };
+    if let (Some(why), Some(env)) = (refuse, env) {
+        answer(&env, &c.args, 403, &cors(None, "text/plain; charset=utf-8"), why.as_bytes());
+    }
+    // SAFETY: completing the deferral we took for this request, once.
+    let _ = unsafe { c.deferral.Complete() };
 }
 
 fn respond(st: &Shared, request: u64, r: Response) {
@@ -849,25 +948,29 @@ fn respond(st: &Shared, request: u64, r: Response) {
         (p, s.env.clone())
     };
     if let Some(env) = env {
-        answer(&env, &p.args, r.status, &cors(&p.origin, r.content_type), &r.body);
+        answer(&env, &p.args, r.status, &cors(p.origin.as_deref(), r.content_type), &r.body);
     }
     // SAFETY: completing the deferral we took for this request, once.
     let _ = unsafe { p.deferral.Complete() };
 }
 
 fn close(st: &Shared, view: &ViewId) {
-    let (v, stale) = {
+    let (v, stale, checks) = {
         let mut s = st.borrow_mut();
+        let checks: Vec<u64> = s.checks.iter().filter(|(_, c)| c.view == *view).map(|(id, _)| *id).collect();
         s.waiting.retain(|(w, ..)| w != view);
         let stale: Vec<u64> = s.pending.iter().filter(|(_, p)| p.view == *view).map(|(id, _)| *id).collect();
-        (s.views.remove(view), stale)
+        (s.views.remove(view), stale, checks)
     };
+    for id in checks {
+        finish_check(st, id, Some("the page closed"));
+    }
     for id in stale {
         respond(st, id, Response::error(503, "the page closed"));
     }
     if let Some(v) = v {
         if let Some(o) = v.offscreen {
-            o.close();
+            drop(o);
             super::surfaces(|s, _| s.close(view.surface.unwrap_or(0)));
         }
         // SAFETY: closing our own controller and window, once (the view was removed from the map).

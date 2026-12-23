@@ -12,6 +12,7 @@
 
 use std::sync::{mpsc, Arc};
 
+use sixm_lua_client::sixm_nui::route;
 use sixm_lua_client::sixm_nui::surface::Frame;
 use sixm_lua_client::sixm_nui::{Button, Event, Mouse, ViewId};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -22,7 +23,6 @@ use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFrameP
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
-use windows::System::DispatcherQueueController;
 use windows::UI::Composition::{Compositor, ContainerVisual};
 use windows::Win32::Foundation::{HMODULE, HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
@@ -40,13 +40,15 @@ use super::{send, set_up, to_win, Shared, View, CAPTURE_MS, CAPTURE_TIMER, VIEW_
 /// What all in-world pages share.
 #[derive(Clone)]
 pub(super) struct Graphics {
-    /// The compositor needs a dispatcher queue on this thread for as long as it lives.
-    _queue: DispatcherQueueController,
     compositor: Compositor,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     winrt: IDirect3DDevice,
 }
+
+/// Tests set this to act as if the graphics driver restarted, once.
+#[cfg(test)]
+pub(in super::super) static LOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// One in-world page's rendering and capture.
 pub(super) struct Offscreen {
@@ -66,9 +68,9 @@ pub(super) struct Offscreen {
     buttons: i32,
 }
 
-impl Offscreen {
-    pub(super) fn close(self) {
-        if let Some(f) = self.held {
+impl Drop for Offscreen {
+    fn drop(&mut self) {
+        if let Some(f) = self.held.take() {
             let _ = f.Close();
         }
         let _ = self.session.Close();
@@ -76,15 +78,25 @@ impl Offscreen {
     }
 }
 
-fn graphics() -> Result<Graphics> {
+/// The dispatcher queue a compositor needs on this thread. It is kept as soon as it is made, whatever fails
+/// after it, so a page that tries again doesn't make a second one.
+fn queue(st: &Shared) -> Result<()> {
+    if st.borrow().queue.is_some() {
+        return Ok(());
+    }
     // SAFETY: a dispatcher queue for this thread, which runs a message loop (win.rs `run`) and has none yet:
-    // this is called once, before the first compositor.
-    let queue = unsafe {
+    // the one ever made here is kept in the state until the thread ends.
+    let made = unsafe {
         CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_NONE })?
     };
+    st.borrow_mut().queue = Some(made);
+    Ok(())
+}
+
+fn graphics() -> Result<Graphics> {
     let compositor = Compositor::new()?;
     let (device, context, winrt) = any_device()?;
-    Ok(Graphics { _queue: queue, compositor, device, context, winrt })
+    Ok(Graphics { compositor, device, context, winrt })
 }
 
 fn any_device() -> Result<(ID3D11Device, ID3D11DeviceContext, IDirect3DDevice)> {
@@ -97,6 +109,10 @@ fn any_device() -> Result<(ID3D11Device, ID3D11DeviceContext, IDirect3DDevice)> 
 impl Graphics {
     /// The graphics driver restarted (or the card went away): nothing on this device works any more.
     fn lost(&self) -> bool {
+        #[cfg(test)]
+        if LOSE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
         // SAFETY: a query on our own device.
         unsafe { self.device.GetDeviceRemovedReason() }.is_err()
     }
@@ -130,7 +146,7 @@ pub(super) fn open(st: &Shared, view: ViewId, url: &str, init_script: &str, size
     let g = match g {
         Some(mut g) if g.lost() => g.renew().map(|()| g),
         Some(g) => Ok(g),
-        None => graphics(),
+        None => queue(st).and_then(|()| graphics()),
     };
     let g = match g {
         Ok(g) => g,
@@ -155,13 +171,15 @@ fn make(g: &Graphics, env: &ICoreWebView2Environment, view: &ViewId, url: &str, 
         let instance = GetModuleHandleW(None)?;
         CreateWindowExW(WINDOW_EX_STYLE::default(), VIEW_CLASS, PCWSTR::null(), WINDOW_STYLE::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(instance.into()), None)?
     };
-    let made = controller(&env, hwnd).and_then(|composition| {
+    // A web address leaves nothing behind for the next server: no cookies, storage or cache.
+    let private = !route::origin(&view.resource).is_some_and(|o| url.starts_with(&o));
+    let made = controller(&env, hwnd, private).and_then(|composition| {
         let controller: ICoreWebView2Controller = composition.cast()?;
         let made = attach(g, composition, &controller, size).and_then(|o| Ok((set_up(&controller, view, url, init_script, devtools), o)));
         match made {
             Ok((Ok(webview), o)) => Ok(View { hwnd, controller, webview, interactive: false, offscreen: Some(o) }),
             Ok((Err(e), o)) => {
-                o.close();
+                drop(o);
                 // SAFETY: closing the controller we just made, once.
                 let _ = unsafe { controller.Close() };
                 Err(e)
@@ -180,12 +198,18 @@ fn make(g: &Graphics, env: &ICoreWebView2Environment, view: &ViewId, url: &str, 
     made
 }
 
-fn controller(env: &ICoreWebView2Environment3, hwnd: HWND) -> Result<ICoreWebView2CompositionController> {
+fn controller(env: &ICoreWebView2Environment3, hwnd: HWND, private: bool) -> Result<ICoreWebView2CompositionController> {
     let (tx, rx) = mpsc::channel();
-    let env = env.clone();
+    let env: ICoreWebView2Environment10 = env.cast()?;
+    // SAFETY: options of our own, set before they are used.
+    let options = unsafe {
+        let o = env.CreateCoreWebView2ControllerOptions()?;
+        o.SetIsInPrivateModeEnabled(private)?;
+        o
+    };
     CreateCoreWebView2CompositionControllerCompletedHandler::wait_for_async_operation(
         // SAFETY: WebView2's documented call, with our own window as the parent.
-        Box::new(move |handler| unsafe { env.CreateCoreWebView2CompositionController(hwnd, &handler) }.map_err(webview2_com::Error::WindowsError)),
+        Box::new(move |handler| unsafe { env.CreateCoreWebView2CompositionControllerWithOptions(hwnd, &options, &handler) }.map_err(webview2_com::Error::WindowsError)),
         Box::new(move |hr, c| {
             hr?;
             let _ = tx.send(c);
@@ -222,11 +246,6 @@ fn attach(g: &Graphics, composition: ICoreWebView2CompositionController, control
         controller.SetBounds(RECT { left: 0, top: 0, right: w, bottom: h })?;
         controller.SetIsVisible(true)?;
     }
-    let item = GraphicsCaptureItem::CreateFromVisual(&root)?;
-    // Three buffers: one may wait for its turn while the page draws the next.
-    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&g.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 3, SizeInt32 { Width: w, Height: h })?;
-    let session = pool.CreateCaptureSession(&item)?;
-    let _ = session.SetIsCursorCaptureEnabled(false);
     let desc = D3D11_TEXTURE2D_DESC {
         Width: size.0,
         Height: size.1,
@@ -242,14 +261,21 @@ fn attach(g: &Graphics, composition: ICoreWebView2CompositionController, control
     // SAFETY: a texture on our own device; only writes our out-parameter.
     unsafe { g.device.CreateTexture2D(&desc, None, Some(&mut staging))? };
     let staging = staging.ok_or(windows::Win32::Foundation::E_POINTER)?;
-    session.StartCapture()?;
-    Ok(Offscreen { size, composition, _root: root, pool, session, context: g.context.clone(), staging, held: None, visible: true, at: POINT::default(), buttons: 0 })
+    let item = GraphicsCaptureItem::CreateFromVisual(&root)?;
+    // Three buffers: one may wait for its turn while the page draws the next.
+    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&g.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 3, SizeInt32 { Width: w, Height: h })?;
+    let session = pool.CreateCaptureSession(&item)?;
+    let _ = session.SetIsCursorCaptureEnabled(false);
+    let o = Offscreen { size, composition, _root: root, pool, session, context: g.context.clone(), staging, held: None, visible: true, at: POINT::default(), buttons: 0 };
+    o.session.StartCapture()?;
+    Ok(o)
 }
 
 /// Every [`CAPTURE_MS`] while in-world pages are open.
 pub(super) fn capture() {
     let Some(st) = super::shared() else { return };
     let mut failed = Vec::new();
+    let mut lost = Vec::new();
     let mut shown = Vec::new();
     {
         let Ok(mut s) = st.try_borrow_mut() else { return };
@@ -292,7 +318,8 @@ pub(super) fn capture() {
         }
         // Pictures just stop when the driver restarts: every page of the old device is over.
         if let Some(why) = s.graphics.as_ref().filter(|g| g.lost()).map(|_| windows::core::Error::from(DXGI_ERROR_DEVICE_REMOVED)) {
-            failed = s.views.iter().filter(|(_, v)| v.offscreen.is_some()).map(|(id, _)| (id.clone(), why.clone())).collect();
+            lost = s.views.iter().filter(|(_, v)| v.offscreen.is_some()).map(|(id, _)| (id.clone(), why.clone())).collect();
+            failed.clear();
             // If there's no new device yet, `open` tries again.
             let _ = s.graphics.as_mut().map(Graphics::renew);
         }
@@ -304,6 +331,9 @@ pub(super) fn capture() {
     }
     for (view, e) in failed {
         send(&st, Event::Failed { view, why: format!("its picture can't be read: {e}") });
+    }
+    for (view, e) in lost {
+        send(&st, Event::Lost { view, why: format!("the graphics driver restarted ({e})") });
     }
 }
 
