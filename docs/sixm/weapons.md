@@ -91,7 +91,55 @@ inventory without drawing them, and GTA VI shows them on the body. The one in th
 - Code: [carry.rs](../../server/src/carry.rs), [back.rs](../../client/src/game/back.rs). Test with
   `revived-bot --back-weapons HEX,HEX`. Not verified in game.
 
+## In the game
+
+The Windows client applies what the server decides and answers only once the game shows it. The decisions are in
+[fighter.rs](../../crates/sixm-lua-client/src/fighter.rs), without any game call, so a mock game tests them. The calls are
+the ones client scripts use ([script_game.rs](../../client/src/game/script_game.rs)). This runs with or without client
+scripts.
+
+- **Health.** The server's newest health is written once. Its revision counts as applied when the game reads that value
+  back, and only then does the server believe the player's own health again. A hit is not taken off a second time in the
+  game: its damage comes with the next health. The same or an older revision, as after a move to another routing bucket,
+  changes nothing.
+- **Armor** goes along, but never holds health up. If the game doesn't show it after three tries, it stays off, and the
+  server's armor still protects the player.
+- **Death and respawn.** A death the server decides is carried out in the game. When GTA VI brings the player back, the
+  client asks the server for the respawn once a second, and reports the player dead until the server agrees.
+  `SixM.RevivePlayer` gets the player up where it lies.
+- **Weapons.** The game reports its weapons, their ammo and the one in hand when they change, at most every 300 ms (ammo
+  alone once a second). A list from the server is compared with that report: what a script gave or took changes, and what
+  the player found or fired since stays. Weapons given while the player is dead arrive with its next life.
+- **Before the game's first report** the server sends no list. What scripts gave or took until then joins that report. After
+  a restart of the game, the server's list wins.
+- **Build checks.** Each group (health, armor, weapons, ammo, revive) is off when the game's code for it isn't what SixM
+  knows. The log says so once, and the rest works. With health off, the game takes hits off by itself, as before.
+
+Limits:
+
+- A weapon or ammo the player finds at the same moment a script changes its weapons can be overruled by the server's list.
+  An ammo gift of three rounds or fewer that crosses with shots can be taken for those shots.
+- GTA VI keeps ammo by type, so two weapons of one type share it, and changing one changes the other.
+- The game may refuse a weapon or cap its ammo. The next report then tells the server what the player really has.
+
+**Not verified in game.** To check, on a server with `resources/pickup-example`:
+
+1. `GiveWeaponToPed` and a weapon pickup put the weapon and its ammo in the player's inventory; `RemoveWeaponFromPed` and
+   `RemoveAllPedWeapons` take it away.
+2. `SetPedAmmo` shows in the game, up and down.
+3. Health and armor pickups and `SetPedArmour` move the bars, and nothing else changes. The armor call was corrected
+   without the game ([natives](natives.md)).
+4. A hit by another player takes the same off in both games, once. A fall reaches the server.
+5. A kill, GTA VI's own respawn and `SixM.RevivePlayer` leave the player alive in every game.
+6. The log has no line that starts with `server health and weapons:`.
+
 ## Tests
+
+[crates/sixm-lua-client/tests/fighter.rs](../../crates/sixm-lua-client/tests/fighter.rs) runs the client's side against the
+mock game, also with each group off or without effect. [server/tests/session/fighter.rs](../../server/tests/session/fighter.rs)
+connects mock games to the real server at 20% loss with reordering: every pickup reward, hits and falls, a kill, respawn and
+revive, a gift during a death, scripts on both sides at once, changes before the first report, a bucket move, and a
+restarted or reconnected game. Each ends with the server and the game holding the same.
 
 [server/tests/session/weapons.rs](../../server/tests/session/weapons.rs) drives the server with real links:
 protocol 5 and 6 builds refused by name; hits under 20% loss with reordering landing exactly once with the server,
@@ -103,8 +151,8 @@ logs deaths and respawns, and asks to respawn after `--respawn-after S`.
 
 ## Not yet
 
-- The game client: applying Loadout, so weapons from scripts and [pickups](pickups.md) reach the player's hands, sending Loadout, Projectile and Explosion, applying Health and Respawn, and sending the weapon of
-  its hits. Until then it applies Hit damage itself and others see the server's health.
+- The game client doesn't send Projectile and Explosion: it has no hook that sees the player throw a grenade, fire a
+  rocket or set off an explosion. `startProjectileEvent` and `explosionEvent` don't run for those.
 - Damage to vehicles and the game's own peds through the server, and validating hits beyond range, rate and life
   (the cheat detection row).
 - Verified in game.

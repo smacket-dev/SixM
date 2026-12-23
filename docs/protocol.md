@@ -461,8 +461,13 @@ the weapon natives, not its source. Weapon, model and explosion numbers are GTA 
 - **Projectiles and explosions.** Dropped if non-finite, a projectile faster than 1000 m/s or starting more than 50 m
   from its sender, an explosion more than 1000 m from its sender, or over 10/s each (burst 30). Otherwise they wait for
   `startProjectileEvent` or `explosionEvent` handlers (cancelable) and go to everyone in the world within 400 m.
-- **Not yet:** the game client sending Loadout, Projectile and Explosion and applying Health (it still applies Hit
-  damage itself and sends weapon 0), damage to vehicles and the game's own peds through this path, and server-side
+- **First report.** The server sends no Loadout until the session's first one from the game. It takes that one whatever
+  revision it names: weapons scripts gave until then are added and those they took away go. A list the server knew before
+  (a game that restarted, or `RemoveAllPedWeapons`) stands instead. If the result differs from the report, or the
+  revision does, it goes back under a new revision.
+- **The game client** names a health revision only once the game shows its values, and doesn't take a Hit's damage off
+  itself. Its Loadouts start with revision 0 each session.
+- **Not yet:** the game client sending Projectile and Explosion, damage to vehicles and the game's own peds through this path, and server-side
   hit validation beyond range and rate (cheat detection is its own roadmap row).
 
 ## Explosions, fire and effects (SixM v0.2, protocol 18; `server/src/effects.rs`, docs/sixm/effects.md)

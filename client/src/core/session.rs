@@ -48,6 +48,8 @@ pub enum FromNet {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToNet {
     State(PlayerState),
+    /// SixM v0.2: the game shows the health the server sent under this revision; states after this one say so.
+    HealthApplied(u8),
     Chat(String),
     /// The local outfit (A77).
     Outfit(Vec<[u32; 2]>),
@@ -55,8 +57,9 @@ pub enum ToNet {
     BackWeapons(Vec<u32>),
     /// A shot the local player fired (B103/A78).
     Shot { origin: [f64; 3], dir: [f32; 3], weapon: u32 },
-    /// B108/A79: the local player's shot hit `target`'s body for `damage` (shooter decides).
-    Hit { target: u8, damage: u16 },
+    /// B108/A79: the local player's shot with `weapon` hit `target`'s body for `damage`, of a full bar of 200 (shooter
+    /// decides).
+    Hit { target: u8, damage: u16, weapon: u32 },
     /// B99: we can host ambient sync (sent once per join when the `ambient` switch is on).
     AmbientOffer(bool),
     /// B99: our ambient entities, as the host (5 Hz).
@@ -434,9 +437,12 @@ impl Session {
                 // B108: the server only delivers hits meant for us (target = us).
                 self.hits_taken += 1;
                 self.damage_taken += u64::from(damage);
+                // SixM v0.2: the server took the damage off already and its health follows; the game then only hears
+                // who it was.
+                let left = if self.scripts.as_ref().is_some_and(|s| s.holds_health()) { 0 } else { damage };
                 if let Ok(mut q) = crate::game::REMOTE_HITS.lock() {
                     if q.len() < MAX_REMOTE_HITS {
-                        q.push((id, damage));
+                        q.push((id, left));
                     }
                 }
                 Some(format!("hit by #{id} for {damage}"))
@@ -780,7 +786,7 @@ impl Session {
         let shots: Vec<([f64; 3], [f32; 3], u32)> =
             crate::game::LOCAL_SHOTS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         // B108: hits too, for the same reason.
-        let hits: Vec<(u8, u16)> = crate::game::LOCAL_HITS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        let hits: Vec<(u8, u16, u32)> = crate::game::LOCAL_HITS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         // The death camera isn't the gameplay camera, so in_world is false while the local player is
         // dead. Keep sending (others must see the death for as long as it lasts) and keep the
         // others' bodies (A74).
@@ -829,6 +835,11 @@ impl Session {
                 if self.last_send_us.is_none_or(|t| now_us.saturating_sub(t) >= SEND_EVERY_US) {
                     self.last_send_us = Some(now_us);
                     self.states_sent += 1;
+                    let mut s = s;
+                    if let Some(v) = self.scripts.as_ref().and_then(|x| x.vitals()) {
+                        v.fill(&mut s);
+                        out.push(ToNet::HealthApplied(v.rev));
+                    }
                     out.push(ToNet::State(s));
                 }
             }
@@ -1101,15 +1112,15 @@ const MAX_REMOTE_HITS: usize = 64;
 
 /// B108: queues `hits` as `ToNet::Hit` when joined as `me`, at most [`MAX_HITS_PER_TICK`]; hits on
 /// ourselves or with no damage are dropped. Returns how many were dropped.
-fn queue_hits(hits: Vec<(u8, u16)>, me: Option<u8>, out: &mut Vec<ToNet>) -> u64 {
+fn queue_hits(hits: Vec<(u8, u16, u32)>, me: Option<u8>, out: &mut Vec<ToNet>) -> u64 {
     let n = hits.len();
     let Some(me) = me else { return n as u64 };
     let before = out.len();
     out.extend(
         hits.into_iter()
-            .filter(|&(target, damage)| target != me && target != 0 && damage > 0)
+            .filter(|&(target, damage, _)| target != me && target != 0 && damage > 0)
             .take(MAX_HITS_PER_TICK)
-            .map(|(target, damage)| ToNet::Hit { target, damage }),
+            .map(|(target, damage, weapon)| ToNet::Hit { target, damage, weapon }),
     );
     (n - (out.len() - before)) as u64
 }
@@ -1390,17 +1401,21 @@ mod tests {
     #[test]
     fn local_hits_go_out_only_when_joined_skip_self_and_are_capped() {
         let mut out = Vec::new();
-        assert_eq!(queue_hits(vec![(2, 30); 3], None, &mut out), 3, "not joined: all dropped");
+        assert_eq!(queue_hits(vec![(2, 30, 7); 3], None, &mut out), 3, "not joined: all dropped");
         assert!(out.is_empty());
-        assert_eq!(queue_hits(vec![(2, 30), (1, 30), (3, 0), (0, 5), (4, 12)], Some(1), &mut out), 3, "self, zero damage, id 0");
-        assert_eq!(out, vec![ToNet::Hit { target: 2, damage: 30 }, ToNet::Hit { target: 4, damage: 12 }]);
+        assert_eq!(queue_hits(vec![(2, 30, 7), (1, 30, 7), (3, 0, 7), (0, 5, 7), (4, 12, 8)], Some(1), &mut out), 3, "self, zero damage, id 0");
+        assert_eq!(out, vec![ToNet::Hit { target: 2, damage: 30, weapon: 7 }, ToNet::Hit { target: 4, damage: 12, weapon: 8 }]);
         out.clear();
-        assert_eq!(queue_hits(vec![(2, 1); MAX_HITS_PER_TICK + 5], Some(1), &mut out), 5, "backlog over the cap");
+        assert_eq!(queue_hits(vec![(2, 1, 7); MAX_HITS_PER_TICK + 5], Some(1), &mut out), 5, "backlog over the cap");
         assert_eq!(out.len(), MAX_HITS_PER_TICK);
     }
 
+    /// Tests that use `REMOTE_HITS` run one at a time.
+    static HITS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn hits_on_us_reach_the_game() {
+        let _hits = HITS.lock().unwrap_or_else(|e| e.into_inner());
         let mut s = Session::new();
         s.on_net(FromNet::Joined { player_id: 1, players: vec![(2, "shooter".into())] });
         crate::game::REMOTE_HITS.lock().unwrap().clear();
@@ -1410,6 +1425,29 @@ mod tests {
         let q: Vec<(u8, u16)> = std::mem::take(&mut *crate::game::REMOTE_HITS.lock().unwrap());
         assert_eq!(q, vec![(2, 40), (2, 25)]);
         assert!(s.summary().contains("hits sent 0 taken 2 (damage 65) dropped 0"));
+    }
+
+    /// SixM v0.2: once the game shows the server's health, states carry it on the server's scale after saying so, and a
+    /// hit only names the shooter.
+    #[test]
+    fn the_servers_health_goes_back_in_our_states_and_hits_take_nothing_twice() {
+        use crate::sixm::game_bridge as bridge;
+        let _one = crate::sixm::scripts::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _hits = HITS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = Session::new();
+        s.scripts = Some(crate::sixm::scripts::Scripts::new(None));
+        s.on_net(FromNet::Joined { player_id: 1, players: vec![(2, "shooter".into())] });
+        s.on_net(FromNet::Event(Event::Health { id: 1, health: 120, armor: 30, rev: 4 }));
+        let body = sixm_lua_client::LocalBody { health: 60.0, max_health: 100.0, ..Default::default() };
+        *bridge::SNAPSHOT.lock().unwrap() = Some(std::sync::Arc::new(bridge::Snapshot { body: Some(body), ..Default::default() }));
+        let out = s.tick(&mut MockGame::new(), 1_000_000);
+        let i = out.iter().position(|m| *m == ToNet::HealthApplied(4)).expect("said first");
+        assert!(matches!(&out[i + 1], ToNet::State(p) if (p.health, p.armor) == (120, 30)), "{:?}", out[i + 1]);
+        crate::game::REMOTE_HITS.lock().unwrap().clear();
+        s.on_net(FromNet::Event(Event::Hit { id: 2, target: 1, damage: 40, weapon: 0, component: 0, flags: 0, time_ms: 0 }));
+        assert_eq!(std::mem::take(&mut *crate::game::REMOTE_HITS.lock().unwrap()), [(2, 0)]);
+        *bridge::SNAPSHOT.lock().unwrap() = None;
+        bridge::ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn car(key: u16) -> AmbientEntity {

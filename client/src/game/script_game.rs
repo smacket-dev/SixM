@@ -8,8 +8,8 @@
 //! uses: each group of natives is on only if every game command it calls still has the bytes SixM was written
 //! against (build 1.0.2.1 as VODKA v0.7.0 maps it, see docs/sixm/vodka-facts.md). A group that fails is off
 //! with the command's name as the reason, and scripts that call it get one log line and nothing done (see
-//! `crates/sixm-lua-client/src/game.rs`). Armour uses two commands found by name hash in the running game
-//! (the SHVI list, as the F8 menu's armour row does): it is off when they aren't there.
+//! `crates/sixm-lua-client/src/game.rs`). Armour uses three commands found by name hash in the running game
+//! (as the F8 menu's armour row does): it is off when they aren't there, or what they read can't be armour.
 //!
 //! **Blips and subtitles** use the game's own map and subtitle line through viper-rt's `engine::gameui`, the
 //! routines the player blips (`blips.rs`) already check: script blips are off when those differ, area blips
@@ -17,13 +17,17 @@
 //! GPS routes to blips aren't mapped for this build: `SetBlipRoute` is off with that reason.
 use super::*;
 use crate::sixm::game_bridge::{self as bridge, ModelIndex, Op, Snapshot};
-use sixm_lua_client::{remote_player, AnimPlay, Blip, BlipAt, BlipInfo, Entity, EntityInfo, EntityKind, Feature, Weather, BONE_TAG, LOCAL_PED};
+use sixm_lua_client::{remote_player, AnimPlay, Blip, BlipAt, BlipInfo, Entity, EntityInfo, EntityKind, Feature, LocalBody, Weather, BONE_TAG, LOCAL_PED};
 use viper_rt::engine::gameui as ui;
 use std::sync::Arc;
 
-/// SHVI names (tools/shvi), as the F8 menu's armour row uses them: `(ped) -> i32`, `(ped, i32 slot, i32)`.
-const N_GET_PED_ARMOUR: u64 = 0x6FC6_758E_4241_EB7C;
-const N_SET_PED_ARMOUR_IN_SLOT: u64 = 0xC335_7AF4_A6E5_DEC9;
+/// Armour, one of the ped's vitals: `(ped, i32 slot) -> f32`, the same for its maximum, and `(ped, f32, i32 slot)`,
+/// as both native databases have them (docs/sixm/natives.md; SHVI calls the last two GET_PED_MAX_ARMOUR_IN_SLOT and
+/// SET_PED_ARMOUR_IN_SLOT). NOT verified in game: see [`armour_reading`] for what is refused.
+const N_VI_GET_PED_VITAL: u64 = 0x8A0D_0444_46E8_FB87;
+pub(super) const N_VI_GET_PED_VITAL_MAX: u64 = 0x9B2B_5774_6024_69A3;
+pub(super) const N_VI_SET_PED_VITAL: u64 = 0xC335_7AF4_A6E5_DEC9;
+pub(super) const ARMOUR_SLOT: i32 = 0;
 /// SixM v0.2 (protocol 18): SHVI names (tools/shvi), signatures as GTA V's: `ADD_EXPLOSION(x, y, z, type, scale,
 /// audible, invisible, shake, noDamage)`, `ADD_OWNED_EXPLOSION(ped, x, y, z, type, scale, audible, invisible,
 /// shake)`, `STOP_FIRE_IN_RANGE(x, y, z, radius)`. Not verified in game: the groups are off when a name isn't
@@ -67,6 +71,32 @@ fn cstr(s: &str) -> std::ffi::CString {
 
 /// joaat("WEAPON_UNARMED").
 const WEAPON_UNARMED: u32 = 0xA271_9263;
+/// What the game holds when nothing is: no weapon either.
+const NO_WEAPON: u32 = 0x5595_784F;
+/// How often the local player's ammo is read again when nothing else changed.
+const ARMS_EVERY: Duration = Duration::from_millis(250);
+
+/// What an armour reading says, next to the ped's `(health, max)`.
+#[derive(Debug, PartialEq)]
+enum Armour {
+    Is(f32, f32),
+    /// Can't be told from health right now.
+    Unsure,
+    /// Not armour: the commands mean something else in this game.
+    No,
+}
+
+/// Judges an armour reading. The commands were matched by hash only, so a number that can't be armour, or that is the
+/// ped's health, turns armour off instead of a wrong value being written.
+fn armour_reading(value: f32, max: f32, health: (f32, f32)) -> Armour {
+    if !value.is_finite() || !max.is_finite() || !(1.0..=1000.0).contains(&max) || !(-0.5..=max + 0.5).contains(&value) {
+        return Armour::No;
+    }
+    if (value, max) == health {
+        return if value < max { Armour::No } else { Armour::Unsure };
+    }
+    Armour::Is(value.max(0.0), max)
+}
 /// How long a car may take before a ped gets in, and a weapon before it is drawn.
 const ENTER_TIMEOUT: Duration = Duration::from_secs(8);
 const ARM_TIMEOUT: Duration = Duration::from_secs(5);
@@ -83,9 +113,11 @@ pub(super) fn group_off(f: Feature) -> bool {
 
 /// Checks the game commands each group of natives calls (handler and command-table entry, as `install` does).
 pub(super) fn validate(base: usize) {
-    let groups: [(Feature, Vec<viper_rt::layout::Command>); 5] = [
+    let groups: [(Feature, Vec<viper_rt::layout::Command>); 7] = [
         (Feature::Health, vec![g::SET_ENTITY_HEALTH]),
         (Feature::Weapons, vec![g::REMOVE_WEAPON_FROM_PED, g::SET_CURRENT_PED_WEAPON]),
+        (Feature::Ammo, vec![g::GET_PED_AMMO_TYPE_FROM_WEAPON, g::SET_PED_AMMO_BY_TYPE, g::GET_AMMO_IN_PED_WEAPON]),
+        (Feature::Revive, vec![g::RESURRECT_PED]),
         (Feature::EnterVehicle, vec![g::TASK_ENTER_VEHICLE]),
         (Feature::Clock, vec![g::GET_CLOCK_HOURS, g::GET_CLOCK_MINUTES, g::GET_CLOCK_SECONDS, g::SET_CLOCK_TIME]),
         (Feature::Weather, vec![g::SET_WEATHER_TYPE, g::GET_CURR_WEATHER_STATE]),
@@ -104,6 +136,9 @@ pub(super) fn validate(base: usize) {
         let mut bytes = vec![0; site.bytes.len()];
         site.is_known() && crate::game::mem::read_into(base + site.rva as usize, &mut bytes) && bytes == site.bytes
     };
+    if !site_ok(&g::INV_ADD_ITEMS) {
+        off.insert(Feature::Ammo, "the game's INV_ADD_ITEMS differs from the 1.0.2.1 build SixM checks".into());
+    }
     if !crate::game::blips::sites_ok() {
         off.insert(Feature::Blips, "the game's blip routines differ from the 1.0.2.1 build SixM checks".into());
     }
@@ -163,6 +198,10 @@ pub(super) struct ScriptGame {
     weapon_types: Arc<BTreeSet<u32>>,
     weather_types: Arc<BTreeSet<u32>>,
     applied: u64,
+    /// SixM v0.2: the local ped's weapons and their ammo, and when they were read (`None`: read them again).
+    arms: Option<(Instant, BTreeMap<u32, u16>)>,
+    /// SixM v0.2: the armour commands read something that is no armour, once: off from then on.
+    armour_wrong: bool,
     /// Weapons to draw once they are in the inventory: (ped, weapon, since).
     arming: Vec<(Entity, u32, Instant)>,
     /// Peds to put in cars once the world has finished them: (ped, vehicle, seat, warp, since).
@@ -226,8 +265,10 @@ impl World {
 
     fn script_off_checks(&mut self) -> BTreeMap<Feature, String> {
         let mut off = OFF.get().cloned().unwrap_or_else(|| Feature::ALL.iter().map(|f| (*f, "SixM's game checks didn't run".to_string())).collect());
-        if self.native(N_GET_PED_ARMOUR).is_none() || self.native(N_SET_PED_ARMOUR_IN_SLOT).is_none() {
-            off.insert(Feature::Armour, "GET_PED_ARMOUR or SET_PED_ARMOUR_IN_SLOT isn't in this game".into());
+        if [N_VI_GET_PED_VITAL, N_VI_GET_PED_VITAL_MAX, N_VI_SET_PED_VITAL].iter().any(|h| self.native(*h).is_none()) {
+            off.insert(Feature::Armour, "VI_GET_PED_VITAL, VI_GET_PED_VITAL_MAX or VI_SET_PED_VITAL isn't in this game".into());
+        } else if self.script.armour_wrong {
+            off.insert(Feature::Armour, "what this game's armour commands read is no armour".into());
         }
         // SixM v0.2 (protocol 18).
         if self.native(N_ADD_EXPLOSION).is_none() {
@@ -295,6 +336,9 @@ impl World {
                 if let Err(why) = unsafe { self.script_apply(local, op.clone()) } {
                     self.script.log.push(format!("scripts: {why}"));
                 }
+            }
+            if group == Some(Feature::Weapons) || group == Some(Feature::Ammo) {
+                self.script.arms = None;
             }
             self.script.applied = seq;
         }
@@ -377,6 +421,7 @@ impl World {
         if let Ok(mut h) = bridge::HELP.lock() {
             *h = None;
         }
+        self.script.arms = None;
         self.script.arming.clear();
         self.script.entering.clear();
         self.script.frozen.clear();
@@ -465,7 +510,12 @@ impl World {
                 }
             }
             Op::SetHealth(e, h) => {
-                let (ptr, _) = ent(self, *e)?;
+                let (ptr, kind) = ent(self, *e)?;
+                if *h <= 0 && kind == EntityKind::Ped {
+                    // The command below only writes the number, which kills nobody: this is the game's own death.
+                    set_health(ptr, 0.0);
+                    return Ok(());
+                }
                 // (entity, health, source, flag, as_damage): written directly, no damage event.
                 cmd::call(&g::SET_ENTITY_HEALTH, Args::new().handle(Handle(engine::script_handle(ptr))).i32(*h).handle(Handle([0, 0])).bool(false).bool(false), 0);
             }
@@ -487,8 +537,21 @@ impl World {
             Op::AddDoor(..) | Op::DoorState(..) | Op::DoorRatio(..) | Op::RemoveDoor(..) => self.map_fx_op(&op)?,
             Op::SetArmour(e, a) => {
                 let (ptr, _) = ent(self, *e)?;
-                let n = self.native(N_SET_PED_ARMOUR_IN_SLOT).ok_or("SET_PED_ARMOUR_IN_SLOT missing")?;
-                cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).i32(0).i32(*a), 0);
+                if self.armour_of(ptr).is_none() {
+                    return Err(format!("armour of {e}: the game's reading is no armour now"));
+                }
+                let n = self.native(N_VI_SET_PED_VITAL).ok_or("VI_SET_PED_VITAL missing")?;
+                cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).f32((*a).max(0) as f32).i32(ARMOUR_SLOT), 0);
+            }
+            Op::SetAmmo(e, w, rounds) => {
+                let (ptr, _) = ent(self, *e)?;
+                self.set_ammo(ptr, *w, (*rounds).max(0))?;
+            }
+            Op::Revive => {
+                if local == 0 || engine::death_state(local) < g::death_state::DYING {
+                    return Ok(()); // up again already
+                }
+                cmd::call(&g::RESURRECT_PED, Args::new().handle(Handle(engine::script_handle(local))), 0);
             }
             Op::GiveWeapon { ped, weapon, ammo, equip } => {
                 let (ptr, _) = ent(self, *ped)?;
@@ -742,6 +805,93 @@ impl World {
             }
         }
         Ok(())
+    }
+
+    /// The armour of a ped and its maximum; `None` if this game's can't be read (now).
+    ///
+    /// # Safety
+    /// `ped` must be a live ped; the game thread, inside the tick hook.
+    unsafe fn armour_of(&mut self, ped: usize) -> Option<(f32, f32)> {
+        if self.script.armour_wrong {
+            return None;
+        }
+        let (get, max) = (self.native(N_VI_GET_PED_VITAL)?, self.native(N_VI_GET_PED_VITAL_MAX)?);
+        let read = |n: usize| cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ped))).i32(ARMOUR_SLOT), 1).f32();
+        match armour_reading(read(get), read(max), engine::health_and_max(ped)) {
+            Armour::Is(a, m) => Some((a, m)),
+            Armour::Unsure => None,
+            Armour::No => {
+                self.script.armour_wrong = true;
+                None
+            }
+        }
+    }
+
+    /// Sets the rounds a ped carries for `weapon`: the game keeps them by ammo type, so weapons of one type share them.
+    ///
+    /// # Safety
+    /// `ped` must be a live ped; the game thread, inside the tick hook; the `Ammo` group checked in [`validate`].
+    unsafe fn set_ammo(&mut self, ped: usize, weapon: u32, rounds: i32) -> Result<(), String> {
+        let have = ammo_of(ped, weapon).ok_or_else(|| format!("ammo of {weapon:08x}: the ped doesn't have it"))?;
+        let inv = engine::inventory(ped);
+        let item = engine::find_item(inv, weapon); // both found by `ammo_of` just now
+        // The command takes the item's 16-byte key by pointer, as in `ammo_of`; it outlives the call.
+        let k0 = engine::rd::<u64>(item + viper_rt::layout::game::inventory::ITEM_KEY);
+        let k1 = engine::rd::<u64>(item + viper_rt::layout::game::inventory::ITEM_KEY + 8);
+        let key = [(k0 >> 32) as u32, k0 as u32, (k1 >> 32) as u32, k1 as u32];
+        let h = Handle(engine::script_handle(ped));
+        let ty = cmd::call(&g::GET_PED_AMMO_TYPE_FROM_WEAPON, Args::new().handle(h).ptr(key.as_ptr()), 1).u32();
+        if ty == 0 {
+            return Ok(()); // it uses none
+        }
+        if rounds > have {
+            let more = (rounds - have) as u32;
+            if !engine::add_items(inv, ty, more, viper_rt::layout::game::inventory::REASON_PICKUP) {
+                return Err(format!("ammo of {weapon:08x}: the inventory refused it"));
+            }
+        } else if rounds < have {
+            // (ped, ammo type, count, reason): only these reasons may lower it.
+            cmd::call(&g::SET_PED_AMMO_BY_TYPE, Args::new().handle(h).u32(ty).i32(rounds).u32(g::AMMO_SET_REASONS[0]), 0);
+        }
+        Ok(())
+    }
+
+    /// The local player's body for the server's health and weapons (`crates/sixm-lua-client/src/fighter.rs`).
+    fn script_body(&mut self, local: usize, armour_on: bool) -> Option<LocalBody> {
+        if local == 0 {
+            return None;
+        }
+        // SAFETY: the live local ped (checked by the world tick), on the game thread; the commands of `ammo_of` are
+        // checked in `install`, the armour ones judged by `armour_of`.
+        unsafe {
+            let (health, max_health) = engine::health_and_max(local);
+            let dead = engine::death_state(local) >= g::death_state::DYING || health <= 0.0;
+            let held = held_item(local);
+            let held = if held == WEAPON_UNARMED || held == NO_WEAPON { 0 } else { held };
+            let inv = engine::inventory(local);
+            if self.script.arms.as_ref().is_some_and(|(t, _)| t.elapsed() >= ARMS_EVERY) {
+                self.script.arms = None;
+            }
+            // An unread weapon list would name everything the player carries a weapon.
+            if inv != 0 && self.script.arms.is_none() && !self.script.weapon_types.is_empty() {
+                let types = self.script.weapon_types.clone();
+                let arms = engine::item_hashes(inv)
+                    .into_iter()
+                    .filter(|h| *h != WEAPON_UNARMED && types.contains(h))
+                    .map(|h| (h, ammo_of(local, h).unwrap_or(0).clamp(0, i32::from(u16::MAX)) as u16))
+                    .collect();
+                self.script.arms = Some((Instant::now(), arms));
+            }
+            Some(LocalBody {
+                health,
+                max_health,
+                armour: if armour_on { self.armour_of(local) } else { None },
+                dead,
+                held,
+                weapons: self.script.arms.as_ref().filter(|_| inv != 0).map(|(_, a)| a.clone()),
+                seen: self.script.applied,
+            })
+        }
     }
 
     /// Where a script blip goes now.
@@ -1018,9 +1168,7 @@ impl World {
                 let held = engine::held_weapon(ptr);
                 info.weapon = if held == WEAPON_UNARMED { 0 } else { held };
                 if armour_on {
-                    if let Some(n) = self.native(N_GET_PED_ARMOUR) {
-                        info.armour = cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))), 1).i32();
-                    }
+                    info.armour = self.armour_of(ptr).map_or(0, |(a, _)| a.round() as i32);
                 }
             }
             Some(info)
@@ -1079,7 +1227,9 @@ impl World {
             self.script.sky = Some((Instant::now(), clock, weather));
         }
         let (clock, weather) = self.script.sky.as_ref().map_or((None, None), |(_, c, w)| (*c, *w));
+        let body = self.script_body(local, armour_on);
         let mut snap = Snapshot {
+            body,
             anim_dicts: self.script.dicts_loaded.clone(),
             off,
             applied: self.script.applied,
@@ -1107,6 +1257,8 @@ fn op_group(op: &Op) -> Option<Feature> {
         Op::SetHealth(..) => Feature::Health,
         Op::SetArmour(..) => Feature::Armour,
         Op::GiveWeapon { .. } | Op::RemoveWeapon(..) | Op::RemoveAllWeapons(..) | Op::SelectWeapon(..) => Feature::Weapons,
+        Op::SetAmmo(..) => Feature::Ammo,
+        Op::Revive => Feature::Revive,
         Op::RequestModel(..) => Feature::Models,
         Op::Create { kind: EntityKind::Object, .. } => Feature::Objects,
         Op::Create { .. } => Feature::Spawning,
@@ -1129,4 +1281,19 @@ fn op_group(op: &Op) -> Option<Feature> {
         Op::Vehicle(_, c) => c.feature(),
         Op::ReleaseModel(..) | Op::Delete(..) | Op::ReleaseClock | Op::ReleaseWeather | Op::RemoveBlip(..) | Op::RemoveAnimDict(..) | Op::FireOut(..) | Op::PtfxAsset(_, false) | Op::PtfxStop(..) | Op::RemoveDoor(..) => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reading_that_is_no_armour_is_refused() {
+        assert_eq!(armour_reading(40.0, 100.0, (150.0, 200.0)), Armour::Is(40.0, 100.0));
+        assert_eq!(armour_reading(100.0, 100.0, (100.0, 100.0)), Armour::Unsure, "full armour, full health");
+        assert_eq!(armour_reading(60.0, 100.0, (60.0, 100.0)), Armour::No, "that is the health");
+        for (a, m) in [(f32::NAN, 100.0), (1.0, f32::INFINITY), (0.0, 0.0), (1.0, 5000.0), (101.0, 100.0), (-3.0, 100.0)] {
+            assert_eq!(armour_reading(a, m, (150.0, 200.0)), Armour::No, "{a} of {m}");
+        }
+    }
 }

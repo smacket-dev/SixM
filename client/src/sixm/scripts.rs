@@ -17,8 +17,8 @@ use revived_net::proto::{Event, PlayerState};
 use revived_net::LinkEvent;
 use sixm_lua_client::{
     remote_player, AnimPlay, AttachTo, ScenarioPlay,
-    Blip, BlipAt, BlipInfo, ClearArea, ClientScripts, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, FxAt, GameHost, HostError, HostResult, Key, KeyMapping,
-    Limits, Mapper, ModelInfo, Ptfx, SoundHandle, SoundSpec, Weather, LOCAL_PED,
+    Blip, BlipAt, BlipInfo, ClearArea, ClientScripts, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, FxAt, GameHost, HostError, HostResult, Key, KeyMapping, LocalBody,
+    Limits, Mapper, ModelInfo, Ptfx, SoundHandle, SoundSpec, Vitals, Weather, LOCAL_PED,
 };
 
 use crate::game::Camera;
@@ -274,6 +274,26 @@ impl HostState {
 struct TickHost(Rc<RefCell<HostState>>);
 
 impl GameHost for TickHost {
+    fn local_body(&self) -> Option<LocalBody> {
+        self.0.borrow().snap.body.clone()
+    }
+    fn last_write(&self) -> u64 {
+        self.0.borrow().seq
+    }
+    fn set_ammo(&mut self, ped: Entity, weapon: u32, ammo: i32) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Ammo)?;
+        s.ped(ped)?;
+        s.send(Op::SetAmmo(ped, weapon, ammo.max(0)));
+        Ok(())
+    }
+    fn revive_local(&mut self) -> HostResult<()> {
+        // Scripts have no local ped while it is dead: the game side checks the body.
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Revive)?;
+        s.send(Op::Revive);
+        Ok(())
+    }
     fn local_player(&self) -> Option<PlayerState> {
         self.0.borrow().local
     }
@@ -901,8 +921,8 @@ pub struct Scripts {
     nui: Option<crate::sixm::nui::Link>,
     nui_tried: bool,
     nui_log: Arc<Mutex<Vec<String>>>,
-    /// SixM v0.2 (protocol 18): the server sent an explosion, fire, effect or pickup this session: the game side runs even
-    /// without client resources, so the game shows it.
+    /// SixM v0.2 (protocol 18): the server sent health, an explosion, fire, effect or pickup this session: the game side
+    /// runs even without client resources, so the game shows it.
     fx_seen: bool,
     /// SixM v0.6: what the upload threads said.
     upload_log: Arc<Mutex<Vec<String>>>,
@@ -975,11 +995,28 @@ impl Scripts {
     /// One link event the net thread passed on.
     pub fn on_link_event(&mut self, ev: &LinkEvent) {
         match ev {
-            LinkEvent::Event(Event::Explosion { .. } | Event::Fire { .. } | Event::FireClear { .. } | Event::Ptfx { .. } | Event::Pickup { .. }) => self.fx_seen = true,
-            LinkEvent::Closed(_) => self.fx_seen = false,
+            LinkEvent::Event(Event::Health { .. } | Event::Explosion { .. } | Event::Fire { .. } | Event::FireClear { .. } | Event::Ptfx { .. } | Event::Pickup { .. }) => self.fx_seen = true,
+            LinkEvent::Closed(_) => {
+                self.fx_seen = false;
+                // The next session must not take this one's last reading for the game as it is then.
+                Arc::make_mut(&mut self.host.0.borrow_mut().snap).body = None;
+                if let Ok(mut s) = bridge::SNAPSHOT.lock() {
+                    *s = None;
+                }
+            }
             _ => {}
         }
         self.rt.on_link_event(ev);
+    }
+
+    /// SixM v0.2: what the states sent must say about our health and life (`None`: nothing yet).
+    pub fn vitals(&self) -> Option<Vitals> {
+        self.rt.vitals()
+    }
+
+    /// SixM v0.2: the server's health is written into the game, so a `Hit` must not take any off too.
+    pub fn holds_health(&self) -> bool {
+        self.rt.holds_health()
     }
 
     /// Runs due script threads with the local player as the game last read it. Returns events for the server.
@@ -1175,12 +1212,12 @@ impl Scripts {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use revived_net::proto::resource::{self, FileList};
 
     /// These tests share the bridge statics (SNAPSHOT, OPS, SCRIPT_TELEPORT): one at a time.
-    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn scripts_read_the_tick_snapshot_and_hand_teleports_and_chat_to_the_game() {
@@ -1275,6 +1312,53 @@ mod tests {
         ]);
         bridge::ACTIVE.store(false, Relaxed);
         *bridge::SNAPSHOT.lock().unwrap() = None;
+    }
+
+    /// SixM v0.2: the server's health and weapons run the game side without any resource, count as applied once the
+    /// game thread shows them, and leave nothing behind for the next session.
+    #[test]
+    fn the_servers_health_and_weapons_cross_to_the_game_side() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        use sixm_lua_client::{EntityInfo, EntityKind};
+        let body = |health: f32, weapons: &[(u32, u16)], seen| LocalBody { health, max_health: 100.0, weapons: Some(weapons.iter().copied().collect()), seen, ..Default::default() };
+        let me = EntityInfo { kind: EntityKind::Ped, model: 7, pos: [0.0; 3], heading: 0.0, health: 100, max_health: 100, armour: 0, vehicle: 0, weapon: 0, upright: 1.0 };
+        let publish = |b: LocalBody| {
+            let mut snap = bridge::Snapshot { applied: b.seen, body: Some(b), ..Default::default() };
+            snap.entities.insert(1, me);
+            *bridge::SNAPSHOT.lock().unwrap() = Some(Arc::new(snap));
+        };
+        let ops = || bridge::OPS.lock().unwrap().drain(..).map(|(_, o)| o).collect::<Vec<_>>();
+        *bridge::SNAPSHOT.lock().unwrap() = None;
+        ops();
+        let mut s = Scripts::new(None);
+        let local = Some(PlayerState { health: 100, ..Default::default() });
+        s.on_link_event(&LinkEvent::Joined { player_id: 3, players: vec![] });
+        s.on_link_event(&LinkEvent::Event(Event::Health { id: 3, health: 150, armor: 0, rev: 2 }));
+        assert!(s.tick(local, None, 50_000).is_empty());
+        assert!(bridge::ACTIVE.load(Relaxed), "the game side runs for it");
+        assert!(!s.holds_health(), "no game yet");
+        publish(body(100.0, &[(5, 9)], 0));
+        assert_eq!(s.tick(local, None, 100_000), [Event::Loadout { rev: 0, current: 0, weapons: vec![(5, 9)] }]);
+        assert_eq!((ops(), s.vitals(), s.holds_health()), (vec![Op::SetHealth(1, 75)], None, true));
+        s.on_link_event(&LinkEvent::Event(Event::Loadout { rev: 1, current: 0, weapons: vec![(5, 20), (6, 3)] }));
+        publish(body(75.0, &[(5, 9)], 1));
+        s.tick(local, None, 150_000);
+        assert_eq!(ops(), [Op::SetAmmo(1, 5, 20), Op::GiveWeapon { ped: 1, weapon: 6, ammo: 3, equip: false }]);
+        assert_eq!(s.vitals(), Some(Vitals { health: 150, armor: 0, dead: false, rev: 2 }));
+        // Dead: scripts have no ped, the server's revival still reaches the body.
+        publish(LocalBody { dead: true, ..body(0.0, &[], 3) });
+        s.on_link_event(&LinkEvent::Event(Event::Health { id: 3, health: 0, armor: 0, rev: 3 }));
+        s.tick(None, None, 200_000);
+        assert!(s.vitals().is_some_and(|v| v.dead && v.rev == 3));
+        s.on_link_event(&LinkEvent::Event(Event::Health { id: 3, health: 200, armor: 0, rev: 4 }));
+        s.tick(None, None, 250_000);
+        assert_eq!(ops(), [Op::Revive]);
+        s.on_link_event(&LinkEvent::Closed(revived_net::CloseReason::Silent));
+        s.on_link_event(&LinkEvent::Joined { player_id: 3, players: vec![] });
+        s.on_link_event(&LinkEvent::Event(Event::Health { id: 3, health: 200, armor: 0, rev: 0 }));
+        s.tick(local, None, 300_000);
+        assert_eq!((s.vitals(), ops()), (None, vec![]), "last session's body is gone");
+        bridge::ACTIVE.store(false, Relaxed);
     }
 
     /// SixM v0.2: map, fire and effect natives become ops; what they read comes from the game side a frame later.

@@ -89,17 +89,9 @@ the weapon that gets it), `amount`, `posX`, `posY` and `posZ`.
 The server sends event 112 when a pickup can be collected and 113 when it can't any more, to every player of the bucket (see
 "Pickups" in [protocol.md](../protocol.md)). A late joiner, or a player moving into the bucket, gets the ones lying there.
 
-**The game doesn't take the reward yet.** GTA VI clients show pickups and collect them, but SixM's game client doesn't
-apply the server's weapons, health and armour ([weapons.md](weapons.md#not-yet)), for `GiveWeaponToPed` just as
-for pickups. Until it does:
-
-- a weapon, health or armour pickup counts on the server, for scripts and other players, and the player's own game doesn't
-  show it;
-- the server doesn't know the game's own weapons, so an ammo pickup is only collected with a weapon in hand that the
-  server gave too;
-- health lost to falls doesn't reach the server, so a health pickup is only collected after another player's hit.
-
-Custom pickups work in full: `sixm:pickupCollected` can do anything a script can.
+**Rewards reach the player's game** the way `GiveWeaponToPed` and `SetPedArmour` do
+([weapons.md](weapons.md#in-the-game)). An ammo pickup is for a weapon the player's game reported. If a build check turns
+weapons, health or armour off in the game, that reward counts on the server only.
 
 The game makes a local prop for each pickup within 100 metres, the 64 nearest at most, frozen in place without a pickup
 glow or spin. It uses the functions client scripts use for props. If a build check turns those off, the log says so once,

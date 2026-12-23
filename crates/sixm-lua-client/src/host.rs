@@ -212,10 +212,14 @@ pub enum Feature {
     /// SixM v0.2 (protocol 25): headlights and indicators (`SetVehicleLights`, `SetVehicleFullbeam`,
     /// `SetVehicleIndicatorLights`).
     VehicleLights,
+    /// SixM v0.2: setting how much ammo a carried weapon has.
+    Ammo,
+    /// SixM v0.2: bringing the dead local player back where it lies.
+    Revive,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 38] = [
+    pub const ALL: [Feature; 40] = [
         Feature::Entities,
         Feature::Health,
         Feature::Armour,
@@ -254,6 +258,8 @@ impl Feature {
         Feature::Screenshot,
         Feature::Sirens,
         Feature::VehicleLights,
+        Feature::Ammo,
+        Feature::Revive,
     ];
 
     pub fn name(self) -> &'static str {
@@ -296,6 +302,8 @@ impl Feature {
             Feature::Wanted => "wanted",
             Feature::Sirens => "sirens",
             Feature::VehicleLights => "vehicle-lights",
+            Feature::Ammo => "ammo",
+            Feature::Revive => "revive",
         }
     }
 }
@@ -643,7 +651,47 @@ pub struct Frame {
     pub rgb: Vec<u8>,
 }
 
+/// SixM v0.2: the local player's body as the game itself last read it. Unlike [`GameHost::entity`] it never shows a
+/// change that is still on its way to the game.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LocalBody {
+    /// In the game's own units, up to `max_health`.
+    pub health: f32,
+    pub max_health: f32,
+    /// Armour and its maximum in the game's units; `None` when this game's can't be read.
+    pub armour: Option<(f32, f32)>,
+    /// Dying or dead.
+    pub dead: bool,
+    /// The weapon in hand, 0 for none.
+    pub held: u32,
+    /// Weapons carried and their ammo; `None` while the inventory can't be read.
+    pub weapons: Option<BTreeMap<u32, u16>>,
+    /// The newest [`GameHost::last_write`] the game had carried out when it was read.
+    pub seen: u64,
+}
+
+/// The game as the client scripts' natives reach it. Every call has a default that says "not here".
 pub trait GameHost {
+    /// SixM v0.2: the local player's body, alive or dead; `None` while there is none to read.
+    fn local_body(&self) -> Option<LocalBody> {
+        None
+    }
+
+    /// SixM v0.2: a number that rises with everything asked of the game, for [`LocalBody::seen`].
+    fn last_write(&self) -> u64 {
+        0
+    }
+
+    /// SixM v0.2: sets the rounds `ped` carries for a weapon it has.
+    fn set_ammo(&mut self, _ped: Entity, _weapon: u32, _ammo: i32) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// SixM v0.2: brings the dead local player back to life where it lies.
+    fn revive_local(&mut self) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
     /// The local player as it is now, or `None` when not in the world (loading, menus).
     fn local_player(&self) -> Option<PlayerState>;
 
@@ -1122,6 +1170,16 @@ pub struct MockHost {
     pub local_armour: i32,
     pub local_vehicle: Entity,
     pub arms: BTreeMap<Entity, MockArms>,
+    /// SixM v0.2: a full bar of the local ped, as this game counts it.
+    pub local_max_health: i32,
+    /// SixM v0.2: groups whose calls succeed and change nothing (a call this game took for something else).
+    pub deaf: BTreeSet<Feature>,
+    /// SixM v0.2: health, armour, weapon and revive calls so far, and the local body as read at the last frame.
+    pub writes: u64,
+    pub body: Option<LocalBody>,
+    /// SixM v0.2: how many frames more the body read is behind (a game thread slower than the scripts').
+    pub lag: usize,
+    pub bodies: std::collections::VecDeque<Option<LocalBody>>,
     /// Models the game defines (full hash -> kind) and optional display names.
     pub models: BTreeMap<u64, EntityKind>,
     pub model_names: BTreeMap<String, u64>,
@@ -1287,6 +1345,12 @@ impl Default for MockHost {
             doors: BTreeMap::new(),
             wanted: 0,
             wanted_limits: (revived_net::proto::MAX_WANTED_LEVEL, 0),
+            local_max_health: 200,
+            deaf: BTreeSet::new(),
+            writes: 0,
+            body: None,
+            lag: 0,
+            bodies: Default::default(),
         }
     }
 }
@@ -1294,6 +1358,26 @@ impl Default for MockHost {
 impl MockHost {
     fn on(&self, f: Feature) -> HostResult<()> {
         self.feature(f).map_err(HostError::Unsupported)
+    }
+
+    /// Counts a write the game takes. False: the game is deaf to it.
+    fn write(&mut self, f: Feature) -> bool {
+        self.writes += 1;
+        !self.deaf.contains(&f)
+    }
+
+    fn read_body(&self) -> Option<LocalBody> {
+        let p = self.player?;
+        let arms = self.arms.get(&LOCAL_PED).cloned().unwrap_or_default();
+        Some(LocalBody {
+            health: f32::from(p.health),
+            max_health: self.local_max_health as f32,
+            armour: (!self.off.contains_key(&Feature::Armour)).then_some((self.local_armour as f32, 100.0)),
+            dead: p.has(revived_net::proto::flags::DEAD),
+            held: arms.selected,
+            weapons: Some(arms.owned.iter().map(|(h, a)| (*h, (*a).clamp(0, 65535) as u16)).collect()),
+            seen: self.writes,
+        })
     }
 
     /// The full hash for a 64-bit hash or the low 32 bits of one.
@@ -1336,11 +1420,41 @@ impl MockHost {
 }
 
 impl GameHost for MockHost {
+    fn local_body(&self) -> Option<LocalBody> {
+        self.body.clone()
+    }
+    fn last_write(&self) -> u64 {
+        self.writes
+    }
+    fn set_ammo(&mut self, ped: Entity, weapon: u32, ammo: i32) -> HostResult<()> {
+        self.on(Feature::Ammo)?;
+        self.ped(ped)?;
+        if !self.write(Feature::Ammo) {
+            return Ok(());
+        }
+        let held = self.arms.entry(ped).or_default().owned.get_mut(&weapon);
+        *held.ok_or_else(|| HostError::failed(format!("the ped has no weapon {weapon:#010x}")))? = ammo.max(0);
+        Ok(())
+    }
+    fn revive_local(&mut self) -> HostResult<()> {
+        self.on(Feature::Revive)?;
+        let heard = self.write(Feature::Revive);
+        if let Some(p) = self.player.as_mut().filter(|_| heard) {
+            p.set(revived_net::proto::flags::DEAD, false);
+            p.health = self.local_max_health.clamp(1, 255) as u8;
+        }
+        Ok(())
+    }
     fn local_player(&self) -> Option<PlayerState> {
         self.player
     }
     fn begin_frame(&mut self) {
         self.frames += 1;
+        self.bodies.push_back(self.read_body());
+        while self.bodies.len() > self.lag + 1 {
+            self.bodies.pop_front();
+        }
+        self.body = self.bodies.front().cloned().flatten();
         let ready = std::mem::take(&mut self.requested);
         self.loaded.extend(ready);
         let ready = std::mem::take(&mut self.ptfx_requested);
@@ -1363,7 +1477,7 @@ impl GameHost for MockHost {
                 pos: s.pos,
                 heading: f64::from(s.heading).to_degrees().rem_euclid(360.0),
                 health: i32::from(s.health),
-                max_health: 200,
+                max_health: self.local_max_health,
                 armour: self.local_armour,
                 vehicle: self.local_vehicle,
                 weapon: self.arms.get(&e).map_or(0, |a| a.selected),
@@ -1455,9 +1569,15 @@ impl GameHost for MockHost {
     }
     fn set_health(&mut self, e: Entity, health: i32) -> HostResult<()> {
         self.on(Feature::Health)?;
+        let heard = self.write(Feature::Health);
         if e == LOCAL_PED {
             let p = self.player.as_mut().ok_or_else(|| HostError::failed("the player isn't in the world"))?;
-            p.health = health.clamp(0, 255) as u8;
+            if heard {
+                p.health = health.clamp(0, 255) as u8;
+                if health <= 0 {
+                    p.set(revived_net::proto::flags::DEAD, true);
+                }
+            }
             return Ok(());
         }
         let i = self.entities.get_mut(&e).ok_or_else(|| HostError::failed(format!("no entity {e}")))?;
@@ -1467,6 +1587,9 @@ impl GameHost for MockHost {
     fn set_armour(&mut self, ped: Entity, armour: i32) -> HostResult<()> {
         self.on(Feature::Armour)?;
         self.ped(ped)?;
+        if !self.write(Feature::Armour) {
+            return Ok(());
+        }
         if ped == LOCAL_PED {
             self.local_armour = armour.max(0);
         } else if let Some(i) = self.entities.get_mut(&ped) {
@@ -1477,6 +1600,9 @@ impl GameHost for MockHost {
     fn give_weapon(&mut self, ped: Entity, weapon: u32, ammo: i32, equip: bool) -> HostResult<()> {
         self.on(Feature::Weapons)?;
         self.ped(ped)?;
+        if !self.write(Feature::Weapons) {
+            return Ok(());
+        }
         if !self.weapon_types.contains(&weapon) {
             return Err(HostError::failed(format!("the game has no weapon {weapon:#010x}")));
         }
@@ -1490,6 +1616,9 @@ impl GameHost for MockHost {
     fn remove_weapon(&mut self, ped: Entity, weapon: u32) -> HostResult<()> {
         self.on(Feature::Weapons)?;
         self.ped(ped)?;
+        if !self.write(Feature::Weapons) {
+            return Ok(());
+        }
         let a = self.arms.entry(ped).or_default();
         a.owned.remove(&weapon);
         if a.selected == weapon {
@@ -1500,6 +1629,9 @@ impl GameHost for MockHost {
     fn remove_all_weapons(&mut self, ped: Entity) -> HostResult<()> {
         self.on(Feature::Weapons)?;
         self.ped(ped)?;
+        if !self.write(Feature::Weapons) {
+            return Ok(());
+        }
         self.arms.remove(&ped);
         Ok(())
     }
@@ -1511,6 +1643,9 @@ impl GameHost for MockHost {
     fn select_weapon(&mut self, ped: Entity, weapon: u32) -> HostResult<()> {
         self.on(Feature::Weapons)?;
         self.ped(ped)?;
+        if !self.write(Feature::Weapons) {
+            return Ok(());
+        }
         let a = self.arms.entry(ped).or_default();
         if weapon != 0 && !a.owned.contains_key(&weapon) {
             return Err(HostError::failed(format!("the ped has no weapon {weapon:#010x}")));
@@ -1992,6 +2127,8 @@ macro_rules! forward {
 }
 
 forward! {
+    local_body(&self) -> Option<LocalBody>;
+    last_write(&self) -> u64;
     local_player(&self) -> Option<PlayerState>;
     feature(&self, f: Feature) -> Result<(), String>;
     entity(&self, e: Entity) -> Option<EntityInfo>;
@@ -2015,6 +2152,8 @@ forward! {
     door(&self, hash: u32) -> HostResult<Option<(u8, f32)>>;
     wanted_level(&self) -> HostResult<u8>;
     ;
+    set_ammo(&mut self, ped: Entity, weapon: u32, ammo: i32) -> HostResult<()>;
+    revive_local(&mut self) -> HostResult<()>;
     begin_frame(&mut self) -> ();
     teleport(&mut self, pos: [f64; 3]) -> bool;
     chat_line(&mut self, text: &str) -> ();

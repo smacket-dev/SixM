@@ -621,6 +621,8 @@ struct World {
     test_damage_last: Option<Instant>,
     /// A79: when the local player last fired (ammo drop), hits sent / received, damage taken.
     last_local_shot: Option<Instant>,
+    /// SixM v0.2: the weapon of that shot, 0 when not known.
+    last_shot_weapon: u32,
     hits_sent: u64,
     /// A78: zero-damage bullets fired for remote shots.
     shots_bullet: u64,
@@ -1710,6 +1712,7 @@ impl World {
                         }
                         self.shots_sent += (before - ammo) as u64;
                         self.last_local_shot = Some(Instant::now());
+                        self.last_shot_weapon = held;
                     }
                 }
                 self.last_ammo = Some((held, ammo));
@@ -1769,7 +1772,10 @@ impl World {
                 let total: u32 = hits.iter().map(|(_, d)| *d as u32).sum();
                 self.hits_taken += hits.len() as u64;
                 self.damage_taken += total as u64;
-                unsafe { set_health(local, (h - total as f32).max(0.0)) };
+                if total > 0 {
+                    // SAFETY: the live local ped (checked above); the call is validated in `install`.
+                    unsafe { set_health(local, (h - total as f32 * max / FULL_BAR).max(0.0)) };
+                }
             }
             if !dead {
                 self.dead_since = None;
@@ -2259,14 +2265,15 @@ impl World {
                 // A79 (shooter decides): damage this body took here is reported to its player when we
                 // fired in the last 1.5 s, then undone, so a body only dies when its player does.
                 if !p.dead && actor.killed.is_none() && actor.live() && actor.dressed {
-                    let (h, _) = unsafe { engine::health_and_max(actor.ptr) };
+                    let (h, max) = unsafe { engine::health_and_max(actor.ptr) };
                     match actor.health_seen {
                         Some(before) if h < before - 0.5 => {
                             if self.last_local_shot.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
-                                let dmg = (before - h).round().clamp(1.0, u16::MAX as f32) as u16;
+                                let scale = if max > 0.0 { FULL_BAR / max } else { 1.0 };
+                                let dmg = ((before - h) * scale).round().clamp(1.0, u16::MAX as f32) as u16;
                                 if let Ok(mut q) = super::LOCAL_HITS.lock() {
                                     if q.len() < 64 {
-                                        q.push((p.id, dmg));
+                                        q.push((p.id, dmg, self.last_shot_weapon));
                                     }
                                 }
                                 self.hit_on.insert(p.id, Instant::now());
@@ -6710,6 +6717,9 @@ fn foot_sync() -> bool {
 }
 
 const N_TASK_STAND_STILL: u64 = 0x126C_E6A6_6E64_1EC1;
+
+/// SixM v0.2: a player's full health as the server counts it; this game's own full bar may be another number.
+const FULL_BAR: f32 = 200.0;
 
 /// Unarmed (WEAPON_UNARMED).
 const UNARMED: u32 = 0xA271_9263;

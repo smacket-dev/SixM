@@ -335,9 +335,5 @@ A hash the running game lacks does nothing, but one that means something else ma
 | --- | --- | --- | --- |
 | `CLEAR_PED_TASKS_IMMEDIATELY` | `0x8A0947B3918CD635` | this name is `0x834CDF67555CB075` | `game/cmd.rs` |
 | `CLEAR_PED_TASKS_IMMEDIATELY` | `0x8A0947B3918CD635` | this name is `0x834CDF67555CB075` | `game/script_game.rs` |
-| `GET_PED_ARMOUR` | `0x6FC6758E4241EB7C` | `GET_PED_TO_PLAYER_WEAPON_DAMAGE_MODIFIER` | `game/script_game.rs` |
-| `GET_PED_MAX_ARMOUR_IN_SLOT` | `0x9B2B5774602469A3` | `VI_GET_PED_VITAL_MAX` | `game/trainer.rs` |
-| `SET_PED_ARMOUR_IN_SLOT` | `0xC3357AF4A6E5DEC9` | `VI_SET_PED_VITAL` | `game/script_game.rs` |
-| `SET_PED_ARMOUR_IN_SLOT` | `0xC3357AF4A6E5DEC9` | `VI_SET_PED_VITAL` | `game/trainer.rs` |
 | `VEHICLE_ADD_ITEM` | `0xF8D9720AB9633C40` | `VI_ADD_VEHICLE_PART` | `game/dedicated.rs` |
 | `VEHICLE_REMOVE_ITEM` | `0xBAF45734DD937C4E` | `VI_REMOVE_VEHICLE_PART` | `game/dedicated.rs` |

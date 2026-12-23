@@ -18,8 +18,6 @@ use crate::game::menu::{Action, View};
 use std::sync::atomic::AtomicU8;
 
 /// A143 (new F8 menu): SHVI names; signatures assumed from GTA V's and checked in a runner job before release.
-const N_GET_PED_MAX_ARMOUR_IN_SLOT: u64 = 0x9B2B_5774_6024_69A3;
-const N_SET_PED_ARMOUR_IN_SLOT: u64 = 0xC335_7AF4_A6E5_DEC9;
 const N_SET_PED_MOVE_RATE_OVERRIDE: u64 = 0x5AF5_C62E_F7A4_07F0;
 const N_RESET_PED_MOVE_RATE_OVERRIDE: u64 = 0xA61F_8F08_4BE6_748A;
 const N_RESET_PED_STAMINA: u64 = 0x38FC_39F2_C9AE_C500;
@@ -342,17 +340,22 @@ impl World {
             Action::Model(hash) => self.model_start(local, hash),
             Action::IntoCar(id) => self.into_car(local, id),
             Action::Armor => {
-                // A143: SHVI names, signatures assumed (ped, slot) -> int and (ped, slot, amount); slot 0.
-                let (Some(n_max), Some(n_set)) = (self.native(N_GET_PED_MAX_ARMOUR_IN_SLOT), self.native(N_SET_PED_ARMOUR_IN_SLOT)) else {
+                // A143; signatures in script_game.rs.
+                use super::script_game::{ARMOUR_SLOT, N_VI_GET_PED_VITAL_MAX, N_VI_SET_PED_VITAL};
+                let (Some(n_max), Some(n_set)) = (self.native(N_VI_GET_PED_VITAL_MAX), self.native(N_VI_SET_PED_VITAL)) else {
                     self.trainer.done("armor: the game has no armor command here".into());
                     return;
                 };
-                // SAFETY: live local ped; script commands as named in the SHVI list.
+                // SAFETY: live local ped; `(ped, slot) -> f32` and `(ped, f32, slot)` as the native databases have them.
                 let max = unsafe {
                     let h = Handle(engine::script_handle(local));
-                    let max = cmd::invoke(n_max, Args::new().handle(h).i32(0), 1).i32();
-                    let max = if (1..=1000).contains(&max) { max } else { 100 };
-                    cmd::invoke(n_set, Args::new().handle(h).i32(0).i32(max), 0);
+                    let max = cmd::invoke(n_max, Args::new().handle(h).i32(ARMOUR_SLOT), 1).f32();
+                    // Not a number armour can have (NaN neither): the command means something else here.
+                    if !(1.0..=1000.0).contains(&max) {
+                        self.trainer.done("armor: this game's armor command isn't what SixM knows".into());
+                        return;
+                    }
+                    cmd::invoke(n_set, Args::new().handle(h).f32(max).i32(ARMOUR_SLOT), 0);
                     max
                 };
                 self.trainer.done(format!("armor filled ({max})"));

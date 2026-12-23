@@ -105,5 +105,5 @@ The thresholds were set so legitimate play gives no finding:
   the teleporter was kicked and the event spammer banned on their second strike, and an honest walker and an
   8 m/s sprinter beside them gave nothing.
 
-The real game client doesn't send health revisions, loadouts or network entities yet, so only the movement
-and event checks see real games today. None of it is verified in game.
+The game client sends health revisions, loadouts and the weapon in hand, so the health and weapon checks see real games
+too. It doesn't send network entities yet. None of it is verified in game.

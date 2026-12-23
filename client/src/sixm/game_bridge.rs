@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use sixm_lua_client::{AnimPlay, AttachTo, ScenarioPlay, Blip, BlipInfo, ClearArea, Density, Device, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, KeyMapping, Ptfx, Rebind, VehicleControl, Weather};
+use sixm_lua_client::{AnimPlay, AttachTo, ScenarioPlay, Blip, BlipInfo, ClearArea, Density, Device, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, KeyMapping, LocalBody, Ptfx, Rebind, VehicleControl, Weather};
 
 /// One thing a script asked the game to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +30,10 @@ pub enum Op {
     RemoveWeapon(Entity, u32),
     RemoveAllWeapons(Entity),
     SelectWeapon(Entity, u32),
+    /// SixM v0.2: the rounds a ped has for a weapon it carries (the game keeps them by ammo type).
+    SetAmmo(Entity, u32, i32),
+    /// SixM v0.2: the dead local player gets up where it lies.
+    Revive,
     RequestModel(u64),
     ReleaseModel(u64),
     /// Makes `kind` of `model` under the handle the script side chose.
@@ -126,6 +130,8 @@ pub struct Snapshot {
     pub off: BTreeMap<Feature, String>,
     /// The last op applied (ops are numbered from 1).
     pub applied: u64,
+    /// SixM v0.2: the local player's body, alive or dead, for the server's health and weapons (`seen` is `applied`).
+    pub body: Option<LocalBody>,
     /// The local ped (`LOCAL_PED`, while in the world) and every live entity scripts made.
     pub entities: BTreeMap<Entity, EntityInfo>,
     /// Weapon items each of those peds has.
