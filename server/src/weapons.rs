@@ -643,11 +643,12 @@ impl Server {
             self.weapons.loadouts_ignored += 1;
             return;
         }
+        p.loadout_reported = true;
         // SixM v0.8: the first weapon it reports that nobody gave it, if any.
         if let Some(&(w, _)) = weapons.iter().find(|(w, _)| *w != 0 && !p.fighter.given.contains(w) && !self.cfg.anticheat.allowed_weapons.contains(w)) {
             self.watch_weapon(id, w, "reported", now_us);
         }
-        self.back_prune(id); // SixM v0.2 (protocol 24)
+        self.back_show(id); // SixM v0.2 (protocol 24)
     }
 
     /// A dead player asks to come back at `pos`.
@@ -874,7 +875,7 @@ impl Server {
             }
         }
         w.send_loadout(id);
-        w.back_prune(id); // SixM v0.2 (protocol 24)
+        w.back_changed(id, change); // SixM v0.2 (protocol 24)
         true
     }
 

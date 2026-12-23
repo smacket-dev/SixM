@@ -1218,9 +1218,11 @@ impl World {
             self.entry_wait.remove(&id);
             self.cars_made += 1;
         }
-        // SixM v0.2 (protocol 11): their landing gear, rotors, anchor, engine, lights and siren on our copy of their vehicle.
-        if let (Some(x), Some(ptr)) = (v.ext, self.cars.get(&id).filter(|c| c.live() && c.awake).map(|c| c.ptr)) {
-            // SAFETY: a live, awake vehicle this game holds for them, on the game thread.
+        // SixM v0.2 (protocol 11): their landing gear, rotors, anchor, engine, lights and siren on our copy of their
+        // vehicle, once the game has finished making it (the same wait as for everything else done to it below).
+        let ready = self.cars.get_mut(&id).and_then(|c| (c.live() && c.settle() && c.awake && c.born.elapsed() >= Duration::from_millis(500)).then_some(c.ptr));
+        if let (Some(x), Some(ptr)) = (v.ext, ready) {
+            // SAFETY: a live, awake, finished vehicle this game holds for them, on the game thread.
             let speed = v.vel.iter().map(|c| c * c).sum::<f32>().sqrt();
             unsafe { self.class_apply(ptr, v.veh_type, &x, speed) };
         }
@@ -1623,7 +1625,11 @@ impl World {
             super::LOCAL_MODEL.store(unsafe { engine::model_of(local) }, Relaxed);
             // SixM v0.2 (protocol 11): the local vehicle's landing gear, engine, lights and siren.
             let road = self.reads_engine();
-            let ext = unsafe { engine::ped_vehicle(local) }
+            let car = unsafe { engine::ped_vehicle(local) };
+            if let Some(car) = car.filter(|c| super::vehicle::seat_of(super::mem::base(), *c, local) == Some(0)) {
+                unsafe { self.class_take(car, true) };
+            }
+            let ext = car
                 .map(|car| unsafe { self.class_read(car) })
                 .filter(|(c, _)| revived_proto::veh_class::is_aircraft(*c) || revived_proto::veh_class::is_boat(*c) || revived_proto::veh_class::is_train(*c) || road)
                 .map_or(0, |(_, e)| super::vehicle::pack(&e));

@@ -182,11 +182,16 @@ struct Player {
     voice: voice::VoiceState,
     /// SixM v0.8: its cheat checks (anticheat.rs). Moves with it between worlds.
     watch: anticheat::Watch,
-    /// SixM v0.2 (protocol 24): the long guns on its back, and the budget of its reports (carry.rs).
+    /// SixM v0.2 (protocol 24): the long guns its game last reported, those of them others see on its back, whether
+    /// its game ever reported its loadout, and the budget of its reports (carry.rs).
+    carried: Vec<u32>,
     back: Vec<u32>,
+    loadout_reported: bool,
     backs: combat::Bucket,
     /// SixM v0.2 (protocol 24): the network aircraft it took over by flying it (pilots.rs).
     flying: Option<NetId>,
+    /// When it last took one over, server clock.
+    took_off_us: Option<u64>,
     /// SixM v0.2 (protocol 15): the budget of its networked sounds (sound.rs).
     sounds: combat::Bucket,
     /// SixM v0.2 (protocol 13): its ped's animation and props, carried to the next world on a bucket move.
@@ -1529,7 +1534,7 @@ impl Server {
                     self.net_changes(&adopted);
                     self.health_roster(id);
                     self.effects_restarted(id); // SixM v0.2 (protocol 18)
-                    self.set_back(id, Vec::new()); // SixM v0.2 (protocol 24): its game says again what it carries
+                    self.back_restarted(id); // SixM v0.2 (protocol 24): its game says again what it carries
                     self.players.get_mut(&id).unwrap().flying = None;
                     self.send_loadout(id);
                 }
@@ -1627,7 +1632,7 @@ impl Server {
         self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), // SixM: fresh scope
             id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), settling: Settling::Sending, latent_turn: false, bulk_broken: 0,
             key, auth_nonce, identifiers: identifiers.clone(), placed: false, chat_muted: false,
-            fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), sounds: combat::Bucket::new(sound::SOUND_BURST), back: Vec::new(), backs: combat::Bucket::new(carry::BACK_BURST), flying: None });
+            fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), sounds: combat::Bucket::new(sound::SOUND_BURST), carried: Vec::new(), back: Vec::new(), loadout_reported: false, backs: combat::Bucket::new(carry::BACK_BURST), flying: None, took_off_us: None });
         self.by_addr.insert(from, id);
         if let Some(p) = self.players.get(&id) {
             self.voice_channels.lock().unwrap_or_else(|e| e.into_inner()).joined(id, p.occupation); // SixM v0.3

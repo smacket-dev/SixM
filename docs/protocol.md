@@ -218,7 +218,7 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 51 | Ptfx | id u8, handle u16, asset u32, effect u32 (joaat), place f64×3 (offset when on an entity), rotation f32×3 (degrees), scale f32 (0-100), entity u32 (network id, script form; a player's ped is its id), axis u8 (bits 1 x, 2 y, 4 z), flags u8 (1 looped, 2 on entity). Both ways: a networked particle effect (protocol 18) |
 | 52 | PtfxStop | id u8, handle u16. Both ways: player `id`'s looped effect `handle` stopped (protocol 18) |
 | 56 | NetVehicle | NetId, epoch u16, class u8, VehicleExt (13 bytes, below), engine NetId (0:0 = none). c→s from the vehicle's owner under its epoch; s→c the newest accepted state to everyone else in the world, to late joiners after the NetSpawn, and to the owner too when a script set it (protocol 11) |
-| 57 | BackWeapons | id u8, count u8 (≤ 2), then count × weapon hash u32 (none 0, none twice). c→s (id 0) the long guns the player carries, the one in hand included, on every change; s→c less those its known loadout doesn't hold, to everyone else in the world when that changes and to late joiners. Receivers don't show the one in the player's hands (protocol 24) |
+| 57 | BackWeapons | id u8, count u8 (≤ 2), then count × weapon hash u32 (none 0, none twice). c→s (id 0) the long guns the player carries, the one in hand included, on every change; s→c less those a loadout its game reported doesn't hold and those a script took away, to everyone else in the world when that changes and to late joiners. Receivers don't show the one in the player's hands (protocol 24) |
 | 64 | MapIpl | name str (1-64 bytes, lowercase), state u8 (0 clear, 1 active, 2 removed). s→c: an IPL of the receiver's routing bucket (protocol 12) |
 | 65 | MapEntitySet | interior point f32×3, name str (1-64 bytes, lowercase), state u8 (as MapIpl). s→c: an entity set of the interior at that point (protocol 12) |
 | 66 | MapDoor | door hash u32, model u32, place f32×3, state u8 (0-6 as `DoorSystemSetDoorState`, 255 = removed), ratio tag u8 (0 none, 1 then f32 in -1..1). s→c: a door of the bucket's door system (protocol 12) |
@@ -535,7 +535,8 @@ others drop), or change bucket (carried to the new bucket); and an entity's when
 - **Pilots own aircraft** (protocol 24, `server/src/pilots.rs`): four times a second the server looks for players in the
   pilot's seat (`seat` 0, class 1, 5 or 6, alive) without a network aircraft. The nearest network vehicle of the same
   model within 15 m that is an aircraft (or whose class isn't known) and that no other player is flying becomes theirs
-  (NetOwner, new epoch). This happens once per flight, so a script's `set owner` during it stands. The aircraft stays
+  (NetOwner, new epoch). The player's own `pos` must be within 25 m of `veh_pos`, and a player takes at most one over
+  every 2 s. This happens once per flight, so a script's `set owner` during it stands. The aircraft stays
   with its last pilot after landing.
 
 ## Sounds (SixM v0.2, protocol 15; `revived_proto::sound`, `server/src/sound.rs`, docs/sixm/sounds.md)

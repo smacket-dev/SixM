@@ -262,3 +262,39 @@ fn a_pilot_owns_the_aircraft_it_flies() {
     steps(&mut w, 40, flying);
     assert_eq!(owner(&w, heli), ib);
 }
+
+/// Claiming a pilot's seat far from where the player stands takes nothing, and a restarted game gets no aircraft for
+/// what it sent before.
+#[test]
+fn a_claimed_or_forgotten_flight_takes_no_aircraft() {
+    let mut w = World::new(Config::default());
+    let (a, b) = (w.add(cfg("alice", "")), w.add(cfg("bob", "")));
+    let foot = |ci: usize, _| Some(at([ci as f64 * 3.0, 0.0, 10.0], None));
+    steps(&mut w, 30, foot);
+    for (req, x) in [(1, 0.0), (2, 5000.0)] {
+        w.clients[a].link.send_event(Event::NetCreate { req, kind: net_kind::VEHICLE, model: 0x4E11, pos: [x, 0.0, 10.0] });
+    }
+    steps(&mut w, 30, foot);
+    let (near, far) = (created(&w, a, 1), created(&w, a, 2));
+    let (ia, ib) = (w.clients[a].link.player_id().unwrap(), w.clients[b].link.player_id().unwrap());
+    let owner = |w: &World, n: NetId| w.server.net.get(n).unwrap().owner;
+    steps(&mut w, 40, |ci, _| {
+        let mut s = at([ci as f64 * 3.0, 0.0, 10.0], (ci == 1).then_some(0));
+        if let Some(v) = &mut s.vehicle {
+            v.pos = [5000.0, 0.0, 10.0];
+        }
+        Some(s)
+    });
+    assert_eq!((owner(&w, near), owner(&w, far)), (ia, ia), "bob stands at the near one");
+    let fly = |ci: usize, _| Some(at([ci as f64 * 3.0, 0.0, 10.0], (ci == 1).then_some(0)));
+    steps(&mut w, 40, fly);
+    assert_eq!(owner(&w, near), ib);
+    // Bob's game restarts on the same address and loads: it sends no state yet.
+    assert!(w.server.set_entity_owner(near, ia));
+    w.clients[b].link = ClientLink::new(cfg("bob", ""));
+    steps(&mut w, 60, |ci, t| if ci == 1 { None } else { foot(ci, t) });
+    assert_eq!(w.clients[b].link.player_id(), Some(ib), "back in the same slot");
+    assert_eq!(owner(&w, near), ia);
+    steps(&mut w, 60, fly);
+    assert_eq!(owner(&w, near), ib);
+}

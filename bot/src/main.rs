@@ -1098,6 +1098,7 @@ fn main() -> ExitCode {
             match e {
                 LinkEvent::Joined { player_id, players } => {
                     joined_at = Some(now_us());
+                    back_sent = false;
                     map_sync.reset(&mut map_game); // SixM v0.2 (protocol 12): the server sends its state again
                     net_view.clear();
                     state_view.clear();

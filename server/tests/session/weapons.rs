@@ -319,6 +319,16 @@ fn long_guns_on_the_back_follow_the_loadout_and_reach_joiners() {
     let mut a = Arena::new(Config::default(), &["ann", "bob"]);
     a.w.loss = 0.1;
     let ann = a.id(0);
+    // A game that never reports its loadout: a script's gift doesn't hide what it picked up, its removal does.
+    let change = |a: &mut Arena, c| assert!(a.w.server.change_weapons(a.id(1), c));
+    use revived_server::weapons::WeaponChange as C;
+    let bob = a.id(1);
+    a.w.clients[1].link.send_event(Event::BackWeapons { id: 0, weapons: vec![0x55, 0x66] });
+    a.run(20);
+    change(&mut a, C::Give { weapon: 0x11, ammo: 9, in_hand: false });
+    assert_eq!(a.w.server.back_weapons(bob), [0x55, 0x66]);
+    change(&mut a, C::Remove { weapon: 0x55 });
+    assert_eq!(a.w.server.back_weapons(bob), [0x66]);
     let backs = |a: &Arena, ci: usize| -> Vec<Vec<u32>> {
         a.w.clients[ci].events.iter().filter_map(|e| match e {
             LinkEvent::Event(Event::BackWeapons { id, weapons }) if *id == ann => Some(weapons.clone()),
@@ -337,6 +347,13 @@ fn long_guns_on_the_back_follow_the_loadout_and_reach_joiners() {
     a.w.clients[0].link.send_event(Event::BackWeapons { id: 0, weapons: vec![0x88, 0x123] });
     a.run(20);
     assert_eq!(a.w.server.back_weapons(ann), [0x88]);
+    // It comes back once the loadout holds it.
+    a.w.clients[0].link.send_event(Event::BackWeapons { id: 0, weapons: vec![0x88, 0x123] });
+    a.w.clients[0].link.send_event(Event::Loadout { rev: 0, current: 0x77, weapons: vec![(0x77, 1), (0x88, 5), (0x123, 1)] });
+    a.run(20);
+    assert_eq!(a.w.server.back_weapons(ann), [0x88, 0x123]);
+    a.w.clients[0].link.send_event(Event::BackWeapons { id: 0, weapons: vec![0x88] });
+    a.run(20);
     a.w.add(cfg("cat", ""));
     a.games.push(Game::default());
     a.run(60);

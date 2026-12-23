@@ -186,6 +186,7 @@ impl World {
             want.set(ext_bits::ENGINE_ON, true);
         }
         let want = &want;
+        self.class.lights.remove(&veh); // their driver decides now
         let n = self.class_natives();
         let had = current(&self.class.applied, veh);
         if had.is_some_and(|h| !h.differs(want)) {
@@ -226,9 +227,9 @@ impl World {
                 cmd::invoke(f, Args::new().handle(h).bool(want.has(ext_bits::ENGINE_ON)).bool(true).bool(true), 0);
             }
         }
-        // Lights and siren: only what differs from what it has (a new vehicle has none of them on).
-        let (old, new) = (had.map_or(0, |o| o.lights), want.lights);
-        let turned = |bit: u8| (old ^ new) & bit != 0;
+        // Lights and siren: only what changed, or all of them on a vehicle not seen before (it may be one that already
+        // stood here with its siren on).
+        let turned = |bit: u8| had.is_none_or(|o| (o.lights ^ want.lights) & bit != 0);
         if turned(light_bits::SIREN_MUTED) {
             if let Some(f) = n.siren_mute {
                 cmd::invoke(f, Args::new().handle(h).bool(want.lit(light_bits::SIREN_MUTED)), 0);
@@ -265,6 +266,7 @@ impl World {
     /// # Safety
     /// `veh` is a live vehicle, on the game thread.
     pub(super) unsafe fn class_control(&mut self, veh: usize, c: VehicleControl) -> Result<(), String> {
+        self.class_take(veh, false);
         let n = self.class_natives();
         let class = super::super::vehicle::veh_type(veh).unwrap_or(veh_class::UNKNOWN);
         let h = Handle(engine::script_handle(veh));
@@ -344,6 +346,27 @@ impl World {
             }
         }
         Ok(())
+    }
+
+    /// Vehicle `veh` was another player's and is now this player's to change: it keeps their lights, and what is
+    /// applied for its next driver is worked out afresh. With `drive`, this player got into its driver's seat: an
+    /// engine they left off starts, as the game does it (`class_apply` turned its automatic start off).
+    ///
+    /// # Safety
+    /// `veh` is a live vehicle, on the game thread.
+    pub(super) unsafe fn class_take(&mut self, veh: usize, drive: bool) {
+        if self.cars.values().any(|c| c.ptr == veh) {
+            return; // still theirs
+        }
+        let Some(had) = current(&self.class.applied, veh) else { return };
+        let lights = self.lights_set(veh);
+        self.class.lights.insert(veh, (engine::Pool::Vehicles.slot_of(veh), lights));
+        self.class.applied.remove(&veh);
+        if drive && !had.has(ext_bits::ENGINE_ON) {
+            if let Some(f) = self.native(N_SET_VEHICLE_ENGINE_ON) {
+                cmd::invoke(f, Args::new().handle(Handle(engine::script_handle(veh))).bool(true).bool(false).bool(false), 0);
+            }
+        }
     }
 
     /// Remembers lights a script here set, on top of what `veh` had.

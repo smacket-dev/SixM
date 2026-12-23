@@ -1,12 +1,13 @@
 //! SixM v0.2 (protocol 24): long guns carried on the back (docs/sixm/weapons.md "Guns on the back").
 //!
 //! The server has no weapon list, so the player's game says which of its weapons are long guns (at most
-//! [`revived_net::proto::MAX_BACK_WEAPONS`]). The server keeps the newest report, takes out what the player's
-//! known loadout doesn't hold, tells everyone else in the routing bucket when it changes, and hands it to players
+//! [`revived_net::proto::MAX_BACK_WEAPONS`]). The server keeps the newest report, shows of it
+//! what the loadout holds (once the game has reported a loadout), tells everyone else in the routing bucket when it changes, and hands it to players
 //! who come later. A script that takes a weapon away takes it off the back too.
 
 use revived_net::proto::Event;
 
+use crate::weapons::WeaponChange;
 use crate::{Player, Server};
 
 /// Reports a player may send (one per weapon picked up or dropped).
@@ -28,20 +29,36 @@ impl Server {
             self.dropped_events += 1;
             return;
         }
-        self.set_back(id, weapons);
+        p.carried = weapons;
+        self.back_show(id);
     }
 
-    /// Player `id`'s loadout changed: weapons it no longer has leave its back.
-    pub(crate) fn back_prune(&mut self, id: u8) {
-        if let Some(p) = self.players.get(&id) {
-            self.set_back(id, p.back.clone());
-        }
-    }
-
-    /// Keeps `weapons` less those the known loadout doesn't hold, and tells the others if that is a change.
-    pub(crate) fn set_back(&mut self, id: u8, mut weapons: Vec<u32>) {
+    /// A script changed player `id`'s weapons: what it took away leaves the back until the game reports it again.
+    pub(crate) fn back_changed(&mut self, id: u8, change: WeaponChange) {
         let Some(p) = self.players.get_mut(&id) else { return };
-        if let Some(l) = &p.fighter.loadout {
+        match change {
+            WeaponChange::Remove { weapon } => p.carried.retain(|w| *w != weapon),
+            WeaponChange::RemoveAll => p.carried.clear(),
+            _ => {}
+        }
+        self.back_show(id);
+    }
+
+    /// Player `id`'s game restarted: it reports everything afresh.
+    pub(crate) fn back_restarted(&mut self, id: u8) {
+        if let Some(p) = self.players.get_mut(&id) {
+            p.carried.clear();
+            p.loadout_reported = false;
+        }
+        self.back_show(id);
+    }
+
+    /// Works out what player `id` shows on its back, and tells the others if that is a change.
+    pub(crate) fn back_show(&mut self, id: u8) {
+        let Some(p) = self.players.get_mut(&id) else { return };
+        let mut weapons = p.carried.clone();
+        // A loadout only scripts filled doesn't list what the player picked up.
+        if let Some(l) = p.fighter.loadout.as_ref().filter(|_| p.loadout_reported) {
             weapons.retain(|w| l.weapons.contains_key(w));
         }
         if p.back != weapons {
