@@ -12,9 +12,10 @@
 //! (`first_arg_is_32_bit`). A group that is off says why, and nothing of it is called.
 use super::*;
 use crate::sixm::game_bridge::{Op, Snapshot, MAX_WATCHED};
-use crate::sixm::map_rules::{self, distance, door_hold, first_arg_is_32_bit, lit, same_fire, DOOR_NEAR_M};
+use crate::sixm::map_rules::{self, distance, held, door_hold, first_arg_is_32_bit, lit, same_fire, DOOR_NEAR_M};
 use sixm_lua_client::{Feature, FxAt, GameHost, HostError, HostResult, MapSync, Ptfx};
 use revived_proto::PlayerState;
+use std::cell::RefCell;
 use viper_rt::engine::{fire, AssetStore};
 use viper_rt::hash::joaat;
 use viper_rt::layout::{Command, Site};
@@ -118,6 +119,8 @@ pub(super) struct MapFx {
     interiors: BTreeMap<i64, i64>,
     set_on: BTreeMap<(i64, String), bool>,
     player_interior: Option<i64>,
+    /// Interior numbers the game gave out since it loaded its world.
+    known: RefCell<BTreeSet<i32>>,
     /// Scripts asked something new: answered before the next snapshot.
     look: bool,
 }
@@ -159,6 +162,7 @@ struct MapHost<'a> {
     remove_ipl: usize,
     ipl_on: usize,
     interior_at: usize,
+    known: &'a RefCell<BTreeSet<i32>>,
     doors: &'a mut BTreeMap<u32, Door>,
 }
 
@@ -167,10 +171,11 @@ impl MapHost<'_> {
         self.feature(f).map_err(HostError::Unsupported)
     }
 
-    /// The interior as the commands take it, if the game has one of that number.
+    /// The interior as the commands take it, if the game itself gave out that number (a script may pass any, and
+    /// whether the game checks them isn't known) and still has it.
     fn interior(&self, i: i64) -> HostResult<i32> {
         self.on(Feature::Interiors)?;
-        let n = i32::try_from(i).ok().filter(|n| *n != 0).ok_or_else(|| HostError::failed("no interior there"))?;
+        let n = i32::try_from(i).ok().filter(|n| self.known.borrow().contains(n)).ok_or_else(|| HostError::failed("not an interior the game named"))?;
         let mut out = [0u64; 3];
         let p = out.as_mut_ptr();
         // SAFETY: see `MapHost`; the command writes a 16-byte vector and a u64, both inside `out`.
@@ -204,6 +209,10 @@ impl GameHost for MapHost<'_> {
         self.on(Feature::Interiors)?;
         // SAFETY: see `MapHost`.
         let i = i64::from(unsafe { cmd::invoke(self.interior_at, Args::new().vec3(v3(pos)), 1) }.i32());
+        if i == 0 {
+            return Ok(0);
+        }
+        self.known.borrow_mut().insert(i as i32);
         // A number the checked interior commands don't know is no interior.
         Ok(if self.interior(i).is_ok() { i } else { 0 })
     }
@@ -251,6 +260,9 @@ impl GameHost for MapHost<'_> {
     fn set_door_ratio(&mut self, hash: u32, ratio: f32) -> HostResult<()> {
         self.on(Feature::Doors)?;
         let d = self.doors.get_mut(&hash).ok_or_else(|| HostError::failed("no such door"))?;
+        if !ratio.is_finite() {
+            return Err(HostError::failed("the ratio isn't a number"));
+        }
         (d.ratio, d.done) = (Some(ratio.clamp(-1.0, 1.0)), false);
         Ok(())
     }
@@ -338,7 +350,7 @@ impl World {
         let off = self.map_fx_off();
         let [request_ipl, remove_ipl, ipl_on, interior_at] = [N_REQUEST_IPL_HASH, N_REMOVE_IPL, N_IS_IPL_ACTIVE_HASH, N_GET_INTERIOR_AT_COORDS].map(|h| self.native(h).unwrap_or(0));
         let m = &mut self.mapfx;
-        f(&mut m.sync, &mut MapHost { off: &off, request_ipl, remove_ipl, ipl_on, interior_at, doors: &mut m.doors })
+        f(&mut m.sync, &mut MapHost { off: &off, request_ipl, remove_ipl, ipl_on, interior_at, known: &m.known, doors: &mut m.doors })
     }
 
     /// Once a world tick while the player's ped is in the world, before scripts' ops.
@@ -352,6 +364,7 @@ impl World {
                 (d.bound, d.done) = (None, false);
             }
             self.mapfx.interiors.clear();
+            self.mapfx.known.borrow_mut().clear();
             for l in self.mapfx.loops.values_mut() {
                 l.handle = 0;
             }
@@ -432,13 +445,16 @@ impl World {
         }
         let pool = engine::Pool::Objects;
         for d in self.mapfx.doors.values_mut() {
-            if d.bound.is_some_and(|(ptr, slot, _)| pool.slot_of(ptr) != Some(slot)) {
+            // SAFETY: the model is read only from an object that is still the same live one.
+            if d.bound.is_some_and(|(ptr, slot, _)| pool.slot_of(ptr) != Some(slot) || unsafe { engine::model_of(ptr) } as u32 != d.model) {
                 (d.bound, d.done) = (None, false);
             }
         }
-        let me = f64s(engine::position(local));
+        // SAFETY: a live ped (the caller's promise).
+        let me = f64s(unsafe { engine::position(local) });
         if look && self.mapfx.doors.values().any(|d| d.bound.is_none() && distance(d.pos, me) <= f64::from(FX_RANGE_M)) {
             let models: BTreeSet<u32> = self.mapfx.doors.values().filter(|d| d.bound.is_none()).map(|d| d.model).collect();
+            // SAFETY: `live` lists the pool's live objects, read in the same tick.
             let near: Vec<(usize, u32, [f64; 3])> = pool.live().into_iter().map(|o| (o, engine::model_of(o) as u32)).filter(|(_, m)| models.contains(m)).map(|(o, m)| (o, m, f64s(engine::position(o)))).collect();
             // One hash holds an object: two would fight over it.
             let mut taken: BTreeSet<usize> = self.mapfx.doors.values().filter_map(|d| d.bound.map(|b| b.0)).collect();
@@ -446,6 +462,7 @@ impl World {
                 let best = near.iter().filter(|(o, m, _)| *m == d.model && !taken.contains(o)).map(|(o, _, at)| (distance(*at, d.pos), *o)).filter(|(m, _)| *m <= DOOR_NEAR_M).min_by(|a, b| a.0.total_cmp(&b.0));
                 let Some((_, ptr)) = best else { continue };
                 let Some(slot) = pool.slot_of(ptr) else { continue };
+                // SAFETY: a live object's own handle, to a command that takes an entity and gives a number.
                 let id = cmd::invoke(door_of, Args::new().handle(Handle(engine::script_handle(ptr))), 1).u32();
                 if id != 0 {
                     d.bound = Some((ptr, slot, id));
@@ -453,9 +470,13 @@ impl World {
                 }
             }
         }
-        for d in self.mapfx.doors.values_mut() {
+        let near = held(self.mapfx.doors.iter().filter(|(_, d)| d.bound.is_some()).map(|(h, d)| (*h, d.pos)), me);
+        for hash in near {
+            let Some(d) = self.mapfx.doors.get_mut(&hash) else { continue };
             let (Some((.., id)), Some(hold)) = (d.bound, door_hold(d.state, d.ratio)) else { continue };
             if hold.keep || !d.done {
+                // SAFETY: the door number the game gave for an object that is live now, and plain numbers; the command's
+                // code reads a 32-bit door number (checked in `map_fx_off`).
                 cmd::invoke(set_ratio, Args::new().u32(id).f32(hold.ratio).bool(false).i32(0), 0);
                 d.done = true;
             }
@@ -470,6 +491,7 @@ impl World {
         if self.map_fx_off().contains_key(&Feature::Fire) {
             return;
         }
+        // SAFETY: a live ped (the caller's promise); the fire pool's address and layout are checked (`Feature::Fire`).
         let me = f64s(engine::position(local));
         let mut burning: Vec<[f64; 3]> = fire::active_slots().iter().filter(|s| s.entity_handle == g::fire_slot::WORLD_ENTITY).map(|s| f64s(s.position)).collect();
         for id in lit(&self.mapfx.fires, me) {
@@ -486,6 +508,7 @@ impl World {
             if self.mapfx.fires_tried.get(&id).is_some_and(|(t, _)| t.elapsed() < AGAIN * (1 << misses.min(5))) {
                 continue;
             }
+            // SAFETY: the checked command, with a place within range of the player.
             fire::start_world(v3(at));
             burning.push(at);
             self.mapfx.fires_tried.insert(id, (Instant::now(), misses + 1));
@@ -499,6 +522,7 @@ impl World {
     unsafe fn fire_out(&mut self, id: u32) {
         self.mapfx.fires_tried.remove(&id);
         let Some(at) = self.mapfx.fires.remove(&id) else { return };
+        // SAFETY: the checked fire pool; `extinguish_slot` checks the index and that the slot burns.
         for s in fire::active_slots() {
             let burns = f64s(s.position);
             if s.entity_handle == g::fire_slot::WORLD_ENTITY && same_fire(at, burns) && !self.mapfx.fires.values().any(|o| same_fire(*o, burns)) {
@@ -556,6 +580,7 @@ impl World {
             FxAt::Entity(e) => self.script_ent(local, e)?.0,
             FxAt::Player(id) => self.actors.get(&id).filter(|a| a.live())?.ptr,
         };
+        // SAFETY: `script_ent` and `live` checked this tick that the entity is still there.
         Some((ptr, engine::position(ptr)))
     }
 
@@ -567,12 +592,14 @@ impl World {
         if (self.mapfx.loops.is_empty() && self.mapfx.shots.is_empty() && self.mapfx.assets.is_empty()) || self.map_fx_off().contains_key(&Feature::Particles) {
             return;
         }
+        // SAFETY: a live ped (the caller's promise).
         let me = engine::position(local);
         let rad = |r: [f32; 3]| Vec3::new(r[0].to_radians(), r[1].to_radians(), r[2].to_radians());
         for (fx, since) in std::mem::take(&mut self.mapfx.shots) {
             match self.ptfx_ready(&fx, since) {
                 Ok(true) => {
                     if let Some((on, _)) = self.ptfx_place(local, &fx).filter(|(_, at)| at.distance(me) <= FX_RANGE_M) {
+                        // SAFETY: 0 or an entity `ptfx_place` just found live; the routine's bytes are checked.
                         engine::trigger_particle_effect(fx.effect, on, -1, v3(fx.pos), rad(fx.rot), fx.scale, None);
                     }
                 }
@@ -595,6 +622,7 @@ impl World {
                 match self.ptfx_ready(&l.fx, l.since) {
                     Ok(true) => {
                         l.on = on.unwrap_or(0);
+                        // SAFETY: as for one-shots.
                         l.handle = engine::start_looped_particle_effect(l.fx.effect, l.on, -1, v3(l.fx.pos), rad(l.fx.rot), l.fx.scale);
                         l.tried = Some(Instant::now());
                     }
@@ -657,6 +685,9 @@ impl World {
             i64::from(unsafe { cmd::call(&g::GET_INTERIOR_FROM_ENTITY, Args::new().handle(Handle(engine::script_handle(local))), 1) }.i32())
         });
         let m = &mut self.mapfx;
+        if let Some(i) = m.player_interior.and_then(|i| i32::try_from(i).ok()).filter(|i| *i != 0) {
+            m.known.borrow_mut().insert(i);
+        }
         if all {
             // What is no longer watched goes.
             m.ipl_on.clear();
@@ -693,9 +724,11 @@ impl World {
                 m.fires.retain(|_, at| distance(*at, *p) > f64::from(*r));
                 m.fires_tried.retain(|id, _| m.fires.contains_key(id));
                 if differs(&[g::START_FIRE]).is_none() {
+                    // SAFETY: the fire pool's address was checked just now.
                     fire::extinguish_in_range(v3(*p), *r);
                 } else {
                     let n = self.native(script_game::N_STOP_FIRE_IN_RANGE).ok_or("STOP_FIRE_IN_RANGE missing")?;
+                    // SAFETY: the running game's handler, with plain numbers.
                     cmd::invoke(n, Args::new().vec3(v3(*p)).f32(*r), 0);
                 }
             }

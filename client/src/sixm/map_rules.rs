@@ -11,6 +11,9 @@ use revived_proto::Event;
 pub const MAX_LIT: usize = 24;
 /// Fires farther from the player than this aren't lit (they are once the player comes near).
 pub const LIT_RANGE_M: f64 = 150.0;
+/// Doors held in one frame, and how near the player they are: nobody pushes one farther off.
+pub const MAX_HELD: usize = 64;
+pub const HOLD_RANGE_M: f64 = 100.0;
 /// How far from its script's coordinates a door may stand.
 pub const DOOR_NEAR_M: f64 = 1.5;
 
@@ -91,9 +94,18 @@ pub fn door_hold(state: u8, ratio: Option<f32>) -> Option<Hold> {
 
 /// The fires to show, nearest first: at most [`MAX_LIT`] within [`LIT_RANGE_M`] of the player.
 pub fn lit(fires: &BTreeMap<u32, [f64; 3]>, me: [f64; 3]) -> Vec<u32> {
-    let mut near: Vec<(f64, u32)> = fires.iter().map(|(id, p)| (distance(*p, me), *id)).filter(|(d, _)| *d <= LIT_RANGE_M).collect();
+    nearest(fires.iter().map(|(id, p)| (*id, *p)), me, LIT_RANGE_M, MAX_LIT)
+}
+
+/// The doors to hold this frame, nearest first: at most [`MAX_HELD`] within [`HOLD_RANGE_M`] of the player.
+pub fn held(doors: impl Iterator<Item = (u32, [f64; 3])>, me: [f64; 3]) -> Vec<u32> {
+    nearest(doors, me, HOLD_RANGE_M, MAX_HELD)
+}
+
+fn nearest(of: impl Iterator<Item = (u32, [f64; 3])>, me: [f64; 3], range: f64, max: usize) -> Vec<u32> {
+    let mut near: Vec<(f64, u32)> = of.map(|(id, p)| (distance(p, me), id)).filter(|(d, _)| *d <= range).collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
-    near.into_iter().take(MAX_LIT).map(|(_, id)| id).collect()
+    near.into_iter().take(max).map(|(_, id)| id).collect()
 }
 
 /// Whether a fire of the game at `at` is the script fire asked for at `asked`: the game drops a fire to the
@@ -162,6 +174,14 @@ mod tests {
         }
         l.apply(&door(2, door_state::REMOVED));
         assert!(l.again.is_empty());
+    }
+
+    #[test]
+    fn only_the_nearest_doors_in_reach_are_held() {
+        let doors = |n: u32| (0..n).map(move |i| (i, [f64::from(n - i), 0.0, 0.0]));
+        assert_eq!(held(doors(3), [0.0; 3]), [2, 1, 0]);
+        assert_eq!(held(doors(90), [0.0; 3]).len(), MAX_HELD);
+        assert!(held([(1, [HOLD_RANGE_M + 1.0, 0.0, 0.0])].into_iter(), [0.0; 3]).is_empty());
     }
 
     #[test]

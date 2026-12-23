@@ -81,12 +81,13 @@ A group that isn't on says why in the log, and nothing of it is called. What dif
 
 - GTA VI's lock flag isn't known, so a **locked door is held at its open ratio** (shut without one) every frame.
   An unlocked door with a ratio is held at it too. States 3 and 4 count as locked; 5 (open) and 6 (shut) are set once
-  each time a script sets them.
+  each time a script sets them. The 64 nearest doors within 100 m of the player are held.
 - `RefreshInterior` does nothing: the game has no named function for it, and the entity set commands switch props.
 - What client scripts read is up to a quarter of a second old. The first `IsIplActive` or `IsInteriorEntitySetActive`
   for a name returns false, and `GetInteriorAtCoords` returns a stand-in number for a new place until the game has
   looked (the next frame); that number stays usable for the interior.
-  Places are told apart to the metre, so for a moving entity compare the answer a frame later. At most 256 of each are kept.
+  Places are told apart to the metre, so for a moving entity compare the answer a frame later.
+  Entity set functions take only interior numbers the game gave out. At most 256 of each are kept.
 
 The status file shows `"map"` (the server's state), `"map_applied"` (the game was asked for all of it),
 `"map_waiting"` (entity sets without an interior yet and doors not near the player) and `"map_problems"`.

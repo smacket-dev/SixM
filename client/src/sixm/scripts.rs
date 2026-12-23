@@ -798,6 +798,9 @@ impl GameHost for TickHost {
         let mut s = self.0.borrow_mut();
         s.on_or_queue(Feature::Doors)?;
         let d = s.doors.get_mut(&hash).ok_or_else(|| HostError::failed(format!("no script put door {hash:#010x} in the door system")))?;
+        if !ratio.is_finite() {
+            return Err(HostError::failed("the ratio isn't a number"));
+        }
         d.1 = ratio;
         s.send(Op::DoorRatio(hash, ratio));
         Ok(())
