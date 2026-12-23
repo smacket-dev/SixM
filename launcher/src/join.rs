@@ -338,7 +338,7 @@ pub fn prepare(req: &JoinRequest, plan: &Plan, cache: &Path) -> io::Result<Vec<S
         return Err(io::Error::other("Close the game and VODKA launcher first."));
     }
     let mut notes = Vec::new();
-    if !req.addons_ready { // SixM v0.5: another server's add-ons don't come along
+    if !req.addons_ready && crate::addons::in_place(&req.larp_root) { // SixM v0.5: another server's add-ons don't come along
         match crate::addons::clear(&req.larp_root) {
             Ok(true) => notes.push("Took out the last server's add-ons".into()),
             Ok(false) => {}

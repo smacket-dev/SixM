@@ -34,9 +34,9 @@ pub fn loader(root: &Path) -> Loader {
     staging(root).loader()
 }
 
-/// Whether add-ons are in place in this folder.
+/// Whether SixM's add-ons are in place in this folder.
 pub fn in_place(root: &Path) -> bool {
-    staging(root).folder().exists()
+    staging(root).ours()
 }
 
 /// Takes the last server's add-ons out, so the game starts without them. Only while the game is closed.
@@ -181,12 +181,13 @@ fn try_prepare(src: &Source, stop: &Stop, progress: &mut dyn FnMut(&Progress)) -
         Err(e) => return Err(e.to_string()),
     };
     if src.allowed != Some(key) {
-        let plan = offered(&manifest)?;
+        let manifest = AssetManifest::parse(&manifest, &Limits::default()).map_err(|e| e.to_string())?;
+        let plan = Plan::of(&manifest);
         if plan.addons.is_empty() {
             return Ok(Outcome::Without(NONE.into()));
         }
-        let mib = plan.addons.iter().map(|a| a.size).sum::<u64>() as f64 / 1048576.0;
-        return Ok(Outcome::Ask(Question { what: format!("{}, {mib:.1} MiB", plan.summary()), key, changed: src.allowed.is_some() }));
+        let mib = manifest.unique_bytes() as f64 / 1048576.0;
+        return Ok(Outcome::Ask(Question { what: format!("{} ({mib:.1} MiB to download with its other files)", plan.summary()), key, changed: src.allowed.is_some() }));
     }
     let id = sixm_assets::digest(&manifest);
     let fetch = Stoppable { inner: http, manifest, stop };
@@ -194,6 +195,8 @@ fn try_prepare(src: &Source, stop: &Stop, progress: &mut dyn FnMut(&Progress)) -
     let folder = server_key(&addr);
     cache.sync(&fetch, &folder, &SyncOptions::default(), progress).map_err(|e| e.to_string())?;
     let set = cache.active(&folder).filter(|s| s.id == id).ok_or("the downloaded files can't be read")?;
+    // Copying can take a while where the disk has no hard links, so the window may stop it; placing is quick.
+    let ready = st.prepare(&set, &folder, &|| stop.stopped()).map_err(|e| e.to_string())?;
     let _placing = stop.placing.lock().unwrap_or_else(|e| e.into_inner());
     if stop.stopped() {
         return Err("stopped".into());
@@ -201,7 +204,7 @@ fn try_prepare(src: &Source, stop: &Stop, progress: &mut dyn FnMut(&Progress)) -
     if crate::larp::is_running() {
         return Err("the game was started meanwhile".into());
     }
-    let done = st.stage(&set, &folder).map_err(|e| e.to_string())?;
+    let done = ready.place().map_err(|e| e.to_string())?;
     if done.plan.addons.is_empty() && done.plan.skipped.is_empty() {
         return Ok(Outcome::Without(NONE.into()));
     }
@@ -321,7 +324,7 @@ mod tests {
         assert!(why(run()).contains("doesn't sign its file list"));
         sign(&s, 1);
         let Outcome::Ask(q) = run() else { panic!() };
-        assert_eq!((q.what.as_str(), q.changed), ("2 models, 0.0 MiB", false));
+        assert_eq!((q.what.as_str(), q.changed), ("2 models (0.0 MiB to download with its other files)", false));
         let other = Source { allowed: Some([9; 32]), ..src.clone() };
         assert_eq!(prepare(&other, &Stop::default(), &mut |_| {}), Outcome::Ask(Question { changed: true, ..q.clone() }));
         assert!(!root.join("mods/sixm-cache").exists(), "nothing is downloaded before the player says yes");
@@ -343,6 +346,8 @@ mod tests {
         stop.now();
         assert_eq!(why(prepare(&src, &stop, &mut |_| {})), "Joining without add-ons.");
         assert!(!in_place(&root));
+        let left: Vec<_> = std::fs::read_dir(root.join("mods/sixm-cache")).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n != "assets").collect();
+        assert!(left.is_empty(), "{left:?}");
         drop(s);
         assert!(why(run()).starts_with("Joining without add-ons: "));
         assert!(!in_place(&root));
@@ -363,5 +368,22 @@ mod tests {
         std::fs::write(dir.join("keep.txt"), "x").unwrap();
         assert!(clear(t.path()).is_err());
         assert!(dir.join("keep.txt").exists());
+        // It isn't a server's, so a join has nothing to take out and isn't held up.
+        assert!(!in_place(t.path()));
+    }
+
+    #[test]
+    fn leftovers_that_cannot_be_deleted_do_not_stop_a_join() {
+        let t = tempfile::tempdir().unwrap();
+        let cache = t.path().join("mods/sixm-cache");
+        // A file where a folder is expected can't be removed as a folder: it stands in for a locked one.
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("addons-old-1-0"), "stuck").unwrap();
+        std::fs::create_dir_all(cache.join("addons-new-1-0/stream")).unwrap();
+        let dir = t.path().join("mods/loose/!sixm");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("sixm-addons.txt"), "damaged").unwrap();
+        assert!(in_place(t.path()) && clear(t.path()).unwrap() && !dir.exists());
+        assert!(cache.join("addons-old-1-0").exists() && !cache.join("addons-new-1-0").exists());
     }
 }

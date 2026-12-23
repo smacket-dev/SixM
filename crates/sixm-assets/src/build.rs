@@ -108,7 +108,7 @@ pub fn build(root: &Path, resources: &[&Resource], limits: &Limits, memo: &mut D
             .iter()
             .map(|p| {
                 // SixM v0.5: game content in stream/ is an add-on even if `files` names it too, as FiveM resources often do.
-                let game = p.starts_with("stream/") && crate::addons::file_type(p) != crate::addons::FileType::Data;
+                let game = p.get(..7).is_some_and(|d| d.eq_ignore_ascii_case("stream/")) && crate::addons::file_type(p) != crate::addons::FileType::Data;
                 (if game { AssetKind::Stream } else { AssetKind::File }, p.clone())
             })
             .collect();

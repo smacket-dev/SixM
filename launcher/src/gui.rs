@@ -1142,17 +1142,15 @@ impl App {
     /// SixM v0.5: the game closed: the server's add-ons don't stay for the next start.
     fn take_addons_out(&mut self) {
         // The folder may have been changed in Settings since they were put in.
-        let roots: Vec<PathBuf> = [self.s.addons_in.clone(), self.s.larp_root.clone()].into_iter().flatten().filter(|r| revived_launcher::addons::in_place(r)).collect();
-        if roots.is_empty() {
-            self.s.addons_in = None;
-            return;
-        }
-        if larp::is_running() {
+        self.s.addons_in.retain(|r| revived_launcher::addons::in_place(r));
+        let mut roots = self.s.addons_in.clone();
+        roots.extend(self.s.larp_root.clone().filter(|r| !roots.contains(r) && revived_launcher::addons::in_place(r)));
+        if roots.is_empty() || larp::is_running() {
             return;
         }
         for root in roots {
             match revived_launcher::addons::clear(&root) {
-                Ok(_) => self.s.addons_in = None,
+                Ok(_) => self.s.addons_in.retain(|r| *r != root),
                 Err(e) => self.notes.push((WARN(), format!("Couldn't take the server's add-ons out: {e}"))),
             }
         }
@@ -1169,7 +1167,9 @@ impl App {
                 if let Some(Live::Addons { mut req, plan, .. }) = self.live.take() {
                     match o {
                         Outcome::Ready(lines) => {
-                            self.s.addons_in = Some(req.larp_root.clone());
+                            if !self.s.addons_in.contains(&req.larp_root) {
+                                self.s.addons_in.push(req.larp_root.clone());
+                            }
                             req.addons_ready = true;
                             self.notes.extend(lines.into_iter().enumerate().map(|(i, l)| (if i == 0 { GOOD() } else { WARN() }, l)));
                         }

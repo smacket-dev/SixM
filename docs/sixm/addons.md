@@ -112,7 +112,8 @@ client log counts those.
 
 The launcher and the game share the [asset cache](assets.md#the-client-cache), so nothing is downloaded twice. The
 files are prepared in `mods\sixm-cache`, with a list of names and checksums (`sixm-addons.txt`), and appear in
-`mods\loose` with one rename. They are hard links to the cached files where the disk allows it. The launcher only
+`mods\loose` with one rename. They are hard links to the cached files where the disk allows it, and copies (so twice the space)
+where it doesn't. The launcher only
 removes a `!sixm` folder that has its own list in it, and only changes it while the game is closed.
 
 In the game, `sixm.log` has `add-ons: 5 of 5 files registered with the game (2 in place of its own)` once the mod loader

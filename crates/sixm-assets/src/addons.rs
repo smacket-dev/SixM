@@ -344,6 +344,34 @@ pub struct Staged {
     pub shadowed: Vec<String>,
 }
 
+/// Add-ons gathered by [`Staging::prepare`], not yet where the game looks. Deleted when dropped.
+#[derive(Debug)]
+pub struct Prepared {
+    staging: Staging,
+    dir: PathBuf,
+    plan: Plan,
+    /// None: the server has no add-ons.
+    marker: Option<Marker>,
+}
+
+impl Prepared {
+    /// Takes out what is in place and puts these there: two renames, so it's quick.
+    pub fn place(mut self) -> io::Result<Staged> {
+        self.staging.clear()?;
+        let plan = std::mem::take(&mut self.plan);
+        let Some(marker) = &self.marker else { return Ok(Staged { plan, shadowed: Vec::new() }) };
+        fs::create_dir_all(self.staging.mods.join("loose"))?;
+        rename(&self.dir, &self.staging.folder())?;
+        Ok(Staged { plan, shadowed: self.staging.shadowed(marker) })
+    }
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir); // gone already once placed
+    }
+}
+
 /// The place in a VODKA mods folder where the game finds a server's add-ons. Only for use while the game is closed.
 #[derive(Clone, Debug)]
 pub struct Staging {
@@ -407,48 +435,74 @@ impl Staging {
         Marker::parse(&fs::read_to_string(self.folder().join(MARKER)).ok()?)
     }
 
+    /// Whether the folder in place was made by SixM (a player's own folder of that name is left alone).
+    pub fn ours(&self) -> bool {
+        fs::symlink_metadata(self.folder()).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) && self.folder().join(MARKER).exists()
+    }
+
     /// Takes the add-ons out. `Ok(false)`: none were there. A folder that isn't ours is refused.
     pub fn clear(&self) -> io::Result<bool> {
         let dir = self.folder();
         match fs::symlink_metadata(&dir) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e),
-            Ok(m) if !m.is_dir() || m.file_type().is_symlink() => return Err(other(format!("{} isn't a folder SixM made", dir.display()))),
+            Ok(_) if !self.ours() => return Err(other(format!("{} has no {MARKER} from SixM; move it away", dir.display()))),
             Ok(_) => {}
         }
-        if self.staged().is_none() {
-            return Err(other(format!("{} has no {MARKER} from SixM; move it away", dir.display())));
-        }
-        // Out of the loader's sight with one rename, then deleted.
-        let old = self.work("addons-old")?;
+        // Out of the loader's sight with one rename, then deleted. What can't be deleted yet doesn't matter.
+        self.tidy();
+        let old = self.work("old")?;
         rename(&dir, &old)?;
-        let _ = fs::remove_dir_all(&old); // what stays is deleted next time
+        let _ = fs::remove_dir_all(&old);
         Ok(true)
     }
 
-    /// An empty place for `name` beside the cache (the folder itself isn't made).
-    fn work(&self, name: &str) -> io::Result<PathBuf> {
-        let p = self.mods.join("sixm-cache").join(name);
-        fs::create_dir_all(p.parent().expect("joined above"))?;
-        match fs::remove_dir_all(&p) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(p),
+    /// A new place beside the cache, `addons-<kind>-<process>-<number>` (not made).
+    fn work(&self, kind: &str) -> io::Result<PathBuf> {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let base = self.mods.join("sixm-cache");
+        fs::create_dir_all(&base)?;
+        loop {
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let p = base.join(format!("addons-{kind}-{}-{n}", std::process::id()));
+            if fs::symlink_metadata(&p).is_err() {
+                return Ok(p);
+            }
+        }
+    }
+
+    /// Deletes what earlier runs left beside the cache, where it can. A place this process still fills is kept.
+    fn tidy(&self) {
+        let mine = format!("addons-new-{}-", std::process::id());
+        for e in fs::read_dir(self.mods.join("sixm-cache")).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if (name.starts_with("addons-new-") || name.starts_with("addons-old-")) && !name.starts_with(&mine) {
+                let _ = fs::remove_dir_all(e.path());
+            }
         }
     }
 
     /// Puts the add-ons of a downloaded set in place of any before it. With none, the folder is just cleared.
     pub fn stage(&self, set: &ActiveSet, server: &str) -> io::Result<Staged> {
+        self.prepare(set, server, &|| false)?.place()
+    }
+
+    /// Gathers the add-ons of a downloaded set beside the cache; [`Prepared::place`] puts them in place. `stop` is
+    /// asked before each file.
+    pub fn prepare(&self, set: &ActiveSet, server: &str, stop: &dyn Fn() -> bool) -> io::Result<Prepared> {
         let mut plan = Plan::of(&set.manifest);
         let mut left_out = plan.contents();
-        let new = self.work("addons-new")?;
+        self.tidy();
+        let new = self.work("new")?;
         let stream = new.join("stream");
         fs::create_dir_all(&stream)?;
+        // Dropped on any way out before place(), it deletes the folder.
+        let mut out = Prepared { staging: self.clone(), dir: new, plan: Plan::default(), marker: None };
         let place = self.folder().join("stream");
-        let mut skipped = Vec::new();
-        let mut failed = None;
-        plan.addons.retain(|a| {
-            if failed.is_some() {
-                return false;
+        let mut placed = Vec::new();
+        for a in std::mem::take(&mut plan.addons) {
+            if stop() {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
             }
             let from = set.blob_path(&a.digest);
             let why = if place.join(&a.name).as_os_str().len() > MAX_GAME_PATH {
@@ -457,40 +511,28 @@ impl Staging {
                 check_header_of(&from).err()
             };
             if let Some(why) = why {
-                skipped.push((format!("{}/{}", a.resource, a.path), why));
-                return false;
+                plan.skipped.push((format!("{}/{}", a.resource, a.path), why));
+                continue;
             }
             // A second name for the cached file where the disk allows it, else a copy.
             let to = stream.join(&a.name);
             if fs::hard_link(&from, &to).is_err() {
-                if let Err(e) = fs::copy(&from, &to) {
-                    failed = Some(e);
-                }
+                fs::copy(&from, &to)?;
             }
-            true
-        });
-        plan.skipped.extend(skipped);
-        if let Some(e) = failed {
-            let _ = fs::remove_dir_all(&new);
-            return Err(e);
+            placed.push(a);
         }
-        if left_out.is_empty() {
-            let _ = fs::remove_dir_all(&new);
-            self.clear()?;
-            return Ok(Staged { plan, shadowed: Vec::new() });
+        plan.addons = placed;
+        if !left_out.is_empty() {
+            let files = plan.contents();
+            left_out.retain(|n, _| !files.contains_key(n));
+            let marker = Marker { server: server.to_string(), files, left_out };
+            let mut f = fs::File::create(out.dir.join(MARKER))?;
+            f.write_all(marker.render().as_bytes())?;
+            f.sync_all()?;
+            out.marker = Some(marker);
         }
-        let files = plan.contents();
-        left_out.retain(|n, _| !files.contains_key(n));
-        let marker = Marker { server: server.to_string(), files, left_out };
-        let mut f = fs::File::create(new.join(MARKER))?;
-        f.write_all(marker.render().as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        self.clear()?;
-        fs::create_dir_all(self.mods.join("loose"))?;
-        rename(&new, &self.folder())?;
-        let shadowed = self.shadowed(&marker);
-        Ok(Staged { plan, shadowed })
+        out.plan = plan;
+        Ok(out)
     }
 
     fn shadowed(&self, marker: &Marker) -> Vec<String> {

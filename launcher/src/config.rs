@@ -54,8 +54,8 @@ pub struct Settings {
     pub addons: bool,
     /// The servers (`host:port`) the player said yes to, with the key each had then (64 hex digits).
     pub addon_keys: std::collections::BTreeMap<String, String>,
-    /// The VODKA folder add-ons were last put in, until they are taken out.
-    pub addons_in: Option<PathBuf>,
+    /// The VODKA folders add-ons were put in, until they are taken out.
+    pub addons_in: Vec<PathBuf>,
 }
 
 impl Default for Settings {
@@ -84,7 +84,7 @@ impl Default for Settings {
             directory: String::new(),
             addons: false,
             addon_keys: Default::default(),
-            addons_in: None,
+            addons_in: Vec::new(),
         }
     }
 }
