@@ -568,6 +568,12 @@ pub enum Draw {
     Text { text: String, at: Anchor, style: TextStyle },
     /// `DrawRect`: centre and size, normalised.
     Rect { at: Anchor, size: [f32; 2], rgba: [u8; 4] },
+    /// SixM v0.5: `DrawSprite` with an in-world page's texture: centre and size, normalised, turned `heading`
+    /// degrees clockwise. `surface` is its picture in [`sixm_nui::surface::Surfaces`].
+    Sprite { surface: u32, at: Anchor, size: [f32; 2], heading: f32, rgba: [u8; 4] },
+    /// SixM v0.5: `DrawSpritePoly` with an in-world page's texture: a triangle in the world, seen from the side
+    /// its corners go round counter-clockwise, and where each corner is on the page (0..1, top left first).
+    SpritePoly { surface: u32, corners: [[f64; 3]; 3], uv: [[f32; 2]; 3], rgba: [u8; 4] },
 }
 
 /// What a key mapping listens to (FiveM's input mappers, docs.fivem.net "input mapper parameter ids").

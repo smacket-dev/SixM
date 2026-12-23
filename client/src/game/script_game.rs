@@ -611,6 +611,9 @@ impl World {
                     engine::set_ped_heading(ptr, heading.to_radians());
                 }
                 self.script.playing.remove(e);
+                if ptr == local {
+                    self.stance.sit.script_started(); // relayed as the script's scenario already
+                }
                 let n = self.native(N_TASK_START_SCENARIO_IN_PLACE).ok_or("TASK_START_SCENARIO_IN_PLACE missing")?;
                 let c = cstr(&sc.name);
                 cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).ptr(c.as_ptr()).i32(0).bool(sc.play_enter), 0);

@@ -632,6 +632,7 @@ impl Server {
         self.players.insert(id, p);
         self.health_roster(id); // SixM v0.2 (protocol 7): who is hurt or dead here, and how it is
         self.effects_roster(id); // SixM v0.2 (protocol 18)
+        self.stance_bring(id); // SixM v0.2 (protocol 24)
         self.wanted_joiner(id); // SixM v0.2 (protocol 17): this bucket's wanted rules; its level, capped here
         let before = self.state.changes.len();
         for (k, e) in bag {

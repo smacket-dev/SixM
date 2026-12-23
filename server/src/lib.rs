@@ -37,6 +37,7 @@ pub mod weapons; // SixM v0.2: weapons and damage (protocol 7)
 pub mod effects; // SixM v0.2: server explosions, script fires, particle effects (protocol 18)
 pub mod voice; // SixM v0.3: proximity voice (protocol 9)
 pub mod sound; // SixM v0.2: script sounds other players hear (protocol 15)
+pub mod stance; // SixM v0.2: sitting and weapon attachments (protocol 24)
 pub mod wanted; // SixM v0.2: wanted levels and police (protocol 17)
 pub mod supervise; // SixM v0.6: crash-restart supervisor
 pub mod update; // SixM v0.6: signed server updates with rollback
@@ -184,6 +185,8 @@ struct Player {
     sounds: combat::Bucket,
     /// SixM v0.2 (protocol 13): its ped's animation and props, carried to the next world on a bucket move.
     anims_carry: Vec<Event>,
+    /// SixM v0.2 (protocol 24): how it sits and what is on its weapon (stance.rs).
+    stance: stance::Stance,
 }
 
 /// A137: the first version that decodes [`Event::PvpState`].
@@ -340,6 +343,7 @@ pub struct Server {
     /// SixM v0.2 (protocol 17): this world's wanted rules (`SetMaxWantedLevel`, `SetDispatchServiceActive`).
     wanted_rules: wanted::Rules,
     pub wanted_stats: wanted::WantedStats,
+    pub stance_stats: stance::StanceStats,
     /// SixM v0.2: the latest packet time this world saw (server µs), for script calls that carry no clock.
     wanted_clock_us: u64,
     /// SixM v0.2: `SetRoutingBucketPopulationEnabled` for this world (on by default). Off: no player's game makes
@@ -501,6 +505,7 @@ impl Server {
             map_stats: Default::default(),
             wanted_rules,
             wanted_stats: Default::default(),
+            stance_stats: Default::default(),
             wanted_clock_us: 0,
             population: true,
             connecting: Vec::new(),
@@ -783,6 +788,7 @@ impl Server {
                 // SixM v0.8: speed, teleports and the weapon in hand (anticheat.rs).
                 self.watch_motion(id, now_us);
                 self.watch_weapon(id, state.weapon, "held", now_us);
+                self.stance_state(id, &state); // SixM v0.2 (protocol 24)
             }
             Message::Ping { t0 } => {
                 let pong = pl.conn.build(Message::Pong { t0, t1: now_us });
@@ -875,6 +881,9 @@ impl Server {
                     let flags = flags & (revived_net::proto::explosion_flags::AUDIBLE | revived_net::proto::explosion_flags::INVISIBLE);
                     self.explosion(id, weapons::GameEvent::Explosion { bucket: self.bucket_id, sender: id, kind, pos, scale, shake, flags, owner }, now_us)
                 }
+                // SixM v0.2 (protocol 24): stance.rs.
+                Event::Sit { scenario, .. } => self.sit_report(id, scenario, now_us),
+                Event::WeaponLook { weapon, items, .. } => self.weapon_look_report(id, weapon, items, now_us),
                 Event::Respawn { pos, heading, .. } => self.respawn_request(id, pos, heading, now_us),
                 // SixM v0.2 (protocol 18): effects.rs.
                 Event::Fire { handle, pos, children, gas, .. } => self.fire_report(id, handle, pos, children, gas, now_us),
@@ -1484,6 +1493,7 @@ impl Server {
                         self.players.values().filter(|p| p.id != id).map(|p| (p.id, p.state.map(|(_, s)| s.pos))).collect();
                     let changes = self.net.player_left(id, &places, now_us);
                     self.net_changes(&changes);
+                    self.stance_restarted(id); // SixM v0.2 (protocol 24)
                     self.anim_player_left(id); // SixM v0.2 (protocol 13): a restarted game has no props or tasks
                     let session = self.new_session();
                     let mut conn = Connection::new(session);
@@ -1613,7 +1623,7 @@ impl Server {
         self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), // SixM: fresh scope
             id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), settling: Settling::Sending, latent_turn: false, bulk_broken: 0,
             key, auth_nonce, identifiers: identifiers.clone(), placed: false, chat_muted: false,
-            fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), sounds: combat::Bucket::new(sound::SOUND_BURST) });
+            fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), stance: Default::default(), sounds: combat::Bucket::new(sound::SOUND_BURST) });
         self.by_addr.insert(from, id);
         if let Some(p) = self.players.get(&id) {
             self.voice_channels.lock().unwrap_or_else(|e| e.into_inner()).joined(id, p.occupation); // SixM v0.3
@@ -1641,6 +1651,9 @@ impl Server {
         for p in self.players.values().filter(|p| p.id != id) {
             if let Some(items) = &p.outfit {
                 conn.send_event(Event::Outfit { id: p.id, items: items.clone() });
+            }
+            for ev in p.stance.roster(p.id) {
+                conn.send_event(ev); // SixM v0.2 (protocol 24)
             }
         }
         let host = self.ambient.source_of(id);

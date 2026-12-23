@@ -608,6 +608,7 @@ impl Server {
         }
         self.log.push(LogLine::Died { id, killer, weapon });
         self.broadcast(Event::Death { id, killer, weapon }, None);
+        self.stance_died(id); // SixM v0.2 (protocol 24): nor does it sit
         self.anim_died(id); // SixM v0.2 (protocol 13): its tasks end, carried players come apart
     }
 

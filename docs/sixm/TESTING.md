@@ -271,6 +271,10 @@ Browser UI ([nui.md](nui.md)):
    client scripts keep running (the HUD's script logs, commands work), the game keeps its keyboard and mouse,
    and nothing crashes. `SIXM_NUI=0` should give the same result.
 4. Alt-tab and minimise hide the pages; the loading screen shows while joining.
+   In-world pages (`resources/screen-example`, overlay on with `SIXM_OVERLAY=1`): `/screen` puts a readable page
+   four metres in front of you, the right way round, and it stays in its place while you walk and turn. `/screensay`
+   changes it, F6 presses its button without moving your cursor, and walking behind it hides it. Pass when the
+   game's frame rate stays within 5% of what it was without the screen, and stopping the resource removes it.
 
 Screenshots and crash reports ([screenshots.md](screenshots.md)):
 

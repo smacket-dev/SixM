@@ -30,6 +30,7 @@
 ## Synchronized features
 
 - [Weapons and damage](sixm/weapons.md)
+- [Crouching, cover, sitting, drive-bys and weapon attachments](sixm/stance.md)
 - [Boats, aircraft and trains](sixm/vehicles.md)
 - [Animations and attachments](sixm/animations.md)
 - [Explosions, fire and particle effects](sixm/effects.md)

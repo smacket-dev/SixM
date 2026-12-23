@@ -74,6 +74,16 @@ impl Ctx {
         Ok(())
     }
 
+    /// The surface behind a texture name; `None` (noted once) if it isn't an open in-world page's.
+    fn surface(&self, native: &str, dict: &str, texture: &str) -> mlua::Result<Option<u32>> {
+        let side = self.get()?;
+        let found = side.nui.borrow().texture_surface(dict, texture);
+        if found.is_none() {
+            self.note(native, &HostError::failed("the texture isn't an open in-world page's (CreateRuntimeTextureFromDuiHandle); the game's own textures can't be drawn yet"));
+        }
+        Ok(found)
+    }
+
     /// Applies `change` to blip `id` and shows it; `false` if there's no such blip or the host refused.
     fn blip(&self, native: &str, id: Blip, change: impl FnOnce(&mut BlipInfo)) -> mlua::Result<bool> {
         let side = self.get()?;
@@ -261,6 +271,26 @@ pub(super) fn natives(cx: &Rc<Ctx>, lua: &Lua, n: &Table) -> mlua::Result<()> {
         let at = anchor([f(&g(0), 0.0).clamp(-10.0, 10.0), f(&g(1), 0.0).clamp(-10.0, 10.0)], origin(&g(8)));
         let size = [f(&g(2), 0.0).clamp(0.0, 10.0), f(&g(3), 0.0).clamp(0.0, 10.0)];
         c.draw("DrawRect", Draw::Rect { at, size, rgba: [channel(&g(4)), channel(&g(5)), channel(&g(6)), channel(&g(7))] })
+    })?)?;
+    // SixM v0.5: in-world pages' textures (nui.rs, crates/sixm-nui/src/dui.rs).
+    let c = cx.clone();
+    n.set("draw_sprite", lua.create_function(move |_, (dict, texture, org, a): (String, String, Value, mlua::Variadic<Value>)| {
+        let g = |i: usize| a.get(i).cloned().unwrap_or(Value::Nil);
+        let Some(surface) = c.surface("DrawSprite", &dict, &texture)? else { return Ok(()) };
+        let at = anchor([f(&g(0), 0.0).clamp(-10.0, 10.0), f(&g(1), 0.0).clamp(-10.0, 10.0)], origin(&org));
+        let size = [f(&g(2), 0.0).clamp(0.0, 10.0), f(&g(3), 0.0).clamp(0.0, 10.0)];
+        let rgba = [channel(&g(5)), channel(&g(6)), channel(&g(7)), channel(&g(8))];
+        c.draw("DrawSprite", Draw::Sprite { surface, at, size, heading: f(&g(4), 0.0) % 360.0, rgba })
+    })?)?;
+    let c = cx.clone();
+    n.set("draw_sprite_poly", lua.create_function(move |_, (dict, texture, a): (String, String, mlua::Variadic<Value>)| {
+        let g = |i: usize| a.get(i).cloned().unwrap_or(Value::Nil);
+        let corner = |i: usize| point("DrawSpritePoly", &g(i), &g(i + 1), &g(i + 2));
+        let corners = [corner(0)?, corner(3)?, corner(6)?];
+        let Some(surface) = c.surface("DrawSpritePoly", &dict, &texture)? else { return Ok(()) };
+        let uv = [13, 16, 19].map(|i| [f(&g(i), 0.0), f(&g(i + 1), 0.0)]);
+        let rgba = [channel(&g(9)), channel(&g(10)), channel(&g(11)), channel(&g(12))];
+        c.draw("DrawSpritePoly", Draw::SpritePoly { surface, corners, uv, rgba })
     })?)?;
     let c = cx.clone();
     n.set("world_to_screen", lua.create_function(move |_, (native, x, y, z): (String, Value, Value, Value)| {
