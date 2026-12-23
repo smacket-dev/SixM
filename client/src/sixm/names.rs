@@ -44,6 +44,12 @@ pub fn identity_file(dll_dir: &Path) -> PathBuf {
     appdata_dir().unwrap_or_else(|| dll_dir.to_path_buf()).join(revived_net::IDENTITY_FILE)
 }
 
+/// SixM (protocol 27): the servers this player joined and their keys, shared with the launcher. In the player's
+/// folder also when `SIXM_IDENTITY` names an identity elsewhere.
+pub fn known_servers_file(dll_dir: &Path) -> PathBuf {
+    appdata_dir().unwrap_or_else(|| dll_dir.to_path_buf()).join(revived_net::known::KNOWN_FILE)
+}
+
 /// `%APPDATA%\SixM`, the folder the launcher and the menu share. Moves `%APPDATA%\ReVIved` there the first time.
 pub fn appdata_dir() -> Option<PathBuf> {
     let base = PathBuf::from(std::env::var_os("APPDATA")?);

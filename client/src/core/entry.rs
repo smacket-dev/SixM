@@ -268,27 +268,40 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
         exe_sha256: exe_hash.unwrap_or([0; 32]),
         identity,
     };
+    // SixM (protocol 27): the key this server must prove: the one the launcher checked, or the one remembered here.
+    let trust = match (cfg.server_key.as_str(), revived_net::proto::parse_hex32(&cfg.server_key)) {
+        (text, None) if !text.is_empty() => Err("server_key (SIXM_SERVER_KEY) isn't 64 hex digits".to_string()),
+        (_, accepted) => {
+            let name = cfg.server.trim().to_ascii_lowercase();
+            revived_net::known::Trust::new(&crate::sixm::names::known_servers_file(&dir), &name, server, accepted).map_err(|e| e.to_string())
+        }
+    };
+    // SixM: the server's files and pages (TCP, same port number) and uploads to it, once it proved its key: a server the
+    // player didn't accept must not get to show pages in the game.
+    let (alog, astop, adir) = (log.clone(), stop.clone(), dir.clone());
+    let proven = move |key: [u8; 32]| {
+        // SixM v0.6: screenshots and crash reports (client/src/sixm/uploads.rs).
+        if let Ok(mut s) = crate::sixm::uploads::SERVER.lock() {
+            *s = Some(server);
+        }
+        // SixM v0.4: resources' files and streamed assets.
+        if std::env::var("SIXM_ASSETS").map_or(true, |v| v != "0") {
+            let cache = adir.join("sixm-cache").join("assets");
+            alog.line(&format!("assets on: kept in {} (up to {} MiB)", cache.display(), crate::sixm::assets::cache_limit() >> 20));
+            let log = alog.clone();
+            crate::sixm::assets::start(server, key, cache, astop, move |l| log.line(&l));
+        } else {
+            alog.line("assets off (SIXM_ASSETS=0)");
+        }
+    };
     let nlog = log.clone();
     let nstop = stop.clone();
     if let Err(e) = std::thread::Builder::new()
         .name("revived-net".into())
-        .spawn(move || super::net::run(server, relay, link_cfg, epoch, to_tick, from_tick, nstop, true, move |l| nlog.line(&l)))
+        .spawn(move || super::net::run(server, relay, trust, link_cfg, epoch, to_tick, from_tick, nstop, true, proven, move |l| nlog.line(&l)))
     {
         log.line(&format!("off: can't start the net thread: {e}"));
         return 0;
-    }
-    // SixM v0.6: screenshots and crash reports go to the same port (client/src/sixm/uploads.rs).
-    if let Ok(mut s) = crate::sixm::uploads::SERVER.lock() {
-        *s = Some(server);
-    }
-    // SixM v0.4: resources' files and streamed assets, from the server's asset port (TCP, same number).
-    if std::env::var("SIXM_ASSETS").map_or(true, |v| v != "0") {
-        let cache = dir.join("sixm-cache").join("assets");
-        log.line(&format!("assets on: kept in {} (up to {} MiB)", cache.display(), crate::sixm::assets::cache_limit() >> 20));
-        let alog = log.clone();
-        crate::sixm::assets::start(server, cache, stop.clone(), move |l| alog.line(&l));
-    } else {
-        log.line("assets off (SIXM_ASSETS=0)");
     }
     log.line(&format!("tick at {} Hz on revived-main ({})", cfg.tick_hz, if cfg.puppets { "writes: puppets" } else { "read-only" }));
 

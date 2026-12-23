@@ -96,7 +96,7 @@
 //! `--client-scripts on|DIR` (SixM v0.4, protocol 6) downloads the server's client scripts and runs them as a
 //! player's game would, against a stand-in game whose local player is the bot (keeping downloads in DIR, or in
 //! memory with `on`). Script output is logged as `script: ...`.
-//! Logs go to stdout. Exit code 0 on a clean stop, 3 if refused, 4 if the server went silent.
+//! Logs go to stdout. Exit code 0 on a clean stop, 3 if refused, 4 if the server went silent, 5 if its key is not --server-key.
 
 mod addons; // SixM v0.5
 
@@ -107,9 +107,10 @@ use std::time::{Duration, Instant};
 use revived_net::path::Path;
 use revived_net::proto::mods::ModEntry;
 use revived_net::proto::{parse_hex32, sha256, Event};
+use revived_net::secure::Dialed;
 use revived_net::{ClientConfig, ClientLink, LinkEvent, Socket};
 
-const USAGE: &str = "usage: revived-bot [--server HOST:PORT] [--relay HOST:PORT] [--local-bind IP] [--name NAME] [--password PW] [--path FILE] \
+const USAGE: &str = "usage: revived-bot [--server HOST:PORT] [--relay HOST:PORT] [--server-key HEX] [--local-bind IP] [--name NAME] [--password PW] [--path FILE] \
 [--identity FILE] [--circle X,Y,Z] [--offset X,Y,Z] [--exe-sha256 HEX] [--seconds N] [--chat TEXT] [--mods NAME[=SHA256],...|silent] [--addons MODS_DIR] \
 [--latency-ms MS] [--jitter-ms MS] [--loss FRACTION] [--seed N] [--bandwidth-kbit N [--queue-ms MS]] [--die-at S] [--respawn-after S] [--rejoin-after S] [--model HEX32] [--speed M/S] [--vehicle HEX32 --drive-from S --drive-to S] [--vehicle-shape bot|client|client-0.0.34] [--outfit H:V,...] [--weapon HEX --shoot-every S [--shoot-at NAME_OR_ID]] [--hit-target NAME_OR_ID --hit-every S --hit-damage N] [--vehicle-colours P,S,PE,W] [--vehicle-class TYPE] [--engine on|off] [--lights off|on|high] [--indicators left|right|hazard] [--siren on|silent] [--back-weapons HEX,HEX] [--wanted N] [--stance crouch|cover|sit:HEX|drive-by] [--weapon-look HEX,...] [--ambient-host N] [--ambient-models HEX32,...] [--ambient-swap-every S] [--ambient-paths DIR] [--ride-with NAME_OR_ID [--ride-seat N] [--ride-lag-ms MS]] [--state-every S [--state-count N]] [--net-event NAME[=TEXT]] [--listen NAME,...] [--client-scripts on|DIR] [--cheat KIND,...] [--voice-tone HZ [--voice-target N]] [--voice-range M] [--voice-channel N] [--voice-listen on]";
 const SEND_EVERY_US: u64 = 50_000;
@@ -118,6 +119,8 @@ struct Args {
     server: SocketAddr,
     /// SixM: a relay to try hole punching through, and to join through if the direct path stays silent.
     relay: Option<SocketAddr>,
+    /// SixM (protocol 27): the key the server must prove; `None`: any.
+    server_key: Option<[u8; 32]>,
     bind: SocketAddr,
     name: String,
     password: String,
@@ -262,6 +265,7 @@ fn xyz(s: &str) -> Result<[f64; 3], String> {
 fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut server = "127.0.0.1:7777".to_string();
     let mut relay: Option<String> = None;
+    let mut server_key = None;
     let mut local_bind = None;
     let (mut name, mut password) = ("bot".to_string(), String::new());
     let (mut path_file, mut circle, mut offset) = (None, [0.0; 3], [0.0; 3]);
@@ -309,6 +313,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         match flag {
             "--server" => server = v,
             "--relay" => relay = Some(v),
+            "--server-key" => server_key = Some(revived_net::proto::parse_hex32(&v).ok_or("--server-key: expected 64 hex digits")?),
             "--local-bind" => local_bind = Some(v.parse::<IpAddr>().map_err(|_| "--local-bind: expected a numeric IP address")?),
             "--name" => name = v,
             "--password" => password = v,
@@ -480,7 +485,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         Some(f) => revived_net::Identity::load_or_create(std::path::Path::new(&f)).map_err(|e| format!("--identity {f}: {e}"))?.0,
         None => revived_net::Identity::for_bot(&name),
     };
-    Ok(Args { server, relay, bind, name, password, identity, path, exe, mods, addons, seconds, chat, cheat, net_event, listen, client_scripts, bad, die_at, vanish_at, return_after, rejoin_after, respawn_after, model, vehicle: veh.map(|m| (m, drive_from, drive_to)), shape, outfit, lights, back_weapons, weapon, shoot_every, shoot_at, hit: hit_target.map(|t| (t, hit_every, hit_damage)), colours, veh_class, wanted, stance, weapon_look, ambient_host, state_every, state_count, ambient_models, ambient_swap_every, ambient_paths, ride: ride_with.map(|r| (r, ride_seat, ride_lag_us)), voice_tone, voice_target, voice_range, voice_channel, voice_listen })
+    Ok(Args { server, relay, server_key, bind, name, password, identity, path, exe, mods, addons, seconds, chat, cheat, net_event, listen, client_scripts, bad, die_at, vanish_at, return_after, rejoin_after, respawn_after, model, vehicle: veh.map(|m| (m, drive_from, drive_to)), shape, outfit, lights, back_weapons, weapon, shoot_every, shoot_at, hit: hit_target.map(|t| (t, hit_every, hit_damage)), colours, veh_class, wanted, stance, weapon_look, ambient_host, state_every, state_count, ambient_models, ambient_swap_every, ambient_paths, ride: ride_with.map(|r| (r, ride_seat, ride_lag_us)), voice_tone, voice_target, voice_range, voice_channel, voice_listen })
 }
 
 /// B113: every readable path file directly in `dir`, by file name. Errors if there is none.
@@ -826,6 +831,13 @@ fn main() -> ExitCode {
             args.bad.rng
         ));
     }
+    // SixM (protocol 27): the server proves its key before anything about the bot goes out.
+    let dial = |sock: &mut Socket| {
+        if let Err(e) = sock.dial(args.server_key, version()) {
+            println!("can't open an encrypted channel: {e}");
+        }
+    };
+    dial(&mut sock);
     let new_link = || {
         let mut link = ClientLink::new(ClientConfig {
             name: args.name.clone(),
@@ -960,6 +972,7 @@ fn main() -> ExitCode {
     macro_rules! begin_session {
         () => {{
             link = new_link();
+            dial(&mut sock);
             *route.borrow_mut() = revived_net::route::Route::new(args.server, args.relay);
             path_logged = None;
             (outq.0, inq.0) = (Vec::new(), Vec::new());
@@ -983,7 +996,9 @@ fn main() -> ExitCode {
     let code = loop {
         let t = now_us();
         if args.seconds > 0.0 && t as f64 / 1e6 >= args.seconds {
-            send(&sock, &link.bye());
+            if sock.dialed() {
+                send(&sock, &link.bye());
+            }
             log("done (--seconds reached)".into());
             break ExitCode::SUCCESS;
         }
@@ -1037,11 +1052,27 @@ fn main() -> ExitCode {
             let _ = sock.send_raw(&b, to);
         }
         let mut events = Vec::new();
-        let (out, ev) = link.poll(t);
-        for p in out {
-            xmit!(p);
+        let to = route.borrow_mut().target(t);
+        match sock.dial_poll(to) {
+            Some(Dialed::Ready { key, from }) => {
+                route.borrow_mut().answered(from);
+                log(format!("server key {} ({})", revived_net::proto::fingerprint(&key), revived_net::proto::hex32(&key)));
+            }
+            Some(Dialed::Changed { expected, key }) => {
+                let f = revived_net::proto::fingerprint;
+                log(format!("the server's key is {}, not {} (--server-key): not joining", f(&key), f(&expected)));
+                break ExitCode::from(5);
+            }
+            Some(Dialed::Silent) => events.push(LinkEvent::Closed(revived_net::CloseReason::Silent)),
+            None => {}
         }
-        events.extend(ev);
+        if sock.dialed() {
+            let (out, ev) = link.poll(t);
+            for p in out {
+                xmit!(p);
+            }
+            events.extend(ev);
+        }
         let mut arrived = Vec::new();
         loop {
             match sock.recv() {

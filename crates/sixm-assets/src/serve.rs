@@ -241,18 +241,22 @@ fn handle(s: &mut TcpStream, peer: IpAddr, p: &Published, stats: &ServeStats, up
         return reply(s, "405 Method Not Allowed", "Allow: GET, POST\r\n", b"");
     }
     let path = head.first[1].as_str();
+    // For a client that sent a nonce: the signature of the text with this SHA-256.
+    let signature = |id: &crate::Digest| match (signer, head.header("x-sixm-nonce").and_then(from_hex)) {
+        (Some(sign), Some(nonce)) => {
+            let (key, sig) = sign(&nonce, id);
+            let sig: String = sig.iter().map(|b| format!("{b:02x}")).collect();
+            format!("{KEY_HEADER}: {}\r\n{SIGNATURE_HEADER}: {sig}\r\n", hex(&key))
+        }
+        _ => String::new(),
+    };
     if path == crate::ui::UI_PATH {
-        let head = "Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-cache\r\n";
+        let head = format!("Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-cache\r\n{}", signature(&crate::digest(&p.ui_text)));
         stats.bytes_sent.fetch_add(p.ui_text.len() as u64, Ordering::Relaxed);
-        return reply(s, "200 OK", head, &p.ui_text);
+        return reply(s, "200 OK", &head, &p.ui_text);
     }
     if path == MANIFEST_PATH {
-        let mut etag = format!("ETag: \"{}\"\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-cache\r\n", hex(&p.id));
-        if let (Some(sign), Some(nonce)) = (signer, head.header("x-sixm-nonce").and_then(from_hex)) {
-            let (key, sig) = sign(&nonce, &p.id);
-            let sig: String = sig.iter().map(|b| format!("{b:02x}")).collect();
-            etag += &format!("{KEY_HEADER}: {}\r\n{SIGNATURE_HEADER}: {sig}\r\n", hex(&key));
-        }
+        let etag = format!("ETag: \"{}\"\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-cache\r\n{}", hex(&p.id), signature(&p.id));
         stats.bytes_sent.fetch_add(p.text.len() as u64, Ordering::Relaxed);
         return reply(s, "200 OK", &etag, &p.text);
     }
@@ -354,7 +358,7 @@ mod tests {
             }
             drop(held);
         });
-        let got = HttpFetch { addr: server.addr, timeout: limit, busy_retries: 3 }.manifest();
+        let got = HttpFetch { addr: server.addr, timeout: limit, busy_retries: 3, signed_by: None }.manifest();
         release.join().unwrap();
         assert_eq!(got.unwrap(), server.current().text);
         assert!(server.stats.busy.load(Ordering::Relaxed) >= 2);
@@ -370,6 +374,13 @@ mod tests {
         let (text, key) = fetch.signed_manifest().unwrap();
         assert_eq!((&text, key), (&server.current().text, revived_proto::sign_assets(&[1; 32], &[0; 32], &[0; 32]).0));
         assert_eq!(fetch.manifest().unwrap(), text, "clients that don't ask get what they always got");
+        // The game asks for the key the server proved, for the list and for its pages.
+        let known = HttpFetch::signed_by(server.addr, key);
+        assert_eq!((known.manifest().unwrap(), known.ui().unwrap()), (text, fetch.ui().unwrap()));
+        assert!(known.ui().unwrap().is_some());
+        let posing = HttpFetch::signed_by(server.addr, [9; 32]);
+        assert!(matches!(posing.manifest(), Err(crate::SyncError::OtherKey)));
+        assert!(matches!(posing.ui(), Err(crate::SyncError::OtherKey)));
 
         for forged in [
             (|_, d| revived_proto::sign_assets(&[1; 32], &[7; 32], d)) as fn(&[u8; 32], &crate::Digest) -> crate::Signed, // replayed

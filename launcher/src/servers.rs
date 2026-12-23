@@ -38,6 +38,8 @@ pub struct Listed {
     pub code: Option<String>,
     /// SixM: a relay the directory says this server is reachable through (`host:port`), when it names one.
     pub relay: Option<String>,
+    /// SixM (protocol 27): the key the directory lists for this server.
+    pub key: Option<[u8; 32]>,
 }
 
 /// One round of queries: every target once, plus a broadcast on `port` to each local network, answers collected
@@ -61,7 +63,7 @@ pub fn query_round(targets: &[(String, u16, Source)], broadcast_port: Option<u16
         nonce = nonce.wrapping_add(1);
         let _ = sock.send_to(&revived_proto::info::query(nonce), addr);
         sent.insert(nonce, (addr, Instant::now()));
-        out.push(Listed { addr, host: host.clone(), port: *port, source: *source, info: None, ping_ms: None, ping_low: None, ping_high: None, code: None, relay: None });
+        out.push(Listed { addr, host: host.clone(), port: *port, source: *source, info: None, ping_ms: None, ping_low: None, ping_high: None, code: None, relay: None, key: None });
     }
     let mut broadcast_nonces: BTreeMap<u32, Instant> = BTreeMap::new();
     if let Some(port) = broadcast_port {
@@ -104,6 +106,7 @@ pub fn query_round(targets: &[(String, u16, Source)], broadcast_port: Option<u16
                     ping_high: None,
                     code: None,
                     relay: None,
+                    key: None,
                 }),
             }
         }
@@ -163,6 +166,17 @@ pub struct DirEntry {
     pub info: sixm_directory::Info,
     /// SixM: the relay the listing names (empty: none).
     pub relay: String,
+    /// The key it lists (empty: none).
+    pub server_key: String,
+}
+
+/// SixM: what a directory says about joining a server besides its address.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Via {
+    /// `host:port` (empty: none), tried by the game only when the direct address stays silent (docs/sixm/hosting.md).
+    pub relay: String,
+    /// The key the server must prove (docs/sixm/server-identity.md).
+    pub key: Option<[u8; 32]>,
 }
 
 struct Round {
@@ -177,7 +191,7 @@ pub fn directory_entries(answer: Option<Result<Vec<sixm_directory::Listing>, six
         None => (Vec::new(), DirectoryState::Off),
         Some(Ok(ls)) => {
             let e: Vec<DirEntry> =
-                ls.into_iter().filter_map(|l| Some(DirEntry { addr: l.address.parse().ok()?, code: l.code, info: l.info, relay: l.relay })).collect();
+                ls.into_iter().filter_map(|l| Some(DirEntry { addr: l.address.parse().ok()?, code: l.code, info: l.info, relay: l.relay, server_key: l.server_key })).collect();
             let n = e.len();
             (e, DirectoryState::Listed(n))
         }
@@ -192,6 +206,8 @@ pub fn fill_from_directory(round: &mut [Listed], entries: &[DirEntry], online: b
         if let Some(e) = entries.iter().find(|e| e.addr == l.addr) {
             l.code = Some(e.code.clone());
             l.relay = (!e.relay.is_empty()).then(|| e.relay.clone());
+            // Servers can share a public address, and any of them can claim any port of it. If they differ, none counts.
+            l.key = revived_proto::parse_hex32(&e.server_key).filter(|_| entries.iter().all(|o| o.addr != e.addr || o.server_key.is_empty() || o.server_key == e.server_key));
             if l.info.is_none() && online && l.source == Source::Directory {
                 l.info = Some(e.info.to_status(lobby::PUBLIC));
             }
@@ -199,13 +215,15 @@ pub fn fill_from_directory(round: &mut [Listed], entries: &[DirEntry], online: b
     }
 }
 
-/// SixM v0.3: where a join code leads, as (host, port, server name, relay), or a message for the player. The relay
-/// (`host:port`, empty: none) is tried by the game only when the direct address stays silent (docs/sixm/hosting.md).
-pub fn resolve_code(directory: &str, code: &str) -> Result<(String, u16, String, String), String> {
+/// SixM v0.3: where a join code leads, as (host, port, server name, how to join it), or a message for the player.
+pub fn resolve_code(directory: &str, code: &str) -> Result<(String, u16, String, Via), String> {
     use sixm_directory::client::{resolve, Error};
     match resolve(directory, code) {
         Ok(r) => match r.address.parse::<SocketAddr>() {
-            Ok(a) => Ok((a.ip().to_string(), a.port(), r.name, if sixm_directory::valid_relay(&r.relay) { r.relay } else { String::new() })),
+            Ok(a) => {
+                let key = revived_proto::parse_hex32(&r.server_key);
+                Ok((a.ip().to_string(), a.port(), r.name, Via { relay: if sixm_directory::valid_relay(&r.relay) { r.relay } else { String::new() }, key }))
+            }
             Err(_) => Err("The directory gave an address this launcher can't read.".into()),
         },
         Err(Error::Offline(_)) => Err(format!("The server directory ({directory}) isn't answering. Ask your friend for their address instead.")),
@@ -365,6 +383,7 @@ mod tests {
             ping_high: None,
             code: None,
             relay: None,
+            key: None,
         }
     }
 
@@ -411,13 +430,14 @@ mod tests {
             code: "ABCD-EFGH".into(),
             info: sixm_directory::Info { name: name.into(), max_players: 16, ..Default::default() },
             relay: String::new(),
+            server_key: String::new(),
         }
     }
 
     #[test]
     fn directory_servers_join_the_list_and_survive_it_going_offline() {
         use sixm_directory::client::Error;
-        let listing = sixm_directory::Listing { address: "127.0.0.1:9".into(), code: "ABCD-EFGH".into(), info: dir_entry(9, "Dir").info, relay: String::new() };
+        let listing = sixm_directory::Listing { address: "127.0.0.1:9".into(), code: "ABCD-EFGH".into(), info: dir_entry(9, "Dir").info, relay: String::new(), server_key: String::new() };
         let bad = sixm_directory::Listing { address: "not an address".into(), ..listing.clone() };
         let (e, st) = directory_entries(Some(Ok(vec![listing, bad])), &[]);
         assert_eq!((e.len(), st), (1, DirectoryState::Listed(1)));
@@ -441,6 +461,12 @@ mod tests {
         let mut round = vec![listed(9, 1, 10, false, [0, 0, 79])];
         fill_from_directory(&mut round, &e, true);
         assert_eq!((round[0].source, round[0].code.as_deref()), (Source::Recent, Some("ABCD-EFGH")));
+        // Two listings of one address: their key counts only if they agree on it.
+        let with = |k: u8| DirEntry { server_key: revived_proto::hex32(&[k; 32]), ..e[0].clone() };
+        for (second, want) in [(1, Some([1; 32])), (2, None)] {
+            fill_from_directory(&mut round, &[with(1), with(second)], true);
+            assert_eq!(round[0].key, want);
+        }
     }
 
     /// The whole launcher side against a real directory: the list round, a code, the directory going away.
@@ -455,7 +481,7 @@ mod tests {
         std::thread::spawn(move || service::serve(l, s2, service::Options::default(), Arc::new(|_| {})));
         let seed = [4u8; 32];
         let sign = |p: &str, b: &[u8]| revived_proto::sign_directory(&seed, p, b);
-        let hb = Heartbeat { api: API_VERSION, time: sixm_directory::unix_now(), port: 9, listed: true, info: dir_entry(9, "Listed").info, relay: String::new() };
+        let hb = Heartbeat { api: API_VERSION, time: sixm_directory::unix_now(), port: 9, listed: true, info: dir_entry(9, "Listed").info, relay: String::new(), server_key: String::new() };
         let reg = sixm_directory::client::heartbeat(&dir, &sign, &hb).unwrap();
         let mut list = ServerList::default();
         list.refresh(vec![], None, Some(dir.clone()));
@@ -466,13 +492,13 @@ mod tests {
         assert_eq!(list.entries.len(), 1);
         assert_eq!(list.entries[0].source, Source::Directory);
         assert_eq!(list.entries[0].code.as_deref(), Some(reg.code.as_str()));
-        assert_eq!(resolve_code(&dir, &reg.code), Ok(("127.0.0.1".into(), 9, "Listed".into(), String::new())));
+        assert_eq!(resolve_code(&dir, &reg.code), Ok(("127.0.0.1".into(), 9, "Listed".into(), Via::default())));
         // A server that names a relay: the code carries it, and so does the list.
         let seed2 = [5u8; 32];
         let sign2 = |p: &str, b: &[u8]| revived_proto::sign_directory(&seed2, p, b);
-        let hb2 = Heartbeat { api: API_VERSION, time: sixm_directory::unix_now(), port: 10, listed: true, info: dir_entry(10, "Relayed").info, relay: "relay.example:7801".into() };
+        let hb2 = Heartbeat { api: API_VERSION, time: sixm_directory::unix_now(), port: 10, listed: true, info: dir_entry(10, "Relayed").info, relay: "relay.example:7801".into(), server_key: "ab".repeat(32) };
         let reg2 = sixm_directory::client::heartbeat(&dir, &sign2, &hb2).unwrap();
-        assert_eq!(resolve_code(&dir, &reg2.code), Ok(("127.0.0.1".into(), 10, "Relayed".into(), "relay.example:7801".into())));
+        assert_eq!(resolve_code(&dir, &reg2.code), Ok(("127.0.0.1".into(), 10, "Relayed".into(), Via { relay: "relay.example:7801".into(), key: Some([0xab; 32]) })));
         assert!(resolve_code(&dir, "ZZZZ-ZZZZ").unwrap_err().contains("ZZZZ-ZZZZ"));
         // The directory goes away: the round still finishes, says so, and keeps working.
         let gone = { std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() };

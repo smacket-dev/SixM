@@ -123,6 +123,9 @@ pub struct ClientLink {
     /// answer is resent instead of the Hello until Welcome.
     proof: Option<([u8; 32], Packet)>,
     conn: Connection,
+    /// SixM (protocol 27): the encrypted channel the server's packets come in on. The password hash and the identity
+    /// proof cover it.
+    channel: revived_proto::ChannelId,
     clock: ClockSync,
     last_hello_us: Option<u64>,
     last_ping_us: Option<u64>,
@@ -169,6 +172,7 @@ impl ClientLink {
             salt: None,
             proof: None,
             conn: Connection::new(0),
+            channel: Default::default(),
             clock: ClockSync::new(),
             last_hello_us: None,
             last_ping_us: None,
@@ -261,7 +265,7 @@ impl ClientLink {
 
     fn hello(&self) -> Packet {
         let password_hash = match &self.salt {
-            Some(salt) => password_hash(&self.cfg.password, salt),
+            Some(salt) => password_hash(&self.cfg.password, salt, &self.channel),
             None => [0; 32],
         };
         raw(Message::Hello {
@@ -375,6 +379,9 @@ impl ClientLink {
     pub fn receive(&mut self, p: Packet, now_us: u64) -> (Vec<Packet>, Vec<LinkEvent>) {
         let mut out = Vec::new();
         let mut evs = Vec::new();
+        if self.state == LinkState::Connecting {
+            self.channel = p.header.channel;
+        }
         match (&self.state, p.msg) {
             (LinkState::Connecting, Message::Challenge { salt }) => {
                 self.last_heard_us = Some(now_us);
@@ -387,7 +394,7 @@ impl ClientLink {
             // forgot the last one) replaces the answer.
             (LinkState::Connecting, Message::AuthChallenge { scope, nonce }) => {
                 self.last_heard_us = Some(now_us);
-                let (key, signature) = self.cfg.identity.sign(&scope, &nonce);
+                let (key, signature) = self.cfg.identity.sign(&scope, &nonce, &self.channel);
                 let proof = raw(Message::AuthProof { nonce, key, signature });
                 self.proof = Some((scope, proof.clone()));
                 self.last_hello_us = Some(now_us);
@@ -439,6 +446,7 @@ impl ClientLink {
                 }
                 self.last_heard_us = Some(now_us);
                 self.conn = Connection::new(p.header.session);
+                self.conn.channel = self.channel;
                 self.clock = ClockSync::new();
                 self.ambient_time = None;
                 self.health_rev = None; // A new session has not applied its initial Health yet.

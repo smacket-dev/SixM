@@ -377,6 +377,15 @@ fn main() -> ExitCode {
             }
         }
     }
+    // SixM (protocol 27): the key players know this server by. Without it nobody could tell it from an impostor, so it
+    // doesn't start.
+    let (server_id, key_warning) = match revived_server::directory::load_key() {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("{}: {e} (restore it from your backup, or remove it for a new key)", revived_server::directory::KEY_FILE);
+            return ExitCode::from(2);
+        }
+    };
     let addr = format!("{}:{}", cfg.bind, cfg.port);
     let mut sock = match Socket::bind(&addr) {
         Ok(s) => s,
@@ -385,6 +394,7 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    sock.serve(server_id.clone());
     // SixM v0.6: cfg goes to the server below; the schedule and endpoint settings stay here.
     let (health_port, http_handlers, mut restarts) =
         (cfg.health_port, cfg.http_handlers, revived_server::restart::Restarts::new(cfg.restart_times.clone(), &cfg.restart_warnings));
@@ -433,6 +443,12 @@ fn main() -> ExitCode {
         if cfg.password.is_empty() { "off" } else { "on" },
         if cfg.exe_sha256.is_some() { "on" } else { "off" },
     ));
+    key_warning.into_iter().for_each(&log);
+    log(format!(
+        "server key {} (docs/sixm/server-identity.md: players are warned if it changes; back up {})",
+        revived_net::proto::fingerprint(&server_id.server_key()),
+        revived_server::directory::KEY_FILE
+    ));
     let stdin = stdin_console();
     // SixM: easy hosting (docs/sixm/hosting.md): the router forwards the port, and/or a relay carries players.
     let (mut upnp, relay_host) = start_hosting(&cfg, &mut sock, &log);
@@ -446,15 +462,10 @@ fn main() -> ExitCode {
             None
         }
         Some(listed) => {
-            let key = revived_server::directory::KEY_FILE;
-            let link = revived_server::directory::load_key().and_then(|(id, warning)| {
-                warning.into_iter().for_each(&log);
-                revived_server::directory::Link::start(cfg.directory.clone(), id, listed)
-            });
-            match link {
+            match revived_server::directory::Link::start(cfg.directory.clone(), server_id.clone(), listed) {
                 Ok(l) => Some(l),
                 Err(e) => {
-                    eprintln!("{}: {e} (fix or remove the file, or set directory = \"\")", key);
+                    eprintln!("directory: {e} (set directory = \"\" to run without one)");
                     return ExitCode::from(2);
                 }
             }
@@ -590,14 +601,7 @@ fn main() -> ExitCode {
                 log(format!("assets: serving resources' files on tcp {} (http)", a.addr()));
                 // SixM v0.5: players' launchers remember this key, so nobody else can swap add-ons (docs/sixm/addons.md).
                 if console.resources.is_some() {
-                    let key = revived_server::directory::KEY_FILE;
-                    match revived_server::directory::load_key() {
-                        Ok((id, warning)) => {
-                            warning.into_iter().for_each(&log);
-                            log(format!("assets: signed; server key {} (secret in {key})", a.sign_with(id)));
-                        }
-                        Err(e) => log(format!("assets: not signed: {key}: {e}; players' launchers won't load add-ons")),
-                    }
+                    log(format!("assets: signed; server key {}", a.sign_with(server_id.clone())));
                 }
                 scripting.assets = Some(a);
             }
@@ -627,7 +631,8 @@ fn main() -> ExitCode {
     let mut drain_quit_armed = false;
     let mut drain_completed = false;
     'serve: while !STOP.load(Ordering::Relaxed) && !direct_term_requested() {
-        loop {
+        // SixM: not without end, so a flood of datagrams can't keep the world from its tick.
+        for _ in 0..4096 {
             if direct_term_requested() {
                 break 'serve;
             }
@@ -684,6 +689,7 @@ fn main() -> ExitCode {
         if t >= next_tick {
             let out = server.tick(t);
             send(&sock, out);
+            sock.keep(&server.channels()); // SixM (protocol 27)
             // SixM v0.4: script threads and timeouts run once per server tick.
             for l in scripting.pump(&mut console, &mut server, Some(clock_ms())) {
                 log(l);

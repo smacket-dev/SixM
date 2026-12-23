@@ -9,4 +9,6 @@ description = "UDP transport, reliable events, clock sync, interpolation"
 [dependencies]
 revived-proto = { path = "../revived-proto" }
 sixm-relay = { path = "../sixm-relay" }  # SixM: reach players through a self-hosted relay
+chacha20poly1305 = "0.10"  # MIT OR Apache-2.0: sealed packets (SixM, protocol 27)
+x25519-dalek = "2"  # BSD-3-Clause: one-time keys of an encrypted channel (SixM, protocol 27)
 getrandom = "0.2"  # MIT OR Apache-2.0: player identity seeds, server nonces (SixM v0.3)

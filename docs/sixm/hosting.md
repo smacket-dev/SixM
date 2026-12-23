@@ -13,7 +13,7 @@ network. You turn each one on yourself, and you can use them together.
 
 FiveM hosts forward their port by hand ([server setup](https://docs.fivem.net/docs/server-manual/setting-up-a-server/))
 and players join through Cfx.re's `cfx.re/join` links. SixM aims at the same ease without the
-Cfx.re service: players still join by address, join code or invitation, and the game protocol is unchanged.
+Cfx.re service: players still join by address, join code or invitation.
 
 The code is [`server/src/portmap.rs`](../../server/src/portmap.rs) (UPnP and NAT-PMP),
 [`crates/sixm-relay`](../../crates/sixm-relay) (the relay, its wire format and the server's side),
@@ -108,6 +108,8 @@ join, not for play.
   their datagrams, so `ip:` identifiers, bans and the allowlist keep working. That means the relay
   vouches for those addresses: only use a relay you trust. A relay you don't trust could claim any
   address; `sixm:` identifiers are signed by the player and can't be faked by a relay.
+- **It can't read or change the game's traffic**, or pose as your server: sessions are encrypted to the
+  [server's key](server-identity.md), which players check on this path too. Only a first join with neither a remembered nor a listed key takes it on trust.
 - **It forwards only UDP.** Resource files and streamed assets come over TCP from the server
   itself ([assets](assets.md)), so a server that relies on them still needs its TCP port reachable
   (`upnp` or a forward).

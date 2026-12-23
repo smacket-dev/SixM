@@ -3,7 +3,7 @@
 //! and the small building blocks (cards, rows, fields, buttons) are gui.rs's.
 
 use super::*;
-use revived_launcher::servers::{self, lobby, Listed, Source};
+use revived_launcher::servers::{self, lobby, Listed, Source, Via};
 use revived_launcher::update::{self, Kept, Release};
 use revived_launcher::{host::Preset, theme};
 use revived_launcher::sixm_version::SixmVersion; // SixM: -sixm.<n> counts in update checks
@@ -16,8 +16,8 @@ const DISCORD: Color32 = Color32::from_rgb(0x58, 0x65, 0xF2);
 const PVP_RULES: [&str; 4] = ["off", "opt-in", "on", "teams"];
 const RIGHT_W: f32 = 340.0;
 
-/// SixM v0.3: a join code's (host, port, server name), or why not.
-pub(super) type Lookup = Result<(String, u16, String, String), String>;
+/// SixM v0.3: a join code's (host, port, server name, how to join), or why not.
+pub(super) type Lookup = Result<(String, u16, String, Via), String>;
 
 /// What the Launcher 3.0 pages remember between frames.
 pub(super) struct ServersPage {
@@ -28,7 +28,7 @@ pub(super) struct ServersPage {
     pub selected: Option<SocketAddr>,
     pub quick: bool,
     pub code: String,
-    /// SixM v0.3: a join code being looked up: (host, port, name, relay) or a message.
+    /// SixM v0.3: a join code being looked up: (host, port, name, how to join) or a message.
     pub resolving: Option<mpsc::Receiver<Lookup>>,
     pub preset_name: String,
     pub tag_input: String,
@@ -302,10 +302,10 @@ impl App {
         // SixM v0.3: a join code looked up.
         if let Some(rx) = &self.servers.resolving {
             match rx.try_recv() {
-                Ok(Ok((host, port, name, relay))) => {
+                Ok(Ok((host, port, name, via))) => {
                     self.servers.resolving = None;
                     self.servers.note = None;
-                    self.join_server_via(&host, port, &name, relay);
+                    self.join_server_via(&host, port, &name, via);
                 }
                 Ok(Err(why)) => {
                     self.servers.resolving = None;
@@ -356,13 +356,14 @@ impl App {
     /// missing.
     /// Joins `host:port`, through the relay the directory lists for it, if any.
     fn join_server(&mut self, host: &str, port: u16, name: &str) {
-        let relay = self.servers.list.entries.iter().find(|l| l.host == host && l.port == port).and_then(|l| l.relay.clone()).unwrap_or_default();
-        self.join_server_via(host, port, name, relay);
+        let listed = self.servers.list.entries.iter().find(|l| l.host == host && l.port == port);
+        let via = listed.map(|l| Via { relay: l.relay.clone().unwrap_or_default(), key: l.key }).unwrap_or_default();
+        self.join_server_via(host, port, name, via);
     }
 
-    /// SixM: joins `host:port`; the game tries `relay` (empty: none) when the direct path stays silent.
-    fn join_server_via(&mut self, host: &str, port: u16, name: &str, relay: String) {
-        self.relay = (host.to_string(), port, relay);
+    /// SixM: joins `host:port`; the game tries the relay `via` names when the direct path stays silent.
+    fn join_server_via(&mut self, host: &str, port: u16, name: &str, via: Via) {
+        self.via = (host.to_string(), port, via);
         self.s.host = host.to_string();
         self.s.port = port;
         self.s.remember(host, port);

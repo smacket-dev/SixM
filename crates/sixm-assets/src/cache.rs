@@ -42,11 +42,33 @@ pub struct HttpFetch {
     pub timeout: Duration,
     /// Times a busy (503) answer is retried, waiting as the server asks (at most 5 s each).
     pub busy_retries: u32,
+    /// The key the manifest and the UI index must be signed with; `None`: no signature is asked for.
+    pub signed_by: Option<[u8; 32]>,
 }
 
 impl HttpFetch {
     pub fn new(addr: SocketAddr) -> Self {
-        Self { addr, timeout: Duration::from_secs(10), busy_retries: 10 }
+        Self { addr, timeout: Duration::from_secs(10), busy_retries: 10, signed_by: None }
+    }
+
+    /// Takes only what the server with this key signed. The files are covered by their checksums in its manifest.
+    pub fn signed_by(addr: SocketAddr, key: [u8; 32]) -> Self {
+        Self { signed_by: Some(key), ..Self::new(addr) }
+    }
+
+    /// Runs `ask` with a fresh nonce and checks its answer's signature. Returns the text and the signer's key.
+    fn checked(&self, ask: impl FnOnce(&[u8; 32]) -> Result<(Vec<u8>, Option<crate::Signed>), SyncError>) -> Result<(Vec<u8>, [u8; 32]), SyncError> {
+        let mut nonce = [0u8; 32];
+        getrandom::getrandom(&mut nonce).map_err(|e| SyncError::Disk(io::Error::other(format!("no OS randomness: {e}"))))?;
+        let (text, signed) = ask(&nonce)?;
+        let (key, signature) = signed.ok_or(SyncError::Unsigned)?;
+        if !revived_proto::verify_assets(&key, &signature, &nonce, &digest(&text)) {
+            return Err(SyncError::BadSignature);
+        }
+        if self.signed_by.is_some_and(|k| k != key) {
+            return Err(SyncError::OtherKey);
+        }
+        Ok((text, key))
     }
 
     fn get(&self, path: &str, from: u64, max: u64, nonce: Option<&[u8; 32]>, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> Result<crate::http::Response, SyncError> {
@@ -104,35 +126,35 @@ impl HttpFetch {
     /// manifest or a wrong signature is refused. Whose key it is, the caller must know: compare it with the one
     /// the player accepted for this server.
     pub fn signed_manifest(&self) -> Result<(Vec<u8>, [u8; 32]), SyncError> {
-        let mut nonce = [0u8; 32];
-        getrandom::getrandom(&mut nonce).map_err(|e| SyncError::Disk(io::Error::other(format!("no OS randomness: {e}"))))?;
-        let (text, signed) = self.manifest_with(Some(&nonce))?;
-        let (key, signature) = signed.ok_or(SyncError::Unsigned)?;
-        if !revived_proto::verify_assets(&key, &signature, &nonce, &digest(&text)) {
-            return Err(SyncError::BadSignature);
-        }
-        Ok((text, key))
+        self.checked(|nonce| self.manifest_with(Some(nonce)))
     }
 
     /// SixM v0.5: the server's UI index (`ui_page`s and loading screens). `Ok(None)` from a server that has
     /// none to serve (404: older than v0.5).
     pub fn ui(&self) -> Result<Option<crate::ui::UiIndex>, SyncError> {
-        let mut out = Vec::new();
-        let r = self.get(crate::ui::UI_PATH, 0, crate::ui::MAX_UI_BYTES as u64, None, &mut |b| {
-            out.extend_from_slice(b);
-            Ok(())
-        })?;
-        match r.status {
-            200 => crate::ui::UiIndex::parse(&out).map(Some).map_err(|e| SyncError::Network(io::Error::new(io::ErrorKind::InvalidData, e))),
-            404 => Ok(None),
-            s => Err(SyncError::Status(s)),
-        }
+        let ask = |nonce: Option<&[u8; 32]>| {
+            let mut out = Vec::new();
+            let r = self.get(crate::ui::UI_PATH, 0, crate::ui::MAX_UI_BYTES as u64, nonce, &mut |b| {
+                out.extend_from_slice(b);
+                Ok(())
+            })?;
+            match r.status {
+                200 => Ok((out, r.signed)),
+                404 => Err(SyncError::NoAssets),
+                s => Err(SyncError::Status(s)),
+            }
+        };
+        let text = match if self.signed_by.is_some() { self.checked(|n| ask(Some(n))).map(|(t, _)| t) } else { ask(None).map(|(t, _)| t) } {
+            Err(SyncError::NoAssets) => return Ok(None),
+            t => t?,
+        };
+        crate::ui::UiIndex::parse(&text).map(Some).map_err(|e| SyncError::Network(io::Error::new(io::ErrorKind::InvalidData, e)))
     }
 }
 
 impl Fetch for HttpFetch {
     fn manifest(&self) -> Result<Vec<u8>, SyncError> {
-        self.manifest_with(None).map(|(m, _)| m)
+        if self.signed_by.is_some() { self.signed_manifest().map(|(m, _)| m) } else { self.manifest_with(None).map(|(m, _)| m) }
     }
 
     fn blob(&self, d: &Digest, size: u64, from: u64, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> Result<u64, SyncError> {
@@ -156,6 +178,8 @@ pub enum SyncError {
     /// SixM v0.5: a signature was asked for and the server sent none, or a wrong one.
     Unsigned,
     BadSignature,
+    /// Signed, but not with the key the server proved ([`HttpFetch::signed_by`]).
+    OtherKey,
     /// The files need more room than the whole cache.
     Oversized { need: u64, limit: u64 },
     /// A blob's bytes didn't match its SHA-256 (it was deleted; the next sync downloads it again).
@@ -180,6 +204,7 @@ impl std::fmt::Display for SyncError {
             SyncError::Manifest(e) => write!(f, "refused the manifest: {e}"),
             SyncError::Unsigned => write!(f, "the server doesn't sign its file list (an older SixM, or it has no key)"),
             SyncError::BadSignature => write!(f, "the signature of the server's file list is wrong"),
+            SyncError::OtherKey => write!(f, "the file list is signed with another key than the server's own"),
             SyncError::Oversized { need, limit } => write!(f, "the files need {need} bytes but the cache may hold {limit}"),
             SyncError::Corrupt(what) => write!(f, "{what} didn't match its SHA-256 and was deleted"),
             SyncError::TooLong(what) => write!(f, "the server sent more of {what} than the manifest says"),

@@ -69,7 +69,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // Scope across routing worlds so a moved player keeps a unique occupation.
 static NEXT_OCCUPATION: AtomicU64 = AtomicU64::new(1);
 
-use revived_net::proto::{password_hash, verify_join, sixm_identifier, AUTH_CHALLENGE_TTL_US, state_refuse, BagId, EntityWrite, Value, Event, Message, NetId, MAX_AMBIENT_PER_MSG, MAX_WRITES_PER_MSG, Packet, PlayerState, RefuseReason, SnapshotEntry, MAX_NAME, PROTO, welcome_fit};
+use revived_net::proto::{ChannelId, password_hash, verify_join, sixm_identifier, AUTH_CHALLENGE_TTL_US, state_refuse, BagId, EntityWrite, Value, Event, Message, NetId, MAX_AMBIENT_PER_MSG, MAX_WRITES_PER_MSG, Packet, PlayerState, RefuseReason, SnapshotEntry, MAX_NAME, PROTO, welcome_fit};
 use revived_net::{raw, Connection};
 
 pub use config::{Config, Streaming, StreamingOverride};
@@ -96,6 +96,8 @@ struct PendingAuth {
     version: [u16; 3],
     salt: [u8; 16],
     issued_us: u64,
+    /// SixM (protocol 27): the encrypted channel the challenge went out on; only an answer on it counts.
+    channel: ChannelId,
 }
 
 /// Bye reasons sent by the server (defined with the protocol and shared with clients).
@@ -313,7 +315,7 @@ pub struct Server {
     version: [u16; 3],
     players: BTreeMap<u8, Player>,
     by_addr: HashMap<SocketAddr, u8>,
-    pending: Vec<(SocketAddr, [u8; 16])>,
+    pending: Vec<(SocketAddr, ChannelId, [u8; 16])>,
     /// SixM v0.3: this server's identity scope (Config::identity_scope) and the joins waiting for a proof.
     scope: [u8; 32],
     auth_pending: Vec<PendingAuth>,
@@ -778,26 +780,28 @@ impl Server {
         let mut out = Vec::new();
         self.wanted_clock_us = self.wanted_clock_us.max(now_us);
         if let Message::Hello { name, password_hash: hash, version, exe_sha256 } = &p.msg {
-            self.hello(from, name, hash, *version, exe_sha256, now_us, &mut out, reserved); // SixM
+            self.hello(from, name, hash, *version, exe_sha256, p.header.channel, now_us, &mut out, reserved); // SixM
             return out;
         }
         if let Message::AuthProof { nonce, key, signature } = &p.msg {
-            self.auth_proof(from, nonce, key, signature, now_us, &mut out, reserved); // SixM v0.3
+            self.auth_proof(from, nonce, key, signature, p.header.channel, now_us, &mut out, reserved); // SixM v0.3
             return out;
         }
         if let Message::ModsReport { nonce, total, part, mods } = p.msg {
-            self.mods_report(from, &nonce, total, part, mods, now_us, &mut out); // SixM v0.5
+            self.mods_report(from, &nonce, &p.header.channel, total, part, mods, now_us, &mut out); // SixM v0.5
             return out;
         }
         let Some(&id) = self.by_addr.get(&from) else {
             // SixM v0.3: a player waiting to join gave up (its Bye has no session yet).
             if matches!(p.msg, Message::Bye { .. }) && p.header.session == 0 {
-                self.connecting_bye(from);
+                self.connecting_bye(from, &p.header.channel);
             }
             return out; // not joined: only Hello is answered
         };
         let Some(pl) = self.players.get_mut(&id) else { return out };
-        if p.header.session != pl.conn.session {
+        // SixM (protocol 27): whoever carries a player's datagrams may open channels of their own from the same address;
+        // the player's session answers only to the channel that proved its identity.
+        if p.header.session != pl.conn.session || p.header.channel != pl.conn.channel {
             return out;
         }
         // SixM v0.4 (protocol 23): the bulk lane has its own numbers and acks.
@@ -1312,6 +1316,7 @@ impl Server {
         hash: &[u8; 32],
         version: [u16; 3],
         exe: &[u8; 32],
+        channel: ChannelId,
         now_us: u64,
         out: &mut Vec<(Packet, SocketAddr)>,
         _reserved: &[u8], // SixM: occupied slots in other worlds (used once the proof is in)
@@ -1343,13 +1348,13 @@ impl Server {
         }
         let mut joined_salt = [0u8; 16];
         if !self.cfg.password.is_empty() {
-            let pending = self.pending.iter().find(|(a, _)| *a == from).map(|(_, s)| *s);
-            let salt = pending.or_else(|| self.by_addr.get(&from).map(|id| self.players[id].salt));
+            let pending = self.pending.iter().find(|(a, c, _)| *a == from && *c == channel).map(|(_, _, s)| *s);
+            let salt = pending.or_else(|| self.by_addr.get(&from).map(|id| &self.players[id]).filter(|p| p.conn.channel == channel).map(|p| p.salt));
             let no_hash = *hash == [0; 32];
             match salt {
                 // SixM v0.3: the salt stays pending until the identity proof is in, so a Hello resent because the
                 // AuthChallenge was lost still matches it (`admit` forgets it).
-                Some(salt) if password_hash(&self.cfg.password, &salt) == *hash => {
+                Some(salt) if password_hash(&self.cfg.password, &salt, &channel) == *hash => {
                     joined_salt = salt;
                 }
                 // No hash yet and a Challenge is out (it was lost): send the same one again.
@@ -1358,7 +1363,7 @@ impl Server {
                     return;
                 }
                 Some(_) if !no_hash => {
-                    self.pending.retain(|(a, _)| *a != from);
+                    self.pending.retain(|(a, c, _)| *a != from || *c != channel);
                     out.push(self.refuse(from, RefuseReason::Password, "wrong password".into()));
                     return;
                 }
@@ -1370,7 +1375,7 @@ impl Server {
                     if self.pending.len() >= MAX_PENDING {
                         self.pending.remove(0);
                     }
-                    self.pending.push((from, salt));
+                    self.pending.push((from, channel, salt));
                     out.push((raw(Message::Challenge { salt }), from));
                     return;
                 }
@@ -1379,19 +1384,20 @@ impl Server {
 
         // SixM v0.3: the player proves its key before the join goes any further; room, name and identity are
         // checked once the proof is in (`auth_proof`).
-        self.challenge(from, name, version, joined_salt, now_us, out);
+        self.challenge(from, name, version, joined_salt, channel, now_us, out);
     }
 
     /// SixM v0.3: an AuthChallenge for a Hello that passed the version, build and password checks. A resent Hello
     /// (the challenge was lost) gets the same nonce again, so a proof already on its way still counts.
-    fn challenge(&mut self, from: SocketAddr, name: &str, version: [u16; 3], salt: [u8; 16], now_us: u64, out: &mut Vec<(Packet, SocketAddr)>) {
+    #[allow(clippy::too_many_arguments)]
+    fn challenge(&mut self, from: SocketAddr, name: &str, version: [u16; 3], salt: [u8; 16], channel: ChannelId, now_us: u64, out: &mut Vec<(Packet, SocketAddr)>) {
         self.auth_pending.retain(|a| now_us.saturating_sub(a.issued_us) < AUTH_CHALLENGE_TTL_US);
-        let same = |a: &PendingAuth| a.addr == from && a.name == name && a.version == version && a.salt == salt;
+        let same = |a: &PendingAuth| a.addr == from && a.name == name && a.version == version && a.salt == salt && a.channel == channel;
         if let Some(a) = self.auth_pending.iter().find(|a| same(a)) {
             out.push((raw(Message::AuthChallenge { scope: self.scope, nonce: a.nonce }), from));
             return;
         }
-        self.auth_pending.retain(|a| a.addr != from);
+        self.auth_pending.retain(|a| a.addr != from || a.channel != channel);
         let Ok(nonce) = revived_net::identity::random_bytes::<32>() else {
             out.push(self.refuse(from, RefuseReason::Identity, "the server can't make an identity challenge right now".into()));
             return;
@@ -1399,7 +1405,7 @@ impl Server {
         if self.auth_pending.len() >= MAX_PENDING {
             self.auth_pending.remove(0);
         }
-        self.auth_pending.push(PendingAuth { addr: from, nonce, name: name.to_string(), version, salt, issued_us: now_us });
+        self.auth_pending.push(PendingAuth { addr: from, nonce, name: name.to_string(), version, salt, issued_us: now_us, channel });
         out.push((raw(Message::AuthChallenge { scope: self.scope, nonce }), from));
     }
 
@@ -1412,6 +1418,7 @@ impl Server {
         nonce: &[u8; 32],
         key: &[u8; 32],
         signature: &[u8; 64],
+        channel: ChannelId,
         now_us: u64,
         out: &mut Vec<(Packet, SocketAddr)>,
         reserved: &[u8],
@@ -1419,7 +1426,7 @@ impl Server {
         // Our Welcome was lost: the player at this address resends the proof that let it in.
         if let Some(&id) = self.by_addr.get(&from) {
             let pl = self.players.get_mut(&id).unwrap();
-            if pl.auth_nonce == *nonce && pl.key == *key {
+            if pl.auth_nonce == *nonce && pl.key == *key && pl.conn.channel == channel {
                 if !pl.conn.heard_from_peer() {
                     pl.last_heard_us = now_us;
                     out.push(self.welcome(id, now_us));
@@ -1428,7 +1435,7 @@ impl Server {
             }
         }
         // SixM v0.3 (protocol 8): a player waiting on deferrals or the queue resends its proof: it is still there.
-        if self.connecting_proof(from, nonce, key, now_us, out) {
+        if self.connecting_proof(from, nonce, key, &channel, now_us, out) {
             return;
         }
         // The answer to this proof was a Refuse that got lost: say it again.
@@ -1437,7 +1444,7 @@ impl Server {
             out.push((r.2.clone(), from));
             return;
         }
-        let Some(i) = self.auth_pending.iter().position(|a| a.addr == from) else { return };
+        let Some(i) = self.auth_pending.iter().position(|a| a.addr == from && a.channel == channel) else { return };
         if self.auth_pending[i].nonce != *nonce {
             // An older challenge's answer (reordered, or a replay): ask again with the current one.
             out.push((raw(Message::AuthChallenge { scope: self.scope, nonce: self.auth_pending[i].nonce }), from));
@@ -1470,11 +1477,11 @@ impl Server {
             out.push(self.refuse(from, RefuseReason::Identity, "the identity challenge expired: join again".into()));
             return;
         }
-        if !verify_join(key, signature, &self.scope, nonce) {
+        if !verify_join(key, signature, &self.scope, nonce, &a.channel) {
             out.push(self.refuse(from, RefuseReason::Identity, "identity check failed".into()));
             return;
         }
-        self.admit(from, &a.name, a.version, a.salt, *key, *nonce, now_us, out, reserved);
+        self.admit(from, &a.name, a.version, a.salt, *key, *nonce, a.channel, now_us, out, reserved);
     }
 
     /// The rest of a join, once the player's key is proven: address, identity, room and name.
@@ -1487,12 +1494,21 @@ impl Server {
         joined_salt: [u8; 16],
         key: [u8; 32],
         auth_nonce: [u8; 32],
+        channel: ChannelId,
         now_us: u64,
         out: &mut Vec<(Packet, SocketAddr)>,
         reserved: &[u8],
     ) {
-        self.pending.retain(|(a, _)| *a != from);
+        self.pending.retain(|(a, c, _)| *a != from || *c != channel);
         let name = clean_name(name);
+        // SixM (protocol 27): whoever can use a player's address (a relay, someone on the way) can't push the player out
+        // by joining from it. One who has gone quiet makes room, as a router gives the port to someone else.
+        let live = |k: &[u8; 32], heard_us: u64| *k != key && now_us.saturating_sub(heard_us) < TAKEOVER_SILENT_US;
+        let playing = self.by_addr.get(&from).map(|id| &self.players[id]).is_some_and(|p| live(&p.key, p.last_heard_us));
+        if playing || self.connecting.iter().any(|p| p.addr == from && live(&p.key, p.last_heard_us)) {
+            out.push(self.refuse(from, RefuseReason::Identity, "another player is using this address: try again in a moment".into()));
+            return;
+        }
         // SixM v0.5: bans and the allowlist, by the identifiers this join would have.
         let identifiers = vec![sixm_identifier(&self.scope, &key), format!("ip:{}", from.ip())];
         let verdict = self.access.lock().map(|mut a| a.check(&identifiers)).unwrap_or_else(|_| Err("the server's ban list is unavailable".into()));
@@ -1571,6 +1587,7 @@ impl Server {
                 }
                 let pl = self.players.get_mut(&id).unwrap();
                 pl.salt = joined_salt;
+                pl.conn.channel = channel; // SixM (protocol 27)
                 pl.auth_nonce = auth_nonce;
                 pl.last_heard_us = now_us;
                 out.push(self.welcome(id, now_us));
@@ -1599,20 +1616,20 @@ impl Server {
             return;
         }
         // SixM v0.3 (protocol 8): scripts' deferrals, then the queue; `join_now` finishes it.
-        self.start_connecting(from, name, version, joined_salt, key, auth_nonce, identifiers, now_us, out);
+        self.start_connecting(from, name, version, joined_salt, key, auth_nonce, channel, identifiers, now_us, out);
     }
 
     /// SixM v0.3: the end of a join, once deferrals passed and the queue let it in: room, id, name, Welcome.
     fn join_now(&mut self, p: connecting::Pending, now_us: u64, out: &mut Vec<(Packet, SocketAddr)>, reserved: &[u8]) {
-        let connecting::Pending { temp, addr: from, name, version, salt: joined_salt, key, nonce: auth_nonce, identifiers, warning, .. } = p;
+        let connecting::Pending { temp, addr: from, name, version, salt: joined_salt, key, nonce: auth_nonce, channel, identifiers, warning, .. } = p;
         if self.players.len() + reserved.len() >= self.cfg.max_players as usize { // SixM: global cap
             let text = format!("server is full ({} players)", self.cfg.max_players);
-            out.push(self.refuse_pending((from, auth_nonce), RefuseReason::Full, text, now_us));
+            out.push(self.refuse_pending((from, auth_nonce, channel), RefuseReason::Full, text, now_us));
             self.log.push(LogLine::ConnectEnded { temp, why: "server full".into() });
             return;
         }
         if self.by_addr.contains_key(&from) || self.players.values().any(|p| p.key == key) {
-            out.push(self.refuse_pending((from, auth_nonce), RefuseReason::Identity, "this identity is already playing on this server".into(), now_us));
+            out.push(self.refuse_pending((from, auth_nonce, channel), RefuseReason::Identity, "this identity is already playing on this server".into(), now_us));
             self.log.push(LogLine::ConnectEnded { temp, why: "already playing".into() });
             return;
         }
@@ -1620,13 +1637,14 @@ impl Server {
         let Some(id) = (1..=u8::MAX).find(|i| !self.players.contains_key(i) && !reserved.contains(i)) else { return };
         let name = if name.is_empty() { format!("player{id}") } else { name };
         if self.players.values().any(|p| p.name.eq_ignore_ascii_case(&name)) {
-            out.push(self.refuse_pending((from, auth_nonce), RefuseReason::NameTaken, format!("the name {name:?} is taken"), now_us));
+            out.push(self.refuse_pending((from, auth_nonce, channel), RefuseReason::NameTaken, format!("the name {name:?} is taken"), now_us));
             self.log.push(LogLine::ConnectEnded { temp, why: "name taken".into() });
             return;
         }
         // SixM v0.3: FiveM's identifier forms (made above); `ip:` stays on the server.
         let session = self.new_session();
         let mut conn = Connection::new(session);
+        conn.channel = channel; // SixM (protocol 27)
         conn.set_bulk_rate(u32::from(self.cfg.download_rate) * 1024); // SixM v0.4
         let roster = self.roster_for(id);
         send_roster_rest(&mut conn, &roster); // SixM v0.3 (protocol 22): first on the session

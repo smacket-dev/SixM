@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use sixm_lua_client::captures::Upload;
 
-/// The server this session talks to (the asset port has its number). Set by the entry point.
+/// The server this session talks to (the asset port has its number). Set once it proved its key.
 pub static SERVER: Mutex<Option<SocketAddr>> = Mutex::new(None);
 
 /// How long one upload may take.
