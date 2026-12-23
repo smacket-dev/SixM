@@ -146,6 +146,8 @@ pub struct Snapshot {
     pub weather_types: Arc<BTreeSet<u32>>,
     pub clock: Option<[u8; 3]>,
     pub weather: Option<Weather>,
+    /// SixM v0.5: the game's language by GTA's number.
+    pub language: Option<i32>,
     /// SixM v0.2: animation dictionaries scripts asked for that are in memory.
     pub anim_dicts: BTreeSet<String>,
     /// SixM v0.2: particle assets scripts hold that are in memory.
@@ -160,6 +162,8 @@ pub struct Snapshot {
     pub vehicles: BTreeMap<Entity, (u8, revived_proto::VehicleExt)>,
 }
 
+/// SixM v0.5: the game's pause menu is open (`game/real.rs`): the scripts' text box closes.
+pub static PAUSE_MENU: AtomicBool = AtomicBool::new(false);
 /// Script ops for the game side: (sequence number, op).
 pub static OPS: Mutex<Vec<(u64, Op)>> = Mutex::new(Vec::new());
 /// The game side's latest snapshot.

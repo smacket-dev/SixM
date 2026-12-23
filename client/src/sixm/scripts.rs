@@ -18,7 +18,7 @@ use revived_net::LinkEvent;
 use sixm_lua_client::{
     remote_player, AnimPlay, AttachTo, ScenarioPlay,
     Blip, BlipAt, BlipInfo, ClearArea, ClientScripts, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, FxAt, GameHost, HostError, HostResult, Key, KeyMapping, LocalBody,
-    Limits, Mapper, ModelInfo, Ptfx, SoundHandle, SoundSpec, Vitals, Weather, LOCAL_PED,
+    Limits, Mapper, ModelInfo, Ptfx, SoundHandle, SoundSpec, TextBoxEnd, TextBoxSpec, Vitals, Weather, LOCAL_PED,
 };
 
 use crate::game::Camera;
@@ -71,6 +71,8 @@ struct HostState {
     doors: BTreeMap<u32, (u8, f32)>,
     /// Pad buttons read this tick (read at the first pad mapping, once a tick).
     pad: std::cell::Cell<Option<u32>>,
+    /// SixM v0.5: the open text box.
+    text_box: Option<crate::overlay::text_box::Open>,
 }
 
 impl HostState {
@@ -167,6 +169,8 @@ impl HostState {
         match f {
             Feature::Draw if !self.overlay => return Err(HostError::unsupported("SixM's overlay is off (overlay = false / REVIVED_OVERLAY=0)")),
             Feature::Draw | Feature::Input => return Ok(()),
+            Feature::TextInput if cfg!(windows) => return Ok(()),
+            Feature::TextInput => return Err(HostError::unsupported("the text box needs Windows")),
             Feature::Sounds => return Err(HostError::unsupported(NO_AUDIO)),
             _ => {}
         }
@@ -855,6 +859,30 @@ impl GameHost for TickHost {
         };
         super::input::key_down(key, pad).map_err(HostError::Unsupported)
     }
+    // SixM v0.5: the text box is a window of ours (`overlay::text_box`), not the game's.
+    fn open_text_box(&mut self, spec: &TextBoxSpec) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::TextInput)?;
+        s.text_box = Some(crate::overlay::text_box::Open::new(spec).map_err(HostError::Failed)?);
+        Ok(())
+    }
+    fn poll_text_box(&mut self) -> Option<TextBoxEnd> {
+        self.0.borrow().text_box.as_ref()?.ended()
+    }
+    fn close_text_box(&mut self, to_page: bool) {
+        if let Some(b) = self.0.borrow_mut().text_box.take() {
+            b.close(to_page);
+        }
+    }
+    fn pause_menu(&self) -> bool {
+        bridge::PAUSE_MENU.load(Relaxed)
+    }
+    fn language(&self) -> i32 {
+        self.0.borrow().snap.language.unwrap_or_else(system_language)
+    }
+    fn system_language(&self) -> i32 {
+        system_language()
+    }
     // SixM v0.2 (protocol 15): no GTA VI audio native (PLAY_SOUND_FROM_COORD, PLAY_SOUND_FRONTEND, STOP_SOUND...)
     // is named for this build yet (tools/shvi/shvi_native_names.json has none), so sounds don't play in this game.
     // Networked sounds still reach the server and other players; the scripts' logs say why once per native.
@@ -896,6 +924,23 @@ impl GameHost for TickHost {
         });
         Ok(())
     }
+}
+
+/// SixM v0.5: Windows' display language by GTA's numbers (0 outside Windows).
+pub fn system_language() -> i32 {
+    static LANGUAGE: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *LANGUAGE.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
+            let mut name = [0u16; 85]; // LOCALE_NAME_MAX_LENGTH
+            // SAFETY: a plain call, and one that writes at most the buffer's length. It returns the length with the NUL.
+            let n = unsafe { LCIDToLocaleName(u32::from(GetUserDefaultUILanguage()), name.as_mut_ptr(), name.len() as i32, 0) };
+            sixm_lua_client::language_number(&String::from_utf16_lossy(&name[..(n.max(1) - 1) as usize]))
+        }
+        #[cfg(not(windows))]
+        0
+    })
 }
 
 /// SixM v0.2 (protocol 15): why sounds don't play in this game build.
@@ -1202,6 +1247,7 @@ impl Scripts {
 
     /// SixM v0.5: the session ended: pages close and the game gets its input back.
     pub fn close_ui(&mut self) {
+        self.rt.close_text_box();
         self.rt.with_nui(|n| n.shutdown());
         self.nui_after_tick();
     }

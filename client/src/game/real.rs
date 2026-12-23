@@ -218,6 +218,9 @@ impl GameApi for RealGame {
         // SixM: a pause flag counts only once set for 0.5 s; VODKA blips SYS_PAUSE when the idle camera
         // starts (client/src/sixm/pause.rs).
         let paused = !Self::flags_clear();
+        // SixM v0.5: only the menu's own flags; the game may pause itself while another window of ours is in front.
+        let menu = [UI_FRONTEND_ACTIVE, MENU_PAUSE].iter().any(|&rva| mem::global::<u8>(rva).is_some_and(|v| v != 0));
+        crate::sixm::game_bridge::PAUSE_MENU.store(menu, Relaxed);
         let paused = crate::sixm::pause::IN_WORLD
             .lock()
             .map(|mut g| g.counts(paused, std::time::Instant::now()))

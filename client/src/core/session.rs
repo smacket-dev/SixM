@@ -15,6 +15,11 @@ use revived_net::{InterpBuffer, SampleKind};
 /// SixM v0.3 (protocol 22): the newest Welcome's player limit and how many players already in were left out of its
 /// roster, set by the network thread (net.rs) before it passes the Welcome on as `FromNet::Joined`.
 pub static WELCOME_MAX_PLAYERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The server's player limit, 16 until a Welcome says.
+pub fn welcome_max_players() -> u8 {
+    match WELCOME_MAX_PLAYERS.load(std::sync::atomic::Ordering::Relaxed) { 0 => 16, n => n }
+}
 pub static WELCOME_MORE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 use crate::game::{Camera, GameApi, PuppetId};
@@ -329,7 +334,7 @@ impl Session {
                 self.buffers.clear();
                 self.join_alerts.clear();
                 // SixM v0.3 (protocol 22): a Welcome from an older test path carries no limit; keep 16 then.
-                self.max_players = match WELCOME_MAX_PLAYERS.load(std::sync::atomic::Ordering::Relaxed) { 0 => 16, n => n };
+                self.max_players = welcome_max_players();
                 self.roster_more = WELCOME_MORE.load(std::sync::atomic::Ordering::Relaxed);
                 let total = self.names.len() + 1 + usize::from(self.roster_more);
                 self.join_alerts.push(format!("Connected  |  {total}/{} players", self.max_players));

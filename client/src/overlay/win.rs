@@ -35,11 +35,11 @@ use sixm_nui::raster::{Painter as Raster, Target, Vertex};
 const CLASS: &str = "ReVIvedOverlay";
 const FRAME_MS: u64 = 33;
 
-fn wide(s: &str) -> Vec<u16> {
+pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
+pub(super) const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
 }
 
@@ -101,7 +101,7 @@ pub(crate) fn larp_window() -> Option<HWND> { // SixM v0.6: also the screenshot 
     (!f.best.is_null() && f.area >= 320 * 180).then_some(f.best)
 }
 
-fn font(height: i32, weight: i32) -> HFONT {
+pub(super) fn font(height: i32, weight: i32) -> HFONT {
     let face = wide("Segoe UI");
     // SAFETY: plain call with a NUL-terminated face name.
     unsafe {

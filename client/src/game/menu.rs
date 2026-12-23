@@ -210,8 +210,8 @@ impl Menu {
     /// The menu's page and keys; `local` is 0 while the player can't use it (pauses, cutscenes). Long teleports
     /// are stepped by the caller ([`Menu::travel_step`]), so test commands can use them too.
     pub fn poll(&mut self, players: &[Player], local: usize, stats: &str, view: &View) {
-        // SixM v0.5: keys typed into a browser UI page with focus are the page's, not the menu's.
-        if crate::sixm::nui::BLOCKS_INPUT.load(std::sync::atomic::Ordering::Relaxed) {
+        // SixM v0.5: keys typed into a browser UI page with focus or into the text box are theirs, not the menu's.
+        if crate::overlay::text_box::open() || crate::sixm::nui::BLOCKS_INPUT.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         if classic_menu() {

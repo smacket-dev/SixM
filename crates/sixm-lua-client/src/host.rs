@@ -216,10 +216,12 @@ pub enum Feature {
     Ammo,
     /// SixM v0.2: bringing the dead local player back where it lies.
     Revive,
+    /// SixM v0.5: the on-screen text box (`DisplayOnscreenKeyboard`).
+    TextInput,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 40] = [
+    pub const ALL: [Feature; 41] = [
         Feature::Entities,
         Feature::Health,
         Feature::Armour,
@@ -260,6 +262,7 @@ impl Feature {
         Feature::VehicleLights,
         Feature::Ammo,
         Feature::Revive,
+        Feature::TextInput,
     ];
 
     pub fn name(self) -> &'static str {
@@ -304,6 +307,7 @@ impl Feature {
             Feature::VehicleLights => "vehicle-lights",
             Feature::Ammo => "ammo",
             Feature::Revive => "revive",
+            Feature::TextInput => "text-input",
         }
     }
 }
@@ -459,6 +463,25 @@ impl std::fmt::Display for HostError {
 }
 
 pub type HostResult<T> = Result<T, HostError>;
+
+/// SixM v0.5: a text box to show ([`GameHost::open_text_box`]). `max` counts UTF-16 units; `text` fits it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextBoxSpec {
+    pub title: String,
+    pub text: String,
+    pub max: usize,
+    /// Show dots for what is typed.
+    pub password: bool,
+}
+
+/// SixM v0.5: how a text box ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextBoxEnd {
+    /// Enter: what the player typed.
+    Accepted(String),
+    /// Esc (no reason), or why it closed on its own.
+    Cancelled(String),
+}
 
 /// The weather as the game blends it: from, to (32-bit name hashes) and how far (0..1).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -956,6 +979,37 @@ pub trait GameHost {
         Err(HostError::unsupported("this game host doesn't read input"))
     }
 
+    /// SixM v0.5: shows a text box over the game and gives it the keyboard ([`Feature::TextInput`]). One at a time:
+    /// the caller closes the last one first.
+    fn open_text_box(&mut self, _spec: &TextBoxSpec) -> HostResult<()> {
+        Err(HostError::unsupported("this game host has no text box"))
+    }
+
+    /// SixM v0.5: how the open text box ended, once it has. The caller then closes it.
+    fn poll_text_box(&mut self) -> Option<TextBoxEnd> {
+        None
+    }
+
+    /// SixM v0.5: takes the text box down, if one is up. The keyboard goes back to the game, or to the browser page
+    /// that asked for it (`to_page`).
+    fn close_text_box(&mut self, _to_page: bool) {}
+
+    /// SixM v0.5: the game's pause menu is open.
+    fn pause_menu(&self) -> bool {
+        false
+    }
+
+    /// SixM v0.5: the game's language by GTA's number (0 American English ... 12 Simplified Chinese), or the
+    /// system's while the game's isn't known.
+    fn language(&self) -> i32 {
+        self.system_language()
+    }
+
+    /// SixM v0.5: the system's language by the same numbers.
+    fn system_language(&self) -> i32 {
+        0
+    }
+
     /// SixM v0.2 (protocol 18): makes an explosion ([`Feature::Explosions`]).
     fn add_explosion(&mut self, _e: &Explosion) -> HostResult<()> {
         Err(HostError::unsupported("this game host doesn't implement it"))
@@ -1275,6 +1329,14 @@ pub struct MockHost {
     /// SixM v0.2 (protocol 17): the local player's wanted level, and the limits scripts set (max, services off).
     pub wanted: u8,
     pub wanted_limits: (u8, u32),
+    /// SixM v0.5: the open text box (its `text` is what is in it now), how it ended, boxes closed, whether the pause
+    /// menu is open, and the game's (`None`: not read) and the system's language.
+    pub text_box: Option<TextBoxSpec>,
+    pub text_box_end: Option<TextBoxEnd>,
+    pub text_boxes_closed: u32,
+    pub paused: bool,
+    pub language: Option<i32>,
+    pub system_language: i32,
 }
 
 impl Default for MockHost {
@@ -1357,6 +1419,12 @@ impl Default for MockHost {
             ammo_lag: 0,
             ammo_coming: Vec::new(),
             bodies: Default::default(),
+            text_box: None,
+            text_box_end: None,
+            text_boxes_closed: 0,
+            paused: false,
+            language: None,
+            system_language: 0,
         }
     }
 }
@@ -1816,6 +1884,31 @@ impl GameHost for MockHost {
         }
         Ok(self.held.contains(&format!("{}:{}", key.mapper.name(), key.name)))
     }
+    fn open_text_box(&mut self, spec: &TextBoxSpec) -> HostResult<()> {
+        self.on(Feature::TextInput)?;
+        assert!(self.text_box.is_none(), "one box at a time");
+        self.text_box_end = None;
+        self.text_box = Some(spec.clone());
+        Ok(())
+    }
+    fn poll_text_box(&mut self) -> Option<TextBoxEnd> {
+        self.text_box_end.take()
+    }
+    fn close_text_box(&mut self, _to_page: bool) {
+        if self.text_box.take().is_some() {
+            self.text_boxes_closed += 1;
+        }
+        self.text_box_end = None;
+    }
+    fn pause_menu(&self) -> bool {
+        self.paused
+    }
+    fn language(&self) -> i32 {
+        self.language.unwrap_or(self.system_language)
+    }
+    fn system_language(&self) -> i32 {
+        self.system_language
+    }
     fn add_explosion(&mut self, e: &Explosion) -> HostResult<()> {
         self.on(Feature::Explosions)?;
         self.explosions.push(e.clone());
@@ -2146,6 +2239,9 @@ macro_rules! forward {
 
 forward! {
     local_body(&self) -> Option<LocalBody>;
+    pause_menu(&self) -> bool;
+    language(&self) -> i32;
+    system_language(&self) -> i32;
     last_write(&self) -> u64;
     local_player(&self) -> Option<PlayerState>;
     feature(&self, f: Feature) -> Result<(), String>;
@@ -2170,6 +2266,9 @@ forward! {
     door(&self, hash: u32) -> HostResult<Option<(u8, f32)>>;
     wanted_level(&self) -> HostResult<u8>;
     ;
+    open_text_box(&mut self, spec: &TextBoxSpec) -> HostResult<()>;
+    poll_text_box(&mut self) -> Option<TextBoxEnd>;
+    close_text_box(&mut self, to_page: bool) -> ();
     set_ammo(&mut self, ped: Entity, weapon: u32, ammo: i32) -> HostResult<()>;
     revive_local(&mut self) -> HostResult<()>;
     begin_frame(&mut self) -> ();

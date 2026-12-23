@@ -20,6 +20,18 @@ The code is [`server/src/portmap.rs`](../../server/src/portmap.rs) (UPnP and NAT
 [`crates/revived-net/src/udp.rs`](../../crates/revived-net/src/udp.rs) (relayed players on the game socket) and
 [`crates/revived-net/src/route.rs`](../../crates/revived-net/src/route.rs) (the player's choice of path).
 
+## How many players your line carries
+
+The server sends every player what the others do, so a full server needs upload that grows faster than its
+players: about 4 Mbit/s for 16, 16 Mbit/s for 48 and 60 Mbit/s for 128 with everyone in one place. The table is in
+[capacity](CAPACITY.md#what-uplink-each-size-needs). Those numbers come from bots on one PC, not from real players.
+
+- Leave `max_players` at 16 on a home line unless a speed test shows the upload for more. Above 48, rent a server.
+- `scoped_sync = true` cuts it when players are spread over the map ([scoped sync](scoped-sync.md)).
+- `movement_rate` (32 KiB a second for each player) caps what each player gets of the others' movement. Lower it if
+  the line is full: players past the nearest 12 then move less often on screen.
+- `perf_every = 10` logs what the server sends, by kind, every 10 seconds.
+
 ## Automatic port opening
 
 ```toml

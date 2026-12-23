@@ -4,7 +4,7 @@
 //! port = 7777                 # UDP port
 //! bind = "0.0.0.0"            # address to listen on; "127.0.0.1" for loopback tests
 //! password = ""               # empty = no password
-//! max_players = 16           # 1..48 (SixM v0.3, protocol 22)
+//! max_players = 16           # 1..128 (SixM v0.3, protocol 30)
 //! scoped_sync = false        # SixM: reduce distant updates and scope ambient appearances
 //! stream_radius = 1000        # SixM v0.2: with scoped_sync, players stream in at this many metres or closer
 //! stream_hysteresis = 100     #   and stream out beyond radius + hysteresis
@@ -27,6 +27,7 @@
 //! admins = ""                 #   host, admins, moderators, guests = comma-separated names
 //! default_role = "player"     #   everyone not named; nodes.<role> = "+node, -node.*" changes a role's nodes
 //! ace = "add_ace group.vip trainer.self.god allow"   # v0.3: FiveM-style ACE lines, repeatable, see ace.rs
+//! movement_rate = 32          # SixM v0.3: KiB a second of other players' movement each player gets at most (nearest first)
 //! download_rate = 256         # SixM v0.4: KiB a second each player gets of client scripts and latent events at most
 //!                             # (16..2048); a slower connection gets what it can carry
 //! perf_every = 0              # SixM: log tick time and traffic every N seconds (0 = off)
@@ -125,6 +126,8 @@ pub struct Config {
     pub roles: perms::RolesConfig,
     /// SixM v0.4 (protocol 23): the most KiB a second of client scripts and latent events sent to one player.
     pub download_rate: u16,
+    /// SixM v0.3: the most KiB a second of other players' movement sent to one player (see `snapshot`).
+    pub movement_rate: u16,
     /// SixM: log tick timing and traffic every this many seconds (0 = off).
     pub perf_every: u16,
     /// SixM: resources folder; empty means the resource manager is off.
@@ -217,6 +220,7 @@ impl Default for Config {
             discovery_player_names: true,
             roles: perms::RolesConfig::default(),
             download_rate: (revived_net::bulk::DEFAULT_RATE / 1024) as u16,
+            movement_rate: 32,
             perf_every: 0,
             resources: String::new(),
             required_resource: String::new(),
@@ -526,6 +530,12 @@ impl Config {
                 }
                 "relay_secret" => c.relay_secret = string()?,
                 "record" => c.record = string()?,
+                "movement_rate" => {
+                    c.movement_rate = num(k, v, line)?;
+                    if !(8..=1024).contains(&c.movement_rate) {
+                        return Err(err("movement_rate: expected 8..1024 KiB a second".into()));
+                    }
+                }
                 "download_rate" => {
                     c.download_rate = num(k, v, line)?;
                     if !(16..=2048).contains(&c.download_rate) {
@@ -751,6 +761,8 @@ mod tests {
         assert_eq!(c.perf_every, 5);
         assert_eq!(c.download_rate, 512);
         assert_eq!(Config::default().download_rate, 256);
+        assert_eq!((Config::default().movement_rate, Config::parse("movement_rate = 8").unwrap().movement_rate), (32, 8));
+        assert!(Config::parse("movement_rate = 7").is_err() && Config::parse("movement_rate = 1025").is_err());
         assert!(Config::parse("download_rate = 15").is_err() && Config::parse("download_rate = 2049").is_err());
         assert_eq!(c.exe_sha256.unwrap()[0], 0xba);
         assert_eq!((c.clock_start, c.seconds_per_minute, c.weather), (90, 0.5, 12345));
@@ -778,8 +790,8 @@ mod tests {
         assert_eq!(Config::parse("password = bare").unwrap_err().line, 1);
         assert_eq!(Config::parse("max_players = 0").unwrap_err().line, 1);
         // SixM v0.3 (protocol 22): up to 48.
-        assert_eq!(Config::parse("max_players = 48").unwrap().max_players, 48);
-        assert!(Config::parse("max_players = 49").is_err());
+        assert_eq!(Config::parse("max_players = 128").unwrap().max_players, 128);
+        assert!(Config::parse("max_players = 129").is_err());
         assert_eq!(Config::parse("exe_sha256 = \"12\"").unwrap_err().line, 1);
         assert_eq!(Config::parse("port").unwrap_err().line, 1);
     }

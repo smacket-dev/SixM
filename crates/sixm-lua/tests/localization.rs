@@ -41,6 +41,8 @@ fn production_locales_fall_back_and_reload_in_lua_and_quickjs() {
     let Fixture(root) = &fixture();
     for (path, data) in [
         ("localization/fxmanifest.lua", include_str!("../../../resources/localization/fxmanifest.lua")),
+        ("localization/shared.lua", include_str!("../../../resources/localization/shared.lua")),
+        ("localization/client.lua", include_str!("../../../resources/localization/client.lua")),
         ("localization/server.lua", include_str!("../../../resources/localization/server.lua")),
         ("localization/locales/en.json", include_str!("../../../resources/localization/locales/en.json")),
         ("localization/locales/es.json", include_str!("../../../resources/localization/locales/es.json")),
@@ -70,7 +72,7 @@ fn production_locales_fall_back_and_reload_in_lua_and_quickjs() {
     "#);
     let mut m = Manager::new(root, LuaRuntime::new(root, Limits::default()));
     let catalog = m.discovery().get(DIR).expect("missing optional bundle does not hide the resource");
-    assert!(!catalog.has_errors && catalog.files.is_empty() && catalog.client_scripts.is_empty() && catalog.shared_scripts.is_empty());
+    assert!(!catalog.has_errors && catalog.files.len() == 2 && catalog.client_scripts.len() == 1 && catalog.shared_scripts.len() == 1);
     m.runtime_mut().convar("sixm_localeDefault", "es");
     command(&mut m, "ensure probe");
     assert_eq!(logs(&mut m), ["Ignored missing or invalid locale bundle: es-mx"]);

@@ -46,18 +46,23 @@ pub struct AmbientEntity {
     pub model: u32,
     /// World metres.
     pub pos: [f64; 3],
-    /// Quaternion (x, y, z, w); peds use the yaw only.
+    /// Quaternion (x, y, z, w) of a yaw: z and w. The client puts whole numbers below 2^24 in x and y instead (a ped's
+    /// activity, a vehicle's look; docs/protocol.md "Ambient sync"), so those two travel exactly.
     pub rot: [f32; 4],
     /// m/s.
     pub vel: [f32; 3],
     pub flags: u8,
 }
 
-/// Bytes per entity on the wire.
-pub const AMBIENT_ENTITY_LEN: usize = 60;
-/// Most entities in one `Ambient` message (12 × 60 + 9 = 729 bytes, leaving room for reliable events).
-pub const MAX_AMBIENT_PER_MSG: usize = 12;
-/// SixM v0.2: the `AmbientHost` id no player has (players are 1..=16). The server sends it to every player in a
+/// Bytes per entity on the wire (60 before protocol 30).
+pub const AMBIENT_ENTITY_LEN: usize = 38;
+/// Most entities in one `Ambient` message (24 × 38 + 9 = 921 bytes, leaving room for reliable events; 12 before
+/// protocol 30).
+pub const MAX_AMBIENT_PER_MSG: usize = 24;
+/// Steps per unit of a rotation's z and w, and per m/s of speed (up to 512 m/s each way).
+const ROT: f32 = 32767.0;
+const VEL: f32 = 64.0;
+/// SixM v0.2: the `AmbientHost` id no player has (players are 1..=[`crate::MAX_PLAYERS`]). The server sends it to every player in a
 /// routing bucket whose population a script turned off (`SetRoutingBucketPopulationEnabled`): the player's game
 /// makes no NPCs or traffic of its own and clears what it has near it, as when it follows a host, and nothing
 /// arrives from one. Older clients treat it as "another player hosts" and do the same, so this is no protocol
@@ -67,13 +72,22 @@ pub const AMBIENT_POPULATION_OFF: u8 = 0xFF;
 pub const AMBIENT_RADIUS_M: f64 = 150.0;
 
 impl AmbientEntity {
+    /// Since protocol 30 the position travels as f32 (within 1 mm anywhere on the map), and the yaw and speed as
+    /// 16-bit steps.
     pub fn encode(&self, w: &mut Writer) {
+        // Steps can't say "not a number": the position says it for the rest, so the receiver still refuses the entity.
+        let pos = if self.is_finite() { self.pos.map(|v| v as f32) } else { [f32::NAN; 3] };
         w.u16(self.key);
         w.u8(self.kind as u8);
         w.u32(self.model);
-        w.f64s(&self.pos);
-        w.f32s(&self.rot);
-        w.f32s(&self.vel);
+        w.f32s(&pos);
+        w.f32s(&[self.rot[0], self.rot[1]]);
+        for v in [self.rot[2], self.rot[3]] {
+            w.u16((v * ROT).round() as i16 as u16);
+        }
+        for v in self.vel {
+            w.u16((v * VEL).round() as i16 as u16);
+        }
         w.u8(self.flags);
     }
 
@@ -82,9 +96,9 @@ impl AmbientEntity {
             key: r.u16()?,
             kind: AmbientKind::from_u8(r.u8()?).ok_or(Error::BadValue("ambient kind"))?,
             model: r.u32()?,
-            pos: r.f64s()?,
-            rot: r.f32s()?,
-            vel: r.f32s()?,
+            pos: r.f32s::<3>()?.map(f64::from),
+            rot: [r.f32()?, r.f32()?, step(r)? / ROT, step(r)? / ROT],
+            vel: [step(r)? / VEL, step(r)? / VEL, step(r)? / VEL],
             flags: r.u8()?,
         })
     }
@@ -93,6 +107,10 @@ impl AmbientEntity {
         self.pos.iter().all(|v| v.is_finite())
             && self.rot.iter().chain(self.vel.iter()).all(|v| v.is_finite())
     }
+}
+
+fn step(r: &mut Reader) -> Result<f32> {
+    Ok(f32::from(r.u16()? as i16))
 }
 
 #[cfg(test)]
@@ -106,7 +124,7 @@ mod tests {
             kind: AmbientKind::Ped,
             model: 0xDEAD_BEEF,
             pos: [-1000.5, 2000.25, 12.0],
-            rot: [0.0, 0.0, 0.7, 0.7],
+            rot: [16_777_215.0, 65_535.0, -1.0, 16384.0 / 32767.0],
             vel: [1.0, 2.0, 0.0],
             flags: ambient_flags::POLICE,
         };
@@ -119,6 +137,17 @@ mod tests {
         let mut wp = Writer::default();
         parked.encode(&mut wp);
         assert_eq!(AmbientEntity::decode(&mut Reader::new(&wp.buf)).unwrap(), parked);
+        // Between steps: near enough. Not a number, in any field: still not one when it arrives.
+        let sent = |e: AmbientEntity| {
+            let mut w = Writer::default();
+            e.encode(&mut w);
+            AmbientEntity::decode(&mut Reader::new(&w.buf)).unwrap()
+        };
+        let e2 = AmbientEntity { pos: [-9123.456_789, 8000.123_4, 71.3], rot: [0.1, -0.2, 0.3, 0.927], vel: [51.234, -0.01, 9e9], ..e };
+        let got = sent(e2);
+        assert!((0..3).all(|i| (got.pos[i] - e2.pos[i]).abs() < 0.001) && (0..4).all(|i| (got.rot[i] - e2.rot[i]).abs() < 0.0001));
+        assert!((got.vel[0] - 51.234).abs() < 0.01 && got.vel[2] < 512.0, "{:?}", got.vel);
+        assert!(!sent(AmbientEntity { rot: [f32::NAN; 4], ..e }).is_finite() && !sent(AmbientEntity { vel: [0.0, f32::INFINITY, 0.0], ..e }).is_finite());
         w.buf[2] = 9;
         assert_eq!(AmbientEntity::decode(&mut Reader::new(&w.buf)), Err(Error::BadValue("ambient kind")));
     }

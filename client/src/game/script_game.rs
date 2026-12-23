@@ -69,6 +69,10 @@ fn cstr(s: &str) -> std::ffi::CString {
     std::ffi::CString::new(s.replace('\0', "")).unwrap_or_default()
 }
 
+/// SixM v0.5: `GET_CURRENT_LANGUAGE() -> int`, as both native databases have it. NOT verified in game: its numbers are
+/// taken to be GTA V's (0 en-US ... 12 zh-CN), and anything else reads as unknown.
+const N_GET_CURRENT_LANGUAGE: u64 = 0x397C_A033_246E_825A;
+
 /// joaat("WEAPON_UNARMED").
 const WEAPON_UNARMED: u32 = 0xA271_9263;
 /// What the game holds when nothing is: no weapon either.
@@ -219,6 +223,8 @@ pub(super) struct ScriptGame {
     active: bool,
     /// Clock and weather read at most 4 times a second.
     sky: Option<(Instant, Option<[u8; 3]>, Option<Weather>)>,
+    /// SixM v0.5: the game's language, read every few seconds.
+    language: Option<(Instant, Option<i32>)>,
     /// SixM v0.6: entities `FreezeEntityPosition` holds, and where.
     frozen: BTreeMap<Entity, Vec3>,
     /// SixM v0.2: animation dictionaries asked for and in memory; animations waiting for theirs; what each ped
@@ -1280,6 +1286,16 @@ impl World {
             self.script.sky = Some((Instant::now(), clock, weather));
         }
         let (clock, weather) = self.script.sky.as_ref().map_or((None, None), |(_, c, w)| (*c, *w));
+        if self.script.language.as_ref().is_none_or(|(t, _)| t.elapsed() >= Duration::from_secs(5)) {
+            // SAFETY: game thread; a command found by its name in this game, called without arguments for one int.
+            let raw = self.native(N_GET_CURRENT_LANGUAGE).map(|n| unsafe { cmd::invoke(n, &Args::new(), 1) }.i32());
+            let language = raw.filter(|l| (0..=12).contains(l));
+            if self.script.language.as_ref().is_none_or(|(_, was)| *was != language) {
+                self.script.log.push(format!("language: the game says {raw:?}, Windows is {}", crate::sixm::scripts::system_language()));
+            }
+            self.script.language = Some((Instant::now(), language));
+        }
+        let language = self.script.language.as_ref().and_then(|(_, l)| *l);
         let body = self.script_body(local, armour_on);
         let mut snap = Snapshot {
             body,
@@ -1294,6 +1310,7 @@ impl World {
             weather_types: self.script.weather_types.clone(),
             clock,
             weather,
+            language,
             vehicles,
             ..Snapshot::default()
         };

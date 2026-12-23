@@ -48,8 +48,9 @@
   identified for this game build yet ([details](sounds.md)).
 - **HTTP.** [Script HTTP](http.md) is tested on loopback only, not behind public HTTPS.
 - **C#.** Only [server scripts](scripting.md#c) can use C#, and the host needs .NET 10.
-- **Not built yet.** On-screen text input, pages drawn on in-world surfaces, add-on vehicles, maps and
-  clothing, Discord linking and full vehicle tuning.
+- **Text box.** The [on-screen text box](scripting.md#text-input-and-language) takes the keyboard but not a
+  controller, which still moves the player while it is open. Input methods were not tested.
+- **Not built yet.** Discord linking and full vehicle tuning.
 - **Client mods.** The [client mod policy](client-mods.md) trusts the list a player's own game reports. It is not
   cheat protection, and the list has not been verified in game.
 
@@ -59,9 +60,12 @@
   passenger seats, animation, NPC consistency, appearance after handoff and duplicate body
   cleanup need visual checks in game. How a second game draws the local player is not
   verified until separate-PC testers run the v1.0 ledger check.
-- The server allows up to 16 players. Up to 16 concurrent loopback bots exercised real UDP.
-  Bot and simulated runs up to 16 clients ([capacity](CAPACITY.md)) do not establish
-  supported real-player capacity.
+- The server allows up to 128 players, 16 by default. Bots on one PC filled it over loopback
+  ([capacity](CAPACITY.md)), which does not establish what real players, games and home lines manage.
+- In a crowd of more than about 30, distant players are sent less often and shown up to half a second late.
+  How that looks in game is not checked.
+- Players behind one public address share per-address limits (16 waiting to join, 4 asset downloads), so many
+  players on one line may join in turns.
 - Streaming is opt-in. Distant movement at 5 Hz could freeze under packet loss: one lost
   snapshot left a 400 ms gap, beyond the 250 ms extrapolation limit. Fixed on main (protocol 4):
   streamed-out players are drawn further behind with longer extrapolation. Before the unreleased
