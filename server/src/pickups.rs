@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use revived_net::proto::pickup::{valid_place, MAX_PICKUPS};
-use revived_net::proto::{Event, PlayerState};
+use revived_net::proto::{flags, Event, PlayerState};
 use sixm_lua::{PickupChange, PickupReward, PickupSpec};
 
 use crate::weapons::{GameEvent, WeaponChange, MAX_ARMOR, MAX_HEALTH};
@@ -165,17 +165,29 @@ impl Server {
 
     /// Whether the living player `id` has a use for `reward`: nobody takes health at full health, as in the game.
     fn wants_pickup(&self, id: u8, reward: &PickupReward) -> bool {
-        let Some(f) = self.players.get(&id).map(|p| &p.fighter).filter(|f| f.alive()) else { return false };
+        // A game that doesn't take the server's health only says that its player died with the flag.
+        let dead = |p: &crate::Player| !p.fighter.alive() || p.state.is_some_and(|(_, s)| s.has(flags::DEAD));
+        let Some(f) = self.players.get(&id).filter(|p| !dead(p)).map(|p| &p.fighter) else { return false };
         match *reward {
             PickupReward::Weapon { .. } | PickupReward::Custom => true,
             PickupReward::Ammo { weapon, .. } => f
                 .loadout
                 .as_ref()
-                .and_then(|l| l.weapons.get(&if weapon == 0 { l.current } else { weapon }))
+                .and_then(|l| l.weapons.get(&weapon))
                 .is_some_and(|ammo| *ammo < u16::MAX),
             PickupReward::Health { .. } => f.health < MAX_HEALTH,
             PickupReward::Armour { .. } => f.armor < MAX_ARMOR,
         }
+    }
+
+    /// What `reward` is for player `id` now: ammo for the weapon in hand names it. What the game shows in the
+    /// player's hand counts if the server knows the player holds it, else what the loadout says.
+    fn reward_for(&self, id: u8, reward: PickupReward) -> PickupReward {
+        let PickupReward::Ammo { weapon: 0, ammo } = reward else { return reward };
+        let Some(p) = self.players.get(&id) else { return reward };
+        let Some(l) = &p.fighter.loadout else { return reward };
+        let shown = p.state.map(|(_, s)| s.weapon).filter(|w| l.weapons.contains_key(w));
+        PickupReward::Ammo { weapon: shown.unwrap_or(l.current), ammo }
     }
 
     /// Player `id` just reported `state`: it claims the pickups it stands at.
@@ -200,7 +212,11 @@ impl Server {
                 break;
             }
             // Asked for each: the one before may have filled the player up.
-            let Some(spec) = self.pickups.get(&pickup).map(|p| p.spec).filter(|s| self.wants_pickup(id, &s.reward)) else { continue };
+            let Some(mut spec) = self.pickups.get(&pickup).map(|p| p.spec) else { continue };
+            spec.reward = self.reward_for(id, spec.reward);
+            if !self.wants_pickup(id, &spec.reward) {
+                continue;
+            }
             if !self.gate(GameEvent::Pickup { bucket: self.bucket_id, sender: id, pickup, spec }, now_us) {
                 break; // Too much waits for scripts: a later report claims it.
             }
@@ -221,11 +237,10 @@ impl Server {
         }
     }
 
-    /// Player `id`'s claim stands: it gets the reward, if the pickup is still there and still of use to it.
-    pub(crate) fn pickup_collected(&mut self, id: u8, pickup: u32, now_us: u64) {
+    /// Player `id`'s claim stands: it gets the reward scripts were asked about, `spec`'s, if the pickup is still there and still of use to it.
+    pub(crate) fn pickup_collected(&mut self, id: u8, pickup: u32, spec: PickupSpec, now_us: u64) {
         let Some(p) = self.pickups.get_mut(&pickup).filter(|p| p.taken_us.is_none() && p.claim.is_none_or(|c| c == id)) else { return };
         p.claim = None;
-        let spec = p.spec;
         if !self.wants_pickup(id, &spec.reward) {
             return;
         }
@@ -246,7 +261,6 @@ impl Server {
             }
             PickupReward::Ammo { weapon, ammo } => {
                 let l = f.loadout.as_ref().expect("wants_pickup found the weapon");
-                let weapon = if weapon == 0 { l.current } else { weapon };
                 let ammo = l.weapons.get(&weapon).copied().unwrap_or(0).saturating_add(ammo);
                 f.set_ammo(weapon, ammo);
                 self.send_loadout(id);

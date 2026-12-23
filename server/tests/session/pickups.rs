@@ -283,3 +283,46 @@ fn a_pile_of_pickups_is_collected_over_several_reports() {
     }
     assert_eq!(left, 0);
 }
+
+/// The real game reports a death with the DEAD flag only, never having taken the server's health.
+#[test]
+fn a_body_lying_at_a_pickup_collects_nothing() {
+    use revived_net::proto::flags;
+    let mut w = World::new(Config::default());
+    w.add(cfg("A", ""));
+    stand(&mut w, &[], 10);
+    put(&mut w, 0, 1, spec(0.0, PickupReward::Custom));
+    for _ in 0..10 {
+        w.step(|_, _| {
+            let mut s = PlayerState { pos: [0.0, 0.0, 10.0], ..Default::default() };
+            s.set(flags::DEAD, true);
+            Some(s)
+        });
+    }
+    assert_eq!(lying(&w, 0), [1]);
+    stand(&mut w, &[Some(0.0)], 5);
+    assert!(lying(&w, 0).is_empty());
+}
+
+/// Ammo goes to the weapon the game shows in the player's hand, if the server knows of it: no game reports a loadout.
+#[test]
+fn ammo_is_for_the_weapon_the_player_shows_in_hand() {
+    let mut w = World::new(Config::default());
+    let a = w.add(cfg("A", ""));
+    stand(&mut w, &[], 10);
+    put(&mut w, 0, 1, spec(0.0, PickupReward::Weapon { weapon: 7, ammo: 5 }));
+    stand(&mut w, &[Some(0.0)], 5);
+    assert_eq!(ammo(&w, a, 7), Some(5));
+    put(&mut w, 0, 2, spec(0.0, PickupReward::Ammo { weapon: 0, ammo: 25 }));
+    let hold = |w: &mut World, weapon| {
+        for _ in 0..5 {
+            w.step(|_, _| Some(PlayerState { pos: [0.0, 0.0, 10.0], weapon, ..Default::default() }));
+        }
+    };
+    hold(&mut w, 0);
+    hold(&mut w, 99);
+    assert_eq!(lying(&w, 0), [2], "nothing in hand, then a weapon the server never gave");
+    hold(&mut w, 7);
+    assert!(lying(&w, 0).is_empty());
+    assert_eq!(ammo(&w, a, 7), Some(30));
+}

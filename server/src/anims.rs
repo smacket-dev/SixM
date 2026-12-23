@@ -79,6 +79,12 @@ fn subject_of(ev: &Event) -> Option<EntityRef> {
     }
 }
 
+/// Whether an animation event is about an entity that is gone, or hangs something on it: a joiner still waiting for
+/// it has no more use for it.
+pub(crate) fn about(ev: &Event, gone: impl Fn(EntityRef) -> bool) -> bool {
+    subject_of(ev).is_some_and(&gone) || matches!(ev, Event::Attach { to, .. } if gone(*to))
+}
+
 fn set_id(ev: &mut Event, by: u8) {
     match ev {
         Event::Anim { id, .. } | Event::AnimStop { id, .. } | Event::TaskClear { id, .. } | Event::Scenario { id, .. } | Event::Attach { id, .. } | Event::Detach { id, .. } => *id = by,
@@ -258,7 +264,7 @@ impl Server {
             return;
         }
         self.anims.stats.relayed += 1;
-        self.broadcast(ev, Some(id));
+        self.anim_send(ev, Some(id));
     }
 
     /// Whether player `id` may send `ev`.
@@ -309,7 +315,7 @@ impl Server {
             return false;
         }
         self.anims.stats.relayed += 1;
-        self.broadcast(ev, None);
+        self.anim_send(ev, None);
         true
     }
 
@@ -354,7 +360,7 @@ impl Server {
     pub(crate) fn anim_bring_player(&mut self, id: u8, events: Vec<Event>, now_us: u64) {
         for ev in events {
             if self.anims.apply(&ev, now_us) {
-                self.broadcast(ev, Some(id));
+                self.anim_send(ev, Some(id));
             }
         }
     }
@@ -388,7 +394,21 @@ impl Server {
     fn anim_cleanup(&mut self, out: Vec<Event>, except: Option<u8>) {
         self.anims.stats.cleaned += out.len() as u64;
         for ev in out {
-            self.broadcast(ev, except);
+            self.anim_send(ev, except);
+        }
+    }
+
+    /// Sends an animation event to everyone here. A joiner still waiting for an older one about the same entity (or
+    /// what this one hangs on) gets it after that, so a stop or detach never overtakes its start.
+    fn anim_send(&mut self, ev: Event, except: Option<u8>) {
+        let Some(who) = subject_of(&ev).map(|e| e.key()) else { return };
+        let to = if let Event::Attach { to, .. } = &ev { Some(to.key()) } else { None };
+        for p in self.players.values_mut().filter(|p| Some(p.id) != except) {
+            if p.backlog.iter().filter_map(subject_of).any(|e| e.key() == who || Some(e.key()) == to) {
+                p.backlog.push_back(ev.clone());
+            } else {
+                p.conn.send_event(ev.clone());
+            }
         }
     }
 

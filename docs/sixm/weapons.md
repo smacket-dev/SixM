@@ -16,7 +16,7 @@ list and passes them through. A name given to a Lua function is hashed like `Get
 | Health and armor | Server | A full bar is 200, armor up to 100. Hits from players change them on the server only (armor first). The player's game reports damage the server didn't see (falls, cars, the game's own peds); its healing is believed unless `health_strict = true`, which allows regeneration to 100 and corrects the rest. |
 | Death | Server | A hit to 0 is a kill by the shooter. A death the game reports is credited to whoever hurt the player in the last 10 s, else to nobody. The dead take and deal no damage. |
 | Respawn | Server | The dead player asks with where its game puts it; the server agrees after `respawn_delay_ms` (default 5000), at full health and no armor. |
-| Weapons and ammo | Player's game, changed by scripts | The game reports its weapons; scripts change them and the server sends the player the new list. A stale report doesn't undo a script's change. Shots with a weapon the player doesn't hold are dropped; ammo is counted down per shot. |
+| Weapons and ammo | Player's game, changed by scripts | The game reports its weapons; scripts change them and the server sends the player the new list. A stale report doesn't undo a script's change. Shots with a weapon the player doesn't hold are dropped; ammo is counted down per shot. Until a game has reported its weapons, only shots with weapons a script took away are dropped. |
 | Shots, projectiles, explosions | Shooter's game, checked by the server | Range, rate and sanity checks, then scripts, then relayed to players near them. |
 
 Players see the server's health, armor and life of everyone (in snapshots, and Health and Death events).

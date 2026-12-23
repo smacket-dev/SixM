@@ -151,6 +151,43 @@ fn late_joiners_get_what_still_plays_and_hangs() {
     assert!(!got.iter().any(|e| matches!(e, Event::Anim { .. })));
 }
 
+/// What stops, or whose player leaves, while a joiner still waits for it leaves nothing behind for the joiner.
+#[test]
+fn a_joiner_never_hears_a_start_after_its_stop() {
+    let mut w = world(3);
+    let (a, b) = (id_of(&w.clients[0]), id_of(&w.clients[1]));
+    for (ci, id) in [(0, a), (1, b)] {
+        send(&mut w, ci, attach(prop(id, 1), EntityRef::Player(id)));
+        send(&mut w, ci, smoke(EntityRef::Player(id)));
+    }
+    steps(&mut w, 6);
+    assert_eq!(w.server.anim_subjects(), 4);
+    // Pickups don't come before animations, state does: it keeps the joiner's backlog busy.
+    for i in 0..60 {
+        w.server.set_state(0, revived_net::proto::BagId::Global, &format!("k{i}"), Some(revived_net::proto::Value::Int(i)), true).unwrap();
+    }
+    let late = w.add(cfg("late", ""));
+    for _ in 0..50 {
+        steps(&mut w, 1);
+        if w.clients[late].link.player_id().is_some() {
+            break;
+        }
+    }
+    assert!(anims(&w.clients[late]).is_empty(), "still waiting");
+    send(&mut w, 0, Event::Detach { id: 0, entity: prop(a, 1), flags: 0 });
+    send(&mut w, 0, Event::TaskClear { id: 0, ped: EntityRef::Player(a), how: clear_how::IMMEDIATELY });
+    let (bye, at) = (w.clients[1].link.bye(), w.clients[1].addr);
+    w.put(None, at, bye);
+    steps(&mut w, 60);
+    let got = anims(&w.clients[late]);
+    let last = |hit: &dyn Fn(&Event) -> bool| got.iter().rposition(hit);
+    let (on, off) = (last(&|e| matches!(e, Event::Attach { .. })), last(&|e| matches!(e, Event::Detach { .. })));
+    assert!(on < off, "{got:?}");
+    let (on, off) = (last(&|e| matches!(e, Event::Anim { .. })), last(&|e| matches!(e, Event::TaskClear { .. })));
+    assert!(on < off, "{got:?}");
+    assert!(!got.iter().any(|e| matches!(e, Event::Attach { id, .. } | Event::Anim { id, .. } if *id == b)), "{got:?}");
+}
+
 #[test]
 fn leaving_dying_and_moving_clean_up() {
     let mut w = world(3);

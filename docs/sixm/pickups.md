@@ -75,8 +75,8 @@ connection.
 
 ## Events
 
-Both have the arguments `(sender, data)`. `data` has `pickup` (the handle), `pickupHash`, `reward`, `weaponHash`,
-`amount`, `posX`, `posY` and `posZ`.
+Both have the arguments `(sender, data)`. `data` has `pickup` (the handle), `pickupHash`, `reward`, `weaponHash` (for ammo,
+the weapon that gets it), `amount`, `posX`, `posY` and `posZ`.
 
 - **`sixm:pickupCollecting`** runs before a player gets one. `CancelEvent()` leaves it there, and that player isn't asked
   about again for a second. A pickup a handler removes or moves to another bucket isn't given either. A new
@@ -95,7 +95,8 @@ for pickups. Until it does:
 
 - a weapon, health or armour pickup counts on the server, for scripts and other players, and the player's own game doesn't
   show it;
-- the server doesn't know the game's own weapons, so an ammo pickup is only collected for a weapon the server gave;
+- the server doesn't know the game's own weapons, so an ammo pickup is only collected with a weapon in hand that the
+  server gave too;
 - health lost to falls doesn't reach the server, so a health pickup is only collected after another player's hit.
 
 Custom pickups work in full: `sixm:pickupCollected` can do anything a script can.

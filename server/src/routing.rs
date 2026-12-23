@@ -570,7 +570,7 @@ impl Server {
         self.effects_left(id, Some(&mut p.conn));
         for other in self.players.values_mut() {
             other.scope.forget(id);
-            other.backlog.retain(|ev| !matches!(ev, Event::StateSet { bag: BagId::Player(b), .. } if *b == id));
+            other.backlog.retain(|ev| !matches!(ev, Event::StateSet { bag: BagId::Player(b), .. } if *b == id) && !crate::anims::about(ev, |e| e.player() == Some(id)));
         }
         self.pvp.leave(&p.name, now_us);
         self.broadcast(Event::Leave { id }, None);

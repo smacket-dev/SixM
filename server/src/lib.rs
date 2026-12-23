@@ -1170,7 +1170,7 @@ impl Server {
                         p.backlog.retain(|ev| match ev {
                             Event::NetSpawn { net: n, .. } | Event::NetVehicle { net: n, .. } => *n != net,
                             Event::StateSet { bag, .. } => *bag != BagId::Entity(net), // SixM v0.2: its bag goes with it
-                            _ => true,
+                            _ => !anims::about(ev, |e| e == revived_net::proto::EntityRef::Net(net)),
                         });
                         p.conn.send_event(Event::NetDelete { net });
                     }
@@ -1893,7 +1893,7 @@ impl Server {
             // SixM v0.2: the player's bag goes with them (receivers drop it on Leave).
             self.state.remove_bag(BagId::Player(id));
             for other in self.players.values_mut() {
-                other.backlog.retain(|ev| !matches!(ev, Event::StateSet { bag: BagId::Player(p), .. } if *p == id));
+                other.backlog.retain(|ev| !matches!(ev, Event::StateSet { bag: BagId::Player(p), .. } if *p == id) && !anims::about(ev, |e| e.player() == Some(id)));
             }
             let changed = self.ambient.remove(id);
             self.tell_sources(&changed);

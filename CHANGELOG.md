@@ -11,7 +11,9 @@
   the server only. Not verified in game.
 - Fixed: a player who was still joining when its area host changed, or when a script switched the bucket's population, lost
   the state bags, animations and vehicle states it hadn't received yet.
-- Fixed: a script's `GiveWeaponToPed` no longer hides the shots of the weapons the player already had from everyone else.
+- Fixed: a script's `GiveWeaponToPed` or `RemoveWeaponFromPed` no longer hides the shots of the player's other weapons from
+  everyone else.
+- Fixed: an animation or prop that stopped while a player was still joining could reach that player after its stop and stay.
 - Fixed: in a routing bucket first used after the server started, `weaponDamageEvent`, `explosionEvent` and the other
   cancelable game events didn't run, so scripts couldn't refuse anything there.
 - Limits per resource (docs/sixm/resource-limits.md), no protocol change. The server measures each Lua, JavaScript and C#
