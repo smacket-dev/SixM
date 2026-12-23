@@ -609,3 +609,177 @@ fn screenshots_for_moderators_crash_reports_for_hosts() {
     assert_eq!(r.d.handle(local(), &post("/api/screenshot", Some(&kim), Some(&csrf), "id=3")).unwrap().status, 403);
     assert!(r.jobs.lock().unwrap().is_empty());
 }
+
+// ---------- Setup, Settings and Backups ----------
+
+/// A rig that manages a small server in its own folder.
+fn managed(tag: &str) -> Rig {
+    let mut r = rig(tag, &[]);
+    std::fs::write(r.dir.join("sixm-server.toml"), "# mine\nname = \"Old\"\npassword = \"hunter2\"\nserver_cfg = \"server.cfg\"\n").unwrap();
+    std::fs::write(r.dir.join("server.cfg"), "# mine\nset rcon_password \"hunter2\"\n").unwrap();
+    let sources = crate::backup::Sources { config: r.dir.join("sixm-server.toml"), dir: r.dir.clone() };
+    let files = crate::settings::Files::new(&r.dir, &sources.config, Vec::new(), true);
+    let backups = crate::backup::Service::new(sources, Default::default(), r.d.audit.clone(), Box::new(|_| {}));
+    r.d = r.d.with_manage(manage::Manage { files, backups });
+    r
+}
+
+/// The value of `"key":"..."` in an answer, unescaped enough for the tests.
+fn field(text: &str, key: &str) -> String {
+    text.split(&format!("\"{key}\":\"")).nth(1).unwrap_or_else(|| panic!("no {key} in {text}")).split('"').next().unwrap().into()
+}
+
+fn enc(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+const MANAGE_POSTS: &[&str] = &[
+    "/api/settings/check",
+    "/api/settings/save",
+    "/api/settings/undo",
+    "/api/wizard/check",
+    "/api/wizard/apply",
+    "/api/backups/make",
+    "/api/backups/check",
+    "/api/backups/restore",
+    "/api/backups/cancel",
+    "/api/backups/delete",
+    "/api/restart",
+];
+
+#[test]
+fn a_moderator_is_refused_setup_settings_and_backups() {
+    let mut r = managed("managemod");
+    let (t, c) = login(&mut r.d, "kim", MOD_PW);
+    let files = || std::fs::read_dir(&r.dir).unwrap().count();
+    let before = files();
+    for path in ["/api/settings?file=config", "/api/settings?file=startup", "/api/wizard", "/api/backups"] {
+        let a = r.d.handle(local(), &get(path, Some(&t))).unwrap();
+        assert_eq!(a.status, 403, "{path}: {}", a.text());
+        assert_eq!(r.d.handle(local(), &get(path, None)).unwrap().status, 401, "{path}");
+    }
+    let body = "file=config&base=x&text=x&delay=0&confirm=1&parts=key";
+    for path in MANAGE_POSTS {
+        let a = r.d.handle(local(), &post(path, Some(&t), Some(&c), body)).unwrap();
+        assert_eq!(a.status, 403, "{path}: {}", a.text());
+        assert_eq!(r.d.handle(local(), &post(path, None, None, body)).unwrap().status, 401, "{path}");
+    }
+    assert_eq!(audit_lines(&r.d).iter().filter(|l| l.contains("\tkim\t") && l.contains("\tdenied\t")).count(), 4 + MANAGE_POSTS.len(), "{:#?}", audit_lines(&r.d));
+    assert_eq!(files(), before);
+    assert!(r.jobs.lock().unwrap().is_empty());
+    // Not even with everything granted, and a host only with the token of its own session.
+    let wide = acl(&["add_ace group.dashboard_moderator dashboard allow", "add_ace group.dashboard_moderator command allow"]);
+    for o in [manage::SETTINGS, manage::BACKUPS, "command.restart_server"] {
+        assert!(authorize(&wide, "kim", Role::Moderator, o).is_err());
+        assert!(authorize(&wide, "alex", Role::Host, o).is_ok());
+    }
+    let (ht, _) = login(&mut r.d, "alex", HOST_PW);
+    for path in MANAGE_POSTS {
+        for csrf in [None, Some(c.as_str())] {
+            assert_eq!(r.d.handle(local(), &post(path, Some(&ht), csrf, body)).unwrap().status, 403, "{path}");
+        }
+    }
+    // A host the operator took a page from.
+    r.view.lock().unwrap().acl = acl(&["add_ace operator.alex dashboard.backups deny"]);
+    assert_eq!(r.d.handle(local(), &get("/api/backups", Some(&ht))).unwrap().status, 403);
+    assert_eq!(r.d.handle(local(), &get("/api/wizard", Some(&ht))).unwrap().status, 200);
+    std::fs::remove_dir_all(&r.dir).unwrap();
+}
+
+#[test]
+fn a_host_edits_the_config_and_passwords_stay_on_the_server() {
+    let mut r = managed("managehost");
+    let (t, c) = login(&mut r.d, "alex", HOST_PW);
+    let mut seen = String::new();
+    let mut ask = |d: &mut Dashboard, path: &str, body: Option<String>| {
+        let q = match &body {
+            None => get(path, Some(&t)),
+            Some(b) => post(path, Some(&t), Some(&c), b),
+        };
+        let a = d.handle(local(), &q).unwrap();
+        seen.push_str(&a.text());
+        (a.status, a.text())
+    };
+    let config = r.dir.join("sixm-server.toml");
+    let original = std::fs::read_to_string(&config).unwrap();
+    let (s, page) = ask(&mut r.d, "/api/settings?file=config", None);
+    assert!(s == 200 && page.contains("<hidden 1>") && page.contains("\"can_undo\":false") && page.contains("\"restart_needed\":false"), "{page}");
+    let base = field(&page, "base");
+    let form = |text: &str| Some(format!("file=config&base={base}&text={}", enc(text)));
+    let shown = original.replace("\"hunter2\"", "\"<hidden 1>\"");
+
+    // A mistake is named with its line, and neither saved nor hidden from the audit log.
+    let (s, a) = ask(&mut r.d, "/api/settings/save", form(&(shown.clone() + "max_players = lots\n")));
+    assert!(s == 200 && a.contains("\"saved\":false") && a.contains("[5,\"max_players"), "{a}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
+    // Checking a good one doesn't save it; saving does.
+    let good = shown.replace("Old", "New");
+    let (_, a) = ask(&mut r.d, "/api/settings/check", form(&good));
+    assert!(a.contains("\"saved\":false") && a.contains("[\"+\",\"name = \\\"New\\\"\"]") && a.contains("\"restart\":true"), "{a}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
+    let (_, a) = ask(&mut r.d, "/api/settings/save", form(&good));
+    assert!(a.contains("\"saved\":true"), "{a}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), original.replace("Old", "New"), "with the real password");
+    // The form is stale now.
+    assert_eq!(ask(&mut r.d, "/api/settings/save", form(&good)).0, 409);
+    // Undo shows first and saves when confirmed.
+    let (_, page) = ask(&mut r.d, "/api/settings?file=config", None);
+    let base = field(&page, "base");
+    assert!(page.contains("\"can_undo\":true") && page.contains("\"restart_needed\":true"), "{page}");
+    assert!(ask(&mut r.d, "/api/settings/undo", Some(format!("file=config&base={base}"))).1.contains("\"saved\":false"));
+    assert!(ask(&mut r.d, "/api/settings/undo", Some(format!("file=config&base={base}&confirm=1"))).1.contains("\"saved\":true"));
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
+
+    // The wizard, with a new password.
+    let (_, w) = ask(&mut r.d, "/api/wizard", None);
+    assert!(w.contains("\"has_password\":true") && w.contains("\"fresh\":false"), "{w}");
+    let answers = |players: &str| Some(format!("base={}&name=Vice&password_mode=new&password=hunter2+again&max_players={players}&lobby=local&stock=chat&template=empty", field(&w, "base")));
+    assert_eq!(ask(&mut r.d, "/api/wizard/apply", answers("999")).0, 400);
+    let (s, a) = ask(&mut r.d, "/api/wizard/apply", answers("8"));
+    assert!(s == 200 && a.contains("\"saved\":true") && a.contains("resources/[sixm]/chat"), "{a}");
+    assert!(std::fs::read_to_string(&config).unwrap().contains("password = \"hunter2 again\""));
+    ask(&mut r.d, "/api/settings?file=startup", None);
+    ask(&mut r.d, "/api/backups", None);
+
+    let lines = audit_lines(&r.d);
+    let all = lines.join("\n");
+    for l in ["\tsettings.save\tfailed\tconfig: refused, it has mistakes", "\tsettings.save\tok\tconfig: name", "\tsettings.undo\tok\tconfig: name", "\tsetup.apply\tok\t"] {
+        assert!(all.contains(l), "{l} not in {all}");
+    }
+    assert!(!seen.contains("hunter2") && !all.contains("hunter2"), "{seen}\n{all}");
+    std::fs::remove_dir_all(&r.dir).unwrap();
+}
+
+#[test]
+fn backups_only_name_files_in_their_folder() {
+    let mut r = managed("managefiles");
+    let (t, c) = login(&mut r.d, "alex", HOST_PW);
+    for file in ["../sixm-server.toml", "/etc/passwd", "none.zip", ""] {
+        for verb in ["check", "restore", "delete"] {
+            let a = r.d.handle(local(), &post(&format!("/api/backups/{verb}"), Some(&t), Some(&c), &format!("file={}&parts=config", enc(file)))).unwrap();
+            assert_eq!(a.status, 404, "{verb} {file}: {}", a.text());
+        }
+    }
+    assert!(r.dir.join("sixm-server.toml").exists());
+    assert_eq!(r.d.handle(local(), &post("/api/backups/make", Some(&t), Some(&c), "")).unwrap().status, 200);
+    let file = loop {
+        let a = r.d.handle(local(), &get("/api/backups", Some(&t))).unwrap().text();
+        if a.contains("\"busy\":null") && a.contains("-manual.zip") {
+            break field(&a, "file");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    for parts in ["", "operators", "config,operators"] {
+        let a = r.d.handle(local(), &post("/api/backups/restore", Some(&t), Some(&c), &format!("file={file}&parts={parts}"))).unwrap();
+        assert_eq!(a.status, 400, "{parts}");
+    }
+    assert_eq!(r.d.handle(local(), &post("/api/backups/delete", Some(&t), Some(&c), &format!("file={file}"))).unwrap().status, 200);
+    assert!(audit_lines(&r.d).iter().any(|l| l.contains("\talex\tbackup.make\tok\t")) && audit_lines(&r.d).iter().any(|l| l.ends_with(&format!("\talex\tbackup.delete\tok\t{file}"))));
+    // The restart goes through the console's own command.
+    assert_eq!(r.d.handle(local(), &post("/api/restart", Some(&t), Some(&c), "delay=5&reason=New+settings")).unwrap().status, 200);
+    assert_eq!(r.jobs.lock().unwrap()[0].line, "restart_server 5 New settings");
+    for delay in ["", "-1", "5+x", "99999"] {
+        assert_eq!(r.d.handle(local(), &post("/api/restart", Some(&t), Some(&c), &format!("delay={delay}"))).unwrap().status, 400);
+    }
+    std::fs::remove_dir_all(&r.dir).unwrap();
+}

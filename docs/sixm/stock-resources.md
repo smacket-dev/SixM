@@ -16,13 +16,17 @@ ensure chat
 ensure spawnmanager
 ensure sessionmanager
 ensure mapmanager
-ensure adminmenu     # in-game admin menu, see admin-menu.md
-ensure vehiclecontrols # engine, lights, indicators, siren and /flip
-# ensure interiors   # loads interiors from your own lists
-# ensure hardcap
-ensure race          # your game type
-ensure city-track    # your map
+# The in-game admin menu, see admin-menu.md:
+ensure adminmenu
+# Engine, lights, indicators, siren and /flip:
+ensure vehiclecontrols
+# Your game type and your map:
+ensure race
+ensure city-track
 ```
+
+`interiors` (loads interiors from your own lists) and `hardcap` are there too. A comment needs a line of its own.
+The dashboard's [Setup page](dashboard.md#setup) adds these resources for you.
 
 Start mapmanager before your game type and map, and spawnmanager before mapmanager, as in FiveM.
 

@@ -32,6 +32,11 @@ update_mode = "notify"
 # SixM v0.6 (docs/sixm/dashboard.md): the web admin dashboard on 127.0.0.1 only (0 = off).
 # The first start prints a one-time setup PIN to make the host account.
 dashboard_port = 0
+# SixM v0.6 (docs/sixm/backups.md): a backup every so many hours (0 = none), how many of each kind to keep, and the
+# most MiB one may hold. Backups hold the server key and passwords: keep them private.
+backup_hours = 0
+backup_keep = 10
+backup_max_mib = 2048
 # SixM v0.3 (docs/sixm/joining.md): players who may wait for a slot when full (0 = refuse them),
 # ACE principals that go first, and how long scripts' playerConnecting deferrals may take.
 queue_size = 0

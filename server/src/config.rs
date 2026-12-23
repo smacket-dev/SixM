@@ -78,12 +78,16 @@
 //! voice_client_channels = false # SixM v0.3: clients may choose and listen to legacy channels (FiveM's sv_mumble)
 //! max_wanted_level = 6        # SixM v0.2: highest wanted level players' games may give (0..6; scripts change it per bucket)
 //! police = true               # SixM v0.2: police respond to wanted players (false: law dispatch services off in every bucket)
+//! backup_hours = 0            # SixM v0.6: hours between automatic backups (0 = none); see docs/sixm/backups.md
+//! backup_keep = 10            # SixM v0.6: newest backups kept of each kind, 1..1000
+//! backup_max_mib = 2048       # SixM v0.6: most data one backup may hold, 1..1048576
 //! ```
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use revived_net::proto::{info, parse_hex32};
+use sixm_config::{strip_comment, unquote};
 
 use crate::mods::Level;
 use crate::pvp::Rule;
@@ -192,6 +196,8 @@ pub struct Config {
     pub assets_max_total_mib: u64,
     /// SixM v0.6: screenshot and client crash report retention (docs/sixm/screenshots.md).
     pub captures: crate::captures::Limits,
+    /// SixM v0.6: `backup_hours`, `backup_keep`, `backup_max_mib` (docs/sixm/backups.md).
+    pub backup: crate::backup::Settings,
 }
 
 impl Default for Config {
@@ -255,6 +261,7 @@ impl Default for Config {
             assets_max_file_mib: 256,
             captures: crate::captures::Limits::default(),
             assets_max_total_mib: 4096,
+            backup: Default::default(),
         }
     }
 }
@@ -365,45 +372,6 @@ impl fmt::Display for ConfigError {
 }
 
 impl std::error::Error for ConfigError {}
-
-/// Strips a `#` comment that isn't inside a quoted string.
-fn strip_comment(line: &str) -> &str {
-    let mut in_str = false;
-    let mut esc = false;
-    for (i, c) in line.char_indices() {
-        match c {
-            '\\' if in_str && !esc => {
-                esc = true;
-                continue;
-            }
-            '"' if !esc => in_str = !in_str,
-            '#' if !in_str => return &line[..i],
-            _ => {}
-        }
-        esc = false;
-    }
-    line
-}
-
-fn unquote(v: &str) -> Option<String> {
-    let inner = v.strip_prefix('"')?.strip_suffix('"')?;
-    let mut out = String::new();
-    let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next()? {
-                'n' => out.push('\n'),
-                't' => out.push('\t'),
-                '"' => out.push('"'),
-                '\\' => out.push('\\'),
-                _ => return None,
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    Some(out)
-}
 
 impl Config {
     /// Existing singular names keep their exact bytes. The parser prevents a
@@ -609,6 +577,20 @@ impl Config {
                     c.captures.total_mib = num(k, v, line)?;
                     if c.captures.total_mib == 0 {
                         return Err(err("screenshot_total_mib: must be at least 1".into()));
+                    }
+                }
+                // SixM v0.6: backups (docs/sixm/backups.md).
+                "backup_hours" => c.backup.hours = num(k, v, line)?,
+                "backup_keep" => {
+                    c.backup.keep = num(k, v, line)?;
+                    if !(1..=1000).contains(&c.backup.keep) {
+                        return Err(err("backup_keep must be 1..1000".into()));
+                    }
+                }
+                "backup_max_mib" => {
+                    c.backup.max_mib = num(k, v, line)?;
+                    if !(1..=1 << 20).contains(&c.backup.max_mib) {
+                        return Err(err("backup_max_mib must be 1..1048576".into()));
                     }
                 }
                 "resources" => c.resources = string()?,

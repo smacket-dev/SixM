@@ -37,3 +37,9 @@ sixm-identity.key
 # SixM v0.6: installed server updates, and update signing keys (never commit)
 sixm-updates/
 *update*.key
+
+# SixM v0.6: backups (they hold the server key and passwords), waiting restores and undo copies (never commit)
+sixm-backups/
+sixm-restore*/
+sixm-server.lock
+*.undo

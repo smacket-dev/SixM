@@ -1,5 +1,8 @@
-//! Hosting a session: `tools/sixm/kit/Host-Server.ps1` in a window. Writes `server\revived-server.toml`
-//! (the same keys) and runs `revived-server.exe --config <it>`, its output kept in `server\server-<time>.log`.
+//! Hosting a session: `tools/sixm/kit/Host-Server.ps1` in a window. Changes its own keys in `server\sixm-server.toml`
+//! and runs `sixm-server.exe --config <it>`, its output kept in `server\server-<time>.log`.
+//!
+//! SixM v0.6: the dashboard's Setup page changes the same file, so the launcher keeps every line it doesn't own
+//! ([`merge`]) and takes changes to the ones it does back into its form ([`adopt`]).
 
 use std::io;
 use std::net::Ipv4Addr;
@@ -28,7 +31,9 @@ pub struct HostSettings {
     /// not in the server's file; saved with presets.
     pub splitscreen: bool,
     pub split_layout: crate::split::Layout,
-    /// Not saved: typed each time.
+    /// SixM v0.6: run the web dashboard, with the setup wizard, on this PC (docs/sixm/dashboard.md).
+    pub dashboard: bool,
+    /// Only in the server's own file, not in the launcher's settings or presets.
     #[serde(skip)]
     pub password: String,
 }
@@ -48,6 +53,7 @@ impl Default for HostSettings {
             pvp: "on".into(),
             splitscreen: false,
             split_layout: crate::split::Layout::SideBySide,
+            dashboard: false,
             password: String::new(),
         }
     }
@@ -113,6 +119,86 @@ fn server_toml_base(s: &HostSettings) -> String {
         quoted(if ["local", "private", "public"].contains(&s.lobby.as_str()) { &s.lobby } else { "local" }),
         quoted(if ["off", "opt-in", "on", "teams"].contains(&s.pvp.as_str()) { &s.pvp } else { "on" }),
     )
+}
+
+/// SixM v0.6: where the launcher turns the dashboard on, as `sixm-server --setup` does.
+pub const DASHBOARD_PORT: u16 = 40120;
+
+/// SixM v0.6: the server's file `old` with the launcher's settings in it. Every other line stays: the setup wizard's,
+/// the host's own and comments.
+pub fn merge(old: &str, s: &HostSettings, directory: &str) -> String {
+    let new = server_toml_with(s, directory);
+    let mut t = if old.trim().is_empty() { new.lines().next().map(|l| format!("{l}\n")).unwrap_or_default() } else { old.to_string() };
+    for l in new.lines() {
+        if let Some((key, at)) = sixm_config::setting(l) {
+            t = sixm_config::set(&t, key, &l[at]);
+        }
+    }
+    // A local server never contacts a directory.
+    if sixm_config::get(&new, "directory").is_none() && sixm_config::raw(&t, "directory").is_some() {
+        t = sixm_config::set(&t, "directory", "\"\"");
+    }
+    let port = dashboard_port(&t);
+    if s.dashboard && port == 0 {
+        t = sixm_config::set(&t, "dashboard_port", &DASHBOARD_PORT.to_string());
+    } else if !s.dashboard && port != 0 {
+        t = sixm_config::set(&t, "dashboard_port", "0");
+    }
+    t
+}
+
+/// The dashboard's port in a server's file (0: off).
+pub fn dashboard_port(text: &str) -> u16 {
+    sixm_config::get(text, "dashboard_port").and_then(|v| v.parse().ok()).unwrap_or(0)
+}
+
+/// SixM v0.6: takes the launcher's settings from the server's file, after the dashboard may have changed them. What
+/// the file doesn't say stays. Returns the directory it names, if any.
+pub fn adopt(s: &mut HostSettings, text: &str) -> Option<String> {
+    let get = |k: &str| sixm_config::get(text, k);
+    for (key, to) in [
+        ("bind", &mut s.bind),
+        ("motd", &mut s.motd),
+        ("name", &mut s.name),
+        ("description", &mut s.description),
+        ("tags", &mut s.tags),
+        ("password", &mut s.password),
+        ("lobby", &mut s.lobby),
+        ("pvp", &mut s.pvp),
+    ] {
+        if let Some(v) = get(key) {
+            *to = v;
+        }
+    }
+    if let Some(p) = get("port").and_then(|v| v.parse().ok()) {
+        s.port = p;
+    }
+    if let Some(n) = get("max_players").and_then(|v| v.parse().ok()) {
+        s.max_players = n;
+    }
+    if let Some(a) = get("ambient").and_then(|v| v.parse().ok()) {
+        s.world_sync = a;
+    }
+    s.dashboard = dashboard_port(text) != 0;
+    get("directory").filter(|d| !d.is_empty())
+}
+
+/// SixM v0.6: the server's file beside `exe`, if it is there.
+pub fn read_config(exe: &Path) -> Option<String> {
+    std::fs::read_to_string(exe.parent()?.join(crate::brand::SERVER_CONFIG)).ok()
+}
+
+/// SixM v0.6: names a version of the server's file.
+pub fn fingerprint(text: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// SixM v0.6: the newest setup PIN in a server's log lines, until the host account is made with it.
+pub fn setup_pin(lines: &[String]) -> Option<String> {
+    let rest = lines.iter().rev().find_map(|l| l.split_once("dashboard: setup PIN ").map(|x| x.1))?;
+    let pin: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    (!pin.is_empty()).then_some(pin)
 }
 
 /// The host's tags as the server keeps them: up to 5, 20 characters each, made up by the host.
@@ -201,20 +287,60 @@ pub struct Server {
     stdin: Option<std::process::ChildStdin>,
     pub log: PathBuf,
     pub config: PathBuf,
+    /// SixM v0.6: its dashboard's port on this PC (0: off).
+    pub dashboard: u16,
+    exe: PathBuf,
+}
+
+/// SixM v0.6: the server's exit code for a restart it planned (docs/sixm/monitoring.md).
+pub const RESTART: i32 = 3;
+
+/// Replaces the file in one step, so a crash never leaves half a config.
+fn write(path: &Path, text: &str) -> io::Result<()> {
+    let tmp = path.with_extension("toml.new");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)
 }
 
 impl Server {
     /// Writes the config beside the exe and starts it, its output going to a new log there. `directory`: the
     /// server directory for public and private lobbies ("" = none).
     pub fn start(exe: &Path, s: &HostSettings, directory: &str) -> io::Result<Server> {
+        let config = exe.with_file_name(crate::brand::SERVER_CONFIG); // SixM: name
+        let old = match std::fs::read_to_string(&config) {
+            Ok(t) => t,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e), // unreadable: not ours to replace
+        };
+        let new = merge(&old, s, directory);
+        if new != old {
+            write(&config, &new)?;
+        }
+        Self::run(exe, config)
+    }
+
+    /// SixM v0.6: the server for a split screen game. It has a file of its own, so the host's stays as it is.
+    pub fn start_split(exe: &Path, s: &HostSettings) -> io::Result<Server> {
+        let config = exe.with_file_name(crate::brand::SPLIT_CONFIG);
+        write(&config, &server_toml(s))?;
+        Self::run(exe, config)
+    }
+
+    /// SixM v0.6: starts it again after a planned restart, with its file as it is now.
+    pub fn again(&self) -> io::Result<Server> {
+        Self::run(&self.exe, self.config.clone())
+    }
+
+    fn run(exe: &Path, config: PathBuf) -> io::Result<Server> {
         let dir = exe.parent().ok_or_else(|| io::Error::other("no folder"))?;
-        let config = dir.join(crate::brand::SERVER_CONFIG); // SixM: name
-        std::fs::write(&config, server_toml_with(s, directory))?;
-        let log = dir.join(format!("server-{}.log", crate::join::stamp()));
+        let dashboard = std::fs::read_to_string(&config).map_or(0, |t| dashboard_port(&t));
+        let stamp = crate::join::stamp();
+        let log = (1..).map(|n| dir.join(if n == 1 { format!("server-{stamp}.log") } else { format!("server-{stamp}-{n}.log") })).find(|p| !p.exists()).expect("a free name");
         let out = std::fs::File::create(&log)?;
         let err = out.try_clone()?;
         let mut cmd = std::process::Command::new(exe);
         cmd.arg("--config").arg(&config).current_dir(dir).stdin(std::process::Stdio::piped()).stdout(out).stderr(err);
+        cmd.env("SIXM_SUPERVISED", "1"); // SixM v0.6: the launcher starts it again after a planned restart
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -222,7 +348,7 @@ impl Server {
         }
         let mut child = cmd.spawn()?;
         let stdin = child.stdin.take();
-        Ok(Server { child, stdin, log, config })
+        Ok(Server { child, stdin, log, config, dashboard, exe: exe.to_path_buf() })
     }
 
     /// SixM v0.3: types a line into the server's console.
@@ -331,6 +457,76 @@ mod tests {
         let v: toml::Value = toml::from_str(&server_toml_with(&p, " dir.example:7790 ")).unwrap();
         assert_eq!(v["directory"].as_str(), Some("dir.example:7790"));
         assert!(!server_toml_with(&p, "").contains("directory"));
+    }
+
+    #[test]
+    fn the_launcher_keeps_what_the_setup_page_wrote() {
+        let s = HostSettings { bind: "25.1.2.3".into(), name: "Old name".into(), password: "one".into(), lobby: "private".into(), ..Default::default() };
+        let first = merge("", &s, "dir.example:7790");
+        assert!(first.starts_with("# Written by the SixM Launcher"), "{first}");
+        assert!(!first.contains("dashboard_port"));
+        assert_eq!(merge(&first, &s, "dir.example:7790"), first, "nothing changed, so nothing is written");
+
+        // The wizard and the host's own hand.
+        let mut file = sixm_config::set(&first, "name", "\"Vice Nights\"");
+        file = sixm_config::set(&file, "password", "\"two\"");
+        file = sixm_config::set(&file, "max_players", "40");
+        file.push_str("# my note\nserver_cfg = \"server.cfg\"  # stock\nunknown_key = 1\ndashboard_port = 40125\n");
+        let mut back = s.clone();
+        assert_eq!(adopt(&mut back, &file).as_deref(), Some("dir.example:7790"));
+        assert_eq!((back.name.as_str(), back.password.as_str(), back.max_players, back.dashboard), ("Vice Nights", "two", 40, true));
+        assert_eq!(merge(&file, &back, "dir.example:7790"), file, "starting it again changes nothing");
+
+        // Local again, dashboard off: the rest of the file stays.
+        back.lobby = "local".into();
+        back.dashboard = false;
+        let local = merge(&file, &back, "dir.example:7790");
+        assert_eq!(sixm_config::get(&local, "directory").as_deref(), Some(""));
+        assert_eq!(dashboard_port(&local), 0);
+        assert!(local.contains("# my note\nserver_cfg = \"server.cfg\"  # stock\nunknown_key = 1\n"), "{local}");
+        back.dashboard = true;
+        assert_eq!(dashboard_port(&merge(&local, &back, "")), DASHBOARD_PORT);
+    }
+
+    #[test]
+    fn the_setup_pin_comes_from_the_log() {
+        let l = |s: &str| s.to_string();
+        assert_eq!(setup_pin(&[l("[    0.001] dashboard: http://127.0.0.1:40120/ (this machine only)")]), None);
+        let lines = [l("[    0.001] dashboard: setup PIN 11112222 (good for 15 minutes): open"), l("[    9.001] dashboard: setup PIN 33334444 (good for 15 minutes)")];
+        assert_eq!(setup_pin(&lines).as_deref(), Some("33334444"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_planned_restart_starts_the_same_file_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let exe = t.path().join("sixm-server.exe");
+        // A stand-in that notes how it was started and asks for a restart, as the server does.
+        std::fs::write(&exe, "#!/bin/sh\necho \"$SIXM_SUPERVISED $2\"\nexit 3\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ended = |s: &mut Server| {
+            for _ in 0..500 {
+                if let Some(c) = s.exited() {
+                    return c;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("still running");
+        };
+        let mut a = Server::start(&exe, &HostSettings::default(), "").unwrap();
+        assert_eq!(ended(&mut a), RESTART);
+        let edited = sixm_config::set(&read_config(&exe).unwrap(), "name", "\"From the wizard\"");
+        std::fs::write(&a.config, &edited).unwrap();
+        let mut b = a.again().unwrap();
+        ended(&mut b);
+        assert_eq!(read_config(&exe).unwrap(), edited, "a restart doesn't write the form over it");
+        assert_ne!(a.log, b.log);
+        assert_eq!(tail(&b.log, 1), vec![format!("1 {}", a.config.display())]);
+        // A split screen server leaves the host's file alone.
+        let mut c = Server::start_split(&exe, &HostSettings::default()).unwrap();
+        ended(&mut c);
+        assert_eq!(read_config(&exe).unwrap(), edited);
     }
 
     #[test]

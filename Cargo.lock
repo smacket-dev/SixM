@@ -1186,6 +1186,7 @@ dependencies = [
  "revived-net",
  "sha2",
  "sixm-assets",
+ "sixm-config",
  "sixm-crash",
  "sixm-directory",
  "sixm-http",
@@ -1408,6 +1409,10 @@ dependencies = [
  "sha2",
  "sixm-resources",
 ]
+
+[[package]]
+name = "sixm-config"
+version = "0.0.92"
 
 [[package]]
 name = "sixm-crash"
