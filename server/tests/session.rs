@@ -1332,6 +1332,8 @@ mod pickups;
 // SixM v0.2: state bags over the encoded wire.
 #[path = "session/fighter.rs"]
 mod fighter; // SixM v0.2: the server's health and weapons in the players' games
+#[path = "session/orders.rs"]
+mod orders; // SixM v0.4: what server scripts have players' games do (protocol 31)
 #[path = "session/statebag.rs"]
 mod statebag;
 

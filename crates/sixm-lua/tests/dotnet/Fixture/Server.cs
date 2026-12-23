@@ -142,6 +142,20 @@ namespace Fixture
             Debug.WriteLine($"pickup {there} {API.DoesPickupExist(p)}");
         }
 
+        [Command("jail")]
+        private void Jail()
+        {
+            var ped = API.GetPlayerPed(3);
+            API.SetEntityCoords(ped, 1.0f, 2.0f, 3.0f);
+            API.SetEntityHeading(ped, 90.0f);
+            API.FreezeEntityPosition(ped, true);
+            API.SetEntityVelocity(ped, 0, 0, 5.5f);
+            API.SetPlayerModel(3, 1234);
+            API.SetPlayerControl(3, false, 0);
+            API.TaskLeaveVehicle(ped, 0, 0);
+            Debug.WriteLine($"jail {API.IsEntityPositionFrozen(ped)} {API.GetVehiclePedIsIn(ped, false)} {API.GetEntityModel(ped)}");
+        }
+
         [Command("latent")]
         private void Latent()
         {

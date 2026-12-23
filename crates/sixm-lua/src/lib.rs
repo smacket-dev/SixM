@@ -31,7 +31,7 @@ pub use voice::VoiceHost;
 pub use http::{describe as describe_http_policy, CONVAR_ALLOWED as HTTP_CONVAR_ALLOWED, CONVAR_PRIVATE as HTTP_CONVAR_PRIVATE};
 pub use sixm_http::{Incoming as HttpIncoming, Policy as HttpPolicy, Reply as HttpReply};
 
-pub use world::{hash_key, AnimTarget, CombatInfo, EntityInfo, Lockdown, MapChange, PickupChange, PickupReward, PickupSpec, PlayerInfo, VehicleView, WantedRules, WeaponOp, WorldOp, MAX_EXEMPT_MS, MAX_FIRE_CHILDREN, MAX_FIRE_RADIUS};
+pub use world::{hash_key, AnimTarget, CombatInfo, ControlInfo, EntityInfo, Lockdown, MapChange, PickupChange, PickupReward, PickupSpec, PlayerInfo, VehicleView, WantedRules, WeaponOp, WorldOp, MAX_EXEMPT_MS, MAX_FIRE_CHILDREN, MAX_FIRE_RADIUS};
 
 /// The server's Lua: what only server scripts have, then the entity, player and bucket natives (world.rs).
 const SERVER_PRELUDE: &str = concat!(include_str!("server.lua"), "\n", include_str!("natives.lua"));
@@ -863,6 +863,11 @@ impl LuaRuntime {
     /// SixM v0.2 (protocol 7): player `id`'s health, life and weapons as the server holds them now.
     pub fn world_combat(&mut self, id: u8, info: CombatInfo) {
         self.side.world.borrow_mut().set_combat(id, info);
+    }
+
+    /// SixM v0.4 (protocol 31): what the server holds of player `id`'s ped beside its place and health.
+    pub fn world_control(&mut self, id: u8, info: ControlInfo) {
+        self.side.world.borrow_mut().set_control(id, info);
     }
 
     /// SixM v0.2 (protocol 17): player `id`'s wanted level as the server holds it now.

@@ -102,7 +102,7 @@ fn run(seed: u64, ticks: u32, every: u32, loss: f64, jitter: u64) -> Outcome {
             sent_b += 1;
         }
         let state = PlayerState { pos: [now as f64 / 1e6 * 5.0, 0.0, 0.0], vel: [5.0, 0.0, 0.0], ..Default::default() };
-        let pa = a.build(Message::State { client_time_us: now, state, health_rev: None });
+        let pa = a.build(Message::State { client_time_us: now, state, health_rev: None, order_rev: 0 });
         ab.send(&mut rng, now, &pa);
         let pb = b.build(Message::Events);
         ba.send(&mut rng, now, &pb);

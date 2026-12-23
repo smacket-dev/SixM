@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Server scripts can act on players (docs/sixm/player-control.md), **protocol 31** (events 120-121, and State names the newest
+  order done; protocols 0-30 are refused). `SetEntityCoords`, `SetEntityHeading`, `FreezeEntityPosition`,
+  `SetEntityVelocity`, `SetPlayerModel` and `TaskLeaveVehicle` work on a player's ped in Lua, JavaScript and C#, and
+  `GetVehiclePedIsIn`, `IsEntityPositionFrozen` and `GetEntityModel` read back. The player's own game does each in order.
+  Late reports don't pull a teleported player back, and the cheat checks let only that jump through. If a game
+  can't do something, the server logs why. `SetPlayerControl` and `TaskWarpPedIntoVehicle` are there but off
+  in GTA VI for now. Not verified in game.
 - Set up, edit and back up a server in the browser (docs/sixm/dashboard.md, docs/sixm/backups.md), no protocol change.
   `sixm-server --setup`, or **Set up in the browser** on the launcher's Host page, opens a wizard for the name, password,
   player limit, listing, stock resources (now built into the server) and an empty or free roam start. The Settings page

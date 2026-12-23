@@ -36,6 +36,9 @@ pub const AIRCRAFT_GRACE_US: u64 = 8_000_000;
 /// several states into one arrival).
 pub const SPEED_SLACK_M: f64 = 60.0;
 
+/// Script velocities whose speed is allowed at once.
+const MAX_THROWN: usize = 16;
+
 /// One kind of check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Check {
@@ -227,6 +230,9 @@ impl Settings {
 }
 
 /// Where a player last was, for the speed and teleport checks.
+/// SixM v0.4 (protocol 31): movement up to this far past the speed limit is jitter, not a teleport.
+const JUMP_SLACK_M: f64 = 5.0;
+
 #[derive(Clone, Copy, Debug)]
 struct Fix {
     xy: [f64; 2],
@@ -250,11 +256,13 @@ pub struct Watch {
     /// SixM v0.6: a server script moves the player on purpose until then (an admin menu's noclip or teleport,
     /// `SixM.ExemptPlayerMovement`): no speed or teleport findings, and movement starts afresh after it.
     free_until_us: u64,
+    /// SixM v0.4 (protocol 31): a script gave the player this speed (`SetEntityVelocity`), allowed until then.
+    thrown: Vec<(u16, f64, u64)>,
 }
 
 impl Default for Watch {
     fn default() -> Self {
-        Self { fix: None, excess_m: 0.0, vehicle_until_us: 0, aircraft_until_us: 0, last_report: [None; 7], held_back: [0; 7], creates: Bucket::new(f64::MAX), free_until_us: 0 }
+        Self { fix: None, excess_m: 0.0, vehicle_until_us: 0, aircraft_until_us: 0, last_report: [None; 7], held_back: [0; 7], creates: Bucket::new(f64::MAX), free_until_us: 0, thrown: Vec::new() }
     }
 }
 
@@ -269,6 +277,42 @@ impl Watch {
     pub fn exempt_movement(&mut self, until_us: u64) {
         self.free_until_us = until_us;
         self.excess_m = 0.0;
+    }
+
+    /// SixM v0.4 (protocol 31): a server script gave the player `speed` m/s; it may go that fast until `until_us`.
+    /// `rev` is the script's order; a newer, slower one doesn't end it.
+    pub fn thrown(&mut self, rev: u16, speed: f64, until_us: u64) {
+        self.not_thrown(rev);
+        if self.thrown.len() >= MAX_THROWN {
+            self.thrown.remove(0);
+        }
+        self.thrown.push((rev, speed, until_us));
+    }
+
+    /// The game didn't take the velocity of order `rev`.
+    pub fn not_thrown(&mut self, rev: u16) {
+        self.thrown.retain(|t| t.0 != rev);
+    }
+
+    fn speed_limit(&self, s: &Settings, now_us: u64) -> f64 {
+        let limit = if now_us < self.aircraft_until_us {
+            s.aircraft_speed.max(s.vehicle_speed)
+        } else if now_us < self.vehicle_until_us {
+            s.vehicle_speed
+        } else {
+            s.foot_speed
+        };
+        self.thrown.iter().filter(|t| now_us < t.2).fold(limit, |l, t| l.max(t.1))
+    }
+
+    /// SixM v0.4 (protocol 31): when a report at `pos` is farther from the last one than the player could have gone:
+    /// how near a script's teleport target it must be to pass for that teleport (it may have moved on since).
+    /// And where it was.
+    pub fn jump(&self, s: &Settings, pos: [f64; 3], now_us: u64) -> Option<(f64, [f64; 2])> {
+        let last = self.fix?;
+        let allowed = self.speed_limit(s, now_us) * now_us.saturating_sub(last.at_us) as f64 / 1e6;
+        let d = (pos[0] - last.xy[0]).hypot(pos[1] - last.xy[1]);
+        (d > allowed + JUMP_SLACK_M).then_some((s.teleport_m + allowed, last.xy))
     }
 
     /// The next movement starts afresh (a respawn, a server move, a new session or world).
@@ -305,7 +349,7 @@ impl Watch {
         let d = ((here.xy[0] - last.xy[0]).powi(2) + (here.xy[1] - last.xy[1]).powi(2)).sqrt();
         let driving = now_us < self.vehicle_until_us;
         let flying = now_us < self.aircraft_until_us;
-        let limit = if flying { s.aircraft_speed.max(s.vehicle_speed) } else if driving { s.vehicle_speed } else { s.foot_speed };
+        let limit = self.speed_limit(s, now_us);
         let allowed = limit * dt;
         let how = if flying { "in an aircraft" } else if driving { "in a vehicle" } else { "on foot" };
         if s.action(Check::Teleport) != Action::Off && d > allowed + s.teleport_m {
@@ -703,6 +747,19 @@ mod tests {
 
     /// SixM v0.2 (protocol 11): a jet at 220 m/s is fine while flying and for a few seconds after bailing out;
     /// the same speed in a car is not.
+    #[test]
+    fn a_slower_push_does_not_end_a_faster_one() {
+        let s = Settings::default();
+        let mut w = Watch::default();
+        w.thrown(1, 300.0, 1_000_000);
+        w.thrown(2, 5.0, 2_000_000);
+        assert_eq!(w.speed_limit(&s, 500_000), 300.0);
+        assert_eq!(w.speed_limit(&s, 1_500_000), s.foot_speed.max(5.0));
+        w.thrown(3, 400.0, 2_000_000);
+        w.not_thrown(3);
+        assert_eq!(w.speed_limit(&s, 500_000), 300.0);
+    }
+
     #[test]
     fn aircraft_have_their_own_speed_limit() {
         let s = Settings::default();

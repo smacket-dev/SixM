@@ -146,6 +146,14 @@ pub static CHAT_OUT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::
 /// SixM v0.4: where a client script moved the local player (`SetEntityCoords(PlayerPedId(), ...)`), for the game
 /// side to carry out as a long teleport (as `goto`); set by the session, taken by the game.
 pub static SCRIPT_TELEPORT: std::sync::Mutex<Option<[f64; 3]>> = std::sync::Mutex::new(None);
+/// SixM v0.4 (protocol 31): the game side took one from [`SCRIPT_TELEPORT`] and hasn't landed or given up yet. Set
+/// while that is locked.
+pub static SCRIPT_TRAVELLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// SixM v0.4 (protocol 31): the ped model a server script gave the local player (`None` inside: its own character
+/// again), for the game side to carry out as the F8 menu's model change; and whether that is still under way (set while
+/// the first is locked).
+pub static SCRIPT_MODEL: std::sync::Mutex<Option<Option<u64>>> = std::sync::Mutex::new(None);
+pub static SCRIPT_MODEL_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// A137: the newest chat lines for the F8 menu: (sender id, 0 = the server; text), oldest first, at most 8.
 pub static CHAT_LINES: std::sync::Mutex<std::collections::VecDeque<(u8, String)>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());

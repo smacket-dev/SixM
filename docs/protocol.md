@@ -4,7 +4,11 @@ Implemented in `crates/revived-proto` (encoding) and `crates/revived-net` (acks,
 clock sync, interpolation). Any wire change bumps `PROTO` (`revived_proto::PROTO`) in the same commit
 as this file. Client and server refuse a different `PROTO`.
 
-**SixM protocol 30 (v0.3 up to 128 players):** `PROTO` is 30. A server holds up to 128 players (48 before). A packet's
+**SixM protocol 31 (v0.4 player control):** `PROTO` is 31. Adds events 120 (PlayerOrder) and 121 (PlayerOrderRefused;
+below, "Player orders"): what server scripts have a player's own game do. State (message 5) ends with the newest order the
+game had behind it. Older builds (protocols 0-30) are refused with WrongVersion in their own version.
+
+**SixM protocol 30 (v0.3 up to 128 players):** `PROTO` was 30. A server holds up to 128 players (48 before). A packet's
 reliable part carries up to 32 events (8 before), and each rides at most once per server tick (below, "Reliable part"). An
 AmbientEntity takes 38 bytes instead of 60, and an Ambient message holds up to 24 of them (12 before; below, "Ambient
 sync"). A voice target lists up to 128 players (64 before). The server gives each player a budget for others' movement
@@ -177,7 +181,7 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 2 | Challenge | s→c | salt (16 bytes), the first reply to a Hello without a valid hash |
 | 3 | Welcome | s→c | player id u8, tick rate u8 (20), server time u64 µs, players already in (count u8 × (id + name)), max players u8, more u8: players already in not listed, who follow as the session's first reliable Joins (protocol 22) |
 | 4 | Refuse | s→c | reason u8 (1 = wrong build, 2 = wrong version, 3 = password, 4 = full, 5 = name taken, 6 = identity: proof failed, challenge expired, or that identity is already playing; protocol 3; 7 = rejected: a server script refused the join or didn't finish checking it in time; protocol 8) + text |
-| 5 | State | c→s | client time u64 µs, PlayerState, health acknowledgment tag u8 (0 = not yet applied; 1 = followed by applied revision u8, including revision 0) |
+| 5 | State | c→s | client time u64 µs, PlayerState, health acknowledgment tag u8 (0 = not yet applied; 1 = followed by applied revision u8, including revision 0), order revision u16 (0 = none; protocol 31) |
 | 6 | Snapshot | s→c | server time u64 µs, count u8, count × (id u8, back u8, age ms varint ≤ 65535, then a PlayerState if back is 0, else a StateDelta from this player's state in the packet `back` before this one) (protocol 20; below, "Snapshot deltas") |
 | 7 | Ping | c→s | t0 u64 (client time at send; every 1 s) |
 | 8 | Events | both | no body; carries only the reliable part |
@@ -274,6 +278,8 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 112 | Pickup | pickup u32, model u32 (0 = no prop), pos f32×3, heading f32 (degrees, 0 to under 360). s→c: a pickup of the receiver's bucket can be collected; the same number again replaces it (protocol 26; below, "Pickups") |
 | 113 | PickupOut | pickup u32. s→c: it was collected or removed (protocol 26) |
 | 114 | Convars | count u8, then per part: name str ≤ 64 (letters, digits, `_ - . :`), total u16; unless total is 0xFFFF (clients may no longer read it), at u16, len u16, bytes. s→c: parts of convars' values, at most 480 bytes of parts (protocol 28; below, "Replicated convars") |
+| 120 | PlayerOrder | rev u16, order (below, "Player orders"). s→c to the player itself: a server script has its game do this (protocol 31) |
+| 121 | PlayerOrderRefused | rev u16, why u8, text str ≤ 120. c→s: the game didn't carry that order out (protocol 31) |
 
 Ids in Chat, Outfit, Shot and Hit are the sender's: clients send 0, the server fills them in.
 
@@ -623,6 +629,37 @@ others drop), or change bucket (carried to the new bucket); and an entity's when
   foot within the radius that has a use for the reward gets it, through Loadout or Health. Scripts may refuse first.
 - A change goes to every player of the bucket, replacing a still-queued copy for the same pickup in a joiner's backlog. A
   joiner (and a restarted session) gets the pickups that can be collected. MapReset clears them on a bucket move.
+
+## Player orders (SixM v0.4, protocol 31; `revived_proto::order`, `server/src/orders.rs`, docs/sixm/player-control.md)
+- An order is a kind u8 and its fields:
+
+| Kind | Order | Fields |
+| --- | --- | --- |
+| 0 | Coords | pos f64×3, each within 1000 km of the origin |
+| 1 | Heading | f32, degrees, 0 to under 360 |
+| 2 | Freeze | on u8 (0 or 1) |
+| 3 | Velocity | f32×3 m/s, at most 500 in all |
+| 4 | Model | model hash u32 |
+| 5 | Warp | vehicle NetId (of the receiver's bucket), seat i8 (-1 driver, to 15) |
+| 6 | Leave | flags u32 |
+| 7 | Control | on u8 (0 or 1), flags u32 |
+| 8 | ForgetWarps | none: the player leaves its bucket, so Warps not carried out yet are dropped |
+
+- An unknown kind or a field out of range is refused on decode.
+- **Revisions.** Each order has a u16 revision, one more than the last. They start at 1 with a session and skip 0 when
+  they wrap. The server has at most 8 orders under way, plus a ForgetWarps. The others wait on the server, where a newer
+  one of the same kind takes the place of an older one (Warp and Leave are one kind here).
+- **Order.** The game carries them out one after the other. One is behind it when the game shows it, when it was refused, or
+  when a newer one took over.
+- **State** names the newest order that was behind the game when the state was read. The server ignores a revision
+  that it hasn't sent. Until a Coords or Warp is behind the game, the server puts the target in place of the reported position, for
+  scripts and for other players. The cheat checks see the reported one.
+- **Refusals.** PlayerOrderRefused gives a reason: 1 this game can't (the server won't send that kind again in this session), 2 not now, 3
+  it was tried and failed. It counts once, and only for an order the server sent.
+- A new session of the same player gets the model, a freeze, taken controls and all orders that weren't done, under new
+  revisions. Orders wait until the player's backlog has gone out. On a bucket move ForgetWarps goes ahead of the
+  NetDeletes of the old bucket.
+- A client's PlayerOrder is dropped.
 
 ## Replicated convars (SixM v0.4, protocol 28; `revived_proto::convar`, `server/src/convar_sync.rs`, docs/sixm/console.md)
 - Only convars set with `setr` are sent. Those set with `set`, every `sv_` name and names that hold secrets never leave

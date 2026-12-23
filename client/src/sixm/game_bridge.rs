@@ -32,6 +32,10 @@ pub enum Op {
     SelectWeapon(Entity, u32),
     /// SixM v0.2: the rounds a ped has for a weapon it carries (the game keeps them by ammo type).
     SetAmmo(Entity, u32, i32),
+    /// SixM v0.4 (protocol 31): a server script gives the local player's ped this velocity, in m/s, or has it leave its
+    /// vehicle (FiveM's `TaskLeaveVehicle` flags).
+    Velocity([f64; 3]),
+    LeaveVehicle(u32),
     /// SixM v0.2: the dead local player gets up where it lies.
     Revive,
     RequestModel(u64),

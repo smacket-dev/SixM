@@ -358,5 +358,5 @@ fn older_protocol_builds_are_refused_cleanly() {
     // 23: the bulk lane; 24: cover, seats and weapon attachments; 25: vehicle lights and guns on the back; 26: pickups;
     // 27: encrypted sessions; 28: replicated convars; 29: the player's game host; 30: up to 128 players, 32 reliable
     // events in flight).
-    assert_eq!(PROTO, 30);
+    assert_eq!(PROTO, 31);
 }

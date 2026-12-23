@@ -69,6 +69,10 @@ fn cstr(s: &str) -> std::ffi::CString {
     std::ffi::CString::new(s.replace('\0', "")).unwrap_or_default()
 }
 
+/// SixM v0.4 (protocol 31): `SET_ENTITY_VELOCITY(entity, vector3)`, as both native databases have it. NOT verified in
+/// game.
+const N_SET_ENTITY_VELOCITY: u64 = 0x9169_2E90_E366_4484;
+
 /// SixM v0.5: `GET_CURRENT_LANGUAGE() -> int`, as both native databases have it. NOT verified in game: its numbers are
 /// taken to be GTA V's (0 en-US ... 12 zh-CN), and anything else reads as unknown.
 const N_GET_CURRENT_LANGUAGE: u64 = 0x397C_A033_246E_825A;
@@ -125,12 +129,14 @@ pub(super) fn group_off(f: Feature) -> bool {
 
 /// Checks the game commands each group of natives calls (handler and command-table entry, as `install` does).
 pub(super) fn validate(base: usize) {
-    let groups: [(Feature, Vec<viper_rt::layout::Command>); 7] = [
+    let groups: [(Feature, Vec<viper_rt::layout::Command>); 9] = [
         (Feature::Health, vec![g::SET_ENTITY_HEALTH]),
         (Feature::Weapons, vec![g::REMOVE_WEAPON_FROM_PED, g::SET_CURRENT_PED_WEAPON]),
         (Feature::Ammo, vec![g::GET_PED_AMMO_TYPE_FROM_WEAPON, g::SET_PED_AMMO_BY_TYPE, g::GET_AMMO_IN_PED_WEAPON]),
         (Feature::Revive, vec![g::RESURRECT_PED]),
         (Feature::EnterVehicle, vec![g::TASK_ENTER_VEHICLE]),
+        (Feature::LeaveVehicle, vec![g::TASK_LEAVE_VEHICLE]),
+        (Feature::PlayerModel, vec![g::CHANGE_PLAYER_PED]),
         (Feature::Clock, vec![g::GET_CLOCK_HOURS, g::GET_CLOCK_MINUTES, g::GET_CLOCK_SECONDS, g::SET_CLOCK_TIME]),
         (Feature::Weather, vec![g::SET_WEATHER_TYPE, g::GET_CURR_WEATHER_STATE]),
     ];
@@ -159,6 +165,8 @@ pub(super) fn validate(base: usize) {
     }
     off.insert(Feature::BlipRoutes, "GTA VI's GPS route to a blip isn't mapped for build 1.0.2.1 yet".into());
     off.insert(Feature::Spectate, "GTA VI's spectator camera isn't mapped for build 1.0.2.1 yet".into());
+    off.insert(Feature::PlayerControl, "SET_PLAYER_CONTROL isn't named for GTA VI yet".into());
+    off.insert(Feature::NetVehicles, "SixM doesn't show vehicles a server script made in the game yet".into());
     SUBTITLES_OK.store([g::SUBTITLE_MGR_READ, g::SUBTITLE_REC_INIT, g::SUBTITLE_ADD, g::SUBTITLE_REMOVE].iter().all(site_ok), Relaxed);
     for site in [g::WEATHER_INDEX, g::WEATHER_CLEAR_PERSIST] {
         let mut bytes = vec![0; site.bytes.len()];
@@ -285,6 +293,9 @@ impl World {
             off.insert(Feature::Armour, "VI_GET_PED_VITAL, VI_GET_PED_VITAL_MAX or VI_SET_PED_VITAL isn't in this game".into());
         } else if self.script.armour_wrong {
             off.insert(Feature::Armour, "what this game's armour commands read is no armour".into());
+        }
+        if self.native(N_SET_ENTITY_VELOCITY).is_none() {
+            off.insert(Feature::Velocity, "SET_ENTITY_VELOCITY isn't in this game".into());
         }
         // SixM v0.2 (protocol 18).
         if self.native(N_ADD_EXPLOSION).is_none() {
@@ -500,6 +511,20 @@ impl World {
                     return Err(format!("{op:?}: another player drives {e}"));
                 }
                 self.class_control(ptr, *c)?;
+            }
+            Op::Velocity(v) => {
+                let (ptr, _) = ent(self, LOCAL_PED)?;
+                let n = self.native(N_SET_ENTITY_VELOCITY).ok_or("SET_ENTITY_VELOCITY missing")?;
+                // In a vehicle the vehicle carries the player.
+                let ptr = engine::ped_vehicle(ptr).unwrap_or(ptr);
+                let v = Vec3::new(v[0] as f32, v[1] as f32, v[2] as f32);
+                cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).vec3(v), 0);
+            }
+            Op::LeaveVehicle(flags) => {
+                let (ptr, _) = ent(self, LOCAL_PED)?;
+                if let Some(car) = engine::ped_vehicle(ptr) {
+                    leave_vehicle_with(ptr, car, *flags);
+                }
             }
             Op::Freeze(e, on) => {
                 let (ptr, _) = ent(self, *e)?;
@@ -1329,6 +1354,8 @@ fn op_group(op: &Op) -> Option<Feature> {
         Op::GiveWeapon { .. } | Op::RemoveWeapon(..) | Op::RemoveAllWeapons(..) | Op::SelectWeapon(..) => Feature::Weapons,
         Op::SetAmmo(..) => Feature::Ammo,
         Op::Revive => Feature::Revive,
+        Op::Velocity(..) => Feature::Velocity,
+        Op::LeaveVehicle(..) => Feature::LeaveVehicle,
         Op::RequestModel(..) => Feature::Models,
         Op::Create { kind: EntityKind::Object, .. } => Feature::Objects,
         Op::Create { .. } => Feature::Spawning,
