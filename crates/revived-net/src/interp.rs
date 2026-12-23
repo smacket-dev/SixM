@@ -11,6 +11,12 @@ use revived_proto::{PlayerState, VehicleState};
 pub const DEFAULT_DELAY_US: u64 = 100_000;
 pub const DEFAULT_MAX_EXTRAPOLATION_US: u64 = 250_000;
 const CAPACITY: usize = 32;
+/// Samples whose spacing sets the delay of a sparsely sampled player.
+const GAPS: usize = 8;
+/// Up to here samples count as full rate (20 a second, unevenly).
+const FULL_RATE_GAP_US: u64 = 75_000;
+const SAMPLE_SLACK_US: u64 = 50_000;
+const MAX_SPARSE_DELAY_US: u64 = 500_000;
 
 /// Where a sample came from, for logs and for dimming a tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +35,11 @@ pub struct InterpBuffer {
     snaps: VecDeque<(u64, PlayerState)>,
     pub delay_us: u64,
     pub max_extrapolation_us: u64,
+    /// SixM v0.3: time between the newest samples, a ring, and how many were ever added.
+    gaps: [u64; GAPS],
+    gaps_seen: usize,
+    /// Delay in use beyond `delay_us`, and the clock it was last moved at.
+    extra: (u64, u64),
 }
 
 impl Default for InterpBuffer {
@@ -43,7 +54,34 @@ impl InterpBuffer {
             snaps: VecDeque::with_capacity(CAPACITY),
             delay_us: DEFAULT_DELAY_US,
             max_extrapolation_us: DEFAULT_MAX_EXTRAPOLATION_US,
+            gaps: [0; GAPS],
+            gaps_seen: 0,
+            extra: (0, 0),
         }
+    }
+
+    /// SixM v0.3: a server short of bandwidth (`movement_rate`) samples some players less than 20 times a second. How
+    /// far behind they need to be drawn so the next sample is normally there. 0 at full rate. The median, so a lost
+    /// sample or two changes nothing.
+    fn sparse_delay_us(&self) -> u64 {
+        if self.gaps_seen < GAPS {
+            return 0;
+        }
+        let mut gaps = self.gaps;
+        gaps.sort_unstable();
+        let gap = gaps[GAPS / 2];
+        if gap <= FULL_RATE_GAP_US { 0 } else { (gap + SAMPLE_SLACK_US).min(MAX_SPARSE_DELAY_US) }
+    }
+
+    /// The delay in use: `delay_us`, and what sparse samples need beyond it, which moves slowly enough that nobody
+    /// seems to jump or run backwards.
+    fn delay_now(&mut self, now_us: u64) -> u64 {
+        let want = self.sparse_delay_us().saturating_sub(self.delay_us);
+        let (had, at) = self.extra;
+        let step = now_us.saturating_sub(at) / 10;
+        let extra = want.clamp(had.saturating_sub(step), had.saturating_add(step));
+        self.extra = (extra, now_us);
+        self.delay_us + extra
     }
 
     pub fn len(&self) -> usize {
@@ -62,6 +100,10 @@ impl InterpBuffer {
     /// Adds a snapshot taken at server time `t_us` (Snapshot time − age). Out-of-order snapshots
     /// are slotted in; a duplicate time, or one older than everything held when full, is dropped.
     pub fn push(&mut self, t_us: u64, state: PlayerState) {
+        if let Some(gap) = self.newest_time().and_then(|n| t_us.checked_sub(n)).filter(|g| *g > 0) {
+            self.gaps[self.gaps_seen % GAPS] = gap;
+            self.gaps_seen += 1;
+        }
         let i = self.snaps.partition_point(|(t, _)| *t < t_us);
         if self.snaps.get(i).is_some_and(|(t, _)| *t == t_us) {
             return;
@@ -80,7 +122,7 @@ impl InterpBuffer {
     /// The state to draw at `server_now_us` (the synced server clock now).
     /// Also drops snapshots no longer needed.
     pub fn sample(&mut self, server_now_us: u64) -> Option<(PlayerState, SampleKind)> {
-        let t = server_now_us.saturating_sub(self.delay_us);
+        let t = server_now_us.saturating_sub(self.delay_now(server_now_us));
         // Keep exactly one snapshot at or before t.
         while self.snaps.len() >= 2 && self.snaps[1].0 <= t {
             self.snaps.pop_front();
@@ -194,6 +236,36 @@ fn extrapolate(s: &PlayerState, dt_us: u64) -> PlayerState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SixM v0.3: samples come every 150 ms in a crowd, for a player who runs in a circle and so can't be guessed.
+    #[test]
+    fn a_sparsely_sampled_player_is_drawn_further_back_without_jumping() {
+        let on = |t: u64| {
+            let a = t as f64 / 1e6 * 2.0;
+            PlayerState { pos: [5.0 * a.cos(), 5.0 * a.sin(), 0.0], vel: [(-10.0 * a.sin()) as f32, (10.0 * a.cos()) as f32, 0.0], ..Default::default() }
+        };
+        for (gap, delay) in [(50_000u64, 100_000u64), (150_000, 200_000), (50_000, 100_000)] {
+            let mut b = InterpBuffer::new();
+            let (mut next, mut last, mut late) = (0, None::<[f64; 3]>, 0);
+            for now in (0..10_000_000u64).step_by(16_000) {
+                // Each sample takes 40 ms to arrive; now and then one is lost.
+                while next + 40_000 <= now {
+                    if next / gap % 11 != 5 {
+                        b.push(next, on(next));
+                    }
+                    next += gap;
+                }
+                let Some((s, kind)) = b.sample(now) else { continue };
+                if let Some(l) = last.replace(s.pos).filter(|_| now > 1_000_000) {
+                    let step = ((s.pos[0] - l[0]).powi(2) + (s.pos[1] - l[1]).powi(2)).sqrt();
+                    assert!(step < 0.5, "jumped {step} m in 16 ms at {now} (every {gap} us)");
+                }
+                late += usize::from(now > 5_000_000 && kind == SampleKind::Extrapolated);
+            }
+            assert_eq!(b.delay_us + b.extra.0, delay, "every {gap} us");
+            assert!(late < 40, "{late} of 312 draws had no newer sample (every {gap} us)");
+        }
+    }
 
     fn at(x: f64, vx: f32) -> PlayerState {
         PlayerState { pos: [x, 0.0, 0.0], vel: [vx, 0.0, 0.0], ..Default::default() }

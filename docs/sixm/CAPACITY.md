@@ -3,8 +3,9 @@
 These are the baselines from the [roadmap's measurement plan](ROADMAP.md): clustered and
 dispersed players, with and without scoped sync, packet loss, latency and jitter, reliable
 resends, and eight-hour runs.
-The player limit is 48 since protocol 22 (it was 16), backed by the
-[2026-12-22 bot soaks at 32 and 48](#2026-12-22-bot-soaks-at-32-and-48). These numbers do not establish capacity
+The player limit is 128 since protocol 30 (48 since protocol 22, 16 before), backed by the
+[2026-12-23 bot soak at 128](#2026-12-23-bot-soak-at-128). Before raising `max_players`, see
+[what uplink each size needs](#what-uplink-each-size-needs). These numbers do not establish capacity
 for real players, who run the game, send varied states and use real networks.
 
 ## How to repeat
@@ -15,7 +16,7 @@ cargo build --release -p revived-server -p revived-bot
 .\tools\sixm\Measure-BotScale.ps1
 ```
 
-Both accept the 2–16 client counts (`--clients 2,4` and `-Clients 2,4`) and a scoped mode
+Both accept 2 to 128 clients (`--clients 2,4` and `-Clients 2,4`) and a scoped mode
 (`--scoped` and `-Scoped`), plus the layouts and loss described below. Only the simulation
 takes `--latency-ms`, `--jitter-ms`, `--chat S` (a reliable chat line from every client every
 S seconds) and `--long-minutes M --window-minutes W` (one row per window of a long run). A server with `perf_every = N` in its configuration logs one
@@ -79,8 +80,8 @@ not provide a complete-initial-roster signal. Shorter names or omitting peers
 would not establish the required scenario. Protocol 22 is that bootstrap
 change: the Welcome lists peers within a 900-byte roster budget, says how many
 more there are, and the rest arrive as the session's first reliable Joins, so
-the client knows when its roster is complete. Above 48, player ids, the
-7-per-datagram snapshot batching and the quadratic traffic need their own work.
+the client knows when its roster is complete. Protocol 30 took
+the limit from 48 to 128 ([what changed](#2026-12-23-bot-soak-at-128)).
 
 ## Impaired 16/32 in-process pair
 
@@ -484,9 +485,63 @@ the given time before it drops them:
 
 These are simulated links, not real ones, and no game client took part.
 
+## 2026-12-23 bot soak at 128
+
+Real UDP over loopback with [soak.py](../../bot/soak/soak.py), protocol 30, release profile, seed 1, on a cloud Linux
+container (4 shared vCPUs) running the server and every bot. The usual churn runs throughout: bots crash, leave, come
+back and are refused while the server is full, and 40% sit on 5 to 30% loss with 20 to 200 ms delay. One bot hosts
+traffic and pedestrians, and others drive, shoot and die. These are bots, not players, games or real uplinks.
+
+```sh
+python3 bot/soak/soak.py --bots 128 --minutes 30 --long-names --layout clustered
+python3 bot/soak/soak.py --bots 128 --minutes 5 --long-names --layout spread --config 'scoped_sync = true'
+```
+
+`clustered` puts everyone in one crowd, the worst case. `spread` puts them in 8 groups, 1.5 km apart.
+
+| Run | Minutes | Players (mean) | Tick mean (ms) | Worst window p99 (ms) | Tick max (ms) | Late ticks | Out, median (MB/s) | Out, peak (MB/s) | Out (pkt/s) | Server CPU | RSS start → end (MB) | Problems |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 clustered | 1 | 15.7 | 0.8 | 1.6 | 1.9 | 0 | 0.34 | 0.37 | 567 | 5% | 7.9 → 8.9 | 0 |
+| 32 clustered | 1 | 31.8 | 2.0 | 3.5 | 4.3 | 0 | 0.84 | 0.87 | 1,140 | 8% | 9.5 → 11.4 | 0 |
+| 48 clustered | 1 | 47.8 | 4.0 | 6.6 | 7.2 | 0 | 1.59 | 1.63 | 1,967 | 12% | 11.8 → 15.2 | 0 |
+| 64 clustered | 1 | 64.0 | 6.8 | 11.3 | 16.0 | 0 | 2.61 | 2.70 | 3,108 | 18% | 14.7 → 21.0 | 0 |
+| 96 clustered | 1 | 96.0 | 12.1 | 19.2 | 21.5 | 0 | 4.79 | 4.80 | 5,138 | 30% | 24.0 → 32.5 | 0 |
+| **128 clustered** | **30** | 127.8 | 17.1 | 29.0 | 49.8 | 0 | 6.64 | 6.95 | 7,278 | 37% | 37.6 → 50.9 | 0 |
+| 128 spread, scoped sync | 5 | 127.6 | 9.0 | 14.2 | 20.3 | 0 | 2.85 | 2.90 | 3,688 | 22% | 35.1 → 44.8 | 0 |
+
+- **128 holds, with less room than 48 had.** An average tick took a third of the 50 ms budget. Two of the 36,000 ticks
+  came within 1 ms of it (49.8 and 49.2 ms), while the next longest took 42 ms. The server shared four cores with
+  128 bot processes, which may explain them. Resources with heavy scripts have less room at this size.
+- **What broke above 48.** At 96 and 128 bots joining at once, joins pushed each other out of a 64-place waiting list and never
+  finished. Past that, 8 reliable events in flight were too few, so a player's queue grew without end (1,693 after a
+  minute at 128), and the server sent 8.6 MB/s. Now up to 32 events are in flight, each rides at most once a tick, and
+  far shots are dropped for players who are behind. A player's queue peaked at 470 events over the 30 minutes and did
+  not keep growing.
+- **Distant players in a crowd update less often.** Each player gets at most `movement_rate` (32 KiB a second) of the others'
+  movement: the nearest 12 every tick, the rest in turns. How that looks in game is not checked.
+- **Memory** grew by 13 MB over the 30 minutes at 128. A longer run should show whether it levels off.
+
+### What uplink each size needs
+
+With everyone in one place. "Measured" is the busiest 10 seconds of the runs above plus 28 bytes of IP and UDP headers
+for each packet. "Ask for" leaves some room, and is what the launcher shows.
+
+| Players | Measured (Mbit/s) | Ask for (Mbit/s) | Per player, down (KB/s) |
+| --- | --- | --- | --- |
+| 16 | 3.1 | 4 | 24 |
+| 32 | 7.2 | 9 | 28 |
+| 48 | 13.5 | 16 | 35 |
+| 64 | 22.3 | 25 | 44 |
+| 96 | 39.6 | 45 | 52 |
+| 128 | 57 | 60 | 56 |
+
+Spread over the map with `scoped_sync = true`, 128 bots took 24 Mbit/s. The upload comes on top of voice, script
+downloads and assets, which these runs don't have. Most home lines carry 16 to 48 players at best, so host more
+on a rented server.
+
 ## Not measured yet
 
 Latency, jitter, chat and long runs over real UDP (the bot script covers layouts and loss
-only), separate machines, real home uplinks, real players above 16 and any count above 48. Do not
-recommend 32 or 48 to hosts from bot numbers alone. Whether distant players should be sent more often under loss, or whether the
+only), separate machines, real home uplinks and real players above 16. Do not
+recommend 32 or more to hosts from bot numbers alone. Whether distant players should be sent more often under loss, or whether the
 client should extrapolate distant players for longer, needs in-game observation first.

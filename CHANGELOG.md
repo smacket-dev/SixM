@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Up to 128 players on one server, **protocol 30** (protocols 0-29 are refused). `max_players` and `sv_maxClients` take 1 to
+  128; the default stays 16. A new `movement_rate` caps what each player gets of the others' movement, with the nearest 12
+  always at the full rate. Traffic and pedestrians take about a third less, entities outside a player's radius go out once a
+  second with `scoped_sync`, and the queue of reliable events no longer grows without end in a crowd. Everyone in one place
+  at 128 needs about 60 Mbit/s of upload (docs/sixm/CAPACITY.md). The launcher shows what each size needs. Tested with bots
+  on one PC, not with real players. Not verified in game.
 - Players on VODKA and larp can share a server (docs/sixm/hosts.md), **protocol 29** (AuthProof grows; protocols 0-28 are
   refused). The launcher finds, prepares and starts larp again beside VODKA, with its game folder and console under
   Settings > Game. The game tells the server its host, versions and whether it has the add-on mod loader.

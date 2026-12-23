@@ -22,7 +22,8 @@ fn observed_tick(w: &mut World) -> Vec<(usize, Packet)> {
 }
 
 fn shape_fit(shape: Shape, wanted_counts: &[usize], body_sizes: &[usize], pressure: bool) {
-    let mut w = World::new(Config::default());
+    // SixM v0.3: room for sixteen whole vehicle states a tick, which is more than the default budget.
+    let mut w = World::new(Config { movement_rate: 64, ..Config::default() });
     for i in 0..16 {
         w.add(cfg(&format!("packing{i}"), ""));
     }
@@ -54,8 +55,9 @@ fn shape_fit(shape: Shape, wanted_counts: &[usize], body_sizes: &[usize], pressu
     let mut ids = Vec::new();
     let mut counts = Vec::new();
     let mut sizes = Vec::new();
-    let mut saw_events_only = false;
+    let mut long_copies = 0;
     for (length, p) in &packets {
+        long_copies += p.events.iter().filter(|(_, e)| matches!(e, Event::Chat { text, .. } if text == &long)).count();
         if let Message::Snapshot { server_time_us, players } = &p.msg {
             counts.push(players.len());
             assert_eq!(*server_time_us, w.now);
@@ -79,14 +81,13 @@ fn shape_fit(shape: Shape, wanted_counts: &[usize], body_sizes: &[usize], pressu
                 assert!(p.events.iter().any(|(_, e)| matches!(e, Event::Chat { text, .. } if text == &short)));
                 assert!(!p.events.iter().any(|(_, e)| matches!(e, Event::Chat { text, .. } if text == &long)));
             }
-        } else if matches!(p.msg, Message::Events) {
-            saw_events_only |= p.events.iter().any(|(_, e)| matches!(e, Event::Chat { text, .. } if text == &long));
         }
     }
     assert_eq!(ids, expected, "capture keeps existing recipient order");
     assert_eq!(counts, wanted_counts);
     assert_eq!(sizes, body_sizes);
-    assert_eq!(saw_events_only, pressure);
+    // SixM v0.3: what doesn't fit the first datagram goes in the next with room, once a tick.
+    assert_eq!(long_copies, usize::from(pressure));
 
     // Reverse the ordinary tick's encoded datagrams, including potentially redundant
     // reliable prefixes. ClientLink must emit all peer observations and each chat once.

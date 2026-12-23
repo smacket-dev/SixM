@@ -48,19 +48,22 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"RVV0");
 /// packet travels sealed (`revived_net::secure`), and the password hash and the identity proof cover the channel.
 /// 28 (SixM v0.4): replicated convars (`Convars`; event 114).
 /// 29 (SixM v0.1): what the player's game runs on (`AuthProof::game_host`).
+/// 30 (SixM v0.3): up to 128 players, up to 32 reliable events in flight and in one packet (8 before), and a smaller
+/// [`AmbientEntity`] (38 bytes; 60 before).
 /// The header, Hello (kind 1) and Refuse (kind 4) keep their v0 layout in every version, so a
 /// server can read a Hello of any version and answer it with a Refuse the sender can read
 /// ([`Packet::decode_mismatched`], [`Packet::encode_as`]).
-pub const PROTO: u16 = 29;
+pub const PROTO: u16 = 30;
 /// Largest UDP payload we send or accept.
 pub const MAX_PACKET: usize = 1200;
 /// Header bytes before the reliable part and the body.
 pub const HEADER_LEN: usize = 20;
-/// Most reliable events in flight (and so in one packet).
-pub const MAX_RELIABLE_IN_FLIGHT: usize = 8;
+/// Most reliable events in flight (and so in one packet). 8 before protocol 30: at 128 players that is fewer than the
+/// others produce in one round trip, so a player's queue only grew.
+pub const MAX_RELIABLE_IN_FLIGHT: usize = 32;
 pub const MAX_NAME: usize = 24;
-/// SixM v0.3 (protocol 22): the most players a server holds (FiveM's OneSync default slot count).
-pub const MAX_PLAYERS: u8 = 48;
+/// SixM v0.3: the most players a server holds (48 before protocol 30).
+pub const MAX_PLAYERS: u8 = 128;
 /// SixM v0.3 (protocol 22): the most bytes of roster (id, name length, name) one `Welcome` lists. The rest of a
 /// Welcome is about 15 bytes, so with the 20-byte header it stays near 935 bytes and leaves room for reliable events
 /// (`welcome_roster_fits_at_the_player_limit` checks it).
@@ -2015,16 +2018,16 @@ mod tests {
     }
 
     #[test]
-    fn ambient_message_holds_twelve_and_refuses_more() {
-        let p = Packet { header: Header::default(), events: vec![], msg: Message::Ambient { time_us: 1, entities: (0..12).map(ambient).collect() } };
+    fn ambient_message_holds_twenty_four_and_refuses_more() {
+        let p = Packet { header: Header::default(), events: vec![], msg: Message::Ambient { time_us: 1, entities: (0..24).map(ambient).collect() } };
         let bytes = p.encode().unwrap();
-        assert_eq!(bytes.len(), HEADER_LEN + 9 + 12 * crate::AMBIENT_ENTITY_LEN);
-        // More than 12 given: the encoder sends the first 12.
-        let more = Packet { msg: Message::Ambient { time_us: 1, entities: (0..20).map(ambient).collect() }, ..p.clone() };
+        assert_eq!(bytes.len(), HEADER_LEN + 9 + 24 * crate::AMBIENT_ENTITY_LEN);
+        // More than 24 given: the encoder sends the first 24.
+        let more = Packet { msg: Message::Ambient { time_us: 1, entities: (0..30).map(ambient).collect() }, ..p.clone() };
         assert_eq!(Packet::decode(&more.encode().unwrap()).unwrap(), p);
-        // A count over 12 on the wire is refused.
+        // A count over 24 on the wire is refused.
         let mut bad = bytes.clone();
-        bad[HEADER_LEN + 8] = 13;
+        bad[HEADER_LEN + 8] = 25;
         assert_eq!(Packet::decode(&bad), Err(Error::BadValue("ambient count")));
     }
 
@@ -2238,10 +2241,10 @@ mod tests {
         let p = Packet { header: Header::default(), events: vec![(1, Event::VoiceTarget { target: 0, players: vec![], channels: vec![] })], msg: Message::Events };
         assert_eq!(Packet::decode(&p.encode().unwrap()), Err(Error::BadValue("voice target")));
         // Lists past their limits are cut by the encoder.
-        let long = Event::VoiceTarget { target: 2, players: (0..100).collect(), channels: (0..40).collect() };
+        let long = Event::VoiceTarget { target: 2, players: (0..200).collect(), channels: (0..40).collect() };
         let p = Packet { header: Header::default(), events: vec![(1, long)], msg: Message::Events };
         let Event::VoiceTarget { players, channels, .. } = Packet::decode(&p.encode().unwrap()).unwrap().events[0].1.clone() else { panic!() };
-        assert_eq!((players.len(), channels.len()), (64, 16));
+        assert_eq!((players.len(), channels.len()), (128, 16));
     }
 
     /// SixM v0.2 (protocol 18): fires and particle effects keep their limits on the wire.
