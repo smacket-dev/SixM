@@ -1880,18 +1880,18 @@ impl App {
         });
         // SixM (protocol 27)
         section(ui, "Known servers", "SixM remembers each server's key on your first join and warns you if it changes, so nobody can pose as it.");
-        card(ui, |ui| match revived_net::known::KnownServers::load(&config::dir().join(trust::KNOWN_FILE)) {
-            Ok(k) if k.is_empty() => drop(ui.label(text("None yet.", 14.5, INK()))),
-            Ok(mut k) => {
-                let n = k.len();
-                ui.label(text(format!("{n} server{} remembered.", if n == 1 { "" } else { "s" }), 14.5, INK()));
-                if button(ui, "Forget them all").on_hover_text("SixM can't tell you if a key changed before the next join.").clicked() {
-                    if let Err(e) = k.clear() {
-                        self.notes.push((BAD(), format!("Couldn't forget them: {e}")));
-                    }
+        card(ui, |ui| {
+            let file = config::dir().join(trust::KNOWN_FILE);
+            match revived_net::known::KnownServers::load(&file) {
+                Ok(k) if k.is_empty() => return drop(ui.label(text("None yet.", 14.5, INK()))),
+                Ok(k) => drop(ui.label(text(format!("{} server{} remembered.", k.len(), if k.len() == 1 { "" } else { "s" }), 14.5, INK()))),
+                Err(e) => status_line(ui, BAD(), &e.to_string()),
+            }
+            if button(ui, "Forget them all").on_hover_text("SixM can't tell you if a key changed before the next join.").clicked() {
+                if let Err(e) = revived_net::known::KnownServers::forget_all(&file) {
+                    self.notes.push((BAD(), format!("Couldn't forget them: {e}")));
                 }
             }
-            Err(e) => status_line(ui, BAD(), &e.to_string()),
         });
         section(ui, "SixM files", "From the unzipped SixM release the launcher came in."); // SixM: name
         card(ui, |ui| {

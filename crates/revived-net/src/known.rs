@@ -15,8 +15,6 @@ use revived_proto::{fingerprint, hex32, parse_hex32};
 /// File name in the client data folder (`%APPDATA%\SixM` on Windows).
 pub const KNOWN_FILE: &str = "known-servers.txt";
 const HEADER: &str = "sixm-known-servers-v1";
-/// Before an entry: the key a server showed instead of the one remembered, which the player hasn't decided on.
-const OFFERED: &str = "?";
 
 /// How a server is remembered.
 pub fn server_name(host: &str, port: u16) -> String {
@@ -28,7 +26,6 @@ pub fn server_name(host: &str, port: u16) -> String {
 pub struct KnownServers {
     path: PathBuf,
     keys: BTreeMap<String, [u8; 32]>,
-    offered: BTreeMap<String, [u8; 32]>,
 }
 
 impl KnownServers {
@@ -45,23 +42,14 @@ impl KnownServers {
         }
         for (n, l) in lines {
             let words: Vec<&str> = l.split_whitespace().collect();
-            let (list, name, key) = match words[..] {
-                [OFFERED, name, key] => (&mut out.offered, name, key),
-                [name, key] if name != OFFERED => (&mut out.keys, name, key),
-                _ => return Err(bad(n)),
-            };
-            list.insert(name.into(), parse_hex32(key).ok_or_else(|| bad(n))?);
+            let [name, key] = words[..] else { return Err(bad(n)) };
+            out.keys.insert(name.into(), parse_hex32(key).ok_or_else(|| bad(n))?);
         }
         Ok(out)
     }
 
     pub fn key(&self, name: &str) -> Option<[u8; 32]> {
         self.keys.get(name).copied()
-    }
-
-    /// The key the server showed the game instead of the one remembered, still undecided.
-    pub fn offered(&self, name: &str) -> Option<[u8; 32]> {
-        self.offered.get(name).copied()
     }
 
     /// Another address the player knows this same server by.
@@ -80,21 +68,13 @@ impl KnownServers {
     /// Remembers `key` for the server: its first join, or the player accepted it.
     pub fn accept(&mut self, name: &str, key: [u8; 32]) -> io::Result<()> {
         self.change(|s| {
-            s.offered.remove(name);
             s.keys.insert(name.into(), key);
         })
     }
 
-    /// The server showed `key`, which isn't the one remembered: kept for the launcher to ask about.
-    pub fn offer(&mut self, name: &str, key: [u8; 32]) -> io::Result<()> {
-        self.change(|s| {
-            s.offered.insert(name.into(), key);
-        })
-    }
-
-    /// Forgets every server.
-    pub fn clear(&mut self) -> io::Result<()> {
-        self.change(|s| (s.keys, s.offered) = Default::default())
+    /// Forgets every server, also when the file is damaged.
+    pub fn forget_all(path: &Path) -> io::Result<()> {
+        Self { path: path.into(), ..Default::default() }.save()
     }
 
     fn change(&mut self, f: impl FnOnce(&mut Self)) -> io::Result<()> {
@@ -109,9 +89,7 @@ impl KnownServers {
 
     fn save(&self) -> io::Result<()> {
         let mut text = format!("{HEADER}\n# Servers you joined and the key each one had. Delete a server's line to accept whatever key it has next time.\n");
-        for (mark, list) in [("", &self.keys), ("? ", &self.offered)] {
-            list.iter().for_each(|(name, key)| text += &format!("{mark}{name} {}\n", hex32(key)));
-        }
+        self.keys.iter().for_each(|(name, key)| text += &format!("{name} {}\n", hex32(key)));
         if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
@@ -164,10 +142,6 @@ impl Trust {
 
     /// The server proved another key than `expected`: what the player reads. Nothing about them was sent.
     pub fn refused(&self, expected: [u8; 32], key: [u8; 32]) -> String {
-        if let Some((file, name)) = &self.at {
-            // The launcher asks about it even if it can't reach the server itself. Failing to note it changes nothing.
-            let _ = KnownServers::load(file).and_then(|mut k| k.offer(name, key));
-        }
         format!(
             "This server's key has changed, so it may be an impostor. It was {}, now it is {}. Nothing about you was sent. Ask the host, then join from the SixM launcher to accept the new key.",
             fingerprint(&expected),
@@ -203,16 +177,16 @@ mod tests {
         let said = t.refused([1; 32], [2; 32]);
         assert!(said.contains(&fingerprint(&[1; 32])) && said.contains(&fingerprint(&[2; 32])), "{said}");
         let k = KnownServers::load(&f).unwrap();
-        assert_eq!((k.key(&name), k.offered(&name)), (Some([1; 32]), Some([2; 32])), "refused, not replaced");
+        assert_eq!(k.key(&name), Some([1; 32]), "refused, not replaced");
         // The player accepts it in the launcher, which hands it to the game.
         KnownServers::load(&f).unwrap().accept(&name, [2; 32]).unwrap();
         assert_eq!(join(None).expected, Some([2; 32]));
         assert_eq!(join(Some([3; 32])).expected, Some([3; 32]));
         let mut k = KnownServers::load(&f).unwrap();
-        assert_eq!((k.len(), k.offered(&name)), (1, None));
+        assert_eq!(k.len(), 1);
         k.accept("25.9.9.9:1", [2; 32]).unwrap();
         assert_eq!(k.also(&name, &[2; 32]), Some("25.9.9.9:1"));
-        k.clear().unwrap();
+        KnownServers::forget_all(&f).unwrap();
         assert!(KnownServers::load(&f).unwrap().is_empty());
         std::fs::remove_dir_all(f.parent().unwrap().parent().unwrap()).unwrap();
     }
@@ -228,6 +202,8 @@ mod tests {
             assert!(KnownServers { path: f.clone(), ..Default::default() }.accept("a:1", [1; 32]).is_err());
             assert_eq!(std::fs::read_to_string(&f).unwrap(), text);
         }
+        KnownServers::forget_all(&f).unwrap();
+        assert!(KnownServers::load(&f).unwrap().is_empty(), "the player may start over");
         std::fs::remove_dir_all(f.parent().unwrap().parent().unwrap()).unwrap();
     }
 

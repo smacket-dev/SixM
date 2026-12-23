@@ -87,7 +87,8 @@ tries hole punching first and joins through the relay if the direct path stays s
 
 Heartbeats also carry the server's public key (an optional `server_key` field, 64 hex digits, ignored by older
 directories and launchers). Lookups and the list pass it on, so a player's first join by code is
-[checked](server-identity.md) too. A key the player already remembers for the address wins.
+[checked](server-identity.md) too. That is only as safe as the way to the directory: it speaks plain HTTP and doesn't
+sign its answers, so put it behind a TLS proxy if that matters. A key the player already remembers for the address wins.
 
 In the launcher, players type a code into "Invite code" on Servers. The launcher asks the
 directory set in Settings > You and joins the address it returns. Direct addresses still work

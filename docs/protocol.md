@@ -793,7 +793,8 @@ most 1222. Each counter is taken once, and none more than about 960 behind the n
 and checked apart: the client keeps a Bye ready for the moment the game is closed.
 
 **What stays in the clear.** KeyRequest, ServerKey, server list queries, and a Hello or Refuse of another protocol
-version. A client takes a Refuse in the clear only while no server has proved its key, and a server never acts on a Hello
+version. A client takes a Refuse in the clear only while no server has proved its key, and then shows a text of its own,
+not the one in the packet. A server never acts on a Hello
 in the clear except to refuse its version. Anything else in the clear is dropped.
 
 **Sessions belong to a channel.** The server remembers the channel of a challenge, a waiting join and a session, next to
@@ -804,7 +805,7 @@ joins again ("Joining", 5).
 **Limits.** A server answers 200 key requests a second (100 at once), 20 of them for one address (/64 on IPv6). Channels
 of players and waiting joins last as long as those do. Others lapse after 10 s, and past 256 that nothing valid came
 over, 1024 in use, or 16 of either per address, the oldest goes. A repeated request gets the same answer. A flood from
-many or forged addresses can keep new players out while it lasts, but not touch those already in.
+forged addresses, which one machine can send, can keep new players out while it lasts, but not touch those already in.
 
 **One-time keys** are dropped with the channel, so someone who records traffic and later gets the server's
 `sixm-server.key` can't read it.

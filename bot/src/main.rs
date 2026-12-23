@@ -96,7 +96,7 @@
 //! `--client-scripts on|DIR` (SixM v0.4, protocol 6) downloads the server's client scripts and runs them as a
 //! player's game would, against a stand-in game whose local player is the bot (keeping downloads in DIR, or in
 //! memory with `on`). Script output is logged as `script: ...`.
-//! Logs go to stdout. Exit code 0 on a clean stop, 3 if refused, 4 if the server went silent.
+//! Logs go to stdout. Exit code 0 on a clean stop, 3 if refused, 4 if the server went silent, 5 if its key is not --server-key.
 
 mod addons; // SixM v0.5
 
@@ -1055,13 +1055,13 @@ fn main() -> ExitCode {
         let to = route.borrow_mut().target(t);
         match sock.dial_poll(to) {
             Some(Dialed::Ready { key, from }) => {
-                route.borrow_mut().heard(from);
+                route.borrow_mut().answered(from);
                 log(format!("server key {} ({})", revived_net::proto::fingerprint(&key), revived_net::proto::hex32(&key)));
             }
             Some(Dialed::Changed { expected, key }) => {
                 let f = revived_net::proto::fingerprint;
                 log(format!("the server's key is {}, not {} (--server-key): not joining", f(&key), f(&expected)));
-                break ExitCode::from(4);
+                break ExitCode::from(5);
             }
             Some(Dialed::Silent) => events.push(LinkEvent::Closed(revived_net::CloseReason::Silent)),
             None => {}

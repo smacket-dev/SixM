@@ -64,8 +64,8 @@ fn publish(set: ActiveSet) {
     }
 }
 
-/// Starts the download thread for `server`. Logs with `log`; stops when `stop` is set.
-pub fn start(server: SocketAddr, dir: PathBuf, stop: Arc<AtomicBool>, log: impl Fn(String) + Send + 'static) {
+/// Starts the download thread for `server`, once it proved `key`: only lists and pages signed with that count. Logs with `log`; stops when `stop` is set.
+pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBool>, log: impl Fn(String) + Send + 'static) {
     // A new session: the last server's pages and readiness don't carry over.
     READY.store(false, Ordering::Relaxed);
     if let Ok(mut u) = UI.lock() {
@@ -82,6 +82,7 @@ pub fn start(server: SocketAddr, dir: PathBuf, stop: Arc<AtomicBool>, log: impl 
                 return;
             }
         };
+        let fetch = HttpFetch::signed_by(server, key);
         let key = sixm_assets::cache::server_key(&server);
         let mut addons = super::addons::Watch::new(&dir); // SixM v0.5
         // A set kept from an earlier session is usable before the first sync finishes.
@@ -89,7 +90,6 @@ pub fn start(server: SocketAddr, dir: PathBuf, stop: Arc<AtomicBool>, log: impl 
             log(format!("assets: {} kept files from the last session (manifest {})", set.manifest.files.len(), &sixm_assets::hex(&set.id)[..12]));
             publish(set);
         }
-        let fetch = HttpFetch::new(server);
         publish_ui(&fetch, &log);
         let mut quiet_until_change = false;
         let mut addons_known = false; // the server has said what it sends

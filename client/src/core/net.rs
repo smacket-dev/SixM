@@ -22,7 +22,8 @@ use super::session::{FromNet, ToNet};
 /// SixM: with `relay`, the link first tries a hole-punched direct path to `server` and joins through the relay
 /// if that stays silent (`revived_net::route`, docs/sixm/hosting.md).
 /// SixM (protocol 27): `trust` says which key the server must prove before anything about the player is sent; an error
-/// (the remembered keys can't be read) refuses the join.
+/// (the remembered keys can't be read) refuses the join. `proven` runs once with that key; nothing else of the client may
+/// talk to the server before it.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     server: SocketAddr,
@@ -34,6 +35,7 @@ pub fn run(
     from_tick: Receiver<ToNet>,
     stop: Arc<AtomicBool>,
     parting: bool,
+    proven: impl FnOnce([u8; 32]),
     log: impl Fn(String),
 ) {
     let now = || epoch.elapsed().as_micros() as u64;
@@ -70,6 +72,7 @@ pub fn run(
             log(format!("net: send failed: {e}"));
         }
     };
+    let mut proven = Some(proven);
     let mut last_clock: Option<(i64, u64)> = None;
     // SixM v0.3: state bags as this player holds them, logged so a player can see server state arrive.
     let mut state = revived_net::statebag::StateLog::default();
@@ -100,8 +103,11 @@ pub fn run(
         let to = route.borrow_mut().target(now());
         match sock.dial_poll(to) {
             Some(Dialed::Ready { key, from }) => {
-                route.borrow_mut().heard(from);
+                route.borrow_mut().answered(from);
                 log(format!("net: {}", trust.joined(key)));
+                if let Some(f) = proven.take() {
+                    f(key);
+                }
             }
             Some(Dialed::Changed { expected, key }) => return refuse(trust.refused(expected, key)),
             Some(Dialed::Silent) => events.push(LinkEvent::Closed(revived_net::CloseReason::Silent)),
@@ -329,12 +335,12 @@ mod tests {
         let (bot_in_tx, _bot_in_rx) = channel();
         let (bot_out_tx, bot_out_rx) = channel();
         let bstop = stop.clone();
-        let bot = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg("bot"), epoch, bot_in_tx, bot_out_rx, bstop, false, |_| {}));
+        let bot = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg("bot"), epoch, bot_in_tx, bot_out_rx, bstop, false, |_| {}, |_| {}));
         // Our client.
         let (in_tx, in_rx) = channel();
         let (out_tx, out_rx) = channel();
         let nstop = stop.clone();
-        let net = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg("me"), epoch, in_tx, out_rx, nstop, false, |_| {}));
+        let net = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg("me"), epoch, in_tx, out_rx, nstop, false, |_| {}, |_| {}));
         let mut s = Session::new();
         let mut g = MockGame::new();
         let mut seen = false;
@@ -376,7 +382,7 @@ mod tests {
         let (_out_tx, out_rx) = channel();
         let (log_tx, log_rx) = channel();
         let nstop = stop.clone();
-        let net = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg, Instant::now(), in_tx, out_rx, nstop, false, move |l| drop(log_tx.send(l))));
+        let net = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg, Instant::now(), in_tx, out_rx, nstop, false, |_| {}, move |l| drop(log_tx.send(l))));
         let start = Instant::now();
         while server.player_count() == 0 && start.elapsed() < Duration::from_secs(5) {
             let t = start.elapsed().as_micros() as u64;
@@ -392,6 +398,35 @@ mod tests {
         net.join().unwrap();
         assert!(in_rx.try_iter().any(|m| matches!(m, FromNet::Connecting { text, .. } if text.contains("checking your mods"))));
         assert!(log_rx.try_iter().any(|l| l.contains("this server checks client mods")));
+    }
+
+    /// SixM (protocol 27): a server with another key than the one remembered hears nothing of us, and nothing else of the
+    /// client (its files and pages) starts for it.
+    #[test]
+    fn only_a_server_with_the_right_key_is_talked_to() {
+        for (seed, right) in [(1, true), (2, false)] {
+            let mut srv = Socket::bind("127.0.0.1:0").unwrap();
+            srv.serve(revived_net::Identity::from_seed([seed; 32]));
+            let addr = srv.local_addr().unwrap();
+            let expected = revived_net::Identity::from_seed([1; 32]).server_key();
+            let trust = Trust::new(std::path::Path::new("unused"), "local", addr, Some(expected)).unwrap();
+            let cfg = ClientConfig { name: "me".into(), password: String::new(), version: [0, 0, 1], exe_sha256: [0; 32], identity: revived_net::Identity::for_bot("me") };
+            let stop = Arc::new(AtomicBool::new(false));
+            let ((in_tx, in_rx), (_out_tx, out_rx), (key_tx, key_rx)) = (channel(), channel(), channel());
+            let nstop = stop.clone();
+            let net = std::thread::spawn(move || run(addr, None, Ok(trust), cfg, Instant::now(), in_tx, out_rx, nstop, false, move |k| key_tx.send(k).unwrap(), |_| {}));
+            let (start, mut hellos) = (Instant::now(), 0);
+            while start.elapsed() < Duration::from_secs(5) && hellos == 0 && !net.is_finished() {
+                while let Ok(Some(_)) = srv.recv() {
+                    hellos += 1;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            stop.store(true, Ordering::Relaxed);
+            net.join().unwrap();
+            assert_eq!((hellos > 0, key_rx.try_iter().collect::<Vec<_>>()), (right, if right { vec![expected] } else { vec![] }));
+            assert_eq!(in_rx.try_iter().any(|m| matches!(m, FromNet::Refused { .. })), !right);
+        }
     }
 
     /// B92 clean leave, end to end on loopback: our net thread (parting on) joins the real server;
@@ -438,11 +473,11 @@ mod tests {
         let (other_tx, other_rx) = channel();
         let (_other_out, other_out_rx) = channel::<ToNet>();
         let ostop = stop.clone();
-        let other = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg("other"), epoch, other_tx, other_out_rx, ostop, false, |_| {}));
+        let other = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg("other"), epoch, other_tx, other_out_rx, ostop, false, |_| {}, |_| {}));
         let (me_tx, _me_rx) = channel();
         let (me_out, me_out_rx) = channel::<ToNet>();
         let mstop = stop.clone();
-        let me = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg("me"), epoch, me_tx, me_out_rx, mstop, true, |_| {}));
+        let me = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg("me"), epoch, me_tx, me_out_rx, mstop, true, |_| {}, |_| {}));
         let wait = Instant::now();
         while !crate::core::parting::is_armed() && wait.elapsed() < Duration::from_secs(3) {
             let _ = me_out.send(ToNet::State(PlayerState::default()));

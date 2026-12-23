@@ -373,6 +373,34 @@ fn joining_from_a_players_address_does_not_push_the_player_out() {
     assert!(start.elapsed().as_secs() < 5);
 }
 
+/// Two joins from one address over two channels, step by step: neither spoils the other's password salt or challenge.
+#[test]
+fn joins_over_two_channels_do_not_mix() {
+    let mut server = Server::new(Config { password: "pw".into(), ..Config::default() }, V);
+    let at: SocketAddr = ([25, 1, 2, 3], 5000).into();
+    let mut say = |channel: u8, msg: Message| {
+        let mut p = raw(msg);
+        p.header.channel = [channel; 32];
+        let out = server.handle(p, at, 1);
+        assert!(out.iter().all(|(q, _)| q.header.channel == [channel; 32]));
+        out.into_iter().next().unwrap().0.msg
+    };
+    let hello = |name: &str, password_hash| Message::Hello { name: name.into(), password_hash, version: V, exe_sha256: [7; 32] };
+    let mut salts = Vec::new();
+    for channel in [1, 2] {
+        let Message::Challenge { salt } = say(channel, hello("p", [0; 32])) else { panic!() };
+        salts.push(salt);
+    }
+    let mut nonces = Vec::new();
+    for (channel, salt) in [(1u8, salts[0]), (2, salts[1])] {
+        let hash = revived_net::proto::password_hash("pw", &salt, &[channel; 32]);
+        let Message::AuthChallenge { nonce, .. } = say(channel, hello("p", hash)) else { panic!("channel {channel}") };
+        nonces.push(nonce);
+    }
+    let Message::AuthChallenge { nonce, .. } = say(1, hello("p", revived_net::proto::password_hash("pw", &salts[0], &[1; 32]))) else { panic!() };
+    assert_eq!(nonce, nonces[0], "the first one's challenge still stands");
+}
+
 #[test]
 fn a_lossy_line_still_joins_and_plays() {
     for seed in 0..3u64 {
@@ -477,7 +505,7 @@ fn builds_of_other_protocols_are_told_why() {
         p.refused().is_some()
     }));
     assert_eq!(p.refused(), Some(RefuseReason::WrongVersion));
-    assert!(p.events.iter().any(|e| matches!(e, LinkEvent::Refused { text, .. } if text.contains("protocol 25"))));
+    assert!(p.events.iter().any(|e| matches!(e, LinkEvent::Refused { text, .. } if text.contains("use the same release") && !text.contains("speaks SixM"))), "our words, not theirs");
 }
 
 #[test]

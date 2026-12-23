@@ -5,7 +5,7 @@
 - **Add-ons.** [Server vehicles, maps and clothing](addons.md) need a separate mod loader and a launcher setting, and
   haven't been seen in game. New vehicle and clothing names and custom audio don't work yet.
 - **Server identity.** The first join of a server that isn't in a directory is only as safe as the network, unless you
-  compare its key with the host's ([server identity](server-identity.md)). Files over TCP aren't encrypted. The changed-key
+  compare its key with the host's ([server identity](server-identity.md)). Files over TCP are signed, not encrypted. The changed-key
   message in game hasn't been seen there.
 - **Bulk lane.** Script downloads and latent events have been measured only with bots and simulated links. A line whose
   queue is shorter than a server tick (50 ms) carries them at 40 to 60% of its speed ([measurements](CAPACITY.md)).

@@ -92,9 +92,7 @@ fn judge(t: &Target, shown: Option<[u8; 32]>) -> Verdict {
     };
     let name = server_name(&t.host, t.port);
     let before = known.key(&name).or(t.listed);
-    // A server only the game could reach, which showed it another key: that one is still to be decided. Without a key to
-    // compare it with, it says nothing: it must not pass for the first one.
-    match (shown.or(known.offered(&name).filter(|_| before.is_some())), before) {
+    match (shown, before) {
         (None, before) => Verdict::Silent(before),
         (Some(key), Some(before)) if key != before => Verdict::Changed(Change { before, now: key, listed: known.key(&name).is_none() }),
         (Some(key), _) if known.key(&name).is_some() => Verdict::Same(key),
@@ -150,17 +148,9 @@ mod tests {
         let changed = Verdict::Changed(Change { before: a, now: b, listed: false });
         assert_eq!(judge(&t, Some(b)), changed);
         assert_eq!(changed.key(), None, "the game isn't started with it");
-        // Only the game reached it, and refused: the launcher asks about the key it showed.
-        KnownServers::load(&t.file).unwrap().offer(&server_name(&t.host, t.port), b).unwrap();
-        assert_eq!(judge(&t, None), changed);
-        assert_eq!(judge(&t, Some(a)), Verdict::Same(a), "it is itself again");
         accept(&t, b).unwrap();
         assert_eq!(judge(&t, None), Verdict::Silent(Some(b)));
         assert_eq!(judge(&t, Some(b)).key(), Some(b));
-        // Refused against the directory's key, which isn't at hand this time.
-        let typed = Target { host: "25.9.9.9".into(), ..t.clone() };
-        KnownServers::load(&t.file).unwrap().offer(&server_name(&typed.host, typed.port), a).unwrap();
-        assert_eq!(judge(&typed, None), Verdict::Silent(None));
         let moved = Target { host: "25.1.2.3".into(), ..t.clone() };
         assert_eq!(judge(&moved, Some(b)), Verdict::First { key: b, also: Some("play.example:7777".into()) });
     }

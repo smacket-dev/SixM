@@ -24,10 +24,11 @@ Until you accept, the server has received your network address and nothing else 
 or game version details beyond the SixM version.
 
 **Without the launcher** the game checks by itself and refuses to join a server whose key changed. The message shows
-both keys. Accept the new one in the launcher, or delete the server's line in `%APPDATA%\SixM\known-servers.txt`.
+both keys. Accept the new one in the launcher, or delete the server's line in `%APPDATA%\SixM\known-servers.txt`. The
+launcher asks only when the server itself has just shown another key.
 
-If that file is damaged, SixM refuses to join instead of trusting everyone again. Fix it or delete it. Settings in the
-launcher can forget all servers.
+If that file is damaged, SixM refuses to join instead of trusting everyone again. Fix it, or start
+over with **Forget them all** in the launcher's Settings.
 
 ## What identifies a server
 
@@ -68,12 +69,17 @@ direct path first, then through the relay. The relay still vouches for players' 
 ## What this doesn't cover
 
 - **The first join without a directory** is only as safe as the network, unless you compare the key.
-- **Floods.** Enough traffic from many addresses can keep new players from joining. It can't remove those already in.
+- **A key from a directory** is only as safe as the way to it. The directory speaks plain HTTP and doesn't sign its
+  answers, so someone on that way can list another key. An operator can put it behind a TLS proxy.
+- **Weak passwords.** An impostor you accept, or meet on a first join, gets a hash of the password that is useless on
+  another server. They can still try passwords against it on their own machine, so use a long one.
+- **Floods.** Enough traffic can keep new players from joining. One machine that forges its address is enough. It can't remove those already in.
 - **A dishonest directory** can list its own server and key for a code you never used.
 - **A malicious server you accept** still runs its scripts in your game's sandbox and sees what you do there. It can also
   claim another server's identity scope and so learn your public `sixm:` identifier there, but can't use it.
-- **Files over TCP** ([assets](assets.md)) aren't encrypted. The launcher checks the signature of an add-on list; the game
-  checks only checksums of ordinary `files`.
+- **Files over TCP** ([assets](assets.md)) aren't encrypted, so others on the way can read them. They can't swap them: the
+  launcher and the game take only lists of files and pages signed with the server's key, and check each file's checksum.
+  The game asks for them after the server proved its key.
 - **The server list** (names, player counts) is sent in the clear and isn't proof of anything.
 
 ## Tests
@@ -82,4 +88,4 @@ direct path first, then through the relay. The relay still vouches for players' 
 session replayed, changed and taken over, first join, changed key, accepted key, reconnect, one datagram in three lost,
 and builds of other protocols. `server/tests/hosting.rs` joins through a relay, with the right key and with another.
 `cargo test --manifest-path launcher/Cargo.toml trust` covers the launcher. `revived-bot --server-key HEX` checks a live
-server's key and exits with code 4 when it is another. Not verified in game.
+server's key and exits with code 5 when it is another. Not verified in game.

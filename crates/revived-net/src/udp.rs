@@ -9,7 +9,7 @@ use std::io;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 
 use crate::secure::{sealed_tag, Channels, Dial, Dialed};
-use revived_proto::{Header, Message, Packet};
+use revived_proto::{Message, Packet};
 
 /// SixM: what a socket has moved. UDP payload bytes only, without IP and UDP headers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -337,6 +337,12 @@ enum Got {
     Nothing,
 }
 
+/// What a Refuse in the clear is taken for. Anyone can have sent it, so its reason and text aren't shown.
+fn other_version() -> Packet {
+    let text = format!("this server seems to run a SixM version that doesn't fit yours (protocol {}): use the same release as the server", revived_proto::PROTO);
+    crate::raw(Message::Refuse { reason: revived_proto::RefuseReason::WrongVersion, text })
+}
+
 impl Socket {
     fn take(&mut self, b: &[u8], from: SocketAddr, now_us: u64) -> Got {
         let got = self.take_one(b, from, now_us);
@@ -362,7 +368,7 @@ impl Socket {
                 (Message::ServerKey { .. }, None, Some(d)) => if d.answered(&p, from) { Got::Asked(None) } else { Got::Nothing },
                 // A server of another protocol version says why it refuses, stamped with ours. Only while no server has
                 // proved its key: after that it's forged.
-                (Message::Refuse { .. }, None, Some(d)) if d.waiting_for(from) => Got::Packet(p),
+                (Message::Refuse { .. }, None, Some(d)) if d.waiting_for(from) => Got::Packet(other_version()),
                 // The blank Hello beside a key request, for servers of other versions.
                 (Message::Hello { .. }, Some(_), _) => Got::Asked(None),
                 _ => Got::Nothing,
@@ -387,7 +393,7 @@ impl Socket {
                     self.rejected += 1;
                     Got::Asked(None)
                 }
-                msg if self.dial.as_ref().is_some_and(|d| d.waiting_for(from)) => Got::Packet(Packet { header: Header::default(), events: Vec::new(), msg }),
+                _ if self.dial.as_ref().is_some_and(|d| d.waiting_for(from)) => Got::Packet(other_version()),
                 _ => Got::Nothing,
             },
             Err(_) => Got::Nothing,
@@ -489,11 +495,12 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(server.mismatched, vec![MismatchedHello { proto: PROTO - 1, from: to_client, version: [0, 0, 91] }]);
-        // The answer in the sender's version reaches a client of any version as a Refuse.
+        // The answer in the sender's version reaches a client of any version as a Refuse, but not in the sender's words,
+        // which anyone could have sent.
         let refuse = Packet { header: Header::default(), events: vec![], msg: Message::Refuse { reason: RefuseReason::WrongVersion, text: "update".into() } };
         client.dial(None, [0, 0, 1]).unwrap();
         client.dial_poll(to_server);
         server.send_raw(&refuse.encode_as(PROTO + 1).unwrap(), to_client).unwrap();
-        assert_eq!(recv_one(&mut client).map(|p| p.0), Some(refuse));
+        assert_eq!(recv_one(&mut client).map(|p| p.0), Some(other_version()));
     }
 }

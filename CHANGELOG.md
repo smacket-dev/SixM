@@ -29,7 +29,8 @@
   proof or password given to one server is useless on any other. The launcher and the game remember each server's key in
   `known-servers.txt`. If it changes, they show the old and the new one, and nothing is sent until the player accepts.
   Relays can't read, change or take over a session. Directory listings carry the key, so a first join by code is checked
-  too. Hosts: back up `sixm-server.key`, and post the `server key` line from the log. Add-on lists are signed with the same key, so
+  too. Hosts: back up `sixm-server.key`, and post the `server key` line from the log. The game takes files and pages
+  only from the server that proved its key, and only signed with it. Add-on lists are signed with the same key, so
   launchers ask about add-ons once more. The server no longer starts if that file can't be read. `revived-bot
   --server-key` checks a server's key. Not verified in game.
 - Vehicle extras (docs/sixm/vehicles.md), **protocol 25** (event 57; protocols 0-24 are refused). Players see each other's

@@ -315,7 +315,7 @@ pub struct Server {
     version: [u16; 3],
     players: BTreeMap<u8, Player>,
     by_addr: HashMap<SocketAddr, u8>,
-    pending: Vec<(SocketAddr, [u8; 16])>,
+    pending: Vec<(SocketAddr, ChannelId, [u8; 16])>,
     /// SixM v0.3: this server's identity scope (Config::identity_scope) and the joins waiting for a proof.
     scope: [u8; 32],
     auth_pending: Vec<PendingAuth>,
@@ -1348,8 +1348,8 @@ impl Server {
         }
         let mut joined_salt = [0u8; 16];
         if !self.cfg.password.is_empty() {
-            let pending = self.pending.iter().find(|(a, _)| *a == from).map(|(_, s)| *s);
-            let salt = pending.or_else(|| self.by_addr.get(&from).map(|id| self.players[id].salt));
+            let pending = self.pending.iter().find(|(a, c, _)| *a == from && *c == channel).map(|(_, _, s)| *s);
+            let salt = pending.or_else(|| self.by_addr.get(&from).map(|id| &self.players[id]).filter(|p| p.conn.channel == channel).map(|p| p.salt));
             let no_hash = *hash == [0; 32];
             match salt {
                 // SixM v0.3: the salt stays pending until the identity proof is in, so a Hello resent because the
@@ -1363,7 +1363,7 @@ impl Server {
                     return;
                 }
                 Some(_) if !no_hash => {
-                    self.pending.retain(|(a, _)| *a != from);
+                    self.pending.retain(|(a, c, _)| *a != from || *c != channel);
                     out.push(self.refuse(from, RefuseReason::Password, "wrong password".into()));
                     return;
                 }
@@ -1375,7 +1375,7 @@ impl Server {
                     if self.pending.len() >= MAX_PENDING {
                         self.pending.remove(0);
                     }
-                    self.pending.push((from, salt));
+                    self.pending.push((from, channel, salt));
                     out.push((raw(Message::Challenge { salt }), from));
                     return;
                 }
@@ -1397,7 +1397,7 @@ impl Server {
             out.push((raw(Message::AuthChallenge { scope: self.scope, nonce: a.nonce }), from));
             return;
         }
-        self.auth_pending.retain(|a| a.addr != from);
+        self.auth_pending.retain(|a| a.addr != from || a.channel != channel);
         let Ok(nonce) = revived_net::identity::random_bytes::<32>() else {
             out.push(self.refuse(from, RefuseReason::Identity, "the server can't make an identity challenge right now".into()));
             return;
@@ -1499,7 +1499,7 @@ impl Server {
         out: &mut Vec<(Packet, SocketAddr)>,
         reserved: &[u8],
     ) {
-        self.pending.retain(|(a, _)| *a != from);
+        self.pending.retain(|(a, c, _)| *a != from || *c != channel);
         let name = clean_name(name);
         // SixM (protocol 27): whoever can use a player's address (a relay, someone on the way) can't push the player out
         // by joining from it. One who has gone quiet makes room, as a router gives the port to someone else.

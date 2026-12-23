@@ -93,7 +93,7 @@ fn run_expecting(known: u8, nat: NatMode, with_relay: bool, download: usize) -> 
         }
         match csock.dial_poll(route.target(t)) {
             Some(Dialed::Ready { from, .. }) => {
-                route.heard(from);
+                route.answered(from);
             },
             Some(Dialed::Changed { .. }) => changed = true,
             _ => {}
