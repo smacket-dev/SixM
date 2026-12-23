@@ -1092,6 +1092,7 @@ impl Scripts {
                 self.fx_seen = false;
                 // The next session must not take this one's last reading for the game as it is then.
                 Arc::make_mut(&mut self.host.0.borrow_mut().snap).body = None;
+                self.host.0.borrow_mut().frozen.clear(); // the game side lets go of everything too
                 if let Ok(mut s) = bridge::SNAPSHOT.lock() {
                     *s = None;
                 }
@@ -1459,7 +1460,6 @@ pub(crate) mod tests {
         bridge::ACTIVE.store(false, Relaxed);
     }
 
-    /// SixM v0.2: map, fire and effect natives become ops; what they read comes from the game side a frame later.
     /// SixM v0.4 (protocol 31): a server script's orders reach the game side without any client script running.
     #[test]
     fn the_servers_orders_cross_to_the_game_side() {
@@ -1523,6 +1523,7 @@ pub(crate) mod tests {
         *bridge::SNAPSHOT.lock().unwrap() = None;
     }
 
+    /// SixM v0.2: map, fire and effect natives become ops; what they read comes from the game side a frame later.
     #[test]
     fn map_fire_and_effect_natives_cross_to_the_game_side() {
         let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

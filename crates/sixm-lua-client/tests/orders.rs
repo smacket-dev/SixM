@@ -184,3 +184,19 @@ fn nothing_outlives_the_session_and_no_order_comes_before_one() {
     assert!(h.frozen.is_empty() && !h.no_control && h.teleports.is_empty());
     assert_eq!((h.player.unwrap().model, g.done()), (5, 0));
 }
+
+#[test]
+fn what_the_session_did_comes_off_even_if_the_game_cannot_at_once() {
+    let mut g = Game::new(|_| {});
+    g.order(PlayerOrder::Freeze { on: true });
+    g.run(100);
+    assert_eq!(g.done(), 1);
+    let me = g.host.borrow_mut().player.take();
+    g.c.on_link_event(&LinkEvent::Closed(CloseReason::Silent));
+    g.run(500);
+    g.c.on_link_event(&LinkEvent::Joined { player_id: 1, players: vec![] });
+    g.rev = 0;
+    g.host.borrow_mut().player = me;
+    g.run(100);
+    assert!(g.host.borrow().frozen.is_empty());
+}

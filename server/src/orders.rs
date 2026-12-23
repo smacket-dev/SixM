@@ -18,6 +18,12 @@ use crate::{LogLine, Player, Server};
 const IN_FLIGHT: usize = 8;
 /// A living player's game that carries nothing out for this long isn't waited for any more: its reports count again.
 pub const STUCK_US: u64 = 20_000_000;
+/// Teleports asked for again and again, none of which gets the player there, hold it at their target for this long.
+const HOLD_US: u64 = 30_000_000;
+/// The most time one report counts for: a paused or lagging game sends none and isn't at fault.
+const REPORT_US: u64 = 5_000_000;
+/// The player got to a teleport's place if its game is through with it and it is this near.
+const THERE_M: f64 = 50.0;
 /// The same function's refusals by one player's game are logged this often.
 const LOG_EVERY_US: u64 = 5_000_000;
 /// A velocity from a script allows its speed for this long after the game took it.
@@ -44,6 +50,20 @@ struct Entry {
     refused: bool,
     /// When the game had it behind it; 0 before.
     settled_us: u64,
+    /// How long the living player's game has reported without doing it, while it was the next in line.
+    waited_us: u64,
+    /// That took [`STUCK_US`]: it neither holds the player nor lets a jump through any more.
+    expired: bool,
+    /// What it took the place of, for when it is refused.
+    before: Lasting,
+}
+
+/// What scripts want of a player until it leaves.
+#[derive(Clone, Debug, Default)]
+struct Lasting {
+    frozen: bool,
+    no_control: Option<u32>,
+    model: Option<(u32, String)>,
 }
 
 /// One player's orders. Lives in its `Player` and moves with it between worlds.
@@ -53,17 +73,14 @@ pub struct Orders {
     queue: VecDeque<Entry>,
     sent: VecDeque<Entry>,
     settled: VecDeque<Entry>,
-    /// When the game last carried something out, was dead, or had nothing to do.
-    moved_on_us: u64,
-    /// Nothing for [`STUCK_US`].
-    stuck: bool,
+    /// When the game last reported.
+    reported_us: u64,
+    /// How long teleports have held the player since it last got to one's place, or died.
+    held_us: u64,
     /// Functions this session's game can't do, and why.
     off: BTreeMap<&'static str, String>,
     logged: BTreeMap<&'static str, u64>,
-    /// What scripts want, until the game refuses.
-    pub(crate) frozen: bool,
-    pub(crate) no_control: Option<u32>,
-    model: Option<(u32, String)>,
+    lasting: Lasting,
     /// The network vehicle it sits in, and the last one it sat in.
     seat: Option<NetId>,
     last_seat: Option<NetId>,
@@ -76,17 +93,14 @@ impl Orders {
 
     /// The place the player is on its way to.
     fn target(&self) -> Option<[f64; 3]> {
-        if self.stuck {
+        if self.held_us >= HOLD_US {
             return None;
         }
-        self.waiting().rev().find_map(|e| e.place)
+        self.waiting().rev().filter(|e| !e.expired).find_map(|e| e.place)
     }
 
     fn heading(&self) -> Option<f32> {
-        if self.stuck {
-            return None;
-        }
-        self.waiting().rev().find_map(|e| match e.order {
+        self.waiting().rev().filter(|e| !e.expired).find_map(|e| match e.order {
             PlayerOrder::Heading { degrees } => Some(degrees),
             _ => None,
         })
@@ -117,8 +131,21 @@ impl Orders {
     }
 
     fn enqueue(&mut self, order: PlayerOrder, resource: &str, place: Option<[f64; 3]>) {
-        self.queue.retain(|e| !order.replaces(&e.order));
-        self.queue.push_back(Entry { rev: 0, order, resource: resource.to_owned(), place, arrived: false, refused: false, settled_us: 0 });
+        let mut before = self.lasting.clone();
+        self.queue.retain(|e| {
+            let replaced = order.replaces(&e.order);
+            if replaced {
+                before = e.before.clone(); // never sent: what was there before it still is
+            }
+            !replaced
+        });
+        self.queue.push_back(Entry { rev: 0, order, resource: resource.to_owned(), place, arrived: false, refused: false, settled_us: 0, waited_us: 0, expired: false, before });
+        match order {
+            PlayerOrder::Freeze { on } => self.lasting.frozen = on,
+            PlayerOrder::Control { on, flags } => self.lasting.no_control = (!on).then_some(flags),
+            PlayerOrder::Model { model } => self.lasting.model = Some((model, resource.to_owned())),
+            _ => {}
+        }
     }
 
     /// May a line about `function` be logged now?
@@ -135,20 +162,19 @@ impl Orders {
     pub(crate) fn restart(&mut self) {
         let old = std::mem::take(self);
         let waiting: Vec<Entry> = old.sent.into_iter().chain(old.queue).filter(|e| !e.refused && e.order != PlayerOrder::ForgetWarps).collect();
-        if let Some((model, res)) = old.model {
+        if let Some((model, res)) = old.lasting.model {
             self.enqueue(PlayerOrder::Model { model }, &res, None);
-            self.model = Some((model, res));
         }
-        if let Some(flags) = old.no_control {
+        if let Some(flags) = old.lasting.no_control {
             self.enqueue(PlayerOrder::Control { on: false, flags }, "server", None);
+        }
+        // Held already: also while a teleport puts it in the air.
+        if old.lasting.frozen && !waiting.iter().any(|e| matches!(e.order, PlayerOrder::Freeze { .. })) {
+            self.enqueue(PlayerOrder::Freeze { on: true }, "server", None);
         }
         for e in waiting {
             self.enqueue(e.order, &e.resource, e.place);
         }
-        if old.frozen && !self.queue.iter().any(|e| matches!(e.order, PlayerOrder::Freeze { .. })) {
-            self.enqueue(PlayerOrder::Freeze { on: true }, "server", None);
-        }
-        (self.frozen, self.no_control) = (old.frozen, old.no_control);
     }
 
     /// The player leaves its routing bucket: its vehicles stay behind. What to tell the game before the new world's
@@ -231,41 +257,25 @@ impl Server {
         if lasts && o.waiting().rev().find(|e| order.replaces(&e.order)).is_some_and(|e| e.order == order) {
             return true;
         }
-        match order {
-            PlayerOrder::Freeze { on } => o.frozen = on,
-            PlayerOrder::Control { on, flags } => o.no_control = (!on).then_some(flags),
-            PlayerOrder::Model { model } => o.model = Some((model, resource.to_owned())),
-            _ => {}
-        }
         o.enqueue(order, resource, place);
         self.orders_hold(id);
         true
     }
 
-    /// Sends waiting orders, once the player has the world they may refer to, and gives up waiting for a game that
-    /// carries nothing out. Called every tick of this world.
+    /// Sends waiting orders, once the player has the world they may refer to. Called every tick of this world.
     pub(crate) fn orders_tick(&mut self, now_us: u64) {
         let look = now_us >= self.next_seats_us;
         if look {
             self.next_seats_us = now_us + SEATS_EVERY_US;
         }
         for p in self.players.values_mut() {
-            let alive = p.fighter.alive() && p.state.is_some_and(|(_, s)| !s.has(flags::DEAD));
-            let o = &mut p.orders;
-            if o.sent.is_empty() || !alive {
-                o.moved_on_us = now_us;
-            } else if !o.stuck && now_us.saturating_sub(o.moved_on_us) >= STUCK_US {
-                o.stuck = true;
-                let e = &o.sent[0];
-                let text = format!("[{}] {} for player #{} ({}): its game hasn't done it in {} s", e.resource, e.order.function(), p.id, p.name, STUCK_US / 1_000_000);
-                self.log.push(LogLine::Order { text });
-            }
             while p.backlog.is_empty() && p.orders.sent.len() < IN_FLIGHT {
                 let Some(e) = p.orders.queue.pop_front() else { break };
-                if let PlayerOrder::Velocity { vel } = e.order {
-                    p.watch.thrown(f64::from(vel[0].hypot(vel[1])), now_us + STUCK_US);
-                }
+                let vel = if let PlayerOrder::Velocity { vel } = e.order { Some(vel) } else { None };
                 let ev = p.orders.send(e);
+                if let Some(vel) = vel {
+                    p.watch.thrown(p.orders.last_rev, f64::from(vel[0].hypot(vel[1])), now_us + STUCK_US);
+                }
                 p.conn.send_event(ev);
             }
             if look {
@@ -280,10 +290,15 @@ impl Server {
         let o = &mut p.orders;
         let known = o.sent.back().is_some_and(|last| reached(last.rev, rev));
         // One jump per order to the order's place, whether or not the game says that it is through with it yet.
-        if let Some(reach) = p.watch.jump(&self.cfg.anticheat, raw.pos, now_us) {
-            let there = |place: [f64; 3]| dist_xy(raw.pos, place) <= reach;
+        if let Some((reach, from)) = p.watch.jump(&self.cfg.anticheat, raw.pos, now_us) {
             let late = o.settled.iter_mut().filter(|e| now_us.saturating_sub(e.settled_us) < LATE_US);
-            let to = o.sent.iter_mut().chain(late).filter(|e| !e.arrived && !e.refused).find(|e| {
+            let to = o.sent.iter_mut().chain(late).filter(|e| !e.arrived && !e.refused && !e.expired).find(|e| {
+                // Before the game says that it is through, a stutter on the way elsewhere isn't the teleport.
+                let through = known && reached(rev, e.rev);
+                let there = |place: [f64; 3]| {
+                    let d = dist_xy(raw.pos, place);
+                    d <= reach && (through || d < (from[0] - place[0]).hypot(from[1] - place[1]))
+                };
                 let vehicle = match e.order {
                     PlayerOrder::Warp { net, .. } => self.net.get(net).map(|e| e.pos),
                     _ => None,
@@ -292,15 +307,18 @@ impl Server {
             });
             if let Some(e) = to {
                 e.arrived = true;
+                o.held_us = 0;
                 p.watch.reset_motion();
             }
         }
         while known && o.sent.front().is_some_and(|e| reached(rev, e.rev)) {
             let mut e = o.sent.pop_front().expect("checked above");
             e.settled_us = now_us;
-            (o.moved_on_us, o.stuck) = (now_us, false);
+            if e.place.is_some_and(|to| dist_xy(raw.pos, to) <= THERE_M) {
+                o.held_us = 0;
+            }
             match e.order {
-                PlayerOrder::Velocity { vel } if !e.refused => p.watch.thrown(f64::from(vel[0].hypot(vel[1])), now_us + THROWN_US),
+                PlayerOrder::Velocity { vel } if !e.refused => p.watch.thrown(e.rev, f64::from(vel[0].hypot(vel[1])), now_us + THROWN_US),
                 PlayerOrder::Warp { net, .. } if raw.vehicle.is_some_and(|v| self.net.get(net).is_some_and(|e| e.model == v.model)) => {
                     (o.seat, o.last_seat) = (Some(net), Some(net));
                 }
@@ -310,6 +328,28 @@ impl Server {
                 o.settled.pop_front();
             }
             o.settled.push_back(e);
+        }
+        // Counted only from what the server holds, not from what the game says of its life: a changed game could stay
+        // at a teleport's target for the others and roam unseen.
+        let since = now_us.saturating_sub(std::mem::replace(&mut o.reported_us, now_us)).min(REPORT_US);
+        if !p.fighter.alive() {
+            o.held_us = 0;
+            return;
+        }
+        if o.holds_place() {
+            o.held_us += since;
+            if o.held_us >= HOLD_US {
+                let text = format!("player #{id} ({}) got to none of the places scripts sent it to in {} s: its own reports count again", p.name, HOLD_US / 1_000_000);
+                self.log.push(LogLine::Order { text });
+            }
+        }
+        if let Some(e) = o.sent.iter_mut().chain(&mut o.queue).find(|e| !e.refused && !e.expired) {
+            e.waited_us += since;
+            if e.waited_us >= STUCK_US {
+                e.expired = true;
+                let text = format!("[{}] {} for player #{id} ({}): its game hasn't done it in {} s", e.resource, e.order.function(), p.name, STUCK_US / 1_000_000);
+                self.log.push(LogLine::Order { text });
+            }
         }
     }
 
@@ -328,15 +368,19 @@ impl Server {
         let o = &mut p.orders;
         let Some(e) = o.sent.iter_mut().chain(&mut o.settled).find(|e| e.rev == rev && !e.refused) else { return };
         e.refused = true;
-        let (order, resource) = (e.order, e.resource.clone());
+        let (order, resource, before) = (e.order, e.resource.clone(), e.before.clone());
         let function = order.function();
-        let newest = !o.waiting().any(|e| order.replaces(&e.order));
+        // The one before it still counts, unless a newer call of the same kind stands on its own.
+        let newer = |e: &&mut Entry| (e.rev == 0 || !reached(rev, e.rev)) && order.replaces(&e.order);
+        let lasting = match o.settled.iter_mut().chain(&mut o.sent).chain(&mut o.queue).find(newer) {
+            Some(e) => &mut e.before,
+            None => &mut o.lasting,
+        };
         match order {
-            // A newer call of the same kind stands on its own.
-            PlayerOrder::Freeze { on } if newest => o.frozen = !on,
-            PlayerOrder::Control { .. } if newest => o.no_control = None,
-            PlayerOrder::Model { .. } if newest => o.model = None,
-            PlayerOrder::Velocity { .. } => p.watch.thrown(0.0, 0),
+            PlayerOrder::Freeze { .. } => lasting.frozen = before.frozen,
+            PlayerOrder::Control { .. } => lasting.no_control = before.no_control,
+            PlayerOrder::Model { .. } => lasting.model = before.model,
+            PlayerOrder::Velocity { .. } => p.watch.not_thrown(rev),
             _ => {}
         }
         let text = match plain(text) {
@@ -360,7 +404,7 @@ impl Server {
         let o = &p.orders;
         let model = o.waiting().rev().find_map(|e| if let PlayerOrder::Model { model } = e.order { Some(model) } else { None });
         let model = model.or(p.state.map(|(_, s)| s.model)).unwrap_or(0);
-        Some((bucket, Controlled { frozen: o.frozen, model, seat: o.seat, last_seat: o.last_seat }))
+        Some((bucket, Controlled { frozen: o.lasting.frozen, model, seat: o.seat, last_seat: o.last_seat }))
     }
 
     /// Orders of player `id` its game hasn't got behind it.

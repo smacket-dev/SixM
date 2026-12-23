@@ -147,6 +147,8 @@ pub struct ClientLink {
     health_rev: Option<u8>,
     /// SixM v0.4 (protocol 31): the newest order behind our game.
     order_rev: u16,
+    /// The newest order received in this session.
+    order_seen: u16,
     /// SixM v0.3 (protocol 9): per speaker, the oldest voice generation still current (from `VoiceEnd`), and our
     /// own receiver epoch. Frames older than either are dropped and counted in `voice_stale`.
     voice_gen: [Option<u8>; 256],
@@ -190,6 +192,7 @@ impl ClientLink {
             mods_asked: None,
             health_rev: None,
             order_rev: 0,
+            order_seen: 0,
             voice_gen: [None; 256],
             voice_epoch: 0,
             voice_stale: 0,
@@ -221,7 +224,11 @@ impl ClientLink {
     /// SixM v0.4 (protocol 31): the game has every `Event::PlayerOrder` up to `rev` behind it, carried out or refused,
     /// and the states sent from now on were read after that.
     pub fn orders_done(&mut self, rev: u16) {
-        self.order_rev = rev;
+        // The game's side may still speak of the session before: that isn't about this session's orders.
+        let known = rev == 0 || (self.order_seen != 0 && crate::proto::order::reached(self.order_seen, rev));
+        if known {
+            self.order_rev = rev;
+        }
     }
 
     /// SixM v0.5 (protocol 19): the mods loaded in our game, for servers that ask. They are sent only when a server
@@ -461,7 +468,7 @@ impl ClientLink {
                 self.clock = ClockSync::new();
                 self.ambient_time = None;
                 self.health_rev = None; // A new session has not applied its initial Health yet.
-                self.order_rev = 0;
+                (self.order_rev, self.order_seen) = (0, 0);
                 self.peers = [PeerSample::Unseen; 256];
                 self.voice_gen = [None; 256];
                 self.voice_epoch = 0;
@@ -534,6 +541,9 @@ impl ClientLink {
                             }
                         }
                         _ => {}
+                    }
+                    if let Event::PlayerOrder { rev, .. } = event {
+                        self.order_seen = rev;
                     }
                     evs.push(LinkEvent::Event(event));
                 }

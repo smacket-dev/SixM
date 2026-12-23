@@ -96,20 +96,27 @@ impl Orders {
 
     /// Once a frame, before scripts run.
     pub(crate) fn tick(&mut self, host: &mut dyn GameHost, now_ms: u64, out: &mut Vec<Event>) {
-        if std::mem::take(&mut self.undo) {
-            self.let_go(host);
+        if self.undo {
+            self.undo = !self.let_go(host);
+            if self.undo {
+                return; // what the last session left comes off before this one begins
+            }
         }
         while let Some(w) = self.queue.front_mut() {
             let step = if w.skip { Step::Done } else { step(w, host, now_ms) };
-            let (rev, order) = (w.rev, w.order);
-            match step {
-                Step::Wait => return,
-                Step::Done => match order {
+            let rev = w.rev;
+            // From when the game was asked: the session may end before it shows.
+            if w.asked.is_some() {
+                match w.order {
                     PlayerOrder::Freeze { on } => self.frozen = on,
                     PlayerOrder::Control { on, .. } => self.no_control = !on,
                     PlayerOrder::Model { .. } => self.model = true,
                     _ => {}
-                },
+                }
+            }
+            match step {
+                Step::Wait => return,
+                Step::Done => {}
                 Step::Refused(why, mut text) => {
                     while text.len() > revived_net::proto::order::MAX_ORDER_WHY {
                         text.pop();
@@ -123,16 +130,13 @@ impl Orders {
     }
 
     /// The session is over: nothing the server did to the player outlives it.
-    fn let_go(&mut self, host: &mut dyn GameHost) {
-        if std::mem::take(&mut self.frozen) {
-            let _ = host.freeze(LOCAL_PED, false);
-        }
-        if std::mem::take(&mut self.no_control) {
-            let _ = host.set_player_control(true, 0);
-        }
-        if std::mem::take(&mut self.model) {
-            let _ = host.set_player_model(None);
-        }
+    /// False if the game can't yet (it is loading, or the player is dead): asked again next frame.
+    fn let_go(&mut self, host: &mut dyn GameHost) -> bool {
+        let still = |r: Result<(), HostError>| matches!(r, Err(HostError::Failed(_)));
+        self.frozen = self.frozen && still(host.freeze(LOCAL_PED, false));
+        self.no_control = self.no_control && still(host.set_player_control(true, 0));
+        self.model = self.model && still(host.set_player_model(None));
+        !(self.frozen || self.no_control || self.model)
     }
 }
 

@@ -105,7 +105,7 @@ impl Field {
             })
             .collect();
         self.w.step(|ci, _| Some(states[ci]));
-        if let Some(id) = self.w.clients[0].link.player_id() {
+        if let Some(id) = self.w.clients.first().and_then(|c| c.link.player_id()) {
             if let Some(at) = self.w.server.player_place(id).and_then(|p| p.1) {
                 if self.places.last() != Some(&at) {
                     self.places.push(at);
@@ -431,4 +431,80 @@ fn a_silent_game_is_not_waited_for_for_ever() {
     assert!(f.at(0)[0] < 100.0, "its own word counts again: {:?}", f.at(0));
     let stuck = f.w.server.log.iter().filter(|l| matches!(l, revived_server::LogLine::Order { text } if text.contains("hasn't done it"))).count();
     assert_eq!(stuck, 1);
+}
+
+/// A changed game that says it is dead now and then can't stay at a teleport's target for the others and roam.
+#[test]
+fn claiming_to_be_dead_does_not_keep_the_hold() {
+    // It never says that it took the server's health either, so the server doesn't take its word for its death.
+    let mut f = Field::new(0);
+    f.w.add(cfg("P0", ""));
+    for _ in 0..60 {
+        f.w.step(|_, _| Some(PlayerState { pos: [1.0, 0.0, 0.0], health: 200, ..Default::default() }));
+    }
+    f.order(0, PlayerOrder::Coords { pos: JAIL });
+    let until = f.w.now + STUCK_US + 3_000_000;
+    let mut n = 0u32;
+    while f.w.now < until {
+        n += 1;
+        f.w.step(|_, _| {
+            let mut s = PlayerState { pos: [1.0, 0.0, 0.0], health: 200, ..Default::default() };
+            s.set(flags::DEAD, n % 100 == 50);
+            Some(s)
+        });
+    }
+    assert!(f.at(0)[0] < 100.0, "{:?}", f.at(0));
+    // The jump it never made isn't kept for later.
+    for _ in 0..60 {
+        f.w.step(|_, _| Some(PlayerState { pos: JAIL, health: 200, ..Default::default() }));
+    }
+    assert_eq!(f.cheats().len(), 1, "{:?}", f.cheats());
+}
+
+#[test]
+fn teleports_that_never_arrive_do_not_hold_for_ever() {
+    let mut f = Field::new(1);
+    f.games[0].host.borrow_mut().nowhere = true;
+    f.games[0].host.borrow_mut().travel_frames = 1_000;
+    let from = f.at(0);
+    let until = f.w.now + 40_000_000;
+    let mut n = 0u32;
+    while f.w.now < until {
+        if n % 50 == 0 {
+            f.order(0, PlayerOrder::Coords { pos: JAIL });
+        }
+        n += 1;
+        f.step();
+    }
+    assert_eq!(f.at(0), from);
+    f.games[0].host.borrow_mut().nowhere = false;
+    f.games[0].host.borrow_mut().travel_frames = 12;
+    f.order(0, PlayerOrder::Coords { pos: JAIL });
+    f.run(250);
+    assert_eq!((f.at(0), f.cheats()), (JAIL, vec![]));
+}
+
+#[test]
+fn a_refused_model_or_freeze_leaves_the_one_before() {
+    let mut f = Field::new(1);
+    f.order(0, PlayerOrder::Model { model: COP });
+    f.order(0, PlayerOrder::Freeze { on: true });
+    f.run(80);
+    f.order(0, PlayerOrder::Model { model: 0xBAD });
+    f.run(200);
+    assert_eq!(f.log.len(), 1, "{:?}", f.log);
+    // A new session still gets the first, and the freeze before the teleport that was under way.
+    f.games[0].host.borrow_mut().nowhere = true;
+    f.order(0, PlayerOrder::Coords { pos: JAIL });
+    f.w.clients[0].link = ClientLink::new(cfg("P0", ""));
+    f.w.clients[0].events.clear();
+    f.games[0] = Game::new();
+    f.games[0].host.borrow_mut().travel_frames = 60;
+    while f.games[0].player().pos != JAIL {
+        f.step();
+        if f.games[0].player().pos == JAIL {
+            assert!(f.games[0].host.borrow().frozen.contains(&LOCAL_PED), "held before it is moved");
+        }
+    }
+    assert_eq!(f.games[0].player().model, COP);
 }

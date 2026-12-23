@@ -119,6 +119,8 @@ pub(super) struct Trainer {
     current: Option<(usize, u32)>,
     /// A model change waiting for its model: (hash, model id, request word, since).
     model_wait: Option<(u64, u32, u16, Instant)>,
+    /// The server's model comes off as soon as the player is out of its vehicle.
+    restore_due: bool,
     /// Bodies made damageable: id -> (body ptr, its group before).
     opened: BTreeMap<u8, (usize, u32)>,
     /// A civilian relationship group the game has (found once).
@@ -289,7 +291,19 @@ impl World {
             m.take()
         });
         if let Some(hash) = asked {
-            self.model_start(local, hash);
+            self.trainer.restore_due = hash.is_none();
+            if hash.is_some() {
+                self.model_start(local, hash);
+            } else {
+                self.model_forget(); // one still loading must not come after the session
+            }
+        }
+        // SAFETY: `local` is the live local ped, as for the menu's own model change.
+        if self.trainer.restore_due && local != 0 && unsafe { engine::ped_vehicle(local) }.is_none() {
+            self.trainer.restore_due = false;
+            if self.trainer.original.is_some() {
+                self.model_restore(local);
+            }
         }
         self.model_step(local);
         self.pvp_view(peers);
@@ -537,13 +551,18 @@ impl World {
             self.trainer.done(format!("{:08x} is not a ped model", hash as u32));
             return;
         };
+        self.model_forget();
+        let word = if engine::model_loaded(info.id) { 0 } else { engine::request_model(info.id) };
+        self.trainer.model_wait = Some((hash, info.id, word, Instant::now()));
+    }
+
+    /// Drops a model change that still waits for its model.
+    fn model_forget(&mut self) {
         if let Some((_, _, word, _)) = self.trainer.model_wait.take() {
             if word != 0 {
                 engine::release_model_request(word);
             }
         }
-        let word = if engine::model_loaded(info.id) { 0 } else { engine::request_model(info.id) };
-        self.trainer.model_wait = Some((hash, info.id, word, Instant::now()));
     }
 
     /// CHANGE_PLAYER_PED onto `new`: camera, controls and wanted level move to it.

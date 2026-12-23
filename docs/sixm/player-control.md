@@ -50,8 +50,8 @@ The player's own game moves its ped, so the server sends it an order. Only that 
 - **Reasons in the log.** If the game can't do it, the server logs the resource, the function and why:
   `[jail] SetPlayerModel for player #3 (Kim) did nothing: 0xbad is not a ped model`. The same function is logged at most
   every 5 seconds per player. A function that the player's game doesn't have isn't sent again in that session.
-- **No answer.** If a living player's game does nothing for 20 seconds, the server logs it and goes by the game's own
-  reports again.
+- **No answer.** If a living player's game keeps reporting but doesn't do an order for 20 seconds, the server logs it and goes
+  by the game's own reports again. The same happens after 30 seconds of teleports that never get the player there.
 
 | When | What happens |
 | --- | --- |
@@ -63,7 +63,7 @@ The player's own game moves its ped, so the server sends it an order. Only that 
 ## Cheat detection
 
 Orders don't turn the [speed and teleport checks](anticheat.md) off. The jump to a teleport's target passes once per call.
-Any other jump is still found, also while a teleport is on its way. After `SetEntityVelocity` the player may be that fast
+Any other jump is still found, also while a teleport is on its way, and so is one more than 20 seconds late. After `SetEntityVelocity` the player may be that fast
 until 10 seconds after its game took it. `SixM.ExemptPlayerMovement` isn't needed for these functions.
 
 ## Limits
@@ -80,6 +80,9 @@ until 10 seconds after its game took it. `SixM.ExemptPlayerMovement` isn't neede
   nearest script-made vehicle of that model within 15 m. Two of the same model side by side can be mixed up. Vehicles that
   no server script made give 0.
 - `SetPlayerModel` makes a new ped, so weapons and clothing may be lost, as in FiveM. Give them again afterwards.
+- **A frozen player is moved without its vehicle.** Freezing is meant for players on foot.
+- **One freeze per player.** Server scripts, client scripts and the admin menu's freeze and noclip share it in the player's
+  game: when one of them lets go, the player is free, though `IsEntityPositionFrozen` on the server may still say true.
 - The `alive`, `deadFlag`, `ragdollFlag` and `clearArea` arguments of `SetEntityCoords` do nothing.
 - Seat -2 (any free seat) isn't supported.
 
