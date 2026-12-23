@@ -126,6 +126,12 @@ function Player(id) end
 ---@return number
 function AddStateBagChangeHandler(key, bagName, handler) end
 
+---Calls `handler` when a matching convar's value changes. `filter` is a name, a pattern such as 'hud:*', or nil for all.
+---@param filter string?
+---@param handler fun(name: string, reserved: any)
+---@return number cookie
+function AddConvarChangeListener(filter, handler) end
+
 json = {}
 ---@param value any
 ---@return string

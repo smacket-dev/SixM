@@ -18,6 +18,7 @@ pub mod captures; // SixM v0.6: moderation screenshots and players' crash report
 pub mod dashboard; // SixM v0.6: local-only web admin dashboard
 pub mod console; // SixM v0.4: console, server.cfg and chat command dispatcher
 pub mod convar; // SixM v0.4: set, setr, sets
+pub mod convar_sync; // SixM v0.4: replicated convars to players (protocol 28)
 pub mod directory; // SixM v0.3: opt-in directory registration, join codes and invitations
 pub mod health; // SixM v0.6: local-only health and metrics endpoint
 pub mod delivery; // SixM v0.4: client scripts sent to players (protocol 6)
@@ -405,6 +406,12 @@ pub struct Server {
     /// SixM v0.4 (protocol 6): the client resources players are told about (the same in every world).
     client_files: std::sync::Arc<delivery::ClientFiles>,
     delivery_stats: delivery::DeliveryStats,
+    /// SixM v0.4 (protocol 28): the convars clients may read (the same in every world), and changes to them on their
+    /// way (convar_sync.rs).
+    client_convars: convar_sync::ClientConvars,
+    convar_changes: convar_sync::ConvarChanges,
+    /// SixM v0.4: the `sets` convars, for the status answer.
+    info_vars: Vec<(String, String)>,
     /// SixM v0.3 (protocol 8): joins between the identity proof and Welcome (connecting.rs).
     connecting: Vec<connecting::Pending>,
     /// SixM v0.3: scripts check joins first (`set_deferrals`).
@@ -531,6 +538,9 @@ impl Server {
             clock_us: 0,
             weapons: Default::default(),
             client_files: Default::default(),
+            client_convars: Default::default(),
+            convar_changes: Default::default(),
+            info_vars: Vec::new(),
             delivery_stats: Default::default(),
             lockdown: Default::default(),
             map: Default::default(),
@@ -1554,6 +1564,7 @@ impl Server {
                     let roster = self.roster_for(id);
                     send_roster_rest(&mut conn, &roster); // SixM v0.3 (protocol 22): first on the session
                     let mut backlog = self.queue_outfits(&mut conn, id);
+                    convar_sync::announce(&self.client_convars, &mut conn); // SixM v0.4 (protocol 28): before the scripts that read them
                     self.client_files.announce(&mut conn); // SixM v0.4: the new session runs client scripts afresh
                     // B124: a restarted game is a fresh world: its broken and looted objects again.
                     self.prepend_objects(&mut backlog);
@@ -1669,6 +1680,7 @@ impl Server {
             }
         }
         let mut backlog = self.queue_outfits(&mut conn, id);
+        convar_sync::announce(&self.client_convars, &mut conn); // SixM v0.4 (protocol 28): before the scripts that read them
         self.client_files.announce(&mut conn); // SixM v0.4 (protocol 6): resources with client scripts
         self.prepend_objects(&mut backlog);
         self.prepend_map(&mut backlog); // SixM v0.2 (protocol 12): the bucket's IPLs, entity sets and doors first
@@ -1964,6 +1976,7 @@ impl Server {
             } else {
                 Vec::new()
             },
+            vars: self.info_vars.clone(),
         }
     }
 

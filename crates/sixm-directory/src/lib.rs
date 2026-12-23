@@ -100,6 +100,7 @@ impl Info {
             pvp: self.pvp,
             ambient: self.ambient,
             player_names: Vec::new(),
+            vars: Vec::new(),
         }
     }
 

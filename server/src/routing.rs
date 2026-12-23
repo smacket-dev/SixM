@@ -240,6 +240,7 @@ impl Server {
         self.clock_us = self.clock_us.max(now_us); // SixM v0.2 (protocol 7)
         self.voice_membership_changes(); // SixM v0.3 (protocol 9): server channel changes drain first
         self.tidy_latent(now_us); // SixM v0.4 (protocol 21)
+        self.send_convar_changes(now_us); // SixM v0.4 (protocol 28)
         out.extend(self.tick_local(now_us));
         for world in self.buckets.values_mut() {
             out.extend(world.tick_local(now_us));
@@ -365,6 +366,9 @@ impl Server {
             w.admissions_paused = self.admissions_paused;
             w.script_commands = self.script_commands.clone();
             w.voice_channels = self.voice_channels.clone(); // SixM v0.3
+            // SixM v0.4: its players' downloads and restarted games need these too.
+            w.client_files = self.client_files.clone();
+            w.client_convars = self.client_convars.clone();
             w.chat_to_scripts = self.chat_to_scripts; // SixM v0.4: stock chat
             w.script_gate = self.script_gate; // SixM v0.2: its hits and pickups wait for scripts too
             let global: Vec<(String, statebag::Entry)> = self.state.keys(BagId::Global).map(|(k, e)| (k.to_owned(), e.clone())).collect();

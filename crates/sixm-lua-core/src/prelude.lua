@@ -174,6 +174,29 @@ function GetConvarInt(name, default)
     return tointeger(v) or floor(v)
 end
 
+function GetConvarFloat(name, default)
+    local v = tonumber(N.convar(tostring(name)))
+    if v == nil then return default end
+    return v + 0.0
+end
+
+-- 'true' and '1', or 'false' and '0'. Anything else reads as the default.
+function GetConvarBool(name, default)
+    local v = N.convar(tostring(name))
+    v = v and v:lower()
+    if v == 'true' or v == '1' then return true end
+    if v == 'false' or v == '0' then return false end
+    return default
+end
+
+-- fn(name, reserved) runs when the convar's value changes, or when this side may no longer read it. The filter is a
+-- name, a pattern such as 'hud:*', or nil for every convar. Returns a cookie.
+function AddConvarChangeListener(filter, fn)
+    if type(fn) ~= 'function' then error('AddConvarChangeListener needs a function', 2) end
+    return N.add_convar_handler(filter ~= nil and tostring(filter) or nil, fn)
+end
+RemoveConvarChangeListener = N.remove_convar_handler
+
 -- Resources.
 GetGameTimer = N.now
 GetInvokingResource = N.invoking

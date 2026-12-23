@@ -546,6 +546,7 @@ impl DnRes {
                 let bag = opt_text(next().as_ref());
                 id(h.add_state_handler(me, key, bag))
             }
+            op::ADD_CONVAR_HANDLER => id(h.add_convar_handler(me, opt_text(next().as_ref()))),
             op::NATIVES => Ok(h.natives(me).iter().map(|n| ScriptValue::str(n)).collect()),
             op::NATIVE => {
                 let path = as_text(next().as_ref(), "the native name")?;

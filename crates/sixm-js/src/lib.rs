@@ -706,6 +706,12 @@ fn natives<'js>(ctx: &Ctx<'js>, me: &Rc<JsRes>, side: Side) -> rquickjs::Result<
     })?)?;
 
     let g = get.clone();
+    n.set("add_convar_handler", Function::new(ctx.clone(), move |ctx: Ctx<'js>, filter: Option<String>, f: Function<'js>| -> rquickjs::Result<u64> {
+        let r = g(&ctx)?;
+        keep(&ctx, &r, f, r.host.add_convar_handler(&r.name, filter))
+    })?)?;
+
+    let g = get.clone();
     n.set("natives", Function::new(ctx.clone(), move |ctx: Ctx<'js>| -> rquickjs::Result<Vec<String>> {
         let r = g(&ctx)?;
         Ok(r.host.natives(&r.name))
