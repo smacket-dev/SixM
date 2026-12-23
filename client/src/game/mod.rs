@@ -77,11 +77,12 @@ pub static LOCAL_SHOTS: std::sync::Mutex<Vec<([f64; 3], [f32; 3], u32)>> = std::
 /// A78/B103: shots other players fired (shooter id, origin, direction, weapon), filled by the
 /// session from Event::Shot, played by the game on the shooter's body.
 pub static REMOTE_SHOTS: std::sync::Mutex<Vec<(u8, [f64; 3], [f32; 3], u32)>> = std::sync::Mutex::new(Vec::new());
-/// A79: hits the local player's shots did to other players' bodies (target id, damage in the
-/// game's health units), filled by the game, to be sent as Event::Hit by the session (B108).
-pub static LOCAL_HITS: std::sync::Mutex<Vec<(u8, u16)>> = std::sync::Mutex::new(Vec::new());
-/// A79: hits other players report on us (shooter id, damage), filled by the session from
-/// Event::Hit (B108), applied to the local player by the game.
+/// A79: hits the local player's shots did to other players' bodies (target id, damage of the server's full bar of
+/// 200, weapon), filled by the game, to be sent as Event::Hit by the session (B108).
+pub static LOCAL_HITS: std::sync::Mutex<Vec<(u8, u16, u32)>> = std::sync::Mutex::new(Vec::new());
+/// A79: hits other players report on us (shooter id, damage of a full bar of 200), filled by the session from
+/// Event::Hit (B108), applied to the local player by the game. SixM v0.2: damage 0 when the server's own health
+/// follows the hit into the game (crates/sixm-lua-client/src/fighter.rs).
 pub static REMOTE_HITS: std::sync::Mutex<Vec<(u8, u16)>> = std::sync::Mutex::new(Vec::new());
 /// A80/B111: outfits of ambient peds the host reported (key, items), each sent once by the host's
 /// game; the session sends them as an ambient-outfit event (B111).

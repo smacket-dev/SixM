@@ -17,7 +17,7 @@ Implementation: [`server/src/anticheat.rs`](../../server/src/anticheat.rs). Test
 | `speed` | Moving faster than `ac_foot_speed` (25 m/s) on foot or `ac_vehicle_speed` (150 m/s) in a vehicle or `ac_aircraft_speed` (250 m/s) in a plane, helicopter or blimp, by more than 60 m in total. The total lets slower movement afterwards make up for it, so a lossy link that delivers several states at once doesn't count. A player counts as driving for 3 s after leaving a vehicle, and as flying for 8 s after leaving an aircraft. The aircraft class is the player's own report, so a lie buys the aircraft limit and no more; the teleport check still holds. | `log` |
 | `teleport` | A jump of more than `ac_teleport_m` (150 m) past what the speed limit allows since the last state. | `log` |
 | `health` | Health over 200 or armor over 100. Coming back to life while the server holds the player dead. With `health_strict = true`, healing past natural regeneration or raising armor without the server. | `log` |
-| `weapons` | Holding, firing or reporting a weapon no script gave (`GiveWeaponToPed`) and since took away. Fists (`ac_allowed_weapons`) are always allowed. Turn it on only when scripts hand out every weapon. | `off` |
+| `weapons` | Holding, firing or reporting a weapon no script gave (`GiveWeaponToPed`) and since took away. Fists (`ac_allowed_weapons`) are always allowed. Turn it on only when scripts hand out every weapon. A weapon a script takes out of the player's hand may count until the player's game has put it away. | `off` |
 | `entities` | Networking more than `ac_entity_rate` (5) entities a second (bursts up to `ac_entity_burst`, 30), a model in `ac_blocked_models`, trying to own more than 256 entities, a bad position, or creating any entity in a locked-down routing bucket. | `log` |
 | `events` | Network events over the budget (20 a second, 8 KiB a second), chunks that don't fit together, events no resource registered with `RegisterNetEvent`, and events whose arguments don't unpack. | `log` |
 | `explosions` | SixM v0.2 (protocol 18): explosions more than 1000 m away or over 10 a second, fires more than 300 m away, over 2 a second or past 16 burning, particle effects more than 500 m away, over 10 a second or past 32 looping, and explosion types listed in `ac_blocked_explosions` (decimal, always refused while `anticheat` is on). See [effects.md](effects.md). | `log` |
@@ -105,5 +105,5 @@ The thresholds were set so legitimate play gives no finding:
   the teleporter was kicked and the event spammer banned on their second strike, and an honest walker and an
   8 m/s sprinter beside them gave nothing.
 
-The real game client doesn't send health revisions, loadouts or network entities yet, so only the movement
-and event checks see real games today. None of it is verified in game.
+The game client sends health revisions, loadouts and the weapon in hand, so the health and weapon checks see real games
+too. It doesn't send network entities yet. None of it is verified in game.

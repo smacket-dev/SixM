@@ -312,7 +312,7 @@ fn loadouts_gate_shots_and_scripts_win() {
     assert!(a.w.server.weapon_stats().loadouts_ignored >= 1);
 }
 
-/// A game that never reports its weapons, as SixM's own today: what scripts give and take says nothing about the rest.
+/// A game that never reports its weapons (its weapon group is off): what scripts give and take says nothing about the rest.
 #[test]
 fn gifts_and_removals_leave_an_unreported_loadouts_other_weapons_alone() {
     use revived_server::weapons::WeaponChange as C;
@@ -526,6 +526,8 @@ fn scripts_see_and_cancel_damage_and_explosions() {
 fn scripts_give_and_remove_weapons() {
     let (mut a, mut console, mut s) = scripted("give");
     let ann = a.id(0);
+    a.w.clients[0].link.send_event(Event::Loadout { rev: 0, current: 0, weapons: vec![] });
+    pump(&mut a, &mut console, &mut s, 2);
     console.run(Source::Console, &format!("arm {ann}"));
     let log = pump(&mut a, &mut console, &mut s, 6);
     assert!(lines(&log, "armed").iter().any(|l| l.ends_with("armed\ttrue")), "{log:?}");

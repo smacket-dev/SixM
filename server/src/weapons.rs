@@ -279,6 +279,40 @@ impl Combatant {
         true
     }
 
+    /// The first report of a session, whatever revision it names (its game may have restarted, and hears no list
+    /// before this: see [`Server::send_loadout`]). What scripts changed until now joins it: weapons given are added
+    /// and those taken away go. A list the server already knew (a player back after a restart, or everything taken
+    /// away) stands instead. True: the player's game must hear the result, under a new revision.
+    pub fn first_loadout(&mut self, rev: u16, current: u32, weapons: &[(u32, u16)]) -> bool {
+        let reported = Loadout::from_wire(current, weapons);
+        let merged = match self.loadout.take() {
+            None => reported.clone(),
+            Some(given) if self.scripts_only => {
+                let mut l = reported.clone();
+                l.weapons.retain(|w, _| !self.denied.contains(w));
+                for (w, ammo) in given.weapons {
+                    let a = l.weapons.entry(w).or_insert(0);
+                    *a = a.saturating_add(ammo);
+                }
+                if given.current != 0 {
+                    l.current = given.current;
+                } else if self.denied.contains(&l.current) {
+                    l.current = 0;
+                }
+                l
+            }
+            Some(known) => known,
+        };
+        self.scripts_only = false;
+        self.denied.clear();
+        let tell = merged != reported || rev != self.loadout_rev;
+        self.loadout = Some(merged);
+        if tell {
+            self.loadout_rev = self.loadout_rev.wrapping_add(1);
+        }
+        tell
+    }
+
     /// A shot with `weapon`: false if the known loadout doesn't hold it (0, no weapon, is never checked).
     /// Counts the ammo down.
     pub fn fire(&mut self, weapon: u32) -> bool {
@@ -631,9 +665,10 @@ impl Server {
         }
     }
 
-    /// The player's loadout, to the player (after a script changed it, or on a new session).
+    /// The player's loadout, to the player (after a script changed it). Nothing before the session's first report:
+    /// until then the list may name only what scripts gave, and the game couldn't tell it from everything it has.
     pub(crate) fn send_loadout(&mut self, id: u8) {
-        let Some(p) = self.players.get_mut(&id) else { return };
+        let Some(p) = self.players.get_mut(&id).filter(|p| p.loadout_reported) else { return };
         let Some(l) = &p.fighter.loadout else { return };
         let ev = Event::Loadout { rev: p.fighter.loadout_rev, current: l.current, weapons: l.to_wire() };
         p.conn.send_event(ev);
@@ -678,14 +713,22 @@ impl Server {
     /// A player's game reported its weapons (handle_local).
     pub(crate) fn loadout_report(&mut self, id: u8, rev: u16, current: u32, weapons: &[(u32, u16)], now_us: u64) {
         let Some(p) = self.players.get_mut(&id) else { return };
-        if !p.loadouts.take(now_us, LOADOUT_RATE, LOADOUT_BURST) || !p.fighter.report_loadout(rev, current, weapons) {
-            self.weapons.loadouts_ignored += 1;
-            return;
-        }
-        p.loadout_reported = true;
+        let tell = if p.loadout_reported {
+            if !p.loadouts.take(now_us, LOADOUT_RATE, LOADOUT_BURST) || !p.fighter.report_loadout(rev, current, weapons) {
+                self.weapons.loadouts_ignored += 1;
+                return;
+            }
+            false
+        } else {
+            p.loadout_reported = true;
+            p.fighter.first_loadout(rev, current, weapons)
+        };
         // SixM v0.8: the first weapon it reports that nobody gave it, if any.
         if let Some(&(w, _)) = weapons.iter().find(|(w, _)| *w != 0 && !p.fighter.given.contains(w) && !self.cfg.anticheat.allowed_weapons.contains(w)) {
             self.watch_weapon(id, w, "reported", now_us);
+        }
+        if tell {
+            self.send_loadout(id);
         }
         self.back_show(id); // SixM v0.2 (protocol 25)
     }
@@ -1021,6 +1064,35 @@ mod tests {
         assert!(c.alive());
         assert_eq!((c.health, c.armor), (MAX_HEALTH, 0));
         assert!(!c.may_respawn(0, 7 * S), "the living don't respawn");
+    }
+
+    #[test]
+    fn the_first_report_joins_what_scripts_changed_before_it() {
+        // Nothing changed: nothing to tell.
+        let mut c = Combatant::default();
+        assert!(!c.first_loadout(0, 5, &[(5, 10)]));
+        // Given and taken before the game said what it holds.
+        let mut c = Combatant::default();
+        c.give(7, 20, true);
+        c.give(5, 4, false);
+        c.remove(6);
+        assert!(c.first_loadout(0, 6, &[(5, 10), (6, 1), (8, 3)]));
+        let l = c.loadout.clone().unwrap();
+        assert_eq!((l.current, l.to_wire()), (7, vec![(5, 14), (7, 20), (8, 3)]));
+        assert!(!c.fire(9), "the list is whole now");
+        assert!(!c.report_loadout(0, 6, &[(6, 1)]), "the game hasn't heard the result yet");
+        // Everything taken away: whatever the game holds goes.
+        let mut c = Combatant::default();
+        c.remove_all();
+        assert!(c.first_loadout(0, 5, &[(5, 10)]));
+        assert_eq!(c.loadout, Some(Loadout::default()));
+        // The game restarted: the server's list stands, and a matching game still learns the revision.
+        let mut c = Combatant::default();
+        c.first_loadout(0, 5, &[(5, 10)]);
+        c.give(7, 1, false);
+        assert!(c.first_loadout(0, 0, &[]));
+        assert_eq!(c.loadout.clone().unwrap().to_wire(), [(5, 10), (7, 1)]);
+        assert!(c.first_loadout(0, 5, &[(5, 10), (7, 1)]));
     }
 
     #[test]

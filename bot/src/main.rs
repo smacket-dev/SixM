@@ -1174,6 +1174,9 @@ fn main() -> ExitCode {
                     if let Some(text) = &args.chat {
                         link.send_event(Event::Chat { id: 0, text: text.clone() });
                     }
+                    // As the game does: the server sends its weapons only after a first report.
+                    let held = (args.weapon != 0).then_some((args.weapon, 9999));
+                    link.send_event(Event::Loadout { rev: 0, current: args.weapon, weapons: held.into_iter().collect() });
                     if args.ambient_host > 0 {
                         link.send_event(Event::AmbientOffer { on: true });
                     }

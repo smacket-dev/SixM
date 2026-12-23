@@ -73,6 +73,10 @@ fn a_contested_pickup_goes_to_one_player_at_20_percent_loss_and_reordering() {
         w.add(cfg(n, ""));
     }
     stand(&mut w, &[], 60);
+    for c in &mut w.clients {
+        c.link.send_event(Event::Loadout { rev: 0, current: 0, weapons: vec![] });
+    }
+    stand(&mut w, &[], 10);
     // 40 pickups 10 m apart, each of its own weapon; all four players stand at each in turn.
     for i in 0..40u32 {
         put(&mut w, 0, i + 1, spec(i as f32 * 10.0, PickupReward::Weapon { weapon: 1000 + i, ammo: 12 }));
