@@ -112,6 +112,18 @@ in ReVIvedMP, so SixM never does it there (`HANDOFF_REPLACE_MS` and `COPIES_REPL
 Outside that window a changed outfit is still dressed on the same body, as before. Copies a player
 takes over as its own NPCs when it becomes the host keep the clothes they have.
 
+Three cases go further (`client/src/game/handoff.rs`, with tests):
+
+- A copy whose body is one of **this game's own NPCs** (claimed when another player took the area over, or
+  store staff standing in for the host's) keeps its clothes during those 15 s and is never removed for them.
+- A **key that comes back for another model** (keys are the low bits of an entity id) starts a new copy, and the
+  old ped's outfit is forgotten. Cars already did this; a ped copy was dressed in the other ped's clothes.
+- If the area gets a **new host halfway through a game tick**, that tick leaves the copies alone. It used to be able
+  to dress the old host's copies in the new host's outfits, since both number their peds the same way.
+
+These were found by reading the code. The crash itself was not reproduced, and the fixes are **not verified
+in game**. `outfit_state` shows `kept_ticks=` and `races=`.
+
 ## Tests
 
 - `cargo test -p revived-server --test session population::`: bucket isolation (off in one bucket,

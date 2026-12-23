@@ -298,6 +298,12 @@ impl Session {
                 if let Ok(mut outfits) = crate::game::REMOTE_OUTFITS.lock() {
                     outfits.clear();
                 }
+                // SixM v0.2 (protocol 24): seats and attachments: this server tells the others', and hears ours.
+                crate::game::forget_stance(None);
+                if let Ok(mut q) = crate::game::STANCE_OUT.lock() {
+                    q.clear();
+                }
+                crate::game::STANCE_JOINS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 self.map = Default::default(); // SixM v0.2 (protocol 12): a new session gets its bucket's state again
                 map_rules::map(|m| m.clear());
                 self.player_id = Some(player_id);
@@ -388,6 +394,19 @@ impl Session {
                 }
                 Some(format!("#{id} outfit: {n} items"))
             }
+            FromNet::Event(Event::Sit { id, scenario }) => {
+                if let Ok(mut m) = crate::game::REMOTE_SITTING.lock() {
+                    if scenario == 0 { m.remove(&id) } else { m.insert(id, scenario) };
+                }
+                Some(if scenario == 0 { format!("#{id} got up") } else { format!("#{id} sits ({scenario:#010x})") })
+            }
+            FromNet::Event(Event::WeaponLook { id, weapon, items }) => {
+                let line = format!("#{id} weapon {weapon:#010x}: {} attachments", items.len());
+                if let Ok(mut m) = crate::game::REMOTE_WEAPON_LOOKS.lock() {
+                    m.insert(id, (weapon, items));
+                }
+                Some(line)
+            }
             FromNet::Event(Event::Shot { id, origin, dir, weapon }) => {
                 if let Ok(mut q) = crate::game::REMOTE_SHOTS.lock() {
                     if q.len() < 64 {
@@ -417,6 +436,7 @@ impl Session {
                 if let Ok(mut m) = crate::game::REMOTE_OUTFITS.lock() {
                     m.remove(&id);
                 }
+                crate::game::forget_stance(Some(id));
                 Some(format!("#{id} {:?} left", self.names.remove(&id).unwrap_or_default()))
             }
             FromNet::Event(Event::PvpState { id, flags, team }) => {
@@ -695,6 +715,10 @@ impl Session {
                     }
                     out.push(ToNet::Chat(text));
                 }
+            }
+            // SixM v0.2 (protocol 24): how we sit and what is fitted to our gun.
+            if let Ok(mut q) = crate::game::STANCE_OUT.lock() {
+                out.extend(q.drain(..).map(ToNet::Raw));
             }
             if let Some(level) = crate::game::WANTED_OUT.lock().ok().and_then(|mut w| w.take()) {
                 out.push(ToNet::Wanted(level));

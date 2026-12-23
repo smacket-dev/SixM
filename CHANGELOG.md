@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Other players now take cover, sit on benches and shoot out of vehicles, and their weapons show what is fitted to them
+  (docs/sixm/stance.md), **protocol 24** (events 104-105, two state flags; protocols 0-23 are refused). Crouching
+  shows at once on a standing player instead of within 2 seconds. Players who join later or change routing bucket see it
+  too. The aim pitch no longer travels in the armor field, where the server read it as armor. An area hand-off no longer
+  dresses an NPC of this game's own again, or a copy in the clothes of another model, either of which could crash the game.
+  `revived-bot --stance` and `--weapon-look` test it without the game. Not verified in game.
 - Add-on vehicles, maps and clothing (docs/sixm/addons.md), no protocol change. Resources stream models, textures and map
   files in GTA VI formats. The launcher puts a server's files in place before the game starts and takes them out when it
   closes. It is off until the player turns it on in Settings > Game, asks once per server, and needs vicerpf's

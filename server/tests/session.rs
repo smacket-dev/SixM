@@ -1435,6 +1435,10 @@ mod sounds;
 #[path = "session/wanted.rs"]
 mod wanted;
 
+// SixM v0.2 (protocol 24): cover, drive-bys, sitting and weapon attachments.
+#[path = "session/stance.rs"]
+mod stance;
+
 // SixM v0.5 (protocol 19): the client mod policy.
 #[path = "session/mods.rs"]
 mod mods;

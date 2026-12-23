@@ -84,7 +84,9 @@ fn urgent(ev: &Event) -> bool {
         // SixM v0.2 (protocol 7): combat can't wait behind bulk data.
         | Event::Projectile { .. } | Event::Explosion { .. } | Event::Health { .. } | Event::Death { .. } | Event::Respawn { .. }
         // SixM v0.2 (protocol 17): a wanted level the server set, and the bucket's rules.
-        | Event::WantedSet { .. } | Event::WantedRules { .. })
+        | Event::WantedSet { .. } | Event::WantedRules { .. }
+        // SixM v0.2 (protocol 24): how another player looks right now.
+        | Event::Sit { .. } | Event::WeaponLook { .. })
 }
 
 impl Connection {

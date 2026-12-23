@@ -85,8 +85,12 @@ impl Path {
         Ok(Self { keys })
     }
 
-    /// A walk round a circle of `radius` m at `speed` m/s, centred on `centre`; for a bot with no file.
+    /// A walk round a circle of `radius` m at `speed` m/s, centred on `centre`; for a bot with no file. At speed 0
+    /// it stands on the centre, facing north.
     pub fn circle(centre: [f64; 3], radius: f64, speed: f64) -> Self {
+        if speed <= 0.0 {
+            return Self { keys: vec![(0.0, PlayerState { pos: centre, health: 200, ..Default::default() })] };
+        }
         let n = 36;
         let period = TAU as f64 * radius / speed;
         let keys = (0..=n)
@@ -266,5 +270,11 @@ mod tests {
             let speed = (s.vel[0].powi(2) + s.vel[1].powi(2)).sqrt();
             assert!((speed - 1.5).abs() < 0.01);
         }
+    }
+
+    #[test]
+    fn circle_at_speed_0_stands_on_its_centre() {
+        let p = Path::circle([100.0, 5.0, 2.0], 10.0, 0.0);
+        assert_eq!((p.sample(0.0).pos, p.sample(77.0).pos, p.sample(3.0).vel), ([100.0, 5.0, 2.0], [100.0, 5.0, 2.0], [0.0; 3]));
     }
 }

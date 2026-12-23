@@ -25,10 +25,13 @@ mod trainer;
 mod script_game; // SixM v0.4: client scripts' game control natives
 #[path = "map_fx.rs"]
 mod map_fx; // SixM v0.2: IPLs, entity sets, doors, script fires and particle effects
+#[path = "posture.rs"]
+mod posture; // SixM v0.2 (protocol 24): cover, sitting, drive-bys and weapon attachments
 #[path = "population.rs"]
 mod population; // SixM v0.2: density, scenarios, ClearArea and the server's ambient removals
 #[path = "vehicle_class.rs"]
 mod vehicle_class; // SixM v0.2 (protocol 11): boats, aircraft and trains
+use super::handoff::Clothes;
 use viper_rt::{
     command::{self as cmd, Args, Handle},
     engine,
@@ -67,6 +70,12 @@ struct Peer {
     jumping: bool,
     climbing: bool,
     crouching: bool,
+    /// SixM v0.2 (protocol 24): in cover, a gun out of the vehicle, where it aims (`PlayerState::aim`), and the
+    /// scenario type it sits in (0 = none).
+    in_cover: bool,
+    drive_by: bool,
+    aim: Option<[f32; 2]>,
+    sitting: u32,
     /// The vehicle the remote player is in, if any (A70).
     vehicle: Option<revived_proto::VehicleState>,
     /// No fresh state from this player for longer than the extrapolation limit (lost link or a
@@ -100,6 +109,7 @@ static LINK: OnceLock<Link> = OnceLock::new();
 // SixM: the session computes body scope from the local player's position.
 pub fn publish(views: &[GhostView], camera: Option<&super::Camera>, interactive: bool, scope: &crate::sixm::streaming::BodyScope) {
     INTERACTIVE.store(interactive, Relaxed);
+    let sitting = super::REMOTE_SITTING.lock().map(|m| m.clone()).unwrap_or_default();
     if let Ok(mut dest) = DESIRED.lock() {
         dest.clear();
         for v in views {
@@ -130,10 +140,14 @@ pub fn publish(views: &[GhostView], camera: Option<&super::Camera>, interactive:
                     vehicle,
                     weapon: v.state.weapon,
                     aiming: v.state.has(revived_proto::flags::AIMING),
-                    aim_pitch: if v.state.has(revived_proto::flags::AIMING) { super::pitch_of(v.state.armor) } else { None },
+                    aim_pitch: v.state.aim.map(|a| a[1]).filter(|_| v.state.has(revived_proto::flags::AIMING)),
                     jumping: v.state.has(revived_proto::flags::JUMPING),
                     climbing: v.state.has(FLAG_CLIMBING),
                     crouching: v.state.has(FLAG_CROUCHING),
+                    in_cover: v.state.has(revived_proto::flags::IN_COVER),
+                    drive_by: v.state.has(revived_proto::flags::DRIVE_BY),
+                    aim: v.state.aim,
+                    sitting: sitting.get(&v.id).copied().unwrap_or(0),
                     tag: None,
                     behind_x: None,
                     dist: f32::NAN,
@@ -672,6 +686,8 @@ struct World {
     mapfx: map_fx::MapFx,
     /// SixM v0.2: population control (population.rs).
     population: population::Population,
+    stance: posture::LocalStance,
+    body_stance: BTreeMap<u8, posture::BodyStance>,
     menu_text: String,
     /// A143: what `root.menu2` shows now (head, rows).
     panel_shown: (String, String),
@@ -702,6 +718,8 @@ struct World {
     rob_sent: Option<Instant>,
     /// P4.7 (0.0.90): copies that are our own peds, taken over when we stopped hosting (A118 claim).
     claimed_keys: BTreeSet<u16>,
+    /// SixM v0.2: copies whose body is one of our own NPCs, by the host's key (absent = made here as a copy).
+    amb_body: BTreeMap<u16, super::handoff::Body>,
     /// Shadows seen away from their copy's spot (counted once each).
     strayed: BTreeSet<usize>,
     /// 0.0.88: when the rogue-copy check last ran.
@@ -1629,25 +1647,24 @@ impl World {
             let aiming = unsafe { cmd::call(&g::IS_AIM_CAM_ACTIVE, &Args::new(), 1).bool() };
             // A105: where the camera looks is where we aim and shoot.
             let cam_aim = super::real::live_camera_aim();
-            match cam_aim {
-                Some((_, f)) if aiming => {
-                    let yaw = (-f[0]).atan2(f[1]);
-                    let pitch = f[2].clamp(-1.0, 1.0).asin();
-                    super::LOCAL_AIM.store(1u64 << 63 | (yaw.to_bits() as u64) << 16 | super::pitch_byte(pitch) as u64, Relaxed);
-                }
-                _ => super::LOCAL_AIM.store(0, Relaxed),
-            }
             // A102: jumping, climbing/vaulting, crouched (bits 33..35; real.rs turns them into state flags).
             let me_h = Handle(unsafe { engine::script_handle(local) });
             let ask = |w: &mut World, hash: u64| w.native(hash).is_some_and(|n| unsafe { cmd::invoke(n, Args::new().handle(me_h), 1).bool() });
             let jumping = ask(self, N_IS_PED_JUMPING);
             let climbing = ask(self, N_IS_PED_CLIMBING) || ask(self, N_IS_PED_VAULTING);
             let ducking = ask(self, N_IS_PED_DUCKING);
+            // SixM v0.2 (protocol 24): cover, a gun out of the vehicle; seats and attachments go out as events.
+            // SAFETY: the live local ped (checked above).
+            let (in_cover, drive_by) = unsafe { self.local_stance(local, held, dead, jumping || climbing) };
+            match cam_aim {
+                Some((_, f)) if aiming || drive_by => super::set_local_aim(Some([(-f[0]).atan2(f[1]), f[2].clamp(-1.0, 1.0).asin()])),
+                _ => super::set_local_aim(None),
+            }
             if ask(self, N_IS_PED_SHOOTING) {
                 SELF_SHOOTING_TICKS.fetch_add(1, Relaxed);
             }
             super::LOCAL_WEAPON.store(
-                1u64 << 63 | (ducking as u64) << 35 | (climbing as u64) << 34 | (jumping as u64) << 33 | (aiming as u64) << 32 | held as u64,
+                1u64 << 63 | (drive_by as u64) << 37 | (in_cover as u64) << 36 | (ducking as u64) << 35 | (climbing as u64) << 34 | (jumping as u64) << 33 | (aiming as u64) << 32 | held as u64,
                 Relaxed,
             );
             // A78/B103: a drop in the held weapon's ammo is a shot we fired.
@@ -1906,14 +1923,18 @@ impl World {
             if bullet_shots() {
                 if let Some(f) = n_bullet {
                     let at = unsafe { engine::position(actor.ptr) };
-                    let len = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt().max(1e-3);
-                    let (fx, fy) = (dir[0] / len, dir[1] / len);
+                    // SixM v0.2 (protocol 24): a body in a vehicle, in cover or on a bench isn't turned to the shot.
+                    let seated = unsafe { engine::ped_vehicle(actor.ptr) }.is_some();
+                    let turns = !seated && !self.body_stance.get(&id).is_some_and(|b| b.holds());
                     // Turn the body to the shot and start the bullet at its gun hand: 0.5 m ahead, 0.2 m to
                     // the right, chest height (the root is at the hips), aimed where the shooter aimed.
-                    let h = (-fx).atan2(fy);
-                    unsafe { engine::set_ped_heading(actor.ptr, h) };
-                    actor.aim = Some((h, Instant::now() + Duration::from_millis(1500)));
-                    let from = Vec3::new(at.x + fx * 0.5 + fy * 0.2, at.y + fy * 0.5 - fx * 0.2, at.z + 0.45);
+                    if turns {
+                        let h = (-dir[0]).atan2(dir[1]);
+                        unsafe { engine::set_ped_heading(actor.ptr, h) };
+                        actor.aim = Some((h, Instant::now() + Duration::from_millis(1500)));
+                    }
+                    let [x, y, z] = super::stance::muzzle([at.x, at.y, at.z], dir, seated);
+                    let from = Vec3::new(x, y, z);
                     // Runner proof (REVIVED_TEST_BULLET_AT_ME=damage): aim at the local player with damage,
                     // so our health dropping shows the bullet is real.
                     let (from, target, damage) = match test_bullet_at_me() {
@@ -1984,6 +2005,10 @@ impl World {
         }
         let n_stand_still = self.native(N_TASK_STAND_STILL);
         let (n_jump, n_climb, n_duck) = (self.native(N_TASK_JUMP), self.native(N_TASK_CLIMB), self.native(N_TASK_DUCK));
+        // SixM v0.2 (protocol 24): taken out while bodies are borrowed below.
+        let posture_natives = self.posture_natives();
+        let mut stances = std::mem::take(&mut self.body_stance);
+        stances.retain(|id, _| streamed(*id));
         for p in peers.iter_mut() {
             p.tag = None;
             if !local_ok || !p.streamed { // SixM: skip creating and driving distant bodies and cars
@@ -2195,6 +2220,10 @@ impl World {
                         }
                     }
                 }
+                if actor.live() && actor.dressed && !p.dead {
+                    // SAFETY: a live, dressed body of ours.
+                    unsafe { stances.entry(p.id).or_default().weapon_look(actor, p.id) };
+                }
                 // Test hook: hurt this body as if our shot did (marks our last shot as now).
                 if let Some((dmg, every)) = self.test_damage_body {
                     if actor.live() && actor.dressed && actor.killed.is_none() && actor.health_seen.is_some()
@@ -2255,6 +2284,10 @@ impl World {
                 if let Some(v) = p.vehicle {
                     // A70: in a vehicle: the car follows their transform, the body sits in it.
                     let body = actor.ptr;
+                    if actor.dressed {
+                        // SAFETY: a live body of ours (dead and gone ones were left out above).
+                        unsafe { stances.entry(p.id).or_default().in_vehicle(&posture_natives, actor, p) };
+                    }
                     self.drive_car(p.id, &v, body, p.velocity);
                     let cam = super::real::live_camera().or(p.camera);
                     let head = [v.pos[0], v.pos[1], v.pos[2] + 1.4];
@@ -2317,6 +2350,15 @@ impl World {
                 let err = (pos.x - p.at.x).hypot(pos.y - p.at.y);
                 let dz = (pos.z - p.at.z).abs();
                 let mut pos = pos;
+                if foot_sync() && actor.dressed && !p.dead {
+                    crumb("body-posture");
+                    // SAFETY: a live, dressed body on foot (vehicles were handled above).
+                    if unsafe { stances.entry(p.id).or_default().on_foot(&posture_natives, actor, p, speed) } {
+                        actor.was_jump = p.jumping;
+                        actor.was_climb = p.climbing;
+                        continue;
+                    }
+                }
                 if foot_sync() && !p.dead && p.vehicle.is_none() {
                     crumb("body-foot");
                     // A102: jumps and climbs play on the body when the player's flag rises; a body that ends
@@ -2502,6 +2544,7 @@ impl World {
                 }
             }
         }
+        self.body_stance = stances;
         let roster: Vec<_> = peers
             .iter()
             .map(|p| super::menu::Player {
@@ -3239,6 +3282,10 @@ impl World {
         let incoming = std::mem::take(&mut self.amb_ped_in);
         if active {
             for e in incoming {
+                // SixM v0.2: as `drop_reused_key` for cars: a key that comes back for a ped of another model.
+                if self.amb_peds.get(&e.key).is_some_and(|(_, old, _, _)| super::handoff::other_ped(old.model, e.model)) {
+                    self.drop_reused_ped_key(e.key);
+                }
                 if let Some(slot) = self.amb_peds.get_mut(&e.key) {
                     slot.1 = e;
                     slot.2 = now;
@@ -3264,6 +3311,7 @@ impl World {
                 if self.claim_until.is_some_and(|t| now < t) && !self.amb_swap.contains_key(&e.key) {
                     if let Some(actor) = self.claim_ped(e.model, at0, is_driver, now) {
                         self.claimed_keys.insert(e.key);
+                        self.amb_body.insert(e.key, super::handoff::Body::Claimed);
                         self.amb_peds.insert(e.key, (actor, e, now, None));
                         PEDS_CLAIMED.fetch_add(1, Relaxed);
                         continue;
@@ -3305,6 +3353,7 @@ impl World {
                                             }
                                         }
                                     }
+                                    self.amb_body.insert(e.key, super::handoff::Body::Staff);
                                     self.amb_peds.insert(e.key, (a, e, now, None));
                                     STAFF_CLAIMED.fetch_add(1, Relaxed);
                                     continue;
@@ -3352,6 +3401,7 @@ impl World {
                     if let Some(items) = super::AMBIENT_OUTFITS_IN.lock().ok().and_then(|m| m.get(&e.key).cloned()) {
                         actor.stream_items(&items);
                     }
+                    self.amb_body.remove(&e.key);
                     self.amb_peds.insert(e.key, (actor, e, now, None));
                     self.amb_peds_made += 1;
                 }
@@ -3375,12 +3425,20 @@ impl World {
         // Outfits that arrive after the ped was made, and dressing in progress.
         let outfits = super::AMBIENT_OUTFITS_IN.lock().map(|m| m.clone()).unwrap_or_default();
         self.amb_outfit_worn.retain(|k, _| self.amb_peds.contains_key(k));
+        self.amb_body.retain(|k, _| self.amb_peds.contains_key(k));
+        // SixM v0.2: the session thread may have named a new host since this tick began: the outfits just read are
+        // then that host's, for its keys, and the copies still the old one's. The next tick drops those first.
+        if AMBIENT_HOST.load(Relaxed) != self.amb_host_prev {
+            HANDOFF_RACES.fetch_add(1, Relaxed);
+            return;
+        }
         self.amb_preset.retain(|k, _| self.amb_peds.contains_key(k));
         let preset_mode = outfit_preset_mode();
         let me_at = unsafe { engine::position(engine::local_ped()) };
         let handoff = self.amb_handoff_at.is_some_and(|t| t.elapsed() < Duration::from_millis(HANDOFF_REPLACE_MS));
         let mut replace: Vec<u16> = Vec::new();
         for (k, (a, _, _, _)) in self.amb_peds.iter_mut() {
+            let body = self.amb_body.get(k).copied().unwrap_or(super::handoff::Body::Made);
             // A115: first the outfit asset the original was dressed from (its body and base clothes), the
             // way the title dresses a ped it has just made: stream the 12-byte reference, wait until it is
             // loaded, apply it. Then (mode 1, or odd keys in the A/B mode) the loose items on top.
@@ -3403,12 +3461,19 @@ impl World {
                 if let Some(r) = r {
                     let st = self.amb_preset.get(k).copied().filter(|(q, _, _)| *q == r);
                     items_too = preset_mode == 1 || (preset_mode == 2 && k % 2 == 1);
-                    match st {
-                        None if handoff && a.dressed && self.amb_preset.contains_key(k) => {
-                            // A different body asset for a copy that is already dressed, just after a hand-off.
+                    // SixM v0.2: another body asset (or the first one) for a copy that is already dressed.
+                    match super::handoff::clothes(body, a.dressed, st.is_none(), handoff) {
+                        Clothes::Replace => {
                             replace.push(*k);
                             continue;
                         }
+                        Clothes::Keep if st.is_none() => {
+                            CLOTHES_KEPT.fetch_add(1, Relaxed);
+                            continue;
+                        }
+                        Clothes::Keep | Clothes::Dress => {}
+                    }
+                    match st {
                         None => {
                             // SAFETY: the title's own call (as its script outfit request makes it).
                             let ok = unsafe { preset_stream(r) };
@@ -3450,11 +3515,12 @@ impl World {
                     // since (A115: the original was still being dressed when it was first captured).
                     let fold = outfit_fold(items);
                     let changed = self.amb_outfit_worn.get(k).is_some_and(|f| *f != fold);
-                    if a.dressed && changed && handoff {
+                    let what = super::handoff::clothes(body, a.dressed, changed, handoff);
+                    if what == Clothes::Replace {
                         replace.push(*k);
                         continue;
                     }
-                    if !a.dressed || changed {
+                    if what == Clothes::Dress {
                         if a.dressed && changed {
                             OUTFITS_REDRESSED.fetch_add(1, Relaxed);
                         }
@@ -5254,8 +5320,11 @@ let full = ped_has_health(ped);
         let Some(generation) = engine::Pool::Peds.slot_of(own) else { return false };
         let Some((mut old, e, seen, extra)) = self.amb_peds.remove(&key) else { return false };
         let mut actor = old.clone_for(own, generation, at);
+        self.amb_body.insert(key, super::handoff::Body::Staff);
+        // SixM v0.2: our own ped comes dressed by the title: not dressed again during a hand-off.
+        let handoff = self.amb_handoff_at.is_some_and(|t| t.elapsed() < Duration::from_millis(HANDOFF_REPLACE_MS));
         // Dressed as the host's ped, as a new copy would be (the store may have dressed ours another way).
-        if let Some(items) = super::AMBIENT_OUTFITS_IN.lock().ok().and_then(|m| m.get(&key).cloned()) {
+        if let Some(items) = super::AMBIENT_OUTFITS_IN.lock().ok().and_then(|m| m.get(&key).cloned()).filter(|_| !handoff) {
             actor.dressed = false;
             actor.stream_items(&items);
         }
@@ -5523,6 +5592,41 @@ let full = ped_has_health(ped);
             car.remove();
             self.park_gone += 1;
         }
+        KEY_REUSED.fetch_add(1, Relaxed);
+    }
+
+    /// SixM v0.2: the same for a ped. The outfit kept under the key goes too if it is the old ped's (a new one may
+    /// have arrived before this update): clothes of one model on another are never tried. A body that is one of
+    /// our own NPCs is let go, not deleted.
+    fn drop_reused_ped_key(&mut self, key: u16) {
+        let Some((mut a, _, _, _)) = self.amb_peds.remove(&key) else { return };
+        a.release_outfit();
+        if a.live() && !self.amb_body.contains_key(&key) {
+            // SAFETY: a live pool ped this game made as a copy.
+            unsafe { engine::delete_ped(a.ptr) };
+        }
+        let worn = self.amb_outfit_worn.remove(&key);
+        let preset = self.amb_preset.remove(&key).map(|p| p.0);
+        if let Ok(mut m) = super::AMBIENT_OUTFITS_IN.lock() {
+            let old = m.get(&key).is_some_and(|l| {
+                let asset = outfit_unpack(l).2.first().copied();
+                (worn.is_none() && preset.is_none()) || worn == Some(outfit_fold(l)) || (asset.is_some() && asset == preset)
+            });
+            if old {
+                m.remove(&key);
+            }
+        }
+        self.amb_body.remove(&key);
+        self.claimed_keys.remove(&key);
+        self.amb_swap.remove(&key);
+        self.amb_ped_scn.remove(&key);
+        self.amb_ped_kill_sent.remove(&key);
+        self.amb_ped_down_sent.remove(&key);
+        self.amb_ped_ko.remove(&key);
+        self.amb_ped_cower.remove(&key);
+        self.amb_copy_health.remove(&key);
+        self.amb_copy_hurt.remove(&key);
+        self.amb_gone += 1;
         KEY_REUSED.fetch_add(1, Relaxed);
     }
 
@@ -7245,6 +7349,9 @@ pub(super) fn body_list(id: u8) -> Option<Vec<[u32; 2]>> {
 pub(super) static OUTFITS_REDRESSED: AtomicU64 = AtomicU64::new(0);
 /// PR 186: copies replaced instead of re-dressed because their outfit changed just after a hand-off.
 pub(super) static COPIES_REPLACED: AtomicU64 = AtomicU64::new(0);
+/// SixM v0.2: ticks an own NPC standing in for the host's kept its clothes, and hand-offs met halfway a tick.
+pub(super) static CLOTHES_KEPT: AtomicU64 = AtomicU64::new(0);
+pub(super) static HANDOFF_RACES: AtomicU64 = AtomicU64::new(0);
 /// A115: body keys added to the title's list by `outfit_allow`, and distinct items that carried one.
 pub(super) static OUTFIT_BODIES_ALLOWED: AtomicU64 = AtomicU64::new(0);
 pub(super) static OUTFIT_ITEMS_BOUND: AtomicU64 = AtomicU64::new(0);
