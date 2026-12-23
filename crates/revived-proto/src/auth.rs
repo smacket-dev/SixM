@@ -131,6 +131,29 @@ pub fn verify_directory(key: &[u8; 32], signature: &[u8; 64], path: &str, body: 
     verify_strict(key, signature, &directory_message(path, body))
 }
 
+// SixM v0.5: signed asset manifests (docs/sixm/assets.md "Signature"). A server signs the manifest of the files it
+// delivers with a key derived from its own secret seed under a fixed scope, so it is unrelated to its directory key.
+// The client's fresh nonce is signed too, so an old manifest can't be passed off as today's.
+
+/// What every manifest signature starts with.
+pub const ASSETS_CONTEXT: &[u8] = b"SixM asset manifest v1\0";
+const ASSETS_SCOPE_LABEL: &[u8] = b"SixM asset scope v1";
+
+fn assets_message(nonce: &[u8; 32], digest: &[u8; 32]) -> Vec<u8> {
+    [ASSETS_CONTEXT, nonce, digest].concat()
+}
+
+/// Server side: (public key, signature) for the manifest whose SHA-256 is `digest`, asked for with `nonce`.
+pub fn sign_assets(master: &[u8; 32], nonce: &[u8; 32], digest: &[u8; 32]) -> ([u8; 32], [u8; 64]) {
+    let key = scoped_key(master, &sha256(ASSETS_SCOPE_LABEL));
+    (key.verifying_key().to_bytes(), key.sign(&assets_message(nonce, digest)).to_bytes())
+}
+
+/// Client side: whether `signature` is `key`'s signature of this manifest for this nonce. Strict, as [`verify_join`].
+pub fn verify_assets(key: &[u8; 32], signature: &[u8; 64], nonce: &[u8; 32], digest: &[u8; 32]) -> bool {
+    verify_strict(key, signature, &assets_message(nonce, digest))
+}
+
 /// The player's `sixm:` identifier on the server whose scope is `scope` (FiveM's `type:value` form): 40 hex
 /// digits of SHA-256(context ‖ scope ‖ key).
 pub fn sixm_identifier(scope: &[u8; 32], key: &[u8; 32]) -> String {
@@ -192,6 +215,20 @@ mod tests {
         // A join proof never passes as a directory request, whatever the bytes.
         let (jk, js) = sign_join(&m, &directory_scope(), &[0; 32]);
         assert!(!verify_directory(&jk, &js, "", &[0; 32]));
+    }
+
+    #[test]
+    fn asset_signatures_bind_key_nonce_and_manifest() {
+        let (m, nonce, digest) = ([3u8; 32], [5u8; 32], [6u8; 32]);
+        let (key, sig) = sign_assets(&m, &nonce, &digest);
+        assert!(verify_assets(&key, &sig, &nonce, &digest));
+        assert!(!verify_assets(&key, &sig, &[7; 32], &digest), "an old answer");
+        assert!(!verify_assets(&key, &sig, &nonce, &[7; 32]), "another manifest");
+        assert!(!verify_assets(&sign_assets(&[4; 32], &nonce, &digest).0, &sig, &nonce, &digest), "another key");
+        assert!(!verify_assets(&[0; 32], &[0; 64], &nonce, &digest), "a weak key");
+        assert_ne!(key, directory_public_key(&m));
+        let (jk, js) = sign_join(&m, &nonce, &digest);
+        assert!(!verify_assets(&jk, &js, &nonce, &digest), "a join proof");
     }
 
     #[test]

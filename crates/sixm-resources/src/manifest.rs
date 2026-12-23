@@ -128,12 +128,11 @@ const UNSUPPORTED: &[(&str, &str)] = &[
     ("server_export", "register exports from script code with exports('name', fn) instead"),
     ("server_exports", "register exports from script code with exports('name', fn) instead"),
     ("provide", "resource aliasing is not supported yet"),
-    ("data_file", "game data files are not supported"),
-    ("data_files", "game data files are not supported"),
+    ("data_file", "the game can't add data files (docs/sixm/addons.md); files in stream/ need no data_file"),
+    ("data_files", "the game can't add data files (docs/sixm/addons.md); files in stream/ need no data_file"),
     ("replace_level_meta", "level metadata replacement is not supported"),
     ("before_level_meta", "level metadata is not supported (deprecated in FiveM)"),
     ("after_level_meta", "level metadata is not supported (deprecated in FiveM)"),
-    ("this_is_a_map", "map resources are not supported yet"),
     ("server_only", "server-only resources are not supported yet; nothing is sent to clients yet anyway"),
     ("escrow_ignore", "asset escrow does not exist in SixM"),
     ("node_version", "the JavaScript runtime has no selectable versions yet"),
@@ -350,6 +349,14 @@ impl Builder {
                 }
                 self.meta(key, v);
             }
+            // SixM v0.5: map files load with the rest of `stream/` when the game starts, so nothing depends on this.
+            "this_is_a_map" => {
+                let Some(v) = self.single(d) else { return };
+                if !matches!(v.to_ascii_lowercase().as_str(), "yes" | "no") {
+                    self.err(d.line, format!("`this_is_a_map` must be 'yes' or 'no', not `{v}`"));
+                }
+                self.meta(key, v);
+            }
             "loadscreen_manual_shutdown" => {
                 let Some(v) = self.single(d) else { return };
                 match v.to_ascii_lowercase().as_str() {
@@ -497,7 +504,7 @@ my_data 'one' { two = 42 }
 
     #[test]
     fn unsupported_directives_are_refused() {
-        for key in ["export 'x'", "exports { 'x' }", "data_file 'A' 'b'", "provide 'x'", "this_is_a_map 'yes'"] {
+        for key in ["export 'x'", "exports { 'x' }", "data_file 'A' 'b'", "provide 'x'"] {
             let e = errors(&format!("{HEAD}{key}"));
             assert!(e[0].contains("is not supported by SixM"), "{key}: {e:?}");
             assert!(e[0].contains("line 3"), "{e:?}");

@@ -45,7 +45,9 @@ launcher, Host offers Public and Private once Settings > You names a directory.
 - **Key.** On first use the server creates `sixm-server.key` in its working folder: a secret seed
   from which its directory key is derived, the same way a player's per-server key is (protocol 3
   identity crypto, [protocol.md](../protocol.md#player-identity-sixm-v03-protocol-3)). Keep it
-  secret and back it up. Losing it gives the server a new join code.
+  secret and back it up. Losing it gives the server a new join code
+  and makes launchers ask again about its [add-ons](addons.md#the-servers-key), which it signs with another key from
+  the same seed.
 - **Heartbeats.** Every 60 seconds the server sends its name, description, tags, player count,
   limit, version, password flag, PvP rule and world sync flag. A heartbeat failing never affects
   the game. A failure is logged once, and heartbeats keep trying every minute.

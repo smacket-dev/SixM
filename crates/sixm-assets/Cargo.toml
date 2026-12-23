@@ -8,5 +8,6 @@ description = "SixM resource file and streamed asset delivery: digest-pinned man
 
 [dependencies]
 sixm-resources = { path = "../sixm-resources" }
+revived-proto = { path = "../revived-proto" } # manifest signatures (SixM v0.5)
 sha2 = "0.10" # MIT OR Apache-2.0: SHA-256 digests (already used by revived-proto and the client)
 getrandom = "0.2" # MIT OR Apache-2.0, already locked: one-time upload tokens (SixM v0.6)

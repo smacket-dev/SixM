@@ -1330,6 +1330,7 @@ name = "sixm-assets"
 version = "0.0.92"
 dependencies = [
  "getrandom 0.2.17",
+ "revived-proto",
  "sha2",
  "sixm-resources",
 ]

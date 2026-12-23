@@ -5,7 +5,7 @@ and what SixM never ships. The rules are enforced in code where noted. See
 [assets.md](assets.md) for how delivery works.
 
 Checked against VODKA v0.7.0 (see [vodka-facts.md](vodka-facts.md)) and its public README on
-2026-12-14.
+2026-12-14, and the mod loader's public notes on 2026-12-22. Not verified in game.
 
 ## What VODKA permits
 
@@ -13,7 +13,8 @@ Checked against VODKA v0.7.0 (see [vodka-facts.md](vodka-facts.md)) and its publ
 | --- | --- | --- |
 | Native code mods (`.dll`, `.asi` in `mods\`) | Loaded before the title from `mods\` and `LARP_MODS_DIR`; `LARP_NO_MODS=1` turns them off. They run with full access to the PC. | **Never delivered.** A server can't send code that runs outside the script sandbox. Players install such mods themselves; a server can [allow, warn about or refuse them at join](client-mods.md). |
 | Replacement shaders | Built into VODKA's own graphics layer by its developers; no user-facing way to add them. | Not delivered. |
-| Added or replaced game assets (vehicles, maps, interiors, clothing, audio, textures) | **No loader.** VODKA's README describes no way to load custom game assets or replace game files, and it runs the title from a copy the player supplies. | Delivered into the cache from `stream/` and checked, **but not loaded** into the game. Loading is turned off until a host build offers a documented way to load added assets; SixM will check the host build before enabling it and refuse on mismatch. |
+| Added or replaced game assets (vehicles, maps, interiors, clothing, textures) | **No loader of its own.** A third-party mod, [vicerpf's mod loader](https://github.com/0x000NULL/vicerpf-modloader) 0.2.5, loaded an added model under VODKA 0.8.1 (its notes, 2026-12-21). | Delivered from `stream/` and checked. [Loaded](addons.md) only when the player installed that loader and turned server add-ons on in the launcher; off otherwise. SixM doesn't ship the loader. |
+| Custom game audio, archives (`.rpf`), new entries in the game's data files | No way to add them that SixM can use. | Not delivered; the server log says why. |
 | Script data (JSON, text, Lua data tables) | Not VODKA's concern. | **Delivered and usable** through `LoadResourceFile`. |
 | UI files (HTML, CSS, JavaScript for the page, images, fonts, sounds for the page) | Not VODKA's concern. | Delivered; usable once the NUI step (roadmap v0.4) draws `ui_page`. |
 
@@ -21,7 +22,8 @@ Checked against VODKA v0.7.0 (see [vodka-facts.md](vodka-facts.md)) and its publ
 
 - **Programs, libraries and anything the operating system runs**: `.exe .dll .asi .sys .drv
   .ocx .cpl .scr .com .msi .msp .bat .cmd .ps1 .psm1 .vbs .vbe .wsf .wsh .hta .lnk .url .reg
-  .jar .so .dylib .sh .appx .msix`. The server leaves them out with a log line and the client
+  .jar .so .dylib .sh .appx .msix`, and compiled game scripts (`.zscript .zsc .ysc`), which run outside SixM's
+  sandbox. The server leaves them out with a log line and the client
   refuses a manifest that lists one (`REFUSED_EXTENSIONS` in `crates/sixm-assets/src/lib.rs`).
 - **Files outside the resource folder**, by path or through links.
 - **Files over the size limits** (256 MiB each and 4 GiB in all by default).
@@ -45,7 +47,8 @@ SixM itself ships no game files and no assets made from them. The test resources
 
 ## When this changes
 
-If a host build gains a way to load added assets, a SixM change must: name the host build it
-was checked on, check that build at startup before enabling the loader (and log why it stays
-off on a mismatch), keep the refused types above refused, and update this page and the asset
-delivery row in [FEATURE-PARITY](FEATURE-PARITY.md).
+If a host build gains its own way to load added assets, a SixM change must: name the host build it
+was checked on, check that build at startup before using it (and log why it stays off on a
+mismatch), keep the refused types above refused, and update this page and the add-on rows in
+[FEATURE-PARITY](FEATURE-PARITY.md). Loading stays the player's choice: the game reads these files
+outside SixM's sandbox.

@@ -3,6 +3,7 @@
 
 #[cfg(windows)]
 pub mod exit;
+pub mod addons; // v0.5: whether the server's add-on vehicles, maps and clothing are loaded
 pub mod assets; // v0.4: resource files and streamed assets over HTTP
 pub mod pause;
 pub mod profile;

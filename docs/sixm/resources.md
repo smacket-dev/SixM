@@ -66,6 +66,7 @@ tables nested more than 32 deep are refused.
 | `ui_page` | One file, which must also be listed in `files`, or an `http://` or `https://` URL. See [Browser UI](nui.md). |
 | `loadscreen` | SixM v0.5: the same forms as `ui_page`; shown while the player joins ([Browser UI](nui.md)). |
 | `loadscreen_manual_shutdown` | `'yes'` keeps the loading screen until `ShutdownLoadingScreenNui()`. |
+| `this_is_a_map` | `'yes'` or `'no'`. Accepted for FiveM resources; map files load with the rest of `stream/` ([add-ons](addons.md)). |
 | `dependency`, `dependencies` | Resource names. Missing dependencies and cycles block the resource and everything that needs it. |
 | `lua54` | Warning only. It is deprecated in FiveM, and all Lua will be 5.4. |
 | Any other key | Custom metadata, as in FiveM: `pizza_topping 'pineapple'`. A table argument is stored as JSON under `<key>_extra`. |
@@ -92,8 +93,7 @@ resource never starts with part of its behaviour silently missing.
 | --- | --- |
 | `export(s)`, `server_export(s)` | Register exports from script code with `exports('name', fn)` instead. |
 | `provide` | Resource aliasing is not supported yet. |
-| `data_file(s)`, `replace_level_meta`, `before_level_meta`, `after_level_meta` | Game data and level metadata are not supported. |
-| `this_is_a_map` | Map resources are not supported yet. |
+| `data_file(s)`, `replace_level_meta`, `before_level_meta`, `after_level_meta` | The game can't add data files or level metadata. [Add-on files](addons.md) in `stream/` need none. |
 | `server_only` | Not supported yet. |
 | `escrow_ignore` | Asset escrow does not exist in SixM. |
 | `node_version`, `use_experimental_fxv2_oal`, `clr_disable_task_scheduler` | FiveM runtime options with no SixM equivalent yet. |

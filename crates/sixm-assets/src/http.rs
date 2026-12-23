@@ -89,6 +89,22 @@ pub struct Response {
     pub start: u64,
     pub etag: Option<String>,
     pub retry_after: Option<u64>,
+    /// SixM v0.5: the server's key and signature on a manifest. Not checked here.
+    pub signed: Option<crate::Signed>,
+}
+
+/// The request header with the client's nonce for a signed manifest, and the answer's key and signature (hex).
+pub const NONCE_HEADER: &str = "X-SixM-Nonce";
+pub const KEY_HEADER: &str = "X-SixM-Key";
+pub const SIGNATURE_HEADER: &str = "X-SixM-Signature";
+
+fn parse_signed(head: &Head) -> Option<crate::Signed> {
+    let key = crate::from_hex(head.header("x-sixm-key")?)?;
+    let (a, b) = head.header("x-sixm-signature")?.split_at_checked(64)?;
+    let mut sig = [0; 64];
+    sig[..32].copy_from_slice(&crate::from_hex(a)?);
+    sig[32..].copy_from_slice(&crate::from_hex(b)?);
+    Some((key, sig))
 }
 
 /// Sends `GET path` to `addr`, starting at byte `from` if it isn't 0, and passes the body to `sink` as it
@@ -102,16 +118,38 @@ pub fn get(
     timeout: Duration,
     sink: &mut dyn FnMut(&[u8]) -> io::Result<()>,
 ) -> io::Result<Response> {
-    get_observed(addr, path, from, max_body, timeout, sink, &mut true)
+    get_observed(addr, path, from, max_body, timeout, None, sink, &mut true)
 }
 
-/// Marks failures retryable by phase only during the exchange before the first response byte.
+/// Longest wait for a whole response head, and for a whole body up to the manifest's size. The socket's timeout only
+/// limits each read, so a server sending a byte now and then could otherwise hold a download for hours.
+const HEAD_TIME: Duration = Duration::from_secs(30);
+const SMALL_BODY_TIME: Duration = Duration::from_secs(120);
+
+/// A reader that gives up at a time that can move.
+struct Until<'a, R> {
+    inner: R,
+    end: &'a std::cell::Cell<Option<std::time::Instant>>,
+}
+
+impl<R: Read> Read for Until<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.end.get().is_some_and(|t| std::time::Instant::now() >= t) {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "the server answers too slowly"));
+        }
+        self.inner.read(buf)
+    }
+}
+
+/// `nonce` asks for a signature. Marks failures retryable by phase only during the exchange before the first response byte.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn get_observed(
     addr: SocketAddr,
     path: &str,
     from: u64,
     max_body: u64,
     timeout: Duration,
+    nonce: Option<&[u8; 32]>,
     sink: &mut dyn FnMut(&[u8]) -> io::Result<()>,
     outside_pre_response: &mut bool,
 ) -> io::Result<Response> {
@@ -125,10 +163,19 @@ pub(crate) fn get_observed(
         SocketAddr::V6(a) => format!("[{}]:{}", a.ip(), a.port()),
     };
     let range = if from > 0 { format!("Range: bytes={from}-\r\n") } else { String::new() };
+    let nonce = nonce.map(|n| format!("{NONCE_HEADER}: {}\r\n", crate::hex(n))).unwrap_or_default();
     *outside_pre_response = false;
-    let sent = write!(s, "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: SixM\r\n{range}Connection: close\r\n\r\n");
+    let sent = write!(s, "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: SixM\r\n{range}{nonce}Connection: close\r\n\r\n");
     // A busy server answers 503 and closes without reading: the write may fail, but its answer is there.
-    read_response(&mut s, sent, max_body, sink, outside_pre_response)
+    let now = std::time::Instant::now();
+    let end = std::cell::Cell::new(Some(now + HEAD_TIME));
+    // Files may be large: their time is up to the caller, who sees every piece.
+    let body_end = (!path.starts_with(crate::BLOB_PREFIX)).then(|| now + SMALL_BODY_TIME);
+    let mut sink = |b: &[u8]| {
+        end.set(body_end);
+        sink(b)
+    };
+    read_response(&mut Until { inner: s, end: &end }, sent, max_body, &mut sink, outside_pre_response)
 }
 
 fn read_response(
@@ -167,7 +214,7 @@ fn read_response(
             .and_then(|(a, _)| a.parse().ok())
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "a 206 without Content-Range"))?;
     }
-    let resp = Response { status, length, start, etag, retry_after };
+    let resp = Response { status, length, start, etag, retry_after, signed: parse_signed(&head) };
     if status != 200 && status != 206 {
         return Ok(resp);
     }
@@ -244,6 +291,18 @@ mod tests {
             }, |_| panic!("unexpected retry"));
             assert!(matches!(r, Err(SyncError::Network(ref e)) if e.kind() == expected), "{r:?}");
         }
+    }
+
+    #[test]
+    fn a_trickling_server_is_given_up_on() {
+        let end = std::cell::Cell::new(Some(std::time::Instant::now() + Duration::from_secs(60)));
+        let mut r = Until { inner: &b"HTTP"[..], end: &end };
+        let mut b = [0u8; 1];
+        assert_eq!(r.read(&mut b).unwrap(), 1);
+        end.set(Some(std::time::Instant::now()));
+        assert_eq!(r.read(&mut b).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        end.set(None);
+        assert_eq!(r.read(&mut b).unwrap(), 1);
     }
 
     #[test]
