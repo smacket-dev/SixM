@@ -282,3 +282,14 @@ Pull request numbers and commits from here on refer to this repository.
 
   To check in game: set armor from the F8 menu and from a script and watch the armor bar, then call
   `ClearPedTasksImmediately` on a ped in a scenario.
+
+## 2026-12-23 — The server's weapons and health in the game client
+
+- The Windows client applies the server's weapons, ammo, health, armour, deaths and revivals, and reports its own weapons.
+  **Not verified in game:** there was no PC with the game. The decisions are tested against a mock game, and with the real
+  server at 20% loss with reordering. The Windows code was type-checked with
+  `cargo check -p revived --tests --examples --target x86_64-pc-windows-gnu`.
+- The armour calls of 2026-12-23 above were changed to what both databases describe: read with `0x8A0D044446E8FB87`
+  `(ped, slot)` and its maximum with `0x9B2B5774602469A3`, both floats, and set with `0xC3357AF4A6E5DEC9`
+  `(ped, value, slot)`, slot 0. A reading that can't be armour, or that is the ped's health, turns armour off with a log line.
+- What to check in game is listed in [weapons.md](../weapons.md#in-the-game).

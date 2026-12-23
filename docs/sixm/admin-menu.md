@@ -110,9 +110,8 @@ JavaScript scripts get them too (typings in `crates/sixm-js/types`).
 - **Spectating needs GTA VI's camera.** The camera isn't mapped for build 1.0.2.1, so in the game the Spectate
   button says it isn't available and suggests Go to. It works against the mock game and will in the game once the
   camera is mapped.
-- **Revive.** The server brings the player back and tells every game, but SixM's game client doesn't apply the
-  server's respawn yet ([weapons.md](weapons.md#not-yet)), so in game a revived player still follows GTA VI's own
-  respawn.
+- **Revive.** The server brings the player back and its game gets it up where it lies ([weapons.md](weapons.md#in-the-game)).
+  Not verified in game. If that call is off in the game, the player follows GTA VI's own respawn.
 - **Freeze and noclip** hold the character by putting it back every frame. How that looks in GTA VI (animations,
   falling) is still to check in game.
 - **Bans** go on the server's own ban list by `sixm:` identifier and are enforced at admission, so they hold after

@@ -249,7 +249,8 @@ pub fn run(
                 Ok(ToNet::Outfit(items)) => link.send_event(Event::Outfit { id: 0, items }),
                 Ok(ToNet::BackWeapons(weapons)) => link.send_event(Event::BackWeapons { id: 0, weapons }),
                 Ok(ToNet::Shot { origin, dir, weapon }) => link.send_event(Event::Shot { id: 0, origin, dir, weapon }),
-                Ok(ToNet::Hit { target, damage }) => link.send_event(Event::Hit { id: 0, target, damage, weapon: 0, component: 0, flags: 0, time_ms: 0 }), // SixM v0.2: the game client doesn't report weapons yet
+                Ok(ToNet::HealthApplied(rev)) => link.health_applied(rev),
+                Ok(ToNet::Hit { target, damage, weapon }) => link.send_event(Event::Hit { id: 0, target, damage, weapon, component: 0, flags: 0, time_ms: 0 }),
                 Ok(ToNet::AmbientOffer(on)) => link.send_event(Event::AmbientOffer { on }),
                 Ok(ToNet::AmbientOutfit { key, items }) => link.send_event(Event::AmbientOutfit { key, items }),
                 Ok(ToNet::AmbientKill { key, how }) => link.send_event(Event::AmbientKill { key, how }),

@@ -41,6 +41,7 @@ const CLIENT_PRELUDE: &str = include_str!("client.lua");
 
 pub mod captures; // SixM v0.6: screenshots and crash reports
 mod voice; // SixM v0.3: voice natives (protocol 9)
+mod fighter; // SixM v0.2: the server's health and weapons in this game
 mod effects; // SixM v0.2: explosions, fires and particle effects (protocol 18)
 mod game;
 mod nui; // SixM v0.5: browser UI natives
@@ -49,12 +50,13 @@ pub mod map; // SixM v0.2 (protocol 12): the server's map state for the player's
 pub mod keys;
 
 pub use effects::{DEFAULT_PTFX_ASSET, MAX_TRACKED as MAX_TRACKED_EFFECTS};
+pub use fighter::Vitals;
 pub use game::{hash_key, MAX_BLIPS, MAX_DRAWS};
 pub use nui::{CALLBACK_EVENT_PREFIX, NUI_JSON};
 pub use sixm_nui;
 pub use host::{
     remote_ped, remote_player, AnimPlay, AttachTo, ScenarioPlay, BONE_TAG, REMOTE_PED_BASE,
-    Align, Anchor, Blip, BlipAt, BlipInfo, ClearArea, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, Frame, FxAt, GameHost, HostError, HostResult, Key, Mapper, Marker,
+    Align, Anchor, Blip, BlipAt, BlipInfo, ClearArea, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, Frame, FxAt, GameHost, HostError, HostResult, Key, LocalBody, Mapper, Marker,
     MockArms, MockHost, ModelInfo, Ptfx, SoundHandle, SoundSource, SoundSpec, TextStyle, VehicleControl, Weather, FIRST_BLIP, LOCAL_PED,
 };
 pub use keys::{Device, KeyMapping, Rebind};
@@ -137,6 +139,8 @@ pub(crate) struct ClientSide {
     anims: RefCell<game::anim::Book>,
     /// SixM v0.2 (protocol 26): the server's pickups and their props (game/pickup.rs).
     pickups: RefCell<game::pickup::Props>,
+    /// SixM v0.2: the server's health and weapons for the local player (fighter.rs).
+    fighter: RefCell<fighter::Fighter>,
     /// SixM v0.2 (protocol 17): other players' wanted levels as the server relays them, the wanted rules of this
     /// player's routing bucket (max, services off), and the limits client scripts set on top of them.
     wanted_seen: RefCell<BTreeMap<u8, u8>>,
@@ -365,6 +369,7 @@ impl ClientScripts {
             fx: RefCell::default(),
             anims: RefCell::default(),
             pickups: RefCell::default(),
+            fighter: RefCell::default(),
             wanted_seen: RefCell::new(BTreeMap::new()),
             wanted_server: Cell::new((revived_net::proto::MAX_WANTED_LEVEL, 0)),
             wanted_script: Cell::new((revived_net::proto::MAX_WANTED_LEVEL, 0)),
@@ -611,6 +616,12 @@ impl ClientScripts {
     /// Feed it every [`LinkEvent`] from the connection, in order.
     pub fn on_link_event(&mut self, ev: &LinkEvent) {
         match ev {
+            LinkEvent::Joined { player_id, .. } => self.side.fighter.borrow_mut().reset(Some(*player_id)),
+            LinkEvent::Closed(_) => self.side.fighter.borrow_mut().reset(None),
+            LinkEvent::Event(e) => self.side.fighter.borrow_mut().on_event(e),
+            _ => {}
+        }
+        match ev {
             LinkEvent::Joined { player_id, players } => {
                 self.side.me.set(Some(*player_id));
                 let mut p = self.side.players.borrow_mut();
@@ -793,10 +804,24 @@ impl ClientScripts {
         game::pickup::counts(&self.side)
     }
 
+    /// SixM v0.2: what the player's states must say about its health and life; `None` while the game hasn't applied
+    /// the server's yet. The revision goes to [`revived_net::ClientLink::health_applied`].
+    pub fn vitals(&self) -> Option<Vitals> {
+        self.side.fighter.borrow().vitals()
+    }
+
+    /// SixM v0.2: the server's health is written into this game: a `Hit` must not take any off as well.
+    pub fn holds_health(&self) -> bool {
+        self.side.fighter.borrow().holds_health(&**self.side.host.borrow())
+    }
+
     /// Once a frame: runs due threads and timeouts at `now_ms` (what `GetGameTimer` returns), then returns
     /// the events to send to the server, in order.
     pub fn tick(&mut self, now_ms: u64) -> Vec<Event> {
         self.side.host.borrow_mut().begin_frame();
+        // Before scripts, so a script's own change in the same frame comes last.
+        self.side.fighter.borrow_mut().tick(&mut **self.side.host.borrow_mut(), now_ms, &mut self.outbox);
+        self.log.append(&mut self.side.fighter.borrow_mut().log);
         game::anim::tick(&self.side, now_ms);
         game::pickup::tick(&self.side, now_ms);
         self.log.append(&mut self.side.pickups.borrow_mut().log);
