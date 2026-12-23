@@ -3,12 +3,18 @@
 -- (docs.fivem.net/natives, server/CFX); behaviour notes are in docs/sixm/scripting.md.
 local N = ...
 
-local tonumber, type, setmetatable, error, sqrt = tonumber, type, setmetatable, error, math.sqrt
+local tostring, tonumber, type, setmetatable, error, sqrt = tostring, tonumber, type, setmetatable, error, math.sqrt
 local fmt = string.format
 local VEHICLE, PED, OBJECT = 1, 2, 3
 -- vector3 comes from the shared engine prelude (sixm-lua-core).
 
 GetHashKey = N.hash
+
+-- Convars. Each stands for a console command (set, setr, sets) and follows its rules: the last one decides who reads
+-- the convar. A refused write is logged, and scripts read the old value again.
+function SetConvar(name, value) N.set_convar('set', tostring(name), tostring(value)) end
+function SetConvarReplicated(name, value) N.set_convar('setr', tostring(name), tostring(value)) end
+function SetConvarServerInfo(name, value) N.set_convar('sets', tostring(name), tostring(value)) end
 
 -- Creation. isNetwork and the mission flags are accepted and ignored: every server-made entity
 -- is networked and kept until deleted or its resource stops.

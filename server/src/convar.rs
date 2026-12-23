@@ -5,18 +5,24 @@
 //! `set` makes a server-only convar, `setr` one that clients may read (replicated), and `sets`
 //! one shown in the server's public details (server info). Where the public pages are silent,
 //! SixM chose the strict option: the last command to set a convar decides its kind, names ignore
-//! case, and startup-only convars refuse changes once `server.cfg` has run. See
+//! case, and startup-only convars refuse changes once `server.cfg` has run. `convar_sync.rs` sends them out. See
 //! docs/sixm/console.md.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
+use revived_net::proto::convar;
+pub use revived_net::proto::convar::valid_convar_name as valid_name;
+
 /// At most this many convars.
-pub const MAX_CONVARS: usize = 1024;
+pub const MAX_CONVARS: usize = convar::MAX_CONVARS;
 /// A name is 1 to this many bytes.
-pub const MAX_NAME: usize = 64;
+pub const MAX_NAME: usize = convar::MAX_CONVAR_NAME;
 /// A value is at most this many bytes.
-pub const MAX_VALUE: usize = 4096;
+pub const MAX_VALUE: usize = convar::MAX_CONVAR_VALUE;
+/// SixM v0.4 (protocol 28): names and values of all replicated convars together take at most this many bytes, as every
+/// joining player waits for them.
+pub const MAX_REPLICATED_BYTES: usize = 32 * 1024;
 
 /// Who may read a convar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +53,20 @@ impl Kind {
             "sets" => Some(Kind::ServerInfo),
             _ => None,
         }
+    }
+}
+
+/// Whether a convar stays on the server although `kind` would show it to others: the server's own `sv_` settings with
+/// `setr` (no client reads them), and names that say they hold a secret with either.
+pub fn withheld(kind: Kind, name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let own = name.starts_with("sv_") || name.starts_with("sixm_");
+    let secret = matches!(name.as_str(), "rcon_password" | "steam_webapikey" | "mysql_connection_string")
+        || own && ["password", "secret", "token", "licensekey", "apikey"].iter().any(|w| name.contains(w));
+    match kind {
+        Kind::Server => true,
+        Kind::Replicated => secret || name.starts_with("sv_"),
+        Kind::ServerInfo => secret,
     }
 }
 
@@ -87,13 +107,8 @@ pub struct Convars {
     sealed: bool,
     /// Lower-case names changed since the last [`Convars::take_changed`], in order, once each.
     changed: Vec<String>,
-}
-
-/// A name is letters, digits and `_ - . :`, at most [`MAX_NAME`] bytes.
-pub fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= MAX_NAME
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+    /// Goes up with every change.
+    revision: u64,
 }
 
 impl Convars {
@@ -119,6 +134,12 @@ impl Convars {
             return Err(format!("there are already {MAX_CONVARS} convars"));
         }
         let new = Convar { name: name.to_string(), value: value.to_string(), kind };
+        if kind == Kind::Replicated && !withheld(kind, name) {
+            let others: usize = self.replicated().filter(|c| !c.name.eq_ignore_ascii_case(name)).map(|c| c.name.len() + c.value.len()).sum();
+            if others + name.len() + value.len() > MAX_REPLICATED_BYTES {
+                return Err(format!("replicated convars may take {MAX_REPLICATED_BYTES} bytes together, and {name} doesn't fit"));
+            }
+        }
         let changed = match self.vars.get_mut(&key) {
             Some(old) if old.value == new.value && old.kind == new.kind => false,
             Some(old) => {
@@ -132,6 +153,7 @@ impl Convars {
                 true
             }
         };
+        self.revision += u64::from(changed);
         if changed && !self.changed.contains(&key) {
             self.changed.push(key);
         }
@@ -153,14 +175,19 @@ impl Convars {
         self.vars.values()
     }
 
-    /// The convars clients may read: `setr`.
+    /// The convars clients are sent: `setr`, without what is [`withheld`].
     pub fn replicated(&self) -> impl Iterator<Item = &Convar> {
-        self.vars.values().filter(|c| c.kind == Kind::Replicated)
+        self.vars.values().filter(|c| c.kind == Kind::Replicated && !withheld(c.kind, &c.name))
     }
 
-    /// The convars for the server's public details: `sets`.
+    /// The convars for the server's public details: `sets`, without what is [`withheld`].
     pub fn server_info(&self) -> impl Iterator<Item = &Convar> {
-        self.vars.values().filter(|c| c.kind == Kind::ServerInfo)
+        self.vars.values().filter(|c| c.kind == Kind::ServerInfo && !withheld(c.kind, &c.name))
+    }
+
+    /// A number that is different after every change.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Startup is over: startup-only convars such as `sv_maxClients` refuse changes from now on.
@@ -187,8 +214,9 @@ mod tests {
         assert_eq!(c.replicated().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["game_mode"]);
         assert_eq!(c.server_info().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["tags"]);
         assert_eq!(c.value("SV_SECRET"), Some("a"));
-        // setr on a server convar makes it replicated; set makes it server-only again.
+        // setr on a server convar makes it replicated (an sv_ one still stays here); set makes it server-only again.
         assert!(c.set(Kind::Replicated, "SV_SECRET", "a").unwrap());
+        assert_eq!(c.replicated().count(), 1);
         assert_eq!(c.get("sv_secret").unwrap().kind, Kind::Replicated);
         assert_eq!(c.get("sv_secret").unwrap().name, "sv_Secret");
         assert!(c.set(Kind::Server, "sv_secret", "a").unwrap());
@@ -196,6 +224,38 @@ mod tests {
         assert!(!c.set(Kind::Server, "sv_secret", "a").unwrap(), "same value and kind is no change");
         assert_eq!(c.take_changed(), ["sv_secret", "game_mode", "tags"]);
         assert!(c.take_changed().is_empty());
+    }
+
+    #[test]
+    fn secrets_and_server_settings_are_never_shown_to_others() {
+        let mut c = Convars::default();
+        for kind in [Kind::Server, Kind::Replicated, Kind::ServerInfo] {
+            for name in ["sv_licenseKey", "SV_tebexSecret", "sixm_dashboardPassword", "rcon_password", "steam_webApiKey", "mysql_connection_string"] {
+                c.set(kind, name, "s3cret").unwrap();
+                assert_eq!((c.replicated().count(), c.server_info().count()), (0, 0), "{name} {kind:?}");
+            }
+        }
+        c.set(Kind::Replicated, "sv_projectName", "Drift").unwrap();
+        assert_eq!(c.replicated().count(), 0, "sv_ settings are the server's");
+        c.set(Kind::ServerInfo, "sv_projectName", "Drift").unwrap();
+        assert_eq!(c.server_info().count(), 1, "but it may name itself in public");
+        c.set(Kind::Replicated, "hud:tokenColour", "red").unwrap();
+        assert_eq!(c.replicated().count(), 1);
+    }
+
+    #[test]
+    fn replicated_convars_share_a_size_limit() {
+        let mut c = Convars::default();
+        let big = "x".repeat(MAX_VALUE - 2);
+        for i in 0..MAX_REPLICATED_BYTES / MAX_VALUE {
+            c.set(Kind::Replicated, &format!("r{i}"), &big).unwrap();
+        }
+        assert!(c.set(Kind::Replicated, "one_more", "1").unwrap_err().contains("together"));
+        assert_eq!(c.get("one_more"), None);
+        c.set(Kind::Server, "one_more", &big).unwrap();
+        assert!(c.set(Kind::Replicated, "one_more", &big).is_err(), "nor by changing its kind");
+        c.set(Kind::Replicated, "r0", "small").unwrap();
+        c.set(Kind::Replicated, "one_more", "1").unwrap();
     }
 
     #[test]

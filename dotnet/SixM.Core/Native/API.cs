@@ -26,6 +26,18 @@ namespace CitizenFX.Core.Native
 
         public static void RemoveStateBagChangeHandler(int cookie) => Runtime.Unregister(unchecked((ulong)(uint)cookie));
 
+        /// <summary>Calls <paramref name="handler"/> <c>(string name, dynamic reserved)</c> when a matching convar's value
+        /// changes. The filter is a name, a pattern such as <c>hud:*</c>, or null for every convar. Returns the cookie for
+        /// <see cref="RemoveConvarChangeListener"/>.</summary>
+        public static int AddConvarChangeListener(string? filter, Delegate handler)
+        {
+            var what = "convar change listener";
+            var id = Runtime.Register(Op.AddConvarHandler, Calls.Handler(Calls.For(handler, what), what), filter);
+            return unchecked((int)id);
+        }
+
+        public static void RemoveConvarChangeListener(int cookie) => Runtime.Unregister(unchecked((ulong)(uint)cookie));
+
         /// <summary>Sends an event to player <paramref name="target"/> (a server ID), or to everyone with -1.</summary>
         public static void TriggerClientEvent(string eventName, object target, params object?[] args)
             => Native.InvokeVoid("TriggerClientEvent", Native.Concat(new object?[] { eventName, target }, args));

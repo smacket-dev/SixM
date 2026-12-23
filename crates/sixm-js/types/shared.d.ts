@@ -82,6 +82,12 @@ declare function RegisterCommand(name: string, handler: (source: number, args: s
 declare function ExecuteCommand(commandString: string): void;
 declare function GetConvar(name: string, defaultValue: string): string;
 declare function GetConvarInt(name: string, defaultValue: number): number;
+declare function GetConvarFloat(name: string, defaultValue: number): number;
+/** 'true' and '1' read as true, 'false' and '0' as false, anything else as `defaultValue`. */
+declare function GetConvarBool(name: string, defaultValue: boolean): boolean;
+/** Calls `handler` when a matching convar's value changes. `filter` is a name, a pattern such as 'hud:*', or null for all. Returns a cookie. */
+declare function AddConvarChangeListener(filter: string | null, handler: (name: string, reserved: any) => void): number;
+declare function RemoveConvarChangeListener(cookie: number): void;
 
 // Resources.
 declare function GetCurrentResourceName(): string;

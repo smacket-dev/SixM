@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use sixm_lua::{Bag, Limits, LuaRuntime, ScriptValue, StateWrite};
+use sixm_lua::{Bag, ConsoleCall, ConvarKind, Limits, LuaRuntime, ScriptValue, StateWrite};
 use sixm_resources::{Manager, Runtime};
 
 /// (name, extra manifest lines, [(file, text)]); every file is a server script, in order.
@@ -163,6 +163,54 @@ fn javascript_runs_threads_events_exports_commands_and_convars_beside_lua() {
     m.runtime_mut().trigger_net_event(3, "race:join", vec![ScriptValue::str("elegy")]);
     m.runtime_mut().trigger_net_event(3, "race:finish", vec![ScriptValue::str("cheat"), ScriptValue::Int(1)]);
     assert_eq!(log(&mut m), ["race: join from 3 elegy"]);
+}
+
+#[test]
+fn both_languages_read_write_and_watch_convars() {
+    let lua = r#"
+        print(GetConvarFloat('Grip', 1.0), GetConvarFloat('word', 1.5), GetConvarBool('on', false), GetConvarBool('off', true), GetConvarBool('word', true), GetConvarInt('GRIP', 3))
+        local cookie = AddConvarChangeListener('mode', function(name, reserved) print('lua', name, GetConvar(name, '-'), reserved) end)
+        AddConvarChangeListener(nil, function(name) if name == 'stop' then RemoveConvarChangeListener(cookie) end end)
+        AddConvarChangeListener('mode', function() error('broken listener') end)
+        print(pcall(AddConvarChangeListener, 'mode', 5))
+        SetConvar('n', 5)
+        print(GetConvar('N', '-'), pcall(SetConvar, 'n', ('x'):rep(5000)))
+    "#;
+    let js = r#"
+        console.log(GetConvarFloat('grip', 1), GetConvarBool('on', false), GetConvarBool('missing', true));
+        const cookie = AddConvarChangeListener('mo*', (name, reserved) => console.log('js', name, GetConvar(name, '-'), reserved));
+        on('js:off', () => RemoveConvarChangeListener(cookie));
+        SetConvarReplicated('js:x', 'yes');
+        console.log(GetConvar('js:x', '-'));
+    "#;
+    let dir = folder(&[("mix", "", &[("a.lua", lua), ("b.js", js)])]);
+    let mut m = manager(&dir, Limits::default());
+    for (n, v) in [("grip", "0.5"), ("word", "fast"), ("on", "1"), ("off", "False")] {
+        m.runtime_mut().convar(n, v);
+    }
+    ensure(&mut m, "mix");
+    let l = log(&mut m);
+    assert_eq!(l[0], "mix: 0.5\t1.5\ttrue\tfalse\ttrue\t0");
+    assert!(l[1].contains("false") && l[1].contains("needs a function"), "{l:?}");
+    assert!(l[2].starts_with("mix: 5\tfalse") && l[2].contains("at most 64 bytes and values 4096"), "{l:?}");
+    assert_eq!(l[3..], ["mix: 0.5 true true", "mix: yes"]);
+    let call = |kind, name: &str, value: &str| ConsoleCall::SetConvar { resource: "mix".into(), kind, name: name.into(), value: value.into() };
+    assert_eq!(m.runtime_mut().take_console_calls(), [call(ConvarKind::Server, "n", "5"), call(ConvarKind::Replicated, "js:x", "yes")]);
+
+    m.runtime_mut().convar("Mode", "race");
+    let l = log(&mut m);
+    assert_eq!((l[0].as_str(), l[2].as_str()), ("mix: lua\tMode\trace\tnil", "mix: js Mode race null"), "{l:?}");
+    assert!(l[1].contains("ERROR convar change listener") && l[1].contains("broken listener"));
+    m.runtime_mut().convar("mode", "race");
+    assert!(log(&mut m).is_empty(), "the same value");
+    m.runtime_mut().convar("stop", "1");
+    m.runtime_mut().trigger_event("js:off", vec![]);
+    m.runtime_mut().convar("mode", "drift");
+    assert_eq!(log(&mut m).len(), 1, "only the broken one is left");
+    m.run_line("stop mix").unwrap();
+    log(&mut m);
+    m.runtime_mut().convar("mode", "heist");
+    assert!(log(&mut m).is_empty());
 }
 
 #[test]

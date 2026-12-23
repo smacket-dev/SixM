@@ -110,12 +110,17 @@ pub fn redact(text: &str) -> String {
     out
 }
 
-/// A console line as the audit keeps it: `set`, `setr` and `sets` keep only the convar's name.
+/// A console line as the audit keeps it: `set`, `setr` and `sets` keep only the convar's name. Reads the words as the
+/// console does, so quotes around the command don't show the value.
 pub fn redact_console(line: &str) -> String {
-    let mut words = line.split_whitespace();
-    let first = words.next().unwrap_or_default();
+    let words = match crate::console::tokenize(line) {
+        Ok(words) => words,
+        // The console refuses such a line; read it with its quotes gone.
+        Err(_) => line.replace('"', "").split_whitespace().map(str::to_string).collect(),
+    };
+    let first = words.first().map(String::as_str).unwrap_or_default();
     match first.to_ascii_lowercase().as_str() {
-        "set" | "setr" | "sets" => format!("{first} {} <value hidden>", words.next().unwrap_or_default()),
+        "set" | "setr" | "sets" => format!("{first} {} <value hidden>", words.get(1).map(String::as_str).unwrap_or_default()),
         _ => redact(line),
     }
 }
@@ -174,6 +179,10 @@ mod tests {
         assert!(redact(&"x".repeat(1000)).len() <= MAX_DETAIL + 3);
         assert_eq!(redact_console("sets sv_licenseKey abc123secret"), "sets sv_licenseKey <value hidden>");
         assert_eq!(redact_console("SET rcon_password \"hunter2 two\""), "SET rcon_password <value hidden>");
+        for line in ["\"SETR\" rcon_password hunter2", "se\"tr\" \"rcon_password\" hunter2", "setr rcon_password \"hunter2"] {
+            let shown = redact_console(line);
+            assert!(shown.ends_with("rcon_password <value hidden>"), "{shown}");
+        }
         assert_eq!(redact_console("ensure chat"), "ensure chat");
     }
 

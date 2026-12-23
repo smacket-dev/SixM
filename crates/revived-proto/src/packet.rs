@@ -45,10 +45,11 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"RVV0");
 /// 26 (SixM v0.2): pickups the server holds (`Pickup`, `PickupOut`; events 112-113).
 /// 27 (SixM v0.3): encrypted sessions. The server proves its key first (`KeyRequest`, `ServerKey`; messages 21-22), every other
 /// packet travels sealed (`revived_net::secure`), and the password hash and the identity proof cover the channel.
+/// 28 (SixM v0.4): replicated convars (`Convars`; event 114).
 /// The header, Hello (kind 1) and Refuse (kind 4) keep their v0 layout in every version, so a
 /// server can read a Hello of any version and answer it with a Refuse the sender can read
 /// ([`Packet::decode_mismatched`], [`Packet::encode_as`]).
-pub const PROTO: u16 = 27;
+pub const PROTO: u16 = 28;
 /// Largest UDP payload we send or accept.
 pub const MAX_PACKET: usize = 1200;
 /// Header bytes before the reliable part and the body.
@@ -786,6 +787,9 @@ pub enum Event {
     /// SixM v0.2 (protocol 26), s→c: pickup `id` was collected or removed. A `Pickup` with the same `id` follows if
     /// it comes back.
     PickupOut { id: u32 },
+    /// SixM v0.4 (protocol 28), s→c: convars clients may read (`setr`), in parts ([`crate::convar`]). All of them on a
+    /// new session, ahead of its `ResourceStart`s; then each one that changes or is no longer replicated.
+    Convars { parts: Vec<crate::convar::ConvarPart> },
 }
 
 /// SixM v0.2 (protocol 17): the highest wanted level (the game's own free-roam maximum is 6 in this build).
@@ -981,6 +985,7 @@ impl Event {
             Event::WeaponLook { .. } => 105,
             Event::Pickup { .. } => 112,
             Event::PickupOut { .. } => 113,
+            Event::Convars { .. } => 114,
         }
     }
 
@@ -1110,6 +1115,7 @@ impl Event {
                 w.f32(*heading);
             }
             Event::PickupOut { id } => w.u32(*id),
+            Event::Convars { parts } => crate::convar::encode(w, parts),
             Event::VoiceMuted { id, muted } => {
                 w.u8(*id);
                 w.u8(*muted);
@@ -1607,6 +1613,7 @@ impl Event {
                 Event::Pickup { id, model, pos, heading }
             }
             113 => Event::PickupOut { id: r.u32()? },
+            114 => Event::Convars { parts: crate::convar::decode(r)? },
             80 => {
                 let (id, sound, at) = (r.u8()?, r.u16()?, crate::sound::SoundAt::decode(r)?);
                 let (name, set) = (r.str(crate::sound::MAX_SOUND_NAME)?, r.str(crate::sound::MAX_SOUND_NAME)?);
@@ -2109,6 +2116,7 @@ mod tests {
             Event::MapReset,
             Event::Pickup { id: 70_000, model: 0xDEAD_BEEF, pos: [-1266.8, -3014.8, -48.5], heading: 359.5 },
             Event::PickupOut { id: 70_000 },
+            crate::convar::convar_events([("game_mode", Some("race")), ("old", None), ("empty", Some(""))]).remove(0),
             Event::SoundPlay { id: 0, sound: 7, at: crate::sound::SoundAt::Coord([1.0, -2.5, 30.0]), name: "Beep".into(), set: "HUD_SOUNDS".into(), range: 0.0 },
             Event::SoundPlay { id: 3, sound: 65535, at: crate::sound::SoundAt::Player { id: 3, pos: [4.0, 5.0, 6.0] }, name: "Horn".into(), set: String::new(), range: 500.0 },
             Event::SoundPlay { id: 2, sound: 1, at: crate::sound::SoundAt::Entity { net: NetId { index: 12, gen: 4 }, pos: [0.0; 3] }, name: "Alarm".into(), set: "S".into(), range: 25.5 },
