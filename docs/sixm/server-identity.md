@@ -2,8 +2,8 @@
 
 A server proves who it is before a player says who they are. The launcher and the game remember each server's key on the
 first join and warn when it changes. Everything after that is encrypted to the key, so nobody in between can read a
-session, change it, take it over or use the player's identity elsewhere. Protocol 26. The wire format is in
-[protocol.md](../protocol.md#encrypted-channel-sixm-v03-protocol-26).
+session, change it, take it over or use the player's identity elsewhere. Protocol 27. The wire format is in
+[protocol.md](../protocol.md#encrypted-channel-sixm-v03-protocol-27).
 
 SixM has no central service to vouch for servers. It works like SSH: the first join is taken on trust, unless a
 [directory](directory.md) or the host gives you the key.
@@ -17,7 +17,7 @@ key too, and a server with another one is treated as changed.
 each:
 
 - Ask the host whether they replaced `sixm-server.key`, and compare the new key with the one in their server log.
-- To go on, choose to trust the new key and confirm it. The new key is then the one remembered.
+- To go on, press **Accept the new key** and confirm. The new key is then the one remembered.
 - If the host didn't change it, don't join. Someone may be posing as the server.
 
 Until you accept, the server has received your network address and nothing else about you: no name, password, identity
@@ -60,13 +60,15 @@ same file.
 
 ## Relays and hole punching
 
-A [relay](hosting.md#running-a-relay) passes encrypted datagrams on. It can't read or change them and can't pose as the
-server: the key is the server's own, whichever path the player takes. The launcher and the game ask for it over the
+A [relay](hosting.md#running-a-relay) passes encrypted datagrams on. It can't read or change them, and it can't pose as a
+server whose key the player remembers or the directory lists: the key is the server's own, whichever path the player
+takes. The launcher and the game ask for it over the
 direct path first, then through the relay. The relay still vouches for players' addresses, and can still drop traffic.
 
 ## What this doesn't cover
 
 - **The first join without a directory** is only as safe as the network, unless you compare the key.
+- **Floods.** Enough traffic from many addresses can keep new players from joining. It can't remove those already in.
 - **A dishonest directory** can list its own server and key for a code you never used.
 - **A malicious server you accept** still runs its scripts in your game's sandbox and sees what you do there. It can also
   claim another server's identity scope and so learn your public `sixm:` identifier there, but can't use it.

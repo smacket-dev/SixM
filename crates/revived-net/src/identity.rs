@@ -139,12 +139,12 @@ impl Identity {
         sign_join(&self.seed, scope, nonce, channel)
     }
 
-    /// SixM (protocol 26): the public key players know a server holding this identity by (docs/sixm/server-identity.md).
+    /// SixM (protocol 27): the public key players know a server holding this identity by (docs/sixm/server-identity.md).
     pub fn server_key(&self) -> [u8; 32] {
         revived_proto::server_public_key(&self.seed)
     }
 
-    /// SixM (protocol 26): a server's signature of an encrypted channel.
+    /// SixM (protocol 27): a server's signature of an encrypted channel.
     pub fn sign_channel(&self, channel: &revived_proto::ChannelId) -> [u8; 64] {
         revived_proto::sign_channel(&self.seed, channel)
     }

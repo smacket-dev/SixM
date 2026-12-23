@@ -47,7 +47,7 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"RVV0");
 /// The header, Hello (kind 1) and Refuse (kind 4) keep their v0 layout in every version, so a
 /// server can read a Hello of any version and answer it with a Refuse the sender can read
 /// ([`Packet::decode_mismatched`], [`Packet::encode_as`]).
-pub const PROTO: u16 = 26;
+pub const PROTO: u16 = 27;
 /// Largest UDP payload we send or accept.
 pub const MAX_PACKET: usize = 1200;
 /// Header bytes before the reliable part and the body.
@@ -88,7 +88,7 @@ pub struct Header {
     pub seq: u16,
     pub ack: u16,
     pub ack_bits: u32,
-    /// SixM (protocol 26): the encrypted channel this packet came in on or must go out on. Never on the wire: the
+    /// SixM (protocol 27): the encrypted channel this packet came in on or must go out on. Never on the wire: the
     /// socket fills it in and reads it. All zeros without a socket (tests, simulations).
     pub channel: crate::ChannelId,
 }
@@ -262,10 +262,10 @@ pub enum Message {
     /// SixM v0.4 (protocol 23), both ways, outside the sequence too: every segment before `next` arrived, and bit `i` of
     /// `sack` (byte `i / 8`, lowest bit first) says whether segment `next + 1 + i` did.
     BulkAck { next: u32, sack: [u8; crate::bulk::SACK_BYTES] },
-    /// SixM (protocol 26), c→s, in the clear and first of all: open an encrypted channel. `key` is the client's one-time
+    /// SixM (protocol 27), c→s, in the clear and first of all: open an encrypted channel. `key` is the client's one-time
     /// X25519 key; nothing in it says who asks. Padded to the size of the answer ([`KEY_REQUEST_PAD`]).
     KeyRequest { key: [u8; 32] },
-    /// SixM (protocol 26), s→c, in the clear: the server's key ([`crate::server_public_key`]), its one-time X25519 key, and
+    /// SixM (protocol 27), s→c, in the clear: the server's key ([`crate::server_public_key`]), its one-time X25519 key, and
     /// its signature of the channel they make with the client's ([`crate::sign_channel`]).
     ServerKey { server: [u8; 32], key: [u8; 32], signature: [u8; 64] },
 }

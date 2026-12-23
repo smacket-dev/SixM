@@ -55,7 +55,7 @@ pub struct Stats {
 
 pub struct Connection {
     pub session: u32,
-    /// SixM (protocol 26): the encrypted channel this session's packets go out on, and must come in on.
+    /// SixM (protocol 27): the encrypted channel this session's packets go out on, and must come in on.
     pub channel: revived_proto::ChannelId,
     next_seq: u16,
     /// `next_seq` counted without wrapping.

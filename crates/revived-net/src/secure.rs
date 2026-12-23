@@ -1,4 +1,4 @@
-//! SixM (protocol 26): encrypted channels (docs/protocol.md "Encrypted channel").
+//! SixM (protocol 27): encrypted channels (docs/protocol.md "Encrypted channel").
 //!
 //! Before anything that says who a player is, the client sends a one-time X25519 key and the server answers with its
 //! own, signed with the key players know it by. Both derive one key per direction from the two, and every packet after
@@ -40,17 +40,23 @@ const TO_CLIENT_CONTEXT: &[u8] = b"SixM channel to client v1\0";
 
 /// How often an unanswered key request is sent again.
 pub const REQUEST_EVERY_US: u64 = 500_000;
-/// A channel nobody used yet is forgotten after this.
-const UNUSED_US: u64 = 10_000_000;
-/// A used one after this long without a valid packet from the player (players time out after 10 s).
-const IDLE_US: u64 = 30_000_000;
-/// Most channels nobody used yet, in all and from one host (one /64 network on IPv6); past it the oldest goes.
+/// A channel the server's players and joins don't need ([`Channels::keep`]) is forgotten this long after it was made or
+/// last needed, whatever it sends.
+const LAPSE_US: u64 = 10_000_000;
+/// Most of those, in all: ones nothing valid came over, which forged addresses can make, and ones in use. Past it the
+/// oldest goes. Apart, so forged requests don't push out a player who is on the way in.
 const MAX_UNUSED: usize = 256;
-const MAX_UNUSED_PER_HOST: usize = 16;
+const MAX_USED: usize = 1024;
+/// And of either kind from one host (one /64 network on IPv6).
+const MAX_PER_HOST: usize = 16;
 /// Key requests answered a second (each costs about 0.1 ms), and how many at once after a quiet time. Forged addresses
-/// can use this up, which delays joins but never the players already in.
+/// can use this up, which keeps new players out while it lasts but never touches those already in.
 const ANSWERS_PER_S: u64 = 200;
 const ANSWERS_BURST: u64 = 100;
+/// Of those, for one host.
+const ANSWERS_PER_HOST_S: u32 = 20;
+/// Most hosts counted in one second; past it only the limit for all applies.
+const MAX_HOSTS: usize = 4096;
 
 fn channel_id(server: &[u8; 32], client_key: &[u8; 32], server_key: &[u8; 32]) -> ChannelId {
     revived_proto::sha256(&[CHANNEL_CONTEXT, &PROTO.to_le_bytes(), server, client_key, server_key].concat())
@@ -194,8 +200,12 @@ impl Offer {
 struct Held {
     channel: Channel,
     addr: SocketAddr,
+    /// A valid packet came over it.
     used: bool,
-    last_us: u64,
+    /// A player or a waiting join has it.
+    kept: bool,
+    /// When it was made or last kept.
+    since_us: u64,
     /// The client's key and our answer, to give the same one when the request comes again.
     request: [u8; 32],
     answer: Vec<u8>,
@@ -207,6 +217,8 @@ pub struct Channels {
     held: HashMap<[u8; 4], Held>,
     allowance: u64, // answers, in millionths
     allowance_at_us: u64,
+    /// Answers per host in the second that began at `swept_us`.
+    asked: HashMap<IpAddr, u32>,
     swept_us: u64,
 }
 
@@ -219,7 +231,7 @@ fn host(addr: SocketAddr) -> IpAddr {
 
 impl Channels {
     pub fn new(identity: Identity) -> Self {
-        Self { identity, held: HashMap::new(), allowance: ANSWERS_BURST * 1_000_000, allowance_at_us: 0, swept_us: 0 }
+        Self { identity, held: HashMap::new(), allowance: ANSWERS_BURST * 1_000_000, allowance_at_us: 0, asked: HashMap::new(), swept_us: 0 }
     }
 
     /// The answer to a [`Message::KeyRequest`] from `from`, as a datagram.
@@ -228,10 +240,16 @@ impl Channels {
         if let Some(h) = self.held.values().find(|h| h.addr == from && h.request == request) {
             return Some(h.answer.clone());
         }
+        if self.asked.get(&host(from)).is_some_and(|n| *n >= ANSWERS_PER_HOST_S) {
+            return None;
+        }
         let earned = now_us.saturating_sub(self.allowance_at_us).saturating_mul(ANSWERS_PER_S);
         self.allowance = self.allowance.saturating_add(earned).min(ANSWERS_BURST * 1_000_000);
         self.allowance_at_us = now_us;
         self.allowance = self.allowance.checked_sub(1_000_000)?;
+        if self.asked.len() < MAX_HOSTS || self.asked.contains_key(&host(from)) {
+            *self.asked.entry(host(from)).or_default() += 1;
+        }
         let secret = random_bytes().ok()?;
         let key = x25519(secret, X25519_BASEPOINT_BYTES);
         let server = self.identity.server_key();
@@ -242,18 +260,24 @@ impl Channels {
             return None; // one in four billion: the client asks again
         }
         let answer = crate::raw(Message::ServerKey { server, key, signature: self.identity.sign_channel(&id) }).encode().ok()?;
-        self.make_room(host(from));
-        self.held.insert(tag, Held { channel, addr: from, used: false, last_us: now_us, request, answer: answer.clone() });
+        self.make_room(false, host(from));
+        self.held.insert(tag, Held { channel, addr: from, used: false, kept: false, since_us: now_us, request, answer: answer.clone() });
         Some(answer)
     }
 
-    fn make_room(&mut self, from: IpAddr) {
-        let oldest = |held: &HashMap<[u8; 4], Held>, of: Option<IpAddr>, most: usize| {
-            let unused = || held.iter().filter(|(_, h)| !h.used && of.is_none_or(|ip| host(h.addr) == ip));
-            (unused().count() >= most).then(|| unused().min_by_key(|(_, h)| h.last_us).map(|(t, _)| *t)).flatten()
-        };
-        for (of, most) in [(Some(from), MAX_UNUSED_PER_HOST), (None, MAX_UNUSED)] {
-            if let Some(tag) = oldest(&self.held, of, most) {
+    /// Makes room for one more channel of `ip` that is `used` or not, and not kept.
+    fn make_room(&mut self, used: bool, ip: IpAddr) {
+        let all = if used { MAX_USED } else { MAX_UNUSED };
+        for (of, most) in [(Some(ip), MAX_PER_HOST), (None, all)] {
+            let same = |h: &Held| h.used == used && !h.kept && of.is_none_or(|ip| host(h.addr) == ip);
+            let (mut n, mut oldest) = (0, None);
+            for (tag, h) in self.held.iter().filter(|(_, h)| same(h)) {
+                n += 1;
+                if oldest.is_none_or(|(_, since)| h.since_us < since) {
+                    oldest = Some((*tag, h.since_us));
+                }
+            }
+            if let Some((tag, _)) = oldest.filter(|_| n >= most) {
                 self.held.remove(&tag);
             }
         }
@@ -264,15 +288,37 @@ impl Channels {
             return;
         }
         self.swept_us = now_us;
-        self.held.retain(|_, h| now_us.saturating_sub(h.last_us) < if h.used { IDLE_US } else { UNUSED_US });
+        self.asked.clear();
+        self.held.retain(|_, h| h.kept || now_us.saturating_sub(h.since_us) < LAPSE_US);
+    }
+
+    /// The channels the server's players and waiting joins have now, on every tick. The others lapse.
+    pub fn keep(&mut self, ids: &[ChannelId], now_us: u64) {
+        for h in self.held.values_mut().filter(|h| h.kept) {
+            (h.kept, h.since_us) = (false, now_us);
+        }
+        for id in ids {
+            if let Some(h) = self.held.get_mut(&id[..4]).filter(|h| h.channel.id == *id) {
+                h.kept = true;
+            }
+        }
+        self.sweep(now_us);
+    }
+
+    /// Someone at this address has a player or a join here.
+    pub fn is_kept(&self, addr: SocketAddr) -> bool {
+        self.held.values().any(|h| h.kept && h.addr == addr)
     }
 
     /// The packet in a sealed datagram from `from`.
-    pub fn open(&mut self, b: &[u8], from: SocketAddr, now_us: u64) -> Option<Packet> {
-        let h = self.held.get_mut(&sealed_tag(b)?).filter(|h| h.addr == from)?;
+    pub fn open(&mut self, b: &[u8], from: SocketAddr) -> Option<Packet> {
+        let tag = sealed_tag(b)?;
+        let h = self.held.get_mut(&tag).filter(|h| h.addr == from)?;
         let p = h.channel.open(b)?;
-        h.used = true;
-        h.last_us = now_us;
+        if !h.used {
+            self.make_room(true, host(from));
+            self.held.get_mut(&tag)?.used = true;
+        }
         Some(p)
     }
 
@@ -335,7 +381,7 @@ impl Dial {
         if !self.asked.contains(&to) {
             self.asked.push(to);
         }
-        // Servers before protocol 26 don't know the request, but refuse a Hello of another version with a reason. This
+        // Servers before protocol 27 don't know the request, but refuse a Hello of another version with a reason. This
         // one has no name, password or game in it. A server of our version ignores it.
         let blank = Message::Hello { name: String::new(), password_hash: [0; 32], version: self.version, exe_sha256: [0; 32] };
         (vec![self.offer.request(), crate::raw(blank)], None)
@@ -426,18 +472,18 @@ mod tests {
         let mut c = open(&mut s, at(1));
         let b = c.seal(&ping(7), false).unwrap();
         assert_eq!(b.len(), ping(7).encode().unwrap().len() + SEALED_OVERHEAD);
-        assert!(s.open(&b, at(2), 0).is_none(), "from another address");
+        assert!(s.open(&b, at(2)).is_none(), "from another address");
         for i in 0..b.len() {
             let mut bad = b.clone();
             bad[i] ^= 1;
-            assert!(s.open(&bad, at(1), 0).is_none(), "byte {i} changed");
+            assert!(s.open(&bad, at(1)).is_none(), "byte {i} changed");
         }
         for n in 0..b.len() {
-            assert!(s.open(&b[..n], at(1), 0).is_none(), "cut to {n}");
+            assert!(s.open(&b[..n], at(1)).is_none(), "cut to {n}");
         }
-        let got = s.open(&b, at(1), 0).unwrap();
+        let got = s.open(&b, at(1)).unwrap();
         assert_eq!((got.header.channel, got.msg), (c.id, Message::Ping { t0: 7 }));
-        assert!(s.open(&b, at(1), 0).is_none(), "a copy");
+        assert!(s.open(&b, at(1)).is_none(), "a copy");
         assert!(c.open(&b).is_none(), "sent back to its sender");
         let other = open(&mut s, at(1));
         assert!(s.get(&c.id, at(1)).is_some() && s.get(&other.id, at(1)).is_some() && s.get(&c.id, at(2)).is_none());
@@ -478,18 +524,18 @@ mod tests {
         let ahead = c.seal(&ping(9), true).unwrap();
         let all: Vec<_> = (0..3000u64).map(|i| c.seal(&ping(i), false).unwrap()).collect();
         for i in [5, 3, 4, 0, 900, 1, 899] {
-            assert!(s.open(&all[i], at(1), 0).is_some(), "{i}");
-            assert!(s.open(&all[i], at(1), 0).is_none(), "{i} again");
+            assert!(s.open(&all[i], at(1)).is_some(), "{i}");
+            assert!(s.open(&all[i], at(1)).is_none(), "{i} again");
         }
-        assert!(s.open(&all[2999], at(1), 0).is_some());
-        assert!(s.open(&all[2100], at(1), 0).is_some(), "899 late");
-        assert!(s.open(&all[1500], at(1), 0).is_none(), "too old to tell");
+        assert!(s.open(&all[2999], at(1)).is_some());
+        assert!(s.open(&all[2100], at(1)).is_some(), "899 late");
+        assert!(s.open(&all[1500], at(1)).is_none(), "too old to tell");
         for i in (0..3000).rev() {
-            let _ = s.open(&all[i], at(1), 0);
+            let _ = s.open(&all[i], at(1));
         }
-        assert!(all.iter().all(|b| s.open(b, at(1), 0).is_none()));
+        assert!(all.iter().all(|b| s.open(b, at(1)).is_none()));
         // Sealed before all of those, sent after.
-        assert!(s.open(&ahead, at(1), 0).is_some() && s.open(&ahead, at(1), 0).is_none());
+        assert!(s.open(&ahead, at(1)).is_some() && s.open(&ahead, at(1)).is_none());
         c.next.set(AHEAD - 1);
         assert!(c.seal(&ping(0), false).is_err(), "a counter is never used twice");
     }
@@ -503,23 +549,47 @@ mod tests {
         assert!(a.len() <= key.request().encode().unwrap().len(), "never larger than the request");
         // A used channel survives a flood of requests; unused ones make room, per host and in all.
         let c = open(&mut s, at(2));
-        s.open(&c.seal(&ping(1), false).unwrap(), at(2), 0).unwrap();
+        s.open(&c.seal(&ping(1), false).unwrap(), at(2)).unwrap();
         let mut made = 0;
         for i in 0..2000u32 {
-            let from = SocketAddr::from((std::net::Ipv4Addr::from(0x1900_0000 + i / 40), 5));
+            let from = SocketAddr::from((std::net::Ipv4Addr::from(0x2900_0000 + i / 4), 5));
             made += s.answer(Offer::new().unwrap().key, from, u64::from(i) * 1000).is_some() as u32;
         }
         assert!((400..=510).contains(&made), "{made} answers in 2 s");
         assert!(s.held.len() <= MAX_UNUSED + 1);
         assert!(s.get(&c.id, at(2)).is_some());
-        for _ in 0..40 {
-            let _ = s.answer(Offer::new().unwrap().key, at(3), 9_000_000);
+        s.sweep(LAPSE_US * 2);
+        assert!(s.held.is_empty(), "one no player has lapses, used or not");
+    }
+
+    #[test]
+    fn one_host_cannot_fill_the_server_or_use_up_its_answers() {
+        let mut s = Channels::new(Identity::from_seed([1; 32]));
+        let mine = open(&mut s, at(1));
+        s.keep(&[mine.id], 0);
+        // As many channels as it gets, all in use.
+        let (mut made, mut ports) = (0, 100..);
+        for ms in 0..20_000u64 {
+            let (from, offer) = (at(ports.next().unwrap()), Offer::new().unwrap());
+            if let Some(a) = s.answer(offer.key, from, ms * 1000) {
+                let c = offer.accept(&Packet::decode(&a).unwrap()).unwrap().1;
+                assert!(s.open(&c.seal(&ping(1), false).unwrap(), from).is_some());
+                made += 1;
+            }
+            if ms % 50 == 0 {
+                s.keep(&[mine.id], ms * 1000);
+            }
+            assert!(s.held.len() <= 1 + 2 * MAX_PER_HOST);
         }
-        assert_eq!(s.held.values().filter(|h| host(h.addr) == at(3).ip() && !h.used).count(), MAX_UNUSED_PER_HOST);
-        s.sweep(9_000_000 + UNUSED_US);
-        assert_eq!(s.held.len(), 1, "unused ones expire");
-        s.sweep(IDLE_US * 2);
-        assert!(s.held.is_empty(), "and silent ones");
+        assert!((380..=440).contains(&made), "{made} in 20 s");
+        let other = SocketAddr::from(([25, 9, 9, 9], 5));
+        assert!(s.answer(Offer::new().unwrap().key, other, 20_000_000).is_some(), "others still get theirs");
+        assert!(s.get(&mine.id, at(1)).is_some() && s.is_kept(at(1)), "a player's stays, however long it is silent");
+        s.keep(&[], 21_000_000);
+        s.keep(&[], 21_000_000 + LAPSE_US - 1);
+        assert!(s.get(&mine.id, at(1)).is_some(), "a last answer can still go out");
+        s.keep(&[], 22_000_000 + LAPSE_US);
+        assert!(s.held.is_empty());
     }
 
     #[test]

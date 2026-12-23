@@ -377,7 +377,7 @@ fn main() -> ExitCode {
             }
         }
     }
-    // SixM (protocol 26): the key players know this server by. Without it nobody could tell it from an impostor, so it
+    // SixM (protocol 27): the key players know this server by. Without it nobody could tell it from an impostor, so it
     // doesn't start.
     let (server_id, key_warning) = match revived_server::directory::load_key() {
         Ok(k) => k,
@@ -631,7 +631,8 @@ fn main() -> ExitCode {
     let mut drain_quit_armed = false;
     let mut drain_completed = false;
     'serve: while !STOP.load(Ordering::Relaxed) && !direct_term_requested() {
-        loop {
+        // SixM: not without end, so a flood of datagrams can't keep the world from its tick.
+        for _ in 0..4096 {
             if direct_term_requested() {
                 break 'serve;
             }
@@ -688,6 +689,7 @@ fn main() -> ExitCode {
         if t >= next_tick {
             let out = server.tick(t);
             send(&sock, out);
+            sock.keep(&server.channels()); // SixM (protocol 27)
             // SixM v0.4: script threads and timeouts run once per server tick.
             for l in scripting.pump(&mut console, &mut server, Some(clock_ms())) {
                 log(l);

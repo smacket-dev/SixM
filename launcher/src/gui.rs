@@ -289,13 +289,13 @@ struct App {
     servers: gui3::ServersPage,
 }
 
-/// SixM (protocol 26): the server's key isn't the one it had. `Some(true)`: join anyway, after two clicks.
+/// SixM (protocol 27): the server's key isn't the one it had. `Some(true)`: join anyway, after two clicks.
 fn key_changed(ui: &mut Ui, at: &str, c: &trust::Change, sure: &mut bool) -> Option<bool> {
     let (known, before) = if c.listed { ("the server directory lists for it", "Listed key") } else { ("it had when you joined it before", "Key before") };
     status_line(ui, BAD(), &format!("{at} isn't using the key {known}. Someone may be posing as this server."));
-    status_line(ui, INK(), &format!("{before}: {}", trust::fingerprint(&c.before)));
-    status_line(ui, INK(), &format!("Key now: {}", trust::fingerprint(&c.now)));
-    status_line(ui, MUTED(), "The host may also have reinstalled the server or lost its key file. Ask them which key their server's log shows. Nothing about you was sent.");
+    ui.label(text(format!("{before}: {}", trust::fingerprint(&c.before)), 14.5, INK()));
+    ui.label(text(format!("Key now: {}", trust::fingerprint(&c.now)), 14.5, INK()));
+    ui.label(text("The host may also have reinstalled the server or lost its key file. Ask them which key their server's log shows. Nothing about you was sent.", 14.5, MUTED()));
     let mut answer = None;
     ui.horizontal(|ui| {
         if button(ui, "Don't join").clicked() {
@@ -313,7 +313,7 @@ fn key_changed(ui: &mut Ui, at: &str, c: &trust::Change, sure: &mut bool) -> Opt
 
 /// A game the launcher started and watches until it closes.
 enum Live {
-    /// SixM (protocol 26): asking the server for its key, before anything else of LAUNCH. `ask`: it isn't the one it had,
+    /// SixM (protocol 27): asking the server for its key, before anything else of LAUNCH. `ask`: it isn't the one it had,
     /// and the player is asked. `sure`: they clicked once; the next click joins.
     Key { job: trust::Job, target: trust::Target, ask: Option<trust::Change>, sure: bool, split: bool, req: Box<join::JoinRequest>, plan: Box<join::Plan> },
     /// SixM v0.5: getting the server's add-ons, then LAUNCH.
@@ -835,7 +835,8 @@ impl App {
         let ready = planned.is_ok();
         match planned {
             Ok((_, warns)) => {
-                if self.notes.is_empty() {
+                // SixM: nor beside the question about a changed key
+                if self.notes.is_empty() && !matches!(self.live, Some(Live::Key { ask: Some(_), .. })) {
                     status_line(ui, GOOD(), "Ready to launch.");
                 }
                 for w in warns {
@@ -1877,7 +1878,7 @@ impl App {
                 }
             }
         });
-        // SixM (protocol 26)
+        // SixM (protocol 27)
         section(ui, "Known servers", "SixM remembers each server's key on your first join and warns you if it changes, so nobody can pose as it.");
         card(ui, |ui| match revived_net::known::KnownServers::load(&config::dir().join(trust::KNOWN_FILE)) {
             Ok(k) if k.is_empty() => drop(ui.label(text("None yet.", 14.5, INK()))),

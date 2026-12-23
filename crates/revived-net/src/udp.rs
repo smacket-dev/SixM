@@ -1,6 +1,6 @@
 //! Thin non-blocking UDP socket that speaks `Packet`s and drops anything that isn't one.
 //!
-//! SixM (protocol 26): packets travel only on encrypted channels ([`crate::secure`]). A server's socket answers key
+//! SixM (protocol 27): packets travel only on encrypted channels ([`crate::secure`]). A server's socket answers key
 //! requests itself once it has the server's key ([`Socket::serve`]); a client's opens its channel first
 //! ([`Socket::dial`], [`Socket::dial_poll`]). In the clear there are only those two messages, status queries, and the
 //! Hello and Refuse that tell a peer of another protocol version why it can't join.
@@ -50,7 +50,7 @@ pub struct Socket {
     nat: Option<Nat>,
     pub nat_dropped: u64,
     epoch: std::time::Instant,
-    /// SixM (protocol 26): the server's key and its players' channels, or the client's one channel.
+    /// SixM (protocol 27): the server's key and its players' channels, or the client's one channel.
     channels: Option<Channels>,
     dial: Option<Dial>,
 }
@@ -86,12 +86,12 @@ impl Socket {
         self.inner.try_clone()
     }
 
-    /// SixM (protocol 26): a server's socket: answers clients that ask for an encrypted channel, with this key.
+    /// SixM (protocol 27): a server's socket: answers clients that ask for an encrypted channel, with this key.
     pub fn serve(&mut self, identity: crate::Identity) {
         self.channels = Some(Channels::new(identity));
     }
 
-    /// SixM (protocol 26): a client's socket: opens a channel to a server ([`Socket::dial_poll`]). `expected` is the key
+    /// SixM (protocol 27): a client's socket: opens a channel to a server ([`Socket::dial_poll`]). `expected` is the key
     /// the server must have, `version` our SixM version. Replaces an earlier channel.
     pub fn dial(&mut self, expected: Option<[u8; 32]>, version: [u16; 3]) -> io::Result<()> {
         self.dial = Some(Dial::new(expected, version)?);
@@ -133,6 +133,14 @@ impl Socket {
         };
         let channel = channel.ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no encrypted channel"))?;
         channel.seal(p, ahead).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
+    }
+
+    /// A server's channels in use ([`crate::secure::Channels::keep`]), on every tick. The others lapse.
+    pub fn keep(&mut self, ids: &[revived_proto::ChannelId]) {
+        let now = self.now_us();
+        if let Some(c) = &mut self.channels {
+            c.keep(ids, now);
+        }
     }
 
     /// Totals since the socket opened: every datagram sent or received, valid or not.
@@ -201,8 +209,14 @@ impl Socket {
                                 }
                                 if let Some((player, payload)) = got {
                                     let got = self.take(&payload, player, now);
-                                    // Only something that proved to be ours routes the player through the relay.
-                                    if !matches!(got, Got::Nothing) {
+                                    // Anyone can send the relay something in the clear with a player's address on it. That
+                                    // never moves a player who is in; only a packet of theirs does.
+                                    let moves = match got {
+                                        Got::Packet(_) => true,
+                                        Got::Asked(_) => !self.channels.as_ref().is_some_and(|c| c.is_kept(player)),
+                                        Got::Nothing => false,
+                                    };
+                                    if moves {
                                         if let Some(link) = &mut self.relay {
                                             link.saw_relayed(player, now);
                                         }
@@ -335,7 +349,7 @@ impl Socket {
     fn take_one(&mut self, b: &[u8], from: SocketAddr, now_us: u64) -> Got {
         if sealed_tag(b).is_some() {
             let p = match (&mut self.channels, &mut self.dial) {
-                (Some(c), _) => c.open(b, from, now_us),
+                (Some(c), _) => c.open(b, from),
                 (None, Some(d)) => d.open(b),
                 _ => None,
             };

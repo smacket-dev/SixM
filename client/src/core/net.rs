@@ -21,7 +21,7 @@ use super::session::{FromNet, ToNet};
 /// the process ends (B92 clean leave); only the DLL's one net thread sets it.
 /// SixM: with `relay`, the link first tries a hole-punched direct path to `server` and joins through the relay
 /// if that stays silent (`revived_net::route`, docs/sixm/hosting.md).
-/// SixM (protocol 26): `trust` says which key the server must prove before anything about the player is sent; an error
+/// SixM (protocol 27): `trust` says which key the server must prove before anything about the player is sent; an error
 /// (the remembered keys can't be read) refuses the join.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
@@ -218,7 +218,7 @@ pub fn run(
         if parting && Instant::now() >= next_refresh {
             next_refresh = Instant::now() + Duration::from_millis(250);
             let to = route.borrow_mut().target(now());
-            // SixM (protocol 26): sealed now, for whenever the process ends.
+            // SixM (protocol 27): sealed now, for whenever the process ends.
             if let Some(bye) = link.parting_bye().and_then(|p| sock.seal(&p, to, true).ok()) {
                 if armed {
                     super::parting::refresh(bye);

@@ -22,7 +22,7 @@ pub mod path;
 pub mod route; // SixM: direct path, hole punching or relay (docs/sixm/hosting.md)
 pub mod resources; // SixM v0.4: client scripts from the server (protocol 6)
 pub mod statebag; // SixM v0.2: state bags as a client holds them (protocol 2)
-pub mod secure; // SixM: encrypted channels and server keys (protocol 26)
+pub mod secure; // SixM: encrypted channels and server keys (protocol 27)
 mod seq;
 mod udp;
 

@@ -135,7 +135,7 @@ pub struct Heartbeat {
     /// direct address.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub relay: String,
-    /// SixM (protocol 26): the key the server proves on join (64 hex digits, docs/sixm/server-identity.md), so a player's
+    /// SixM (protocol 27): the key the server proves on join (64 hex digits, docs/sixm/server-identity.md), so a player's
     /// first join is checked too. Empty: not said.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub server_key: String,
@@ -202,7 +202,7 @@ pub struct Listing {
     /// direct address.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub relay: String,
-    /// SixM (protocol 26): the key the server proves on join (64 hex digits, docs/sixm/server-identity.md), so a player's
+    /// SixM (protocol 27): the key the server proves on join (64 hex digits, docs/sixm/server-identity.md), so a player's
     /// first join is checked too. Empty: not said.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub server_key: String,
@@ -230,7 +230,7 @@ pub struct Resolved {
     /// direct address.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub relay: String,
-    /// SixM (protocol 26): the key the server proves on join (64 hex digits, docs/sixm/server-identity.md), so a player's
+    /// SixM (protocol 27): the key the server proves on join (64 hex digits, docs/sixm/server-identity.md), so a player's
     /// first join is checked too. Empty: not said.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub server_key: String,

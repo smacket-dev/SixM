@@ -1,4 +1,4 @@
-//! SixM (protocol 26): the server proves its key, and nobody in between can use what passes through them
+//! SixM (protocol 27): the server proves its key, and nobody in between can use what passes through them
 //! (docs/protocol.md "Encrypted channel", docs/sixm/server-identity.md). Real sockets on loopback, one thread.
 
 use std::net::{SocketAddr, UdpSocket};
@@ -47,6 +47,7 @@ impl Host {
         }
         if now >= self.next_tick {
             self.next_tick = now + TICK_US;
+            self.sock.keep(&self.server.channels());
             for (q, to) in self.server.tick(now) {
                 self.sock.send(&q, to).unwrap();
             }
@@ -337,6 +338,39 @@ fn a_changed_key_stops_the_join_until_the_player_accepts_it() {
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Someone who can use a player's address, such as a relay, joins from it as themselves: over a channel of their own, with
+/// an identity of their own.
+#[test]
+fn joining_from_a_players_address_does_not_push_the_player_out() {
+    let start = Instant::now();
+    let mut server = Server::new(Config::default(), V);
+    let at: SocketAddr = ([25, 1, 2, 3], 5000).into();
+    let cfg = |name: &str| ClientConfig { name: name.into(), password: String::new(), version: V, exe_sha256: [7; 32], identity: Identity::for_bot(name) };
+    let mut run = |link: &mut ClientLink, channel: u8, from_us: u64, to_us: u64| {
+        for now in (from_us..to_us).step_by(TICK_US as usize) {
+            let (mut out, _) = link.poll(now);
+            out.extend(link.send_state(PlayerState::default(), now));
+            while let Some(mut p) = out.pop() {
+                p.header.channel = [channel; 32];
+                for (q, _) in server.handle(p, at, now).into_iter().filter(|(q, _)| q.header.channel == [channel; 32]) {
+                    out.extend(link.receive(q, now).0);
+                }
+            }
+            server.tick(now);
+        }
+        (link.state().clone(), server.player_names().iter().map(|p| p.1.to_string()).collect::<Vec<_>>())
+    };
+    let (mut alice, mut mallory) = (ClientLink::new(cfg("alice")), ClientLink::new(cfg("mallory")));
+    assert!(matches!(run(&mut alice, 1, 0, 1_000_000).0, LinkState::Joined { .. }));
+    let (state, players) = run(&mut mallory, 2, 1_000_000, 1_500_000);
+    assert!(matches!(state, LinkState::Refused { reason: RefuseReason::Identity, .. }), "{state:?}");
+    assert_eq!(players, ["alice"]);
+    // Gone quiet: the address is free for the next one.
+    let mut bob = ClientLink::new(cfg("bob"));
+    assert_eq!(run(&mut bob, 3, 4_000_000, 5_000_000).1, ["bob"]);
+    assert!(start.elapsed().as_secs() < 5);
 }
 
 #[test]

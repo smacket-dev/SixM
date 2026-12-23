@@ -109,7 +109,7 @@ join, not for play.
   vouches for those addresses: only use a relay you trust. A relay you don't trust could claim any
   address; `sixm:` identifiers are signed by the player and can't be faked by a relay.
 - **It can't read or change the game's traffic**, or pose as your server: sessions are encrypted to the
-  [server's key](server-identity.md), which players check on this path too.
+  [server's key](server-identity.md), which players check on this path too. Only a first join with neither a remembered nor a listed key takes it on trust.
 - **It forwards only UDP.** Resource files and streamed assets come over TCP from the server
   itself ([assets](assets.md)), so a server that relies on them still needs its TCP port reachable
   (`upnp` or a forward).

@@ -95,7 +95,7 @@ struct PendingAuth {
     version: [u16; 3],
     salt: [u8; 16],
     issued_us: u64,
-    /// SixM (protocol 26): the encrypted channel the challenge went out on; only an answer on it counts.
+    /// SixM (protocol 27): the encrypted channel the challenge went out on; only an answer on it counts.
     channel: ChannelId,
 }
 
@@ -784,7 +784,7 @@ impl Server {
             return out; // not joined: only Hello is answered
         };
         let Some(pl) = self.players.get_mut(&id) else { return out };
-        // SixM (protocol 26): whoever carries a player's datagrams may open channels of their own from the same address;
+        // SixM (protocol 27): whoever carries a player's datagrams may open channels of their own from the same address;
         // the player's session answers only to the channel that proved its identity.
         if p.header.session != pl.conn.session || p.header.channel != pl.conn.channel {
             return out;
@@ -1485,6 +1485,14 @@ impl Server {
     ) {
         self.pending.retain(|(a, _)| *a != from);
         let name = clean_name(name);
+        // SixM (protocol 27): whoever can use a player's address (a relay, someone on the way) can't push the player out
+        // by joining from it. One who has gone quiet makes room, as a router gives the port to someone else.
+        let live = |k: &[u8; 32], heard_us: u64| *k != key && now_us.saturating_sub(heard_us) < TAKEOVER_SILENT_US;
+        let playing = self.by_addr.get(&from).map(|id| &self.players[id]).is_some_and(|p| live(&p.key, p.last_heard_us));
+        if playing || self.connecting.iter().any(|p| p.addr == from && live(&p.key, p.last_heard_us)) {
+            out.push(self.refuse(from, RefuseReason::Identity, "another player is using this address: try again in a moment".into()));
+            return;
+        }
         // SixM v0.5: bans and the allowlist, by the identifiers this join would have.
         let identifiers = vec![sixm_identifier(&self.scope, &key), format!("ip:{}", from.ip())];
         let verdict = self.access.lock().map(|mut a| a.check(&identifiers)).unwrap_or_else(|_| Err("the server's ban list is unavailable".into()));
@@ -1562,7 +1570,7 @@ impl Server {
                 }
                 let pl = self.players.get_mut(&id).unwrap();
                 pl.salt = joined_salt;
-                pl.conn.channel = channel; // SixM (protocol 26)
+                pl.conn.channel = channel; // SixM (protocol 27)
                 pl.auth_nonce = auth_nonce;
                 pl.last_heard_us = now_us;
                 out.push(self.welcome(id, now_us));
@@ -1619,7 +1627,7 @@ impl Server {
         // SixM v0.3: FiveM's identifier forms (made above); `ip:` stays on the server.
         let session = self.new_session();
         let mut conn = Connection::new(session);
-        conn.channel = channel; // SixM (protocol 26)
+        conn.channel = channel; // SixM (protocol 27)
         conn.set_bulk_rate(u32::from(self.cfg.download_rate) * 1024); // SixM v0.4
         let roster = self.roster_for(id);
         send_roster_rest(&mut conn, &roster); // SixM v0.3 (protocol 22): first on the session

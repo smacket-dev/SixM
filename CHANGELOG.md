@@ -10,8 +10,8 @@
   now spread over ticks instead of freezing one. Scripts can no longer get past the `sixm_http*` guard of
   `ExecuteCommand` with quotes or `exec`. Lua `__gc` finalizers no longer run, because an endless one hung the server.
   JavaScript frees cyclic garbage before a nearly full heap runs out. Not verified in game.
-- Servers now prove who they are, and sessions are encrypted (docs/sixm/server-identity.md), **protocol 26** (messages 21-22;
-  protocols 0-25 are refused). A server signs with its own key before the game sends a name, password or identity, and a
+- Servers now prove who they are, and sessions are encrypted (docs/sixm/server-identity.md), **protocol 27** (messages 21-22;
+  protocols 0-26 are refused). A server signs with its own key before the game sends a name, password or identity, and a
   proof or password given to one server is useless on any other. The launcher and the game remember each server's key in
   `known-servers.txt`. If it changes, they show the old and the new one, and nothing is sent until the player accepts.
   Relays can't read, change or take over a session. Directory listings carry the key, so a first join by code is checked

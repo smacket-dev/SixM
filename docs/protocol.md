@@ -4,10 +4,10 @@ Implemented in `crates/revived-proto` (encoding) and `crates/revived-net` (acks,
 clock sync, interpolation). Any wire change bumps `PROTO` (`revived_proto::PROTO`) in the same commit
 as this file. Client and server refuse a different `PROTO`.
 
-**SixM protocol 26 (v0.3 encrypted channel):** `PROTO` is 26. The server proves its key before the client says who it
+**SixM protocol 27 (v0.3 encrypted channel):** `PROTO` is 27. The server proves its key before the client says who it
 is, and everything after that is encrypted to that key (below, "Encrypted channel"; docs/sixm/server-identity.md). Adds
 messages 21 (KeyRequest) and 22 (ServerKey). The password hash and the identity proof (now `SixM join proof v2`) are good
-only on the channel they were made for, so a server can't use them on another one. Older builds (protocols 0-25) are
+only on the channel they were made for, so a server can't use them on another one. Older builds (protocols 0-26) are
 refused with WrongVersion in their own version, and an older server refuses this client the same way.
 
 **SixM protocol 25 (v0.2 lights, sirens and guns on the back):** `PROTO` was 25. VehicleExt gains a 13th byte, `lights`
@@ -151,7 +151,7 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 ## Messages
 | kind | name | dir | body |
 |---|---|---|---|
-| 1 | Hello | c→s | name (u8 len + utf8, ≤ 24), password hash (32 bytes, below, "Joining"; covers the channel since protocol 26), revived version (u16 ×3), title exe SHA-256 (32 bytes) |
+| 1 | Hello | c→s | name (u8 len + utf8, ≤ 24), password hash (32 bytes, below, "Joining"; covers the channel since protocol 27), revived version (u16 ×3), title exe SHA-256 (32 bytes) |
 | 2 | Challenge | s→c | salt (16 bytes), the first reply to a Hello without a valid hash |
 | 3 | Welcome | s→c | player id u8, tick rate u8 (20), server time u64 µs, players already in (count u8 × (id + name)), max players u8, more u8: players already in not listed, who follow as the session's first reliable Joins (protocol 22) |
 | 4 | Refuse | s→c | reason u8 (1 = wrong build, 2 = wrong version, 3 = password, 4 = full, 5 = name taken, 6 = identity: proof failed, challenge expired, or that identity is already playing; protocol 3; 7 = rejected: a server script refused the join or didn't finish checking it in time; protocol 8) + text |
@@ -164,15 +164,15 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 11 | Ambient | both | time u64 µs (sender's clock), count u8 (≤ 12), count × AmbientEntity (60 bytes). c→s only from the ambient host; s→c the host's entities near the receiver (B99) |
 | 12 | Entities | both | time u64 µs (sender's clock), count u8 (≤ 16), count × EntityWrite (60 bytes, below). c→s owner writes; s→c the accepted ones, to everyone else in the world (protocol 1) |
 | 13 | AuthChallenge | s→c | scope (32 bytes: names the server), nonce (32 bytes, fresh, good once for 10 s). The answer to a Hello that passed the version, build and password checks (protocol 3) |
-| 14 | AuthProof | c→s | nonce (32, echoed), key (32: the player's Ed25519 public key for this scope), signature (64) over `"SixM join proof v2\0"` ‖ scope ‖ nonce ‖ channel id (protocol 3; the channel since 26) |
+| 14 | AuthProof | c→s | nonce (32, echoed), key (32: the player's Ed25519 public key for this scope), signature (64) over `"SixM join proof v2\0"` ‖ scope ‖ nonce ‖ channel id (protocol 3; the channel since 27) |
 | 15 | Connecting | s→c | text (u8 len + utf8, ≤ 250), position u16, queued u16. The proof was accepted and the join waits: scripts' progress text, and the place in the queue (1 = next; both 0 while not queued). Sent on every change and as the answer to every resent proof (protocol 8) |
 | 16 | Voice | both | speaker u8, gen u8, epoch u8, target u8 (0 = normal talk, 1-30 = a voice target), range_dm u16, seq u16, len u16 (1-400) + one Opus frame (48 kHz mono, 20 ms). c→s: speaker, gen, epoch and range are ignored (the server fills them). s→c: the speaker's id and generation, the receiver's own epoch, the mode in `target` (0 proximity, 1 direct) and the falloff distance in decimetres. Unreliable, never resent (protocol 9) |
 | 17 | ModsRequest | s→c | nonce (32: this join's AuthChallenge nonce). The server has a client mod policy and waits for the game's mods. Sent once the proof is in and as the answer to every resent proof until the report is whole (protocol 19) |
 | 18 | ModsReport | c→s | nonce (32, echoed), total u16 (mods loaded; at most 128 are listed), part u8, count u8, count × (name: u8 len + utf8, ≤ 80; sha256 32 bytes, zeros = unreadable). Part *n* holds mods 8n to 8n+7 of those listed, so count must match; no mods is one empty part (protocol 19) |
 | 19 | Bulk | both | seq u32, then to the end of the packet: events as len u16 + (type u8 + body), only ResourceData and Latent. The packet has no reliable part; its header's seq, ack and ackbits are 0 (protocol 23; below, "Bulk lane") |
 | 20 | BulkAck | both | next u32 (every segment before it arrived), sack (64 bytes: bit *i*, lowest first, is segment next + 1 + *i*). Header as in Bulk (protocol 23) |
-| 21 | KeyRequest | c→s | the client's one-time X25519 key (32), then 96 zero bytes. Always in the clear (protocol 26; below, "Encrypted channel") |
-| 22 | ServerKey | s→c | the server's Ed25519 key (32), its one-time X25519 key (32), signature (64). Always in the clear (protocol 26) |
+| 21 | KeyRequest | c→s | the client's one-time X25519 key (32), then 96 zero bytes. Always in the clear (protocol 27; below, "Encrypted channel") |
+| 22 | ServerKey | s→c | the server's Ed25519 key (32), its one-time X25519 key (32), signature (64). Always in the clear (protocol 27) |
 
 ### Events (reliable part)
 | type | name | body |
@@ -747,13 +747,13 @@ Only with `scoped_sync = true`; otherwise no stream event is sent and every play
   `100 + 2 × interval_ms` ms behind the server clock with up to 1 s of extrapolation (`StreamView::tune`),
   so a lost sample is bridged instead of freezing it.
 
-## Encrypted channel (SixM v0.3, protocol 26)
+## Encrypted channel (SixM v0.3, protocol 27)
 Code: `revived_net::secure` (channels), `revived_net::udp` (when they are used), `revived_proto::auth` (signatures). What
 players and hosts see is in [server-identity.md](sixm/server-identity.md).
 
 **Opening one.** The client draws a one-time X25519 key and sends KeyRequest every 500 ms, with a blank Hello beside it:
 no name, zero password hash and exe hash, the real version. A server of another protocol can't read the KeyRequest but
-answers the Hello with a Refuse. A protocol 26 server ignores the Hello and answers with ServerKey, which is never larger
+answers the Hello with a Refuse. A protocol 27 server ignores the Hello and answers with ServerKey, which is never larger
 than the request. Then, with ‖ for joined bytes:
 
 ```
@@ -782,12 +782,14 @@ version. A client takes a Refuse in the clear only while no server has proved it
 in the clear except to refuse its version. Anything else in the clear is dropped.
 
 **Sessions belong to a channel.** The server remembers the channel of a challenge, a waiting join and a session, next to
-its address. A packet from the same address over another channel can't touch them. A restarted game opens a new channel
-and joins again ("Joining", 5).
+its address. A packet from the same address over another channel can't touch them, and someone else who joins from that
+address is refused (Refuse 6) while the player there was heard within a second. A restarted game opens a new channel and
+joins again ("Joining", 5).
 
-**Limits.** A server answers 200 key requests a second (100 at once), keeps at most 256 channels nobody used yet (16 per
-address, /64 on IPv6) for 10 s, and forgets a used one after 30 s of silence. A repeated request gets the same answer.
-Forged addresses can use this up and delay joins, but don't affect players already in.
+**Limits.** A server answers 200 key requests a second (100 at once), 20 of them for one address (/64 on IPv6). Channels
+of players and waiting joins last as long as those do. Others lapse after 10 s, and past 256 that nothing valid came
+over, 1024 in use, or 16 of either per address, the oldest goes. A repeated request gets the same answer. A flood from
+many or forged addresses can keep new players out while it lasts, but not touch those already in.
 
 **One-time keys** are dropped with the channel, so someone who records traffic and later gets the server's
 `sixm-server.key` can't read it.
@@ -819,7 +821,7 @@ Identifiers follow FiveM's public documentation of player identifiers (`type:val
 - **One identity plays once** per server, across routing buckets: a second join with a key that is playing is refused
   (Refuse 6) unless the player holding it has been silent for 1 s (`TAKEOVER_SILENT_US`), which it then replaces (a
   restarted game, B106, now from any address and under any name).
-- **Bound to the server** (protocol 26). The proof covers the channel, whose id holds the key the server proved. A server
+- **Bound to the server** (protocol 27). The proof covers the channel, whose id holds the key the server proved. A server
   that passes a proof on to another server sends it over another channel, where it doesn't verify (Refuse 6).
 - **What a scope still allows.** A scope isn't secret, and the client uses the one it is told. A server that claims
   another's scope learns the public key and identifier a player has there. It can't act as that player with them.
@@ -850,7 +852,7 @@ The client opens an encrypted channel first ("Encrypted channel"). Packets befor
 5. A proof from an address already in, with the same key and name: if the server has heard nothing from it since
    Welcome, the Welcome was lost and is sent again on the same session. Otherwise (the client restarted) the server
    starts a **new session id** for the same player id; a joined client that gets a Welcome with a different session
-   id starts over with it. Another key at that address is another player: the old one leaves first. Since protocol
+   id starts over with it. Another key at that address is another player: refused (Refuse 6) while the one there was heard within a second (`TAKEOVER_SILENT_US`), else the old one leaves first. Since protocol
    3 a late copy of a Hello alone only gets a challenge, which a joined client ignores.
 6. Right after Welcome the server queues, reliably: first a Join for each player already in that the Welcome had no
    room for (protocol 22; the Welcome's `more`), then motd (Chat from id 0, if set), Clock, Weather (if set).

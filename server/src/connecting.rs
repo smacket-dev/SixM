@@ -82,7 +82,7 @@ pub(crate) struct Pending {
     pub salt: [u8; 16],
     pub key: [u8; 32],
     pub nonce: [u8; 32],
-    /// SixM (protocol 26): the encrypted channel the proof came in on.
+    /// SixM (protocol 27): the encrypted channel the proof came in on.
     pub channel: ChannelId,
     pub identifiers: Vec<String>,
     pub last_heard_us: u64,
@@ -120,7 +120,7 @@ impl Pending {
     }
 }
 
-/// SixM (protocol 26): `p` for the encrypted channel `channel`.
+/// SixM (protocol 27): `p` for the encrypted channel `channel`.
 pub(crate) fn on_channel(mut p: Packet, channel: ChannelId) -> Packet {
     p.header.channel = channel;
     p

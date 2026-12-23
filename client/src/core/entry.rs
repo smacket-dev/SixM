@@ -268,7 +268,7 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
         exe_sha256: exe_hash.unwrap_or([0; 32]),
         identity,
     };
-    // SixM (protocol 26): the key this server must prove: the one the launcher checked, or the one remembered here.
+    // SixM (protocol 27): the key this server must prove: the one the launcher checked, or the one remembered here.
     let trust = match (cfg.server_key.as_str(), revived_net::proto::parse_hex32(&cfg.server_key)) {
         (text, None) if !text.is_empty() => Err("server_key (SIXM_SERVER_KEY) isn't 64 hex digits".to_string()),
         (_, accepted) => {

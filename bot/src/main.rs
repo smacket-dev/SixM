@@ -119,7 +119,7 @@ struct Args {
     server: SocketAddr,
     /// SixM: a relay to try hole punching through, and to join through if the direct path stays silent.
     relay: Option<SocketAddr>,
-    /// SixM (protocol 26): the key the server must prove; `None`: any.
+    /// SixM (protocol 27): the key the server must prove; `None`: any.
     server_key: Option<[u8; 32]>,
     bind: SocketAddr,
     name: String,
@@ -831,7 +831,7 @@ fn main() -> ExitCode {
             args.bad.rng
         ));
     }
-    // SixM (protocol 26): the server proves its key before anything about the bot goes out.
+    // SixM (protocol 27): the server proves its key before anything about the bot goes out.
     let dial = |sock: &mut Socket| {
         if let Err(e) = sock.dial(args.server_key, version()) {
             println!("can't open an encrypted channel: {e}");

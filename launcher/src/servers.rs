@@ -38,7 +38,7 @@ pub struct Listed {
     pub code: Option<String>,
     /// SixM: a relay the directory says this server is reachable through (`host:port`), when it names one.
     pub relay: Option<String>,
-    /// SixM (protocol 26): the key the directory lists for this server.
+    /// SixM (protocol 27): the key the directory lists for this server.
     pub key: Option<[u8; 32]>,
 }
 
@@ -206,7 +206,8 @@ pub fn fill_from_directory(round: &mut [Listed], entries: &[DirEntry], online: b
         if let Some(e) = entries.iter().find(|e| e.addr == l.addr) {
             l.code = Some(e.code.clone());
             l.relay = (!e.relay.is_empty()).then(|| e.relay.clone());
-            l.key = revived_proto::parse_hex32(&e.server_key);
+            // Servers can share a public address, and any of them can claim any port of it. If they differ, none counts.
+            l.key = revived_proto::parse_hex32(&e.server_key).filter(|_| entries.iter().all(|o| o.addr != e.addr || o.server_key.is_empty() || o.server_key == e.server_key));
             if l.info.is_none() && online && l.source == Source::Directory {
                 l.info = Some(e.info.to_status(lobby::PUBLIC));
             }

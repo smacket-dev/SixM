@@ -3,7 +3,7 @@
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 
-/// SHA-256 of the session password's UTF-8 bytes, the server's 16-byte salt and (SixM, protocol 26) the channel it is
+/// SHA-256 of the session password's UTF-8 bytes, the server's 16-byte salt and (SixM, protocol 27) the channel it is
 /// sent on, so a server that relays another one's salt gets a hash that is good only between it and the player.
 pub fn password_hash(password: &str, salt: &[u8; 16], channel: &ChannelId) -> [u8; 32] {
     let mut h = Sha256::new();
@@ -43,7 +43,7 @@ pub fn parse_hex32(s: &str) -> Option<[u8; 32]> {
 // key and can't link a player across servers by it. Joining, the client signs the server's fresh nonce with that
 // key; the server checks the signature and derives the player's identifier from the key.
 
-/// SixM (protocol 26): names one encrypted channel between a client and a server: the hash of the server's key and
+/// SixM (protocol 27): names one encrypted channel between a client and a server: the hash of the server's key and
 /// both sides' one-time keys (docs/protocol.md "Encrypted channel"). All zeros: no channel (an in-process transport).
 pub type ChannelId = [u8; 32];
 
@@ -134,7 +134,7 @@ pub fn verify_directory(key: &[u8; 32], signature: &[u8; 64], path: &str, body: 
     verify_strict(key, signature, &directory_message(path, body))
 }
 
-// SixM (protocol 26): the key players know a server by (docs/sixm/server-identity.md). Derived from the server's own
+// SixM (protocol 27): the key players know a server by (docs/sixm/server-identity.md). Derived from the server's own
 // secret seed under a fixed scope, so it is unrelated to its directory key. It signs the server's half of every
 // encrypted channel and its asset manifests, each under its own context.
 

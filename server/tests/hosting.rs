@@ -111,6 +111,7 @@ fn run_expecting(known: u8, nat: NatMode, with_relay: bool, download: usize) -> 
         }
         if now() >= next_tick {
             next_tick = now() + TICK_US;
+            ssock.keep(&server.channels());
             for (q, to) in server.tick(now()) {
                 let _ = ssock.send(&q, to);
             }

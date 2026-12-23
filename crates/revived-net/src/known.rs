@@ -1,4 +1,4 @@
-//! SixM (protocol 26): the servers a player has joined and the key each one had (docs/sixm/server-identity.md).
+//! SixM (protocol 27): the servers a player has joined and the key each one had (docs/sixm/server-identity.md).
 //!
 //! A server is the address the player joined it by: `host:port`, lower-case. The key is remembered on the first join and
 //! must be the same from then on, unless the player accepts another. The launcher and the game share one text file,

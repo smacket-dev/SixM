@@ -123,7 +123,7 @@ pub struct ClientLink {
     /// answer is resent instead of the Hello until Welcome.
     proof: Option<([u8; 32], Packet)>,
     conn: Connection,
-    /// SixM (protocol 26): the encrypted channel the server's packets come in on. The password hash and the identity
+    /// SixM (protocol 27): the encrypted channel the server's packets come in on. The password hash and the identity
     /// proof cover it.
     channel: revived_proto::ChannelId,
     clock: ClockSync,
