@@ -118,7 +118,7 @@ scripts.
 Limits:
 
 - A weapon or ammo the player finds at the same moment a script changes its weapons can be overruled by the server's list.
-  An ammo gift smaller than the shots since the last report can be taken for those shots, and a bigger one can come with the
+  An ammo gift no bigger than the shots of the last 300 ms can be taken for those shots, and any other can come with the
   shots that were still on their way.
 - GTA VI keeps ammo by type, so two weapons of one type share it, and changing one changes the other.
 - The game may refuse a weapon or cap its ammo. The next report then tells the server what the player really has.

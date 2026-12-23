@@ -27,6 +27,9 @@ const RETRY_MS: u64 = 1_000;
 const TRIES: u8 = 3;
 /// A list that names the hand of the report before the last one within this time hadn't heard of the switch yet.
 const SWITCH_MS: u64 = 1_500;
+/// Shots fired longer ago than this have reached the server, and its answer us, on most connections. Longer trips only
+/// add a few rounds; a longer time here would take a small ammo pickup for shots.
+const IN_FLIGHT_MS: u64 = 300;
 /// How often a respawn is asked for (the server refuses quietly until its delay has passed).
 const ASK_RESPAWN_MS: u64 = 1_000;
 /// Fastest loadout reports, below the server's limit of 4 a second: another weapon or hand, and ammo alone.
@@ -84,6 +87,24 @@ struct Change {
     write: Write,
 }
 
+/// Rounds fired from a weapon since the last report, which the server counts down by itself as it hears the shots.
+#[derive(Default)]
+struct Fired {
+    heard: u32,
+    /// (when, rounds): perhaps not heard yet.
+    recent: VecDeque<(u64, u32)>,
+}
+
+impl Fired {
+    /// Rounds the server has surely heard of, and all of them.
+    fn count(&mut self, now_ms: u64) -> (i64, i64) {
+        while self.recent.front().is_some_and(|(at, _)| now_ms.saturating_sub(*at) >= IN_FLIGHT_MS) {
+            self.heard += self.recent.pop_front().map_or(0, |(_, n)| n);
+        }
+        (i64::from(self.heard), i64::from(self.heard) + self.recent.iter().map(|(_, n)| i64::from(*n)).sum::<i64>())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Fighter {
     me: Option<u8>,
@@ -116,8 +137,9 @@ pub(crate) struct Fighter {
     known: Option<(u32, BTreeMap<u32, u16>)>,
     /// The hand of the report before, and when it was reported to have changed.
     hand_before: Option<(u32, u64)>,
-    /// Rounds gone from each weapon since then, which the server counts down by itself.
-    fired: BTreeMap<u32, u32>,
+    fired: BTreeMap<u32, Fired>,
+    /// In hand a frame ago.
+    last_held: u32,
     last: BTreeMap<u32, u16>,
     change: Option<Change>,
     reported_ms: Option<u64>,
@@ -343,10 +365,13 @@ impl Fighter {
         }
         let target = to_game(held, FULL_ARMOUR, max);
         let seen = self.armour_write.map_or(body.seen >= host.last_write(), |w| body.seen >= w.seq);
-        if seen && (armour - target).abs() <= 1.0 {
+        let there = (armour - target).abs() <= 1.0;
+        // As with health: written, and hit again before we looked.
+        let hurt = self.armour_write.is_some_and(|w| w.asked && armour < target && (armour - w.from).abs() > 1.0);
+        if seen && (there || hurt) {
             self.armour_on = true;
             self.armour_write = None;
-            return held;
+            return if there { held } else { to_server(armour, FULL_ARMOUR, max) };
         }
         if self.armour_write.is_some_and(|w| !seen || now_ms.saturating_sub(w.at_ms) < RETRY_MS) {
             return held;
@@ -378,11 +403,13 @@ impl Fighter {
         }
         for (w, before) in &self.last {
             let now = have.get(w).copied().unwrap_or(0);
-            if now < *before {
-                *self.fired.entry(*w).or_insert(0) += u32::from(before - now);
+            // Another weapon's shots take ammo of the same type from this one too, but the server doesn't know that.
+            if now < *before && (*w == body.held || *w == self.last_held) {
+                self.fired.entry(*w).or_default().recent.push_back((now_ms, u32::from(before - now)));
             }
         }
         self.last.clone_from(have);
+        self.last_held = body.held;
 
         if self.change.is_some() {
             if !self.settle(host, body, have, now_ms) {
@@ -390,7 +417,11 @@ impl Fighter {
             }
             // What fell between two frames may have been our own write: count from the server's list again.
             if let Some((_, known)) = &self.known {
-                self.fired = known.iter().map(|(w, k)| (*w, u32::from(k.saturating_sub(have.get(w).copied().unwrap_or(0))))).collect();
+                let was = std::mem::take(&mut self.fired);
+                for (w, k) in known.iter().filter(|(w, _)| **w == body.held || was.contains_key(w)) {
+                    let gone = k.saturating_sub(have.get(w).copied().unwrap_or(0));
+                    self.fired.insert(*w, Fired { heard: 0, recent: [(now_ms, gone.into())].into() });
+                }
             }
         }
         if self.known.is_none() {
@@ -427,7 +458,12 @@ impl Fighter {
         let mut c = Change { give: BTreeMap::new(), take: BTreeSet::new(), ammo: BTreeMap::new(), hand: 0, write: Write { seq: 0, at_ms: now_ms, tries: 1, asked: true, from: 0.0 } };
         for (w, ammo) in &list {
             // The server counted our shots down from the last report by itself.
-            let was = known.get(w).map(|k| i64::from(*k) - i64::from(self.fired.get(w).copied().unwrap_or(0)));
+            // What the server's number would be without a script: `was.0` if it has heard every shot since the report,
+            // `was.1` if only those it surely has.
+            let was = known.get(w).map(|k| {
+                let (heard, all) = self.fired.get_mut(w).map_or((0, 0), |f| f.count(now_ms));
+                ((i64::from(*k) - all).max(0), (i64::from(*k) - heard).max(0))
+            });
             match (have.get(w), was) {
                 (None, None) => {
                     c.give.insert(*w, *ammo);
@@ -442,11 +478,10 @@ impl Fighter {
                     let to = match was {
                         // The server never heard of ours: it has at least what was given.
                         None => (*now).max(*ammo),
+                        // No script changed it: at most some shots are still on their way.
+                        Some((all, heard)) if (all..=heard).contains(&i64::from(*ammo)) => *now,
                         Some(_) if *ammo == 0 => 0,
-                        // Between the last report and what is left: shots the server hasn't heard of, or fired from
-                        // another weapon with the same ammo. No gift.
-                        Some(was) if i64::from(*ammo) >= was && *ammo <= known[w] => *now,
-                        Some(was) => (i64::from(*now) + i64::from(*ammo) - was).clamp(0, i64::from(u16::MAX)) as u16,
+                        Some((was, _)) => (i64::from(*now) + i64::from(*ammo) - was).clamp(0, i64::from(u16::MAX)) as u16,
                     };
                     if to != *now && self.set_ammo(host, *w, to) {
                         c.ammo.insert(*w, *now);

@@ -331,3 +331,27 @@ fn shots_with_a_weapon_taken_away_are_dropped() {
     assert_eq!(f.w.server.weapon_stats().shots_unowned, 2);
     assert!(f.agreed(0).1.is_empty());
 }
+
+#[test]
+fn ammo_found_while_shooting_is_kept() {
+    let mut f = Field::joined(1);
+    f.games[0].own(PISTOL, 200);
+    f.games[0].host.borrow_mut().arms.get_mut(&LOCAL_PED).unwrap().selected = PISTOL;
+    f.run(60);
+    // A round every 50 ms for five seconds, and three pickups of 10 on the way.
+    let mut fired = 0;
+    for i in 0..100 {
+        if [30, 47, 75].contains(&i) {
+            f.pickup(i + 1, PickupReward::Ammo { weapon: PISTOL, ammo: 10 });
+        }
+        *f.games[0].host.borrow_mut().arms.get_mut(&LOCAL_PED).unwrap().owned.get_mut(&PISTOL).unwrap() -= 1;
+        f.w.clients[0].link.send_event(Event::Shot { id: 0, origin: [0.0, 0.0, 1.0], dir: [0.0, 1.0, 0.0], weapon: PISTOL });
+        fired += 1;
+        f.step();
+    }
+    f.run(100);
+    let left = i32::from(f.agreed(0).1[&PISTOL]);
+    let exact = 200 - fired + 30;
+    // Shots still on their way when a pickup is counted can come back with it, a few each time.
+    assert!((exact..=exact + 18).contains(&left), "{left} left, {exact} without any lag");
+}

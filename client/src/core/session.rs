@@ -781,28 +781,31 @@ impl Session {
         }
         let lap = std::time::Instant::now(); // SixM: profile
         self.in_world = game.in_world();
-        // B103/B105: take the game's shots every tick, so none pile up before the join or during loading
-        // and go out later as a burst from old positions. Sent below only when joined.
-        let shots: Vec<([f64; 3], [f32; 3], u32)> =
-            crate::game::LOCAL_SHOTS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
-        // B108: hits too, for the same reason.
-        let hits: Vec<(u8, u16, u32)> = crate::game::LOCAL_HITS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         // The death camera isn't the gameplay camera, so in_world is false while the local player is
         // dead. Keep sending (others must see the death for as long as it lasts) and keep the
         // others' bodies (A74).
         let local = game.local_state();
         crate::sixm::profile::lap(crate::sixm::profile::Part::Reads, lap); // SixM
         // SixM v0.4: client scripts run every tick, in the world or not (out of it, PlayerPedId() is 0).
+        let mut from_scripts = Vec::new();
         if let Some(s) = &mut self.scripts {
             let in_world = self.in_world.then_some(local).flatten();
             // The camera is last tick's (read below); scripts project world points with it.
             let camera = if self.in_world { self.camera } else { None };
-            out.extend(s.tick(in_world, camera, now_us).into_iter().map(ToNet::Raw));
+            from_scripts = s.tick(in_world, camera, now_us);
         }
+        // B103/B105: take the game's shots every tick, so none pile up before the join or during loading
+        // and go out later as a burst from old positions. Sent below only when joined. SixM v0.2: taken after the scripts
+        // read the game, so every shot missing from an ammo report is here.
+        let shots: Vec<([f64; 3], [f32; 3], u32)> =
+            crate::game::LOCAL_SHOTS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        // B108: hits too, for the same reason.
+        let hits: Vec<(u8, u16, u32)> = crate::game::LOCAL_HITS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         let dead = local.is_some_and(|s| s.has(revived_proto::flags::DEAD));
         if !self.in_world && !dead {
             self.shots_dropped += shots.len() as u64;
             self.hits_dropped += hits.len() as u64;
+            out.extend(from_scripts.into_iter().map(ToNet::Raw));
             self.views.clear();
             return out;
         }
@@ -811,10 +814,10 @@ impl Session {
         self.camera = game.camera();
         crate::sixm::profile::lap(crate::sixm::profile::Part::Reads, lap); // SixM
         let joined = self.phase == Phase::Joined && self.local.is_some();
-        self.shots_dropped += queue_shots(shots, joined, &mut out);
-        let before = out.len();
-        self.hits_dropped += queue_hits(hits, if joined { self.player_id } else { None }, &mut out);
-        self.hits_sent += (out.len() - before) as u64;
+        let (shots, hits, sent) = queue_ours(shots, hits, from_scripts, if joined { self.player_id } else { None }, &mut out);
+        self.shots_dropped += shots;
+        self.hits_dropped += hits;
+        self.hits_sent += sent;
         if self.phase == Phase::Joined {
             if let Some(s) = self.local {
                 // A77: our outfit, when it changes and every 10 s (late joiners get it within 10 s).
@@ -1104,6 +1107,21 @@ fn queue_shots(shots: Vec<([f64; 3], [f32; 3], u32)>, send: bool, out: &mut Vec<
     let keep = n.min(MAX_SHOTS_PER_TICK);
     out.extend(shots.into_iter().take(keep).map(|(origin, dir, weapon)| ToNet::Shot { origin, dir, weapon }));
     (n - keep) as u64
+}
+
+/// A local shot: origin, direction, weapon.
+type LocalShot = ([f64; 3], [f32; 3], u32);
+
+/// SixM v0.2: this tick's shots and hits, then the scripts' events. An ammo report among those leaves out the shots
+/// already, and the server takes a shot off what it holds when it hears it: it must hear the shots first. Returns
+/// (shots dropped, hits dropped, hits sent).
+fn queue_ours(shots: Vec<LocalShot>, hits: Vec<(u8, u16, u32)>, scripts: Vec<Event>, me: Option<u8>, out: &mut Vec<ToNet>) -> (u64, u64, u64) {
+    let shots = queue_shots(shots, me.is_some(), out);
+    let before = out.len();
+    let dropped = queue_hits(hits, me, out);
+    let sent = (out.len() - before) as u64;
+    out.extend(scripts.into_iter().map(ToNet::Raw));
+    (shots, dropped, sent)
 }
 
 /// B108: most hits sent per tick (the server allows 20/s, burst 30), and most kept for the game.
@@ -1396,6 +1414,18 @@ mod tests {
         out.clear();
         assert_eq!(queue_shots(vec![shot; MAX_SHOTS_PER_TICK + 4], true, &mut out), 4, "backlog over the cap");
         assert_eq!(out.len(), MAX_SHOTS_PER_TICK);
+    }
+
+    #[test]
+    fn shots_and_hits_go_out_before_the_ammo_report_that_leaves_them_out() {
+        let report = Event::Loadout { rev: 0, current: 7, weapons: vec![(7, 29)] };
+        let mut out = Vec::new();
+        let r = queue_ours(vec![([1.0; 3], [0.0, 1.0, 0.0], 7)], vec![(2, 30, 7)], vec![report.clone()], Some(1), &mut out);
+        assert_eq!(r, (0, 0, 1));
+        assert!(matches!(&out[..], [ToNet::Shot { .. }, ToNet::Hit { .. }, ToNet::Raw(e)] if *e == report), "{out:?}");
+        out.clear();
+        assert_eq!(queue_ours(vec![([1.0; 3], [0.0, 1.0, 0.0], 7)], vec![(2, 30, 7)], vec![report], None, &mut out), (1, 1, 0));
+        assert_eq!(out.len(), 1, "scripts' events go out all the same");
     }
 
     #[test]

@@ -82,7 +82,9 @@ enum Armour {
     Is(f32, f32),
     /// The same numbers as the ped's health: chance, or the commands read health.
     Health,
-    /// Not armour, or a ped that has none (yet).
+    /// A ped that has none (yet).
+    Absent,
+    /// Not armour.
     No,
 }
 /// Bad readings of the local player in a row (frames), or different healths read as armour, that turn armour off.
@@ -92,6 +94,9 @@ const ARMOUR_BAD_HEALTHS: u32 = 3;
 /// Judges an armour reading. The commands were matched by hash only, so a number that can't be armour, or that is the
 /// ped's health, is never followed by a write, and turns armour off if the local player keeps giving it.
 fn armour_reading(value: f32, max: f32, health: (f32, f32)) -> Armour {
+    if (value, max) == (0.0, 0.0) {
+        return Armour::Absent;
+    }
     if !value.is_finite() || !max.is_finite() || !(1.0..=1000.0).contains(&max) || !(-0.5..=max + 0.5).contains(&value) {
         return Armour::No;
     }
@@ -345,6 +350,10 @@ impl World {
             if group == Some(Feature::Weapons) || group == Some(Feature::Ammo) {
                 self.script.arms = None;
             }
+            // Its ammo starts over: a weapon taken and given again with less in it was not fired.
+            if matches!(op, Op::GiveWeapon { ped: LOCAL_PED, .. } | Op::RemoveWeapon(LOCAL_PED, _) | Op::RemoveAllWeapons(LOCAL_PED)) {
+                self.last_ammo = None;
+            }
             self.script.applied = seq;
         }
         // SAFETY: as above.
@@ -427,6 +436,8 @@ impl World {
             *h = None;
         }
         self.script.arms = None;
+        self.script.armour_wrong = false; // the next session judges afresh
+        self.script.armour_bad = Default::default();
         self.script.arming.clear();
         self.script.entering.clear();
         self.script.frozen.clear();
@@ -542,7 +553,7 @@ impl World {
             Op::AddDoor(..) | Op::DoorState(..) | Op::DoorRatio(..) | Op::RemoveDoor(..) => self.map_fx_op(&op)?,
             Op::SetArmour(e, a) => {
                 let (ptr, _) = ent(self, *e)?;
-                if self.armour_of(ptr).is_none() {
+                if self.armour_of(ptr, false).is_none() {
                     return Err(format!("armour of {e}: the game's reading is no armour now"));
                 }
                 let n = self.native(N_VI_SET_PED_VITAL).ok_or("VI_SET_PED_VITAL missing")?;
@@ -818,11 +829,12 @@ impl World {
         Ok(())
     }
 
-    /// The armour of a ped and its maximum; `None` if this game's can't be read (now).
+    /// The armour of a ped and its maximum; `None` if this game's can't be read (now). `judge` counts bad readings, and
+    /// turns armour off for the session after enough of them: once a tick, for the living local player.
     ///
     /// # Safety
     /// `ped` must be a live ped; the game thread, inside the tick hook.
-    unsafe fn armour_of(&mut self, ped: usize) -> Option<(f32, f32)> {
+    unsafe fn armour_of(&mut self, ped: usize, judge: bool) -> Option<(f32, f32)> {
         if self.script.armour_wrong {
             return None;
         }
@@ -830,13 +842,13 @@ impl World {
         let read = |n: usize| cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ped))).i32(ARMOUR_SLOT), 1).f32();
         let value = read(get);
         let r = armour_reading(value, read(max), engine::health_and_max(ped));
-        if ped == engine::local_ped() {
+        if judge {
             let bad = &mut self.script.armour_bad;
             match r {
                 Armour::Is(..) => *bad = (0, 0, f32::NAN),
                 Armour::No => bad.0 += 1,
                 Armour::Health if bad.2 != value => *bad = (bad.0, bad.1 + 1, value),
-                Armour::Health => {}
+                Armour::Health | Armour::Absent => {}
             }
             self.script.armour_wrong = bad.0 >= ARMOUR_BAD_FRAMES || bad.1 >= ARMOUR_BAD_HEALTHS;
         }
@@ -846,29 +858,45 @@ impl World {
         }
     }
 
+    /// The ammo type of a weapon `ped` has; `None` if it uses none.
+    ///
+    /// # Safety
+    /// As [`World::set_ammo`].
+    unsafe fn ammo_type(&self, ped: usize, weapon: u32) -> Option<u32> {
+        let inv = engine::inventory(ped);
+        let item = if inv == 0 { 0 } else { engine::find_item(inv, weapon) };
+        if item == 0 {
+            return None;
+        }
+        // The command takes the item's 16-byte key by pointer, as in `ammo_of`; it outlives the call.
+        let k0 = engine::rd::<u64>(item + viper_rt::layout::game::inventory::ITEM_KEY);
+        let k1 = engine::rd::<u64>(item + viper_rt::layout::game::inventory::ITEM_KEY + 8);
+        let key = [(k0 >> 32) as u32, k0 as u32, (k1 >> 32) as u32, k1 as u32];
+        let ty = cmd::call(&g::GET_PED_AMMO_TYPE_FROM_WEAPON, Args::new().handle(Handle(engine::script_handle(ped))).ptr(key.as_ptr()), 1).u32();
+        (ty != 0).then_some(ty)
+    }
+
     /// Sets the rounds a ped carries for `weapon`: the game keeps them by ammo type, so weapons of one type share them.
     ///
     /// # Safety
     /// `ped` must be a live ped; the game thread, inside the tick hook; the `Ammo` group checked in [`validate`].
     unsafe fn set_ammo(&mut self, ped: usize, weapon: u32, rounds: i32) -> Result<(), String> {
         let have = ammo_of(ped, weapon).ok_or_else(|| format!("ammo of {weapon:08x}: the ped doesn't have it"))?;
-        let inv = engine::inventory(ped);
-        let item = engine::find_item(inv, weapon); // both found by `ammo_of` just now
-        // The command takes the item's 16-byte key by pointer, as in `ammo_of`; it outlives the call.
-        let k0 = engine::rd::<u64>(item + viper_rt::layout::game::inventory::ITEM_KEY);
-        let k1 = engine::rd::<u64>(item + viper_rt::layout::game::inventory::ITEM_KEY + 8);
-        let key = [(k0 >> 32) as u32, k0 as u32, (k1 >> 32) as u32, k1 as u32];
+        let inv = engine::inventory(ped); // `ammo_of` found it just now
         let h = Handle(engine::script_handle(ped));
-        let ty = cmd::call(&g::GET_PED_AMMO_TYPE_FROM_WEAPON, Args::new().handle(h).ptr(key.as_ptr()), 1).u32();
-        if ty == 0 {
-            return Ok(()); // it uses none
-        }
+        let Some(ty) = self.ammo_type(ped, weapon) else { return Ok(()) }; // it uses none
         if rounds > have {
             let more = (rounds - have) as u32;
             if !engine::add_items(inv, ty, more, viper_rt::layout::game::inventory::REASON_PICKUP) {
                 return Err(format!("ammo of {weapon:08x}: the inventory refused it"));
             }
         } else if rounds < have {
+            // Not shots, if it is the ammo of the weapon in hand (weapons of one type share it).
+            if let Some((_, seen)) = self.last_ammo.filter(|(w, _)| ped == engine::local_ped() && (*w == weapon || self.ammo_type(ped, *w) == Some(ty))) {
+                // On top of a cut the game shows already but the shots' count hasn't seen.
+                let before = if seen == have { 0 } else { self.ammo_cut.0 };
+                self.ammo_cut = (before + have - rounds, Some(Instant::now()));
+            }
             // (ped, ammo type, count, reason): only these reasons may lower it.
             cmd::call(&g::SET_PED_AMMO_BY_TYPE, Args::new().handle(h).u32(ty).i32(rounds).u32(g::AMMO_SET_REASONS[0]), 0);
         }
@@ -901,10 +929,16 @@ impl World {
                     .collect();
                 self.script.arms = Some((Instant::now(), arms));
             }
+            // The weapon that shoots is read every frame: its shots are told from the server's changes by when they were.
+            if let (Some((_, arms)), true) = (&mut self.script.arms, inv != 0) {
+                if let (Some(n), Some(now)) = (arms.get_mut(&held), ammo_of(local, held)) {
+                    *n = now.clamp(0, i32::from(u16::MAX)) as u16;
+                }
+            }
             Some(LocalBody {
                 health,
                 max_health,
-                armour: if armour_on { self.armour_of(local) } else { None },
+                armour: if armour_on { self.armour_of(local, !dead) } else { None },
                 dead,
                 held,
                 weapons: self.script.arms.as_ref().filter(|_| inv != 0).map(|(_, a)| a.clone()),
@@ -1187,7 +1221,7 @@ impl World {
                 let held = engine::held_weapon(ptr);
                 info.weapon = if held == WEAPON_UNARMED { 0 } else { held };
                 if armour_on {
-                    info.armour = self.armour_of(ptr).map_or(0, |(a, _)| a.round() as i32);
+                    info.armour = self.armour_of(ptr, false).map_or(0, |(a, _)| a.round() as i32);
                 }
             }
             Some(info)
@@ -1311,8 +1345,9 @@ mod tests {
         assert_eq!(armour_reading(40.0, 100.0, (150.0, 200.0)), Armour::Is(40.0, 100.0));
         assert_eq!(armour_reading(100.0, 100.0, (100.0, 100.0)), Armour::Health, "full armour, full health");
         assert_eq!(armour_reading(60.0, 100.0, (60.0, 100.0)), Armour::Health);
-        for (a, m) in [(f32::NAN, 100.0), (1.0, f32::INFINITY), (0.0, 0.0), (1.0, 5000.0), (101.0, 100.0), (-3.0, 100.0)] {
+        for (a, m) in [(f32::NAN, 100.0), (1.0, f32::INFINITY), (1.0, 0.0), (1.0, 5000.0), (101.0, 100.0), (-3.0, 100.0)] {
             assert_eq!(armour_reading(a, m, (150.0, 200.0)), Armour::No, "{a} of {m}");
         }
+        assert_eq!(armour_reading(0.0, 0.0, (150.0, 200.0)), Armour::Absent, "none yet");
     }
 }

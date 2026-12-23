@@ -98,6 +98,10 @@ impl Game {
         self.host.borrow_mut().arms.entry(LOCAL_PED).or_default().owned.insert(weapon, ammo);
     }
 
+    fn hold(&self, weapon: u32) {
+        self.host.borrow_mut().arms.entry(LOCAL_PED).or_default().selected = weapon;
+    }
+
     fn noted(&mut self, what: &str) -> usize {
         self.c.take_log().iter().filter(|l| l.contains(what)).count()
     }
@@ -332,6 +336,7 @@ fn a_reward_reaches_the_game_and_is_reported_once() {
 fn shots_and_finds_on_their_way_survive_a_script_change() {
     let mut g = Game::new(|_| ());
     g.own(PISTOL, 50);
+    g.hold(PISTOL);
     g.run(100);
     g.own(PISTOL, 40); // ten shots the server hears of itself
     g.own(KNIFE, 0); // found just now
@@ -453,6 +458,7 @@ fn shots_the_server_has_not_heard_of_are_no_gift() {
     let mut g = Game::new(|_| ());
     g.own(PISTOL, 50);
     g.own(RIFLE, 50);
+    g.hold(PISTOL);
     g.run(100);
     // Ten fired with the pistol; the rifle shares its ammo. The pistol gets 30, five shots still on their way: those
     // can't be told from the gift.
@@ -562,4 +568,49 @@ fn with_health_off_a_killed_player_still_asks_to_come_back() {
     g.own(RIFLE, 5);
     g.run(2000);
     assert_eq!(g.sent().last().unwrap().2.len(), 2, "and its weapons go on being reported");
+}
+
+#[test]
+fn an_ammo_pickup_while_shooting_is_not_taken_for_shots() {
+    // Reported 30, 15 fired and heard, then 10 found: the server's list says 25.
+    let mut g = Game::new(|_| ());
+    g.own(PISTOL, 30);
+    g.hold(PISTOL);
+    g.run(50);
+    g.own(PISTOL, 15);
+    g.run(400);
+    g.list(1, PISTOL, &[(PISTOL, 25)]);
+    g.run(500);
+    assert_eq!(g.owned(), [(PISTOL, 25)]);
+}
+
+#[test]
+fn an_old_zero_does_not_take_ammo_found_since() {
+    let mut g = Game::new(|_| ());
+    g.own(PISTOL, 0);
+    g.run(100);
+    g.own(PISTOL, 12);
+    g.list(1, 0, &[(PISTOL, 0), (KNIFE, 0)]);
+    g.run(500);
+    assert_eq!(g.owned(), [(PISTOL, 12), (KNIFE, 0)]);
+    // A script's own zero still counts.
+    g.run(1500);
+    g.list(2, 0, &[(PISTOL, 0), (KNIFE, 0)]);
+    g.run(500);
+    assert_eq!(g.owned(), [(PISTOL, 0), (KNIFE, 0)]);
+}
+
+#[test]
+fn armour_shot_at_while_it_lands_stays_on() {
+    let mut g = Game::new(|m| m.lag = 1);
+    g.health(200, 0, 0);
+    g.run(200);
+    g.health(200, 80, 1);
+    for _ in 0..100 {
+        g.run(50);
+        let a = g.host.borrow().local_armour;
+        g.host.borrow_mut().local_armour = (a - 2).max(0);
+    }
+    assert_eq!(g.noted("armour is off"), 0);
+    assert_eq!(g.c.vitals(), alive(200, 0, 1));
 }

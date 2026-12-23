@@ -239,6 +239,17 @@ pub fn blip_colour_style(colour: i32) -> Option<&'static str> {
     })
 }
 
+/// Rounds the local player fired when the ammo of the weapon in hand went from `before` to `now`. `cut` is what a
+/// script or the server took away and the game hasn't shown yet: that is no shot, and is used up once it shows.
+pub fn rounds_fired(before: i32, now: i32, cut: &mut i32) -> i32 {
+    let mut gone = before - now;
+    if *cut > 0 && gone >= *cut {
+        gone -= std::mem::take(cut);
+    }
+    // More at once is no gun: ammo dropped or taken by the game.
+    if (1..=8).contains(&gone) { gone } else { 0 }
+}
+
 /// The style a flashing blip gets (`SetBlipFlashes`).
 pub const BLIP_FLASH: &str = "BLIP_STYLE_WARNING_FLASH";
 
@@ -253,6 +264,20 @@ mod tests {
         assert_eq!(blip_colour_style(2), Some("BLIP_STYLE_DEBUG_GREEN"));
         assert_eq!(blip_colour_style(0), None);
         assert_eq!(blip_colour_style(4), None);
+    }
+
+    #[test]
+    fn ammo_taken_away_is_no_shot() {
+        let mut cut = 0;
+        assert_eq!(rounds_fired(30, 28, &mut cut), 2);
+        assert_eq!((rounds_fired(28, 30, &mut cut), rounds_fired(30, 10, &mut cut)), (0, 0), "found, dropped");
+        cut = 5;
+        assert_eq!((rounds_fired(30, 25, &mut cut), cut), (0, 0));
+        cut = 5;
+        assert_eq!((rounds_fired(30, 29, &mut cut), cut), (1, 5), "a shot before the game shows it");
+        assert_eq!((rounds_fired(29, 22, &mut cut), cut), (2, 0), "and with it");
+        cut = 20;
+        assert_eq!(rounds_fired(30, 9, &mut cut), 1);
     }
 
     #[test]

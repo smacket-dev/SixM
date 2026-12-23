@@ -39,7 +39,8 @@ otherwise) and it is alive, on foot and has a use for it:
 
 The first report to reach the server wins. While scripts decide about one player, nobody else can claim the pickup. The
 reward goes through the server's own [health and weapons](weapons.md), so late reports from the player's game
-don't undo it, and the player gets it once however bad the connection is.
+don't undo it, and the server counts it once however bad the connection is. Ammo picked up while the player shoots may
+differ by the few rounds fired in the last moment ([limits](weapons.md#in-the-game)).
 
 ## Server functions (Lua, JavaScript and C#)
 

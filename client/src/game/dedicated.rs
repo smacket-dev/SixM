@@ -635,6 +635,8 @@ struct World {
     shots_fired_real: u64,
     gunner_ammo: i32,
     last_ammo: Option<(u32, i32)>,
+    /// SixM v0.2: rounds a script or the server took from the weapon in hand, until the game shows it, and since when.
+    ammo_cut: (i32, Option<Instant>),
     /// Natives by hash (A70 car control), indexed once.
     natives: Option<std::collections::HashMap<u64, usize>>,
     /// Worst per-tick car error (m) and heading snaps in this 5 s window (A70 smoothness).
@@ -1700,17 +1702,21 @@ impl World {
                 let ammo = unsafe {
                     cmd::call(&g::GET_AMMO_IN_PED_WEAPON, Args::new().handle(Handle(engine::script_handle(local))).ptr(key.as_ptr()), 1).i32()
                 };
-                if let Some((w, before)) = self.last_ammo {
-                    if w == held && ammo < before && before - ammo <= 8 {
+                if self.ammo_cut.1.is_some_and(|t| t.elapsed() >= Duration::from_secs(2)) {
+                    self.ammo_cut = (0, None);
+                }
+                if let Some((_, before)) = self.last_ammo.filter(|(w, _)| *w == held) {
+                    let fired = crate::sixm::game_bridge::rounds_fired(before, ammo, &mut self.ammo_cut.0);
+                    if fired > 0 {
                         let at = unsafe { engine::position(local) };
                         let h = unsafe { engine::heading(local) };
                         let shot = ([at.x as f64, at.y as f64, at.z as f64 + 0.6], shot_dir(at, h, cam_aim), held);
                         if let Ok(mut q) = super::LOCAL_SHOTS.lock() {
-                            for _ in 0..(before - ammo).min(4) {
+                            for _ in 0..fired.min(4) {
                                 q.push(shot);
                             }
                         }
-                        self.shots_sent += (before - ammo) as u64;
+                        self.shots_sent += fired as u64;
                         self.last_local_shot = Some(Instant::now());
                         self.last_shot_weapon = held;
                     }
