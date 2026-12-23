@@ -291,7 +291,7 @@ fn boats_aircraft_and_trains() {
     assert_eq!(log[2], "[off] 0");
 }
 
-/// SixM v0.2 (protocol 24): sirens, lights, righting and long guns on the back against the mock game.
+/// SixM v0.2 (protocol 25): sirens, lights, righting and long guns on the back against the mock game.
 #[test]
 fn sirens_lights_righting_and_back_weapons() {
     let (mut c, host) = setup();

@@ -1,4 +1,4 @@
-//! SixM v0.2 (protocol 11): boats, aircraft and trains, and (protocol 24) every vehicle's lights and siren, in the game, on the game thread. Child of `dedicated.rs`.
+//! SixM v0.2 (protocol 11): boats, aircraft and trains, and (protocol 25) every vehicle's lights and siren, in the game, on the game thread. Child of `dedicated.rs`.
 //!
 //! Reads the local player's vehicle's landing gear and engine (`GET_LANDING_GEAR_STATE`,
 //! `GET_IS_VEHICLE_ENGINE_RUNNING`) for its `VehicleState::ext`, applies other players' ext to the copies of
@@ -34,7 +34,7 @@ pub(super) const N_SET_VEHICLE_ENGINE_ON: u64 = 0x3465_D187_49B3_05EB;
 pub(super) const N_SET_TRAIN_SPEED: u64 = 0x0833_5044_2045_9440;
 pub(super) const N_SET_TRAIN_CRUISE_SPEED: u64 = 0x1694_86C3_FEFD_E14D;
 pub(super) const N_SET_TRAIN_STOPS_FOR_STATIONS: u64 = 0x55E0_FF6E_BE7D_3FC8;
-// SixM v0.2 (protocol 24).
+// SixM v0.2 (protocol 25).
 const N_SET_VEHICLE_SIREN: u64 = 0x1B91_07B9_A2DD_FF65;
 const N_IS_VEHICLE_SIREN_ON: u64 = 0x2BD8_340A_7E06_12F6;
 const N_IS_VEHICLE_SIREN_AUDIO_ON: u64 = 0xC320_47AE_EAF9_E21B;
@@ -78,9 +78,9 @@ pub(super) struct ClassState {
     applied: BTreeMap<usize, (Option<u32>, VehicleExt)>,
     anchored: BTreeMap<usize, bool>,
     cruise: BTreeMap<usize, (f32, bool)>,
-    /// SixM v0.2 (protocol 24): `light_bits` scripts here set, without the siren itself.
+    /// SixM v0.2 (protocol 25): `light_bits` scripts here set, without the siren itself.
     lights: BTreeMap<usize, (Option<u32>, u8)>,
-    /// SixM v0.2 (protocol 24): vehicles whose last driver left the engine off, with its automatic start off.
+    /// SixM v0.2 (protocol 25): vehicles whose last driver left the engine off, with its automatic start off.
     stalled: BTreeMap<usize, (Option<u32>, ())>,
 }
 

@@ -51,7 +51,7 @@ pub enum ToNet {
     Chat(String),
     /// The local outfit (A77).
     Outfit(Vec<[u32; 2]>),
-    /// SixM v0.2 (protocol 24): the long guns the local player carries.
+    /// SixM v0.2 (protocol 25): the long guns the local player carries.
     BackWeapons(Vec<u32>),
     /// A shot the local player fired (B103/A78).
     Shot { origin: [f64; 3], dir: [f32; 3], weapon: u32 },
@@ -175,7 +175,7 @@ pub struct Session {
     pub hits_dropped: u64,
     outfit_sent: Vec<[u32; 2]>,
     outfit_sent_us: Option<u64>,
-    /// SixM v0.2 (protocol 24): the long guns this server was last told of (a new session starts with none).
+    /// SixM v0.2 (protocol 25): the long guns this server was last told of (a new session starts with none).
     back_sent: Vec<u32>,
     pub phase: Phase,
     /// A113: when our weather was last sent.
@@ -307,6 +307,12 @@ impl Session {
                 if let Ok(mut outfits) = crate::game::REMOTE_OUTFITS.lock() {
                     outfits.clear();
                 }
+                // SixM v0.2 (protocol 24): seats and attachments: this server tells the others', and hears ours.
+                crate::game::forget_stance(None);
+                if let Ok(mut q) = crate::game::STANCE_OUT.lock() {
+                    q.clear();
+                }
+                crate::game::STANCE_JOINS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 self.map = Default::default(); // SixM v0.2 (protocol 12): a new session gets its bucket's state again
                 map_rules::map(|m| m.clear());
                 self.player_id = Some(player_id);
@@ -403,6 +409,19 @@ impl Session {
                 }
                 None
             }
+            FromNet::Event(Event::Sit { id, scenario }) => {
+                if let Ok(mut m) = crate::game::REMOTE_SITTING.lock() {
+                    if scenario == 0 { m.remove(&id) } else { m.insert(id, scenario) };
+                }
+                Some(if scenario == 0 { format!("#{id} got up") } else { format!("#{id} sits ({scenario:#010x})") })
+            }
+            FromNet::Event(Event::WeaponLook { id, weapon, items }) => {
+                let line = format!("#{id} weapon {weapon:#010x}: {} attachments", items.len());
+                if let Ok(mut m) = crate::game::REMOTE_WEAPON_LOOKS.lock() {
+                    m.insert(id, (weapon, items));
+                }
+                Some(line)
+            }
             FromNet::Event(Event::Shot { id, origin, dir, weapon }) => {
                 if let Ok(mut q) = crate::game::REMOTE_SHOTS.lock() {
                     if q.len() < 64 {
@@ -435,6 +454,7 @@ impl Session {
                 if let Ok(mut m) = crate::game::REMOTE_BACKS.lock() {
                     m.remove(&id);
                 }
+                crate::game::forget_stance(Some(id));
                 Some(format!("#{id} {:?} left", self.names.remove(&id).unwrap_or_default()))
             }
             FromNet::Event(Event::PvpState { id, flags, team }) => {
@@ -714,6 +734,10 @@ impl Session {
                     out.push(ToNet::Chat(text));
                 }
             }
+            // SixM v0.2 (protocol 24): how we sit and what is fitted to our gun.
+            if let Ok(mut q) = crate::game::STANCE_OUT.lock() {
+                out.extend(q.drain(..).map(ToNet::Raw));
+            }
             if let Some(level) = crate::game::WANTED_OUT.lock().ok().and_then(|mut w| w.take()) {
                 out.push(ToNet::Wanted(level));
             }
@@ -795,7 +819,7 @@ impl Session {
                     self.outfit_sent = outfit.clone();
                     out.push(ToNet::Outfit(outfit));
                 }
-                // SixM v0.2 (protocol 24): the long guns we carry, when they change (the server keeps them for joiners).
+                // SixM v0.2 (protocol 25): the long guns we carry, when they change (the server keeps them for joiners).
                 let back = crate::game::LOCAL_BACK.lock().map(|b| b.clone()).unwrap_or_default();
                 if back != self.back_sent {
                     self.back_sent.clone_from(&back);
@@ -1391,7 +1415,7 @@ mod tests {
         AmbientEntity { key, rot: [0.0, 0.0, 0.0, 1.0], ..Default::default() }
     }
 
-    /// SixM v0.2 (protocol 24): our long guns go out when they change and again to a new session; others' are kept until
+    /// SixM v0.2 (protocol 25): our long guns go out when they change and again to a new session; others' are kept until
     /// they leave.
     #[test]
     fn back_weapons_go_out_on_change_and_others_are_kept() {

@@ -111,7 +111,7 @@ pub(crate) struct ClientSide {
     owned: RefCell<BTreeMap<String, BTreeSet<Entity>>>,
     /// Models each resource asked for (released when it stops).
     models: RefCell<BTreeMap<String, BTreeSet<u64>>>,
-    /// SixM v0.2 (protocol 24): resources that keep the player's long guns off its back.
+    /// SixM v0.2 (protocol 25): resources that keep the player's long guns off its back.
     back_hidden: RefCell<BTreeSet<String>>,
     /// Blips scripts made: handle -> (resource, what it is now).
     blips: RefCell<BTreeMap<Blip, (String, BlipInfo)>>,

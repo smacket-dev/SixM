@@ -23,9 +23,13 @@ pub mod flags {
     /// the decoder clears it, so in memory it is always 0.
     pub const AIM_DIR: u16 = 1 << 11;
     /// SixM v0.2 (protocol 11), wire only: the vehicle part carries `ext` (a boat's, aircraft's or train's
-    /// [`crate::VehicleExt`], 13 bytes after `colours`; since protocol 24 road vehicles' too). Set by the encoder from `VehicleState::ext`, cleared by
+    /// [`crate::VehicleExt`], 13 bytes after `colours`; since protocol 25 road vehicles' too). Set by the encoder from `VehicleState::ext`, cleared by
     /// the decoder, so in memory it is always 0.
     pub const VEH_EXT: u16 = 1 << 12;
+    /// SixM v0.2 (protocol 24): behind cover (docs/sixm/stance.md). With `AIMING`: leaning out to aim.
+    pub const IN_COVER: u16 = 1 << 13;
+    /// SixM v0.2 (protocol 24): a gun out of the vehicle, along `aim`. Only means something with `IN_VEHICLE`.
+    pub const DRIVE_BY: u16 = 1 << 14;
 }
 
 /// `PlayerState.move` (docs/protocol.md).
@@ -79,7 +83,7 @@ pub struct VehicleState {
     /// B102: the game's paint indices (primary, secondary, pearlescent, wheel); `None` = unknown,
     /// the receiver keeps the car's own colours.
     pub colours: Option<[u8; 4]>,
-    /// SixM v0.2 (protocol 11): landing gear, rotors, anchor or train state, and (protocol 24) any vehicle's
+    /// SixM v0.2 (protocol 11): landing gear, rotors, anchor or train state, and (protocol 25) any vehicle's
     /// engine, lights and siren; `None` when the sender's game doesn't know.
     pub ext: Option<crate::VehicleExt>,
 }
@@ -395,6 +399,22 @@ mod tests {
         let out = round_trip(&s);
         assert!(out.has(flags::CLIMBING) && out.has(flags::CROUCHING) && !out.has(flags::VEH_COLOURS));
         assert_eq!(out, s);
+    }
+
+    /// SixM v0.2 (protocol 24): in a whole state and in a delta.
+    #[test]
+    fn cover_and_drive_by_reach_the_receiver() {
+        let base = PlayerState::default();
+        let mut s = base;
+        s.set(flags::IN_COVER, true);
+        assert_eq!(round_trip(&s), s);
+        assert_eq!(crate::StateDelta::between(&base, &s).unwrap().apply(&base), Some(s));
+        let mut car = PlayerState { aim: Some([0.0, 0.0]), ..base };
+        car.set_vehicle(Some(VehicleState { model: 3, ..Default::default() }));
+        let mut gun = car;
+        gun.set(flags::DRIVE_BY, true);
+        assert_eq!(round_trip(&gun), gun);
+        assert_eq!(crate::StateDelta::between(&car, &gun).unwrap().apply(&car), Some(gun));
     }
 
     #[test]

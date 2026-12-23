@@ -608,6 +608,7 @@ impl Server {
         }
         self.log.push(LogLine::Died { id, killer, weapon });
         self.broadcast(Event::Death { id, killer, weapon }, None);
+        self.stance_died(id); // SixM v0.2 (protocol 24): nor does it sit
         self.anim_died(id); // SixM v0.2 (protocol 13): its tasks end, carried players come apart
     }
 
@@ -648,7 +649,7 @@ impl Server {
         if let Some(&(w, _)) = weapons.iter().find(|(w, _)| *w != 0 && !p.fighter.given.contains(w) && !self.cfg.anticheat.allowed_weapons.contains(w)) {
             self.watch_weapon(id, w, "reported", now_us);
         }
-        self.back_show(id); // SixM v0.2 (protocol 24)
+        self.back_show(id); // SixM v0.2 (protocol 25)
     }
 
     /// A dead player asks to come back at `pos`.
@@ -875,7 +876,7 @@ impl Server {
             }
         }
         w.send_loadout(id);
-        w.back_changed(id, change); // SixM v0.2 (protocol 24)
+        w.back_changed(id, change); // SixM v0.2 (protocol 25)
         true
     }
 

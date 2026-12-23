@@ -860,6 +860,157 @@ function SendLoadingScreenMessage(jsonString) end
 ---Closes a `loadscreen_manual_shutdown 'yes'` loading screen.
 function ShutdownLoadingScreenNui() end
 
+---Opens a page: https://, http://, nui://<this resource>/file.html or https://cfx-nui-<this resource>/file.html, 1 to 2048 pixels a side. 0 if it can't (see the log).
+---@param url string
+---@param width number
+---@param height number
+---@return number
+function CreateDui(url, width, height) end
+
+---@param duiObject number
+function DestroyDui(duiObject) end
+
+---The page finished loading.
+---@param duiObject number
+---@return boolean
+function IsDuiAvailable(duiObject) end
+
+---What CreateRuntimeTextureFromDuiHandle takes.
+---@param duiObject number
+---@return string
+function GetDuiHandle(duiObject) end
+
+---Opens another address in the page's place; its textures follow.
+---@param duiObject number
+---@param url string
+function SetDuiUrl(duiObject, url) end
+
+---A JSON message to the page: a `message` event on its window. Kept until the page loads.
+---@param duiObject number
+---@param jsonString string
+function SendDuiMessage(duiObject, jsonString) end
+
+---Mouse input for the page, in its own pixels.
+---@param duiObject number
+---@param x number
+---@param y number
+function SendDuiMouseMove(duiObject, x, y) end
+
+---@param duiObject number
+---@param button 'left'|'middle'|'right'
+function SendDuiMouseDown(duiObject, button) end
+
+---@param duiObject number
+---@param button 'left'|'middle'|'right'
+function SendDuiMouseUp(duiObject, button) end
+
+---@param duiObject number
+---@param deltaY number
+---@param deltaX number
+function SendDuiMouseWheel(duiObject, deltaY, deltaX) end
+
+---A texture dictionary for textures made at run time.
+---@param name string
+---@return number
+function CreateRuntimeTxd(name) end
+
+---Names a page's picture for draws. 0 if it can't (see the log).
+---@param txd number
+---@param txn string
+---@param duiHandle string
+---@return number
+function CreateRuntimeTextureFromDuiHandle(txd, txn, duiHandle) end
+
+---@param textureDict string
+---@param p1? boolean
+function RequestStreamedTextureDict(textureDict, p1) end
+
+---True for runtime dictionaries. The game's own textures aren't reachable yet.
+---@param textureDict string
+---@return boolean
+function HasStreamedTextureDictLoaded(textureDict) end
+
+---@param textureDict string
+function SetStreamedTextureDictAsNoLongerNeeded(textureDict) end
+
+---Not possible in GTA VI yet: logs that once. Draw the page with DrawSpritePoly instead.
+---@param origTxd string
+---@param origTxn string
+---@param newTxd string
+---@param newTxn string
+function AddReplaceTexture(origTxd, origTxn, newTxd, newTxn) end
+
+---@param origTxd string
+---@param origTxn string
+function RemoveReplaceTexture(origTxd, origTxn) end
+
+---An in-world page's texture on the screen, this frame: centre and size (0..1), turned by heading degrees.
+---@param textureDict string
+---@param textureName string
+---@param screenX number
+---@param screenY number
+---@param width number
+---@param height number
+---@param heading number
+---@param red number
+---@param green number
+---@param blue number
+---@param alpha number
+function DrawSprite(textureDict, textureName, screenX, screenY, width, height, heading, red, green, blue, alpha) end
+
+---An in-world page's texture on a triangle in the world, this frame. It shows from the side its corners go round counter-clockwise; u and v (0..1) say where each corner is on the page.
+---@param x1 number
+---@param y1 number
+---@param z1 number
+---@param x2 number
+---@param y2 number
+---@param z2 number
+---@param x3 number
+---@param y3 number
+---@param z3 number
+---@param red number
+---@param green number
+---@param blue number
+---@param alpha number
+---@param textureDict string
+---@param textureName string
+---@param u1 number
+---@param v1 number
+---@param w1 number
+---@param u2 number
+---@param v2 number
+---@param w2 number
+---@param u3 number
+---@param v3 number
+---@param w3 number
+function DrawSpritePoly(x1, y1, z1, x2, y2, z2, x3, y3, z3, red, green, blue, alpha, textureDict, textureName, u1, v1, w1, u2, v2, w2, u3, v3, w3) end
+
+---@param x1 number
+---@param y1 number
+---@param z1 number
+---@param x2 number
+---@param y2 number
+---@param z2 number
+---@param x3 number
+---@param y3 number
+---@param z3 number
+---@param red number
+---@param green number
+---@param blue number
+---@param alpha number
+---@param textureDict string
+---@param textureName string
+---@param u1 number
+---@param v1 number
+---@param w1 number
+---@param u2 number
+---@param v2 number
+---@param w2 number
+---@param u3 number
+---@param v3 number
+---@param w3 number
+function DrawTexturedPoly(x1, y1, z1, x2, y2, z2, x3, y3, z3, red, green, blue, alpha, textureDict, textureName, u1, v1, w1, u2, v2, w2, u3, v3, w3) end
+
 ---Used by RegisterNuiCallback: answers callback request `request` with JSON text.
 ---@param request number
 ---@param jsonText string
@@ -888,7 +1039,7 @@ function SixM.SpectatePlayer(serverId) end
 ---@return boolean
 function SixM.StopSpectating() end
 
----SixM v0.2 (protocol 24): long guns carried on this player's back, for everyone (on unless a resource hides them).
+---SixM v0.2 (protocol 25): long guns carried on this player's back, for everyone (on unless a resource hides them).
 ---@param toggle boolean
 function SixM.ShowBackWeapons(toggle) end
 

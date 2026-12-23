@@ -312,7 +312,7 @@ fn loadouts_gate_shots_and_scripts_win() {
     assert!(a.w.server.weapon_stats().loadouts_ignored >= 1);
 }
 
-/// SixM v0.2 (protocol 24): long guns on the back: relayed on a change, given to late joiners, limited to the loadout,
+/// SixM v0.2 (protocol 25): long guns on the back: relayed on a change, given to late joiners, limited to the loadout,
 /// taken off by a script's removal, and forgotten when their player leaves.
 #[test]
 fn long_guns_on_the_back_follow_the_loadout_and_reach_joiners() {

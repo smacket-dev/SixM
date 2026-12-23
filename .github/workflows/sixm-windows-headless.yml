@@ -14,6 +14,7 @@ on:
         options:
           - headless
           - startup-cli
+          - browser
 permissions:
   contents: read
 jobs:
@@ -32,7 +33,7 @@ jobs:
           if ($env:EXPECTED_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:EXPECTED_SHA -cne $env:RUN_SHA) {
             throw 'Headless validation requires the exact dispatched commit SHA.'
           }
-          if ($env:TEST_SUITE -cnotin @('headless', 'startup-cli')) {
+          if ($env:TEST_SUITE -cnotin @('headless', 'startup-cli', 'browser')) {
             throw 'Choose a supported headless test suite.'
           }
       - uses: actions/checkout@v4
@@ -52,3 +53,18 @@ jobs:
         if: ${{ !cancelled() && steps.revision.outcome == 'success' && steps.checkout.outcome == 'success' && inputs.suite == 'startup-cli' }}
         shell: pwsh
         run: cargo +stable test --locked -p revived-server --test config_check --test startup_required_resource --test config_discovery
+      - name: Test in-world pages in the real WebView2 browser
+        if: ${{ !cancelled() && steps.revision.outcome == 'success' && steps.checkout.outcome == 'success' && inputs.suite == 'browser' }}
+        shell: pwsh
+        env:
+          SIXM_BROWSER_TEST_OUT: ${{ github.workspace }}\browser-pictures
+        run: |
+          Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n127.0.0.1 inside.sixm.test"
+          cargo +stable test --locked -p revived --lib browser_test -- --ignored --nocapture
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && inputs.suite == 'browser' }}
+        with:
+          name: browser-pictures
+          path: browser-pictures
+          if-no-files-found: ignore
+          retention-days: 7

@@ -285,7 +285,7 @@ namespace CitizenFX.Core.Native
         public static int GetLandingGearState(object vehicle) => Native.Invoke<int>("GetLandingGearState", new object?[] { vehicle });
         /// <remarks>From server.d.ts: <c>GetIsVehicleEngineRunning(vehicle: number): boolean</c></remarks>
         public static bool GetIsVehicleEngineRunning(object vehicle) => Native.Invoke<bool>("GetIsVehicleEngineRunning", new object?[] { vehicle });
-        /// <summary>SixM v0.2 (protocol 24): the siren's lights flash.</summary>
+        /// <summary>SixM v0.2 (protocol 25): the siren's lights flash.</summary>
         /// <remarks>From server.d.ts: <c>IsVehicleSirenOn(vehicle: number): boolean</c></remarks>
         public static bool IsVehicleSirenOn(object vehicle) => Native.Invoke<bool>("IsVehicleSirenOn", new object?[] { vehicle });
         /// <summary>The siren is on and makes its sound.</summary>
@@ -362,7 +362,7 @@ namespace CitizenFX.Core.Native
             /// <summary>SixM v0.6: the cheat checks ignore the player's speed and teleports for up to 60 s (0 ends it).</summary>
             /// <remarks>From server.d.ts: <c>SixM.ExemptPlayerMovement(player: number | string, seconds: number): boolean</c></remarks>
             public static bool ExemptPlayerMovement(object player, object seconds) => Native.Invoke<bool>("SixM.ExemptPlayerMovement", new object?[] { player, seconds });
-            /// <summary>SixM v0.2 (protocol 24): hashes of the long guns a player shows on its back.</summary>
+            /// <summary>SixM v0.2 (protocol 25): hashes of the long guns a player shows on its back.</summary>
             /// <remarks>From server.d.ts: <c>SixM.GetPlayerBackWeapons(player: number | string): number[]</c></remarks>
             public static dynamic GetPlayerBackWeapons(object player) => Native.Invoke<dynamic>("SixM.GetPlayerBackWeapons", new object?[] { player });
             /// <summary>SixM v0.2 (protocol 18): AddExplosion, StartScriptFire and StopFireInRange in another routing bucket.</summary>

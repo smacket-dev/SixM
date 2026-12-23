@@ -104,7 +104,7 @@ function GetIsVehicleEngineRunning(vehicle)
     local s = N.vehicle_state('GetIsVehicleEngineRunning', vehicle)
     return s ~= nil and s.engineOn
 end
--- SixM v0.2 (protocol 24): siren, headlights and indicators, seen by everyone when this player drives the vehicle.
+-- SixM v0.2 (protocol 25): siren, headlights and indicators, seen by everyone when this player drives the vehicle.
 -- GTA VI names no reader for headlights, indicators or a muted siren: those read as a script here set them.
 function SetVehicleSiren(vehicle, toggle) N.vehicle_control('SetVehicleSiren', vehicle, 'siren', toggle) end
 function IsVehicleSirenOn(vehicle)
@@ -478,7 +478,7 @@ SixM.CancelLatentEvent = N.latent_cancel
 function SixM.SpectatePlayer(serverId) return N.spectate(serverId) end
 function SixM.StopSpectating() return N.spectate(nil) end
 function SixM.SpectatedPlayer() return N.spectating() end
--- SixM v0.2 (protocol 24): long guns carried on this player's back, for everyone (on unless a resource hides them).
+-- SixM v0.2 (protocol 25): long guns carried on this player's back, for everyone (on unless a resource hides them).
 function SixM.ShowBackWeapons(toggle) N.show_back(toggle) end
 function NetworkSetInSpectatorMode(toggle, _ped)
     if not toggle then N.spectate(nil) return end
@@ -571,6 +571,34 @@ function IsNuiFocused() return N.nui_focused() end
 function IsNuiFocusKeepingInput() return N.nui_keeping_input() end
 function SendLoadingScreenMessage(jsonString) return N.nui_send_raw('SendLoadingScreenMessage', tostring(jsonString)) end
 function ShutdownLoadingScreenNui() N.nui_loadscreen_done() end
+-- In-world pages, as FiveM's DUI (crates/sixm-nui/src/dui.rs): a page of its own size that shows on a runtime
+-- texture. They close when the resource stops. 0 and '' stand for a page that couldn't open (it's in the log).
+function CreateDui(url, width, height) return N.dui_create(tostring(url), width, height) end
+function DestroyDui(duiObject) N.dui_destroy(duiObject) end
+function IsDuiAvailable(duiObject) return N.dui_available(duiObject) end
+function GetDuiHandle(duiObject) return N.dui_handle(duiObject) end
+function SetDuiUrl(duiObject, url) N.dui_set_url(duiObject, tostring(url)) end
+function SendDuiMessage(duiObject, jsonString) N.dui_send(duiObject, tostring(jsonString)) end
+function SendDuiMouseMove(duiObject, x, y) N.dui_mouse(duiObject, 'move', x, y) end
+function SendDuiMouseDown(duiObject, button) N.dui_mouse(duiObject, 'down', button) end
+function SendDuiMouseUp(duiObject, button) N.dui_mouse(duiObject, 'up', button) end
+function SendDuiMouseWheel(duiObject, deltaY, deltaX) N.dui_mouse(duiObject, 'wheel', deltaY, deltaX) end
+function CreateRuntimeTxd(name) return N.txd_create(tostring(name)) end
+function CreateRuntimeTextureFromDuiHandle(txd, txn, duiHandle) return N.dui_texture(txd, tostring(txn), tostring(duiHandle)) end
+-- Runtime dictionaries are always loaded; the game's own aren't reachable yet.
+function RequestStreamedTextureDict(_textureDict, _p1) end
+function HasStreamedTextureDictLoaded(textureDict) return N.txd_has(tostring(textureDict)) end
+function SetStreamedTextureDictAsNoLongerNeeded(_textureDict) end
+function AddReplaceTexture(_origTxd, _origTxn, _newTxd, _newTxn) N.texture_replace_note('AddReplaceTexture') end
+function RemoveReplaceTexture(_origTxd, _origTxn) end
+function DrawSprite(textureDict, textureName, screenX, screenY, width, height, heading, red, green, blue, alpha)
+    N.draw_sprite(tostring(textureDict), tostring(textureName), draw_origin, screenX, screenY, width, height, heading, red, green, blue, alpha)
+end
+-- One triangle in the world. It shows from the side its corners go round counter-clockwise.
+function DrawSpritePoly(x1, y1, z1, x2, y2, z2, x3, y3, z3, red, green, blue, alpha, textureDict, textureName, u1, v1, w1, u2, v2, w2, u3, v3, w3)
+    N.draw_sprite_poly(tostring(textureDict), tostring(textureName), x1, y1, z1, x2, y2, z2, x3, y3, z3, red, green, blue, alpha, u1, v1, w1, u2, v2, w2, u3, v3, w3)
+end
+DrawTexturedPoly = DrawSpritePoly
 -- For JavaScript scripts (prelude.js): answer a callback with JSON text.
 function SixMNuiReplyJson(request, jsonText) return N.nui_reply_raw(request, tostring(jsonText)) end
 

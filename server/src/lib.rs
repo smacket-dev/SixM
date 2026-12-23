@@ -7,8 +7,8 @@ pub mod assets; // SixM v0.4: resource files and streamed assets over HTTP
 pub mod admin; // SixM v0.5: bans and the allowlist
 pub mod anticheat; // SixM v0.8: cheat detection (no wire change)
 pub mod ambient;
-pub mod carry; // SixM v0.2: long guns on the back (protocol 24)
-pub mod pilots; // SixM v0.2: network aircraft belong to their pilot (protocol 24)
+pub mod carry; // SixM v0.2: long guns on the back (protocol 25)
+pub mod pilots; // SixM v0.2: network aircraft belong to their pilot (protocol 25)
 pub mod anims; // SixM v0.2: scripted animations and attachments (protocol 13)
 pub mod combat;
 pub mod config;
@@ -39,6 +39,7 @@ pub mod weapons; // SixM v0.2: weapons and damage (protocol 7)
 pub mod effects; // SixM v0.2: server explosions, script fires, particle effects (protocol 18)
 pub mod voice; // SixM v0.3: proximity voice (protocol 9)
 pub mod sound; // SixM v0.2: script sounds other players hear (protocol 15)
+pub mod stance; // SixM v0.2: sitting and weapon attachments (protocol 24)
 pub mod wanted; // SixM v0.2: wanted levels and police (protocol 17)
 pub mod supervise; // SixM v0.6: crash-restart supervisor
 pub mod update; // SixM v0.6: signed server updates with rollback
@@ -182,7 +183,7 @@ struct Player {
     voice: voice::VoiceState,
     /// SixM v0.8: its cheat checks (anticheat.rs). Moves with it between worlds.
     watch: anticheat::Watch,
-    /// SixM v0.2 (protocol 24): the long guns its game last reported, those of them others see on its back, whether
+    /// SixM v0.2 (protocol 25): the long guns its game last reported, those of them others see on its back, whether
     /// its game ever reported its loadout, and the budget of its reports (carry.rs).
     carried: Vec<u32>,
     /// Those of them a script took away, until its game reports without them or a script gives them back.
@@ -190,7 +191,7 @@ struct Player {
     back: Vec<u32>,
     loadout_reported: bool,
     backs: combat::Bucket,
-    /// SixM v0.2 (protocol 24): the network aircraft it took over by flying it (pilots.rs).
+    /// SixM v0.2 (protocol 25): the network aircraft it took over by flying it (pilots.rs).
     flying: Option<NetId>,
     /// The model it sits at the controls of, and since when (server clock).
     controls: Option<(u32, u64)>,
@@ -200,6 +201,8 @@ struct Player {
     sounds: combat::Bucket,
     /// SixM v0.2 (protocol 13): its ped's animation and props, carried to the next world on a bucket move.
     anims_carry: Vec<Event>,
+    /// SixM v0.2 (protocol 24): how it sits and what is on its weapon (stance.rs).
+    stance: stance::Stance,
 }
 
 /// A137: the first version that decodes [`Event::PvpState`].
@@ -356,6 +359,7 @@ pub struct Server {
     /// SixM v0.2 (protocol 17): this world's wanted rules (`SetMaxWantedLevel`, `SetDispatchServiceActive`).
     wanted_rules: wanted::Rules,
     pub wanted_stats: wanted::WantedStats,
+    pub stance_stats: stance::StanceStats,
     /// SixM v0.2: the latest packet time this world saw (server µs), for script calls that carry no clock.
     wanted_clock_us: u64,
     /// SixM v0.2: `SetRoutingBucketPopulationEnabled` for this world (on by default). Off: no player's game makes
@@ -399,7 +403,7 @@ pub struct Server {
     sound_stats: sound::SoundStats,
     /// SixM v0.2 (protocol 13): kept animations, scenarios and attachments (anims.rs).
     anims: anims::Anims,
-    /// SixM v0.2 (protocol 24): when pilots are next looked at (pilots.rs).
+    /// SixM v0.2 (protocol 25): when pilots are next looked at (pilots.rs).
     next_pilots_us: u64,
     /// SixM v0.8: what this world's cheat checks found, drained by [`Server::take_cheats`].
     cheats: Vec<anticheat::Finding>,
@@ -519,6 +523,7 @@ impl Server {
             map_stats: Default::default(),
             wanted_rules,
             wanted_stats: Default::default(),
+            stance_stats: Default::default(),
             wanted_clock_us: 0,
             population: true,
             connecting: Vec::new(),
@@ -802,6 +807,7 @@ impl Server {
                 // SixM v0.8: speed, teleports and the weapon in hand (anticheat.rs).
                 self.watch_motion(id, now_us);
                 self.watch_weapon(id, state.weapon, "held", now_us);
+                self.stance_state(id, &state); // SixM v0.2 (protocol 24)
             }
             Message::Ping { t0 } => {
                 let pong = pl.conn.build(Message::Pong { t0, t1: now_us });
@@ -877,7 +883,7 @@ impl Server {
                     }
                     self.broadcast(Event::Outfit { id, items }, Some(id));
                 }
-                // SixM v0.2 (protocol 24): the long guns on its back (carry.rs).
+                // SixM v0.2 (protocol 25): the long guns on its back (carry.rs).
                 Event::BackWeapons { weapons, .. } => self.back_report(id, weapons, now_us),
                 Event::Shot { origin, dir, weapon, .. } => self.shot(id, origin, dir, weapon, now_us),
                 // SixM v0.3 (protocol 9): how the player talks (voice.rs).
@@ -896,6 +902,9 @@ impl Server {
                     let flags = flags & (revived_net::proto::explosion_flags::AUDIBLE | revived_net::proto::explosion_flags::INVISIBLE);
                     self.explosion(id, weapons::GameEvent::Explosion { bucket: self.bucket_id, sender: id, kind, pos, scale, shake, flags, owner }, now_us)
                 }
+                // SixM v0.2 (protocol 24): stance.rs.
+                Event::Sit { scenario, .. } => self.sit_report(id, scenario, now_us),
+                Event::WeaponLook { weapon, items, .. } => self.weapon_look_report(id, weapon, items, now_us),
                 Event::Respawn { pos, heading, .. } => self.respawn_request(id, pos, heading, now_us),
                 // SixM v0.2 (protocol 18): effects.rs.
                 Event::Fire { handle, pos, children, gas, .. } => self.fire_report(id, handle, pos, children, gas, now_us),
@@ -1505,6 +1514,7 @@ impl Server {
                         self.players.values().filter(|p| p.id != id).map(|p| (p.id, p.state.map(|(_, s)| s.pos))).collect();
                     let changes = self.net.player_left(id, &places, now_us);
                     self.net_changes(&changes);
+                    self.stance_restarted(id); // SixM v0.2 (protocol 24)
                     self.anim_player_left(id); // SixM v0.2 (protocol 13): a restarted game has no props or tasks
                     let session = self.new_session();
                     let mut conn = Connection::new(session);
@@ -1538,7 +1548,7 @@ impl Server {
                     self.net_changes(&adopted);
                     self.health_roster(id);
                     self.effects_restarted(id); // SixM v0.2 (protocol 18)
-                    self.back_restarted(id); // SixM v0.2 (protocol 24): its game says again what it carries
+                    self.back_restarted(id); // SixM v0.2 (protocol 25): its game says again what it carries
                     self.players.get_mut(&id).unwrap().flying = None;
                     self.send_loadout(id);
                 }
@@ -1636,7 +1646,7 @@ impl Server {
         self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), // SixM: fresh scope
             id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), settling: Settling::Sending, latent_turn: false, bulk_broken: 0,
             key, auth_nonce, identifiers: identifiers.clone(), placed: false, chat_muted: false,
-            fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), sounds: combat::Bucket::new(sound::SOUND_BURST), carried: Vec::new(), confiscated: Vec::new(), back: Vec::new(), loadout_reported: false, backs: combat::Bucket::new(carry::BACK_BURST), flying: None, controls: None, took_off_us: None });
+            fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), stance: Default::default(), sounds: combat::Bucket::new(sound::SOUND_BURST), carried: Vec::new(), confiscated: Vec::new(), back: Vec::new(), loadout_reported: false, backs: combat::Bucket::new(carry::BACK_BURST), flying: None, controls: None, took_off_us: None });
         self.by_addr.insert(from, id);
         if let Some(p) = self.players.get(&id) {
             self.voice_channels.lock().unwrap_or_else(|e| e.into_inner()).joined(id, p.occupation); // SixM v0.3
@@ -1666,6 +1676,9 @@ impl Server {
                 conn.send_event(Event::Outfit { id: p.id, items: items.clone() });
             }
             if let Some(ev) = p.back_event() {
+                conn.send_event(ev); // SixM v0.2 (protocol 25)
+            }
+            for ev in p.stance.roster(p.id) {
                 conn.send_event(ev); // SixM v0.2 (protocol 24)
             }
         }
@@ -2006,7 +2019,7 @@ impl Server {
                 }
             }
         }
-        self.pilots_tick(now_us); // SixM v0.2 (protocol 24)
+        self.pilots_tick(now_us); // SixM v0.2 (protocol 25)
         // SixM v0.2 (protocol 11): vehicles' class state changed since the last tick, to everyone but the owner
         // that reported it.
         let vehicles = self.net.take_vehicle_dirty();

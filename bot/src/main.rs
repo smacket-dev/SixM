@@ -13,12 +13,15 @@
 //! 4 s, a boat drops anchor whenever it stops, a train runs forward on track 0 at `--speed`. Every bot logs the
 //! boat, aircraft and train state it sees others send when it changes.
 //! `--engine off`, `--lights off|on|high`, `--indicators left|right|hazard`, `--siren on|silent` (SixM v0.2, protocol
-//! 24): with `--vehicle`, that vehicle's engine, lights and siren, as a game sends them for any class.
+//! 25): with `--vehicle`, that vehicle's engine, lights and siren, as a game sends them for any class.
 //! `--back-weapons HEX,HEX`: long guns carried on the back, reported on join. Every bot logs what others carry, and
 //! who owns a networked entity when that changes.
 //! `--wanted N` (SixM v0.2, protocol 17): reports wanted level N (0..6) on join and every 10 s while above 0, as a
 //! game does. Every bot takes a level the server sets (`WantedSet`, logged) and reports it back, and logs its bucket's
 //! wanted rules and other players' wanted levels when they change.
+//! `--stance crouch|cover|sit:HEX|drive-by` (SixM v0.2, protocol 24): crouches, is in cover, sits in that scenario type
+//! (said on join and every 10 s) or, with `--vehicle` or `--ride-with`, aims `--weapon` out of the vehicle to its left.
+//! `--weapon-look HEX,...`: what is fitted to `--weapon`. Every bot logs others' seats, attachments, cover and drive-bys.
 //! `--vehicle-colours P,S,PE,W` (B102): the car's paint indices (primary, secondary, pearlescent, wheel)
 //! sent with the vehicle part; without it the bot sends none and receivers keep the car's own colours.
 //! `--ambient-host N` (B99): offers to host ambient sync and, once the server picks it, reports N fake
@@ -108,7 +111,7 @@ use revived_net::{ClientConfig, ClientLink, LinkEvent, Socket};
 
 const USAGE: &str = "usage: revived-bot [--server HOST:PORT] [--relay HOST:PORT] [--local-bind IP] [--name NAME] [--password PW] [--path FILE] \
 [--identity FILE] [--circle X,Y,Z] [--offset X,Y,Z] [--exe-sha256 HEX] [--seconds N] [--chat TEXT] [--mods NAME[=SHA256],...|silent] [--addons MODS_DIR] \
-[--latency-ms MS] [--jitter-ms MS] [--loss FRACTION] [--seed N] [--bandwidth-kbit N [--queue-ms MS]] [--die-at S] [--respawn-after S] [--rejoin-after S] [--model HEX32] [--speed M/S] [--vehicle HEX32 --drive-from S --drive-to S] [--vehicle-shape bot|client|client-0.0.34] [--outfit H:V,...] [--weapon HEX --shoot-every S [--shoot-at NAME_OR_ID]] [--hit-target NAME_OR_ID --hit-every S --hit-damage N] [--vehicle-colours P,S,PE,W] [--vehicle-class TYPE] [--engine on|off] [--lights off|on|high] [--indicators left|right|hazard] [--siren on|silent] [--back-weapons HEX,HEX] [--wanted N] [--ambient-host N] [--ambient-models HEX32,...] [--ambient-swap-every S] [--ambient-paths DIR] [--ride-with NAME_OR_ID [--ride-seat N] [--ride-lag-ms MS]] [--state-every S [--state-count N]] [--net-event NAME[=TEXT]] [--listen NAME,...] [--client-scripts on|DIR] [--cheat KIND,...] [--voice-tone HZ [--voice-target N]] [--voice-range M] [--voice-channel N] [--voice-listen on]";
+[--latency-ms MS] [--jitter-ms MS] [--loss FRACTION] [--seed N] [--bandwidth-kbit N [--queue-ms MS]] [--die-at S] [--respawn-after S] [--rejoin-after S] [--model HEX32] [--speed M/S] [--vehicle HEX32 --drive-from S --drive-to S] [--vehicle-shape bot|client|client-0.0.34] [--outfit H:V,...] [--weapon HEX --shoot-every S [--shoot-at NAME_OR_ID]] [--hit-target NAME_OR_ID --hit-every S --hit-damage N] [--vehicle-colours P,S,PE,W] [--vehicle-class TYPE] [--engine on|off] [--lights off|on|high] [--indicators left|right|hazard] [--siren on|silent] [--back-weapons HEX,HEX] [--wanted N] [--stance crouch|cover|sit:HEX|drive-by] [--weapon-look HEX,...] [--ambient-host N] [--ambient-models HEX32,...] [--ambient-swap-every S] [--ambient-paths DIR] [--ride-with NAME_OR_ID [--ride-seat N] [--ride-lag-ms MS]] [--state-every S [--state-count N]] [--net-event NAME[=TEXT]] [--listen NAME,...] [--client-scripts on|DIR] [--cheat KIND,...] [--voice-tone HZ [--voice-target N]] [--voice-range M] [--voice-channel N] [--voice-listen on]";
 const SEND_EVERY_US: u64 = 50_000;
 
 struct Args {
@@ -149,7 +152,7 @@ struct Args {
     /// B101: send the vehicle part as a real client build does.
     shape: Shape,
     outfit: Vec<[u32; 2]>,
-    /// SixM v0.2 (protocol 24): (engine off, `light_bits`) of the bot's vehicle, when a flag named them.
+    /// SixM v0.2 (protocol 25): (engine off, `light_bits`) of the bot's vehicle, when a flag named them.
     lights: Option<(bool, u8)>,
     back_weapons: Vec<u32>,
     weapon: u32,
@@ -163,6 +166,9 @@ struct Args {
     veh_class: Option<u8>,
     /// SixM v0.2 (protocol 17): `--wanted`.
     wanted: u8,
+    /// SixM v0.2 (protocol 24): `--stance` as state flags and a scenario type (0 = none), and `--weapon-look`.
+    stance: (u16, u32),
+    weapon_look: Option<Vec<u32>>,
     ambient_host: u16,
     /// SixM v0.2: write `bot.counter` to our player bag this often (seconds, 0 = never).
     state_every: f64,
@@ -273,6 +279,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut lights: Option<(bool, u8)> = None;
     let mut back_weapons = Vec::new();
     let mut wanted = 0u8;
+    let mut stance = (0u16, 0u32);
+    let mut weapon_look = None;
     let mut ambient_host = 0u16;
     let mut state_every = 0.0f64;
     let mut state_count = i64::MAX;
@@ -378,6 +386,20 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
                     return Err(format!("--back-weapons: at most {}", revived_net::proto::MAX_BACK_WEAPONS));
                 }
             }
+            "--stance" => {
+                use revived_net::proto::flags;
+                stance = match v.split_once(':') {
+                    None if v == "crouch" => (flags::CROUCHING, 0),
+                    None if v == "cover" => (flags::IN_COVER, 0),
+                    None if v == "drive-by" => (flags::DRIVE_BY, 0),
+                    Some(("sit", h)) => (0, hex32(h).filter(|h| *h != 0).ok_or_else(|| format!("--stance: {h:?} is not a hex scenario type"))?),
+                    _ => return Err(format!("--stance: {v:?} is not crouch, cover, sit:HEX or drive-by")),
+                }
+            }
+            "--weapon-look" => {
+                let items: Option<Vec<u32>> = v.split(',').filter(|h| !h.is_empty()).map(hex32).collect();
+                weapon_look = Some(items.filter(|i| i.len() <= revived_net::proto::MAX_WEAPON_LOOK).ok_or_else(|| format!("--weapon-look: {v:?} is not up to 16 hex hashes"))?);
+            }
             "--wanted" => {
                 wanted = v.parse().ok().filter(|l| *l <= revived_net::proto::MAX_WANTED_LEVEL).ok_or_else(|| format!("--wanted: {v:?} is not 0-6"))?
             }
@@ -458,7 +480,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         Some(f) => revived_net::Identity::load_or_create(std::path::Path::new(&f)).map_err(|e| format!("--identity {f}: {e}"))?.0,
         None => revived_net::Identity::for_bot(&name),
     };
-    Ok(Args { server, relay, bind, name, password, identity, path, exe, mods, addons, seconds, chat, cheat, net_event, listen, client_scripts, bad, die_at, vanish_at, return_after, rejoin_after, respawn_after, model, vehicle: veh.map(|m| (m, drive_from, drive_to)), shape, outfit, lights, back_weapons, weapon, shoot_every, shoot_at, hit: hit_target.map(|t| (t, hit_every, hit_damage)), colours, veh_class, wanted, ambient_host, state_every, state_count, ambient_models, ambient_swap_every, ambient_paths, ride: ride_with.map(|r| (r, ride_seat, ride_lag_us)), voice_tone, voice_target, voice_range, voice_channel, voice_listen })
+    Ok(Args { server, relay, bind, name, password, identity, path, exe, mods, addons, seconds, chat, cheat, net_event, listen, client_scripts, bad, die_at, vanish_at, return_after, rejoin_after, respawn_after, model, vehicle: veh.map(|m| (m, drive_from, drive_to)), shape, outfit, lights, back_weapons, weapon, shoot_every, shoot_at, hit: hit_target.map(|t| (t, hit_every, hit_damage)), colours, veh_class, wanted, stance, weapon_look, ambient_host, state_every, state_count, ambient_models, ambient_swap_every, ambient_paths, ride: ride_with.map(|r| (r, ride_seat, ride_lag_us)), voice_tone, voice_target, voice_range, voice_channel, voice_listen })
 }
 
 /// B113: every readable path file directly in `dir`, by file name. Errors if there is none.
@@ -536,7 +558,7 @@ fn fake_traffic(centre: [f64; 3], n: u16, t: f64, models: &[u32], swap_every: Op
         .collect()
 }
 
-/// SixM v0.2 (protocol 24): `bot_ext` with the engine and lights of `--engine`, `--lights`, `--indicators` and `--siren`.
+/// SixM v0.2 (protocol 25): `bot_ext` with the engine and lights of `--engine`, `--lights`, `--indicators` and `--siren`.
 fn bot_lit(mut x: revived_net::proto::VehicleExt, lights: Option<(bool, u8)>) -> revived_net::proto::VehicleExt {
     if let Some((engine_off, bits)) = lights {
         x.set(revived_net::proto::ext_bits::ENGINE_ON, !engine_off);
@@ -853,6 +875,8 @@ fn main() -> ExitCode {
     let mut back_sent = false;
     // SixM v0.2 (protocol 17): our wanted level and when to report it next; others' as last logged.
     let (mut my_wanted, mut next_wanted) = (args.wanted, 0u64);
+    // SixM v0.2 (protocol 24): when to say how we sit and what our gun has.
+    let mut next_stance = 0u64;
     let mut others_wanted: std::collections::HashMap<u8, u8> = std::collections::HashMap::new();
     let (mut next_shot, mut shots) = (0u64, 0u64);
     // B112: aiming lasts until this time; each peer's last position (for --shoot-at).
@@ -1194,6 +1218,12 @@ fn main() -> ExitCode {
                     }
                 }
                 // SixM v0.2 (protocol 17): the server's word on our wanted level, our bucket's rules, others' levels.
+                LinkEvent::Event(Event::Sit { id, scenario }) => {
+                    log(if scenario == 0 { format!("#{id} got up") } else { format!("#{id} sits in scenario {scenario:#010x}") });
+                }
+                LinkEvent::Event(Event::WeaponLook { id, weapon, items }) => {
+                    log(format!("#{id} weapon {weapon:#010x} has {items:08x?}"));
+                }
                 LinkEvent::Event(Event::WantedSet { level }) => {
                     log(format!("wanted: the server set our level to {level}"));
                     my_wanted = level;
@@ -1472,6 +1502,14 @@ fn main() -> ExitCode {
                     }
                     riding = id.is_some() && car.is_some();
                 }
+                // SixM v0.2 (protocol 24): a drive-by takes a vehicle, cover and crouching don't.
+                let driving_by = args.stance.0 & revived_net::proto::flags::DRIVE_BY != 0;
+                if driving_by == state.has(revived_net::proto::flags::IN_VEHICLE) {
+                    state.flags |= args.stance.0;
+                    if driving_by {
+                        state.aim = state.aim.or(Some([state.heading + std::f32::consts::FRAC_PI_2, 0.0]));
+                    }
+                }
                 // RealGame tracks the player's position every call, on foot too.
                 sent_pos = state.pos;
                 bot_game.borrow_mut().player = Some(state); // SixM v0.4: what client scripts see as the local player
@@ -1514,6 +1552,15 @@ fn main() -> ExitCode {
             if !args.back_weapons.is_empty() && !back_sent {
                 back_sent = true;
                 link.send_event(Event::BackWeapons { id: 0, weapons: args.back_weapons.clone() });
+            }
+            if t >= next_stance {
+                next_stance = t + 10_000_000;
+                if args.stance.1 != 0 {
+                    link.send_event(Event::Sit { id: 0, scenario: args.stance.1 });
+                }
+                if let Some(items) = args.weapon_look.clone().filter(|_| args.weapon != 0) {
+                    link.send_event(Event::WeaponLook { id: 0, weapon: args.weapon, items });
+                }
             }
             if !args.outfit.is_empty() && t >= next_outfit {
                 next_outfit = t + 10_000_000;
@@ -1575,13 +1622,17 @@ fn peer_changes(id: u8, prev: Option<(u32, u16)>, now: (u32, u16)) -> Vec<String
     if now.0 != was_weapon {
         out.push(format!("peer #{id} weapon {was_weapon:#x} -> {:#x}", now.0));
     }
-    for (bit, name) in [(flags::AIMING, "aiming"), (flags::CLIMBING, "climbing"), (flags::CROUCHING, "crouching")] {
+    for (bit, name) in [(flags::AIMING, "aiming"), (flags::CLIMBING, "climbing"), (flags::CROUCHING, "crouching"), (flags::IN_COVER, "in cover"), (flags::DRIVE_BY, "drive-by")] {
         let (was, is) = (was_flags & bit != 0, now.1 & bit != 0);
         if was != is {
             out.push(format!("peer #{id} {name} {}", if is { "on" } else { "off" }));
         }
     }
     out
+}
+
+fn hex32(s: &str) -> Option<u32> {
+    u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()
 }
 
 /// B112: yaw (as `heading`), pitch and unit direction from `origin` to `target`; with no target (or one on top
@@ -1814,6 +1865,10 @@ mod tests {
         assert_eq!(a(&["--vehicle-class", "plane"]).unwrap().veh_class, Some(veh_class::PLANE));
         assert_eq!(a(&["--wanted", "3"]).unwrap().wanted, 3);
         assert!(a(&["--wanted", "7"]).is_err());
+        assert_eq!(a(&["--stance", "sit:5EA70001"]).unwrap().stance, (0, 0x5EA7_0001));
+        assert_eq!(a(&["--stance", "cover"]).unwrap().stance.0, revived_net::proto::flags::IN_COVER);
+        assert!(a(&["--stance", "sit:0"]).is_err() && a(&["--stance", "nap"]).is_err());
+        assert_eq!(a(&["--weapon-look", "a,0x0b"]).unwrap().weapon_look, Some(vec![10, 11]));
         assert!(a(&["--vehicle-class", "zeppelin"]).is_err());
         assert_eq!(bot_ext(veh_class::PLANE, 1.0, [50.0, 0.0, 0.0]).gear, gear::DEPLOYED);
         assert_eq!(bot_ext(veh_class::PLANE, 9.0, [50.0, 0.0, 0.0]).gear, gear::RETRACTED);

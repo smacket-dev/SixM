@@ -1,4 +1,4 @@
-//! SixM v0.2 (protocol 24): long guns carried on the back (docs/sixm/weapons.md "Guns on the back"): which weapons
+//! SixM v0.2 (protocol 25): long guns carried on the back (docs/sixm/weapons.md "Guns on the back"): which weapons
 //! count, and what to change on another player's body. No game calls, so it is tested on every platform;
 //! `back_weapons.rs` reads and changes the inventories.
 

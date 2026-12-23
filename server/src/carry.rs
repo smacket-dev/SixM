@@ -1,4 +1,4 @@
-//! SixM v0.2 (protocol 24): long guns carried on the back (docs/sixm/weapons.md "Guns on the back").
+//! SixM v0.2 (protocol 25): long guns carried on the back (docs/sixm/weapons.md "Guns on the back").
 //!
 //! The server has no weapon list, so the player's game says which of its weapons are long guns (at most
 //! [`revived_net::proto::MAX_BACK_WEAPONS`]). The server keeps the newest report, shows of it

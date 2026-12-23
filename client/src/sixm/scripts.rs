@@ -1080,20 +1080,27 @@ impl Scripts {
             };
             let wants_browser = !snap.ui.entries.is_empty();
             self.rt.nui_snapshot(snap);
-            if wants_browser && !self.nui_tried {
-                self.nui_tried = true;
-                let log = self.nui_log.clone();
-                match crate::sixm::nui::start(move |l| {
-                    if let Ok(mut q) = log.lock() {
-                        if q.len() < 256 {
-                            q.push(l);
-                        }
-                    }
-                }) {
-                    Ok(link) => self.nui = Some(link),
-                    Err(why) => self.rt.nui_event(sixm_lua_client::sixm_nui::Event::Gone(why)),
+            if wants_browser {
+                self.start_browser();
+            }
+        }
+    }
+
+    /// Starts the browser, once a session.
+    fn start_browser(&mut self) {
+        if std::mem::replace(&mut self.nui_tried, true) {
+            return;
+        }
+        let log = self.nui_log.clone();
+        match crate::sixm::nui::start(move |l| {
+            if let Ok(mut q) = log.lock() {
+                if q.len() < 256 {
+                    q.push(l);
                 }
             }
+        }) {
+            Ok(link) => self.nui = Some(link),
+            Err(why) => self.rt.nui_event(sixm_lua_client::sixm_nui::Event::Gone(why)),
         }
     }
 
@@ -1114,6 +1121,14 @@ impl Scripts {
     /// has the keyboard.
     fn nui_after_tick(&mut self) {
         let cmds = self.rt.nui_commands();
+        // SixM v0.5: a server without pages of its own may still have in-world ones.
+        if self.nui.is_none() && cmds.iter().any(|c| matches!(c, sixm_lua_client::sixm_nui::Command::Open { .. })) {
+            self.start_browser();
+            // The files went by before there was a browser to tell.
+            if let Some(link) = &self.nui {
+                link.send(vec![self.rt.with_nui(|n| n.snapshot_command())]);
+            }
+        }
         if let Some(link) = &self.nui {
             link.send(cmds);
         }
@@ -1339,7 +1354,7 @@ mod tests {
         *bridge::SNAPSHOT.lock().unwrap() = None;
     }
 
-    /// SixM v0.2 (protocol 24): the vehicle this player sits in can be controlled though no script made it, but not deleted.
+    /// SixM v0.2 (protocol 25): the vehicle this player sits in can be controlled though no script made it, but not deleted.
     #[test]
     fn a_vehicle_the_game_made_takes_lights_and_siren_but_no_delete() {
         use sixm_lua_client::VehicleControl as V;

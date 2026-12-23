@@ -11,9 +11,11 @@ pub mod dedicated;
 #[cfg(windows)]
 pub mod menu;
 pub mod back;
+pub mod handoff;
 pub mod mem;
 pub mod puppet;
 pub mod real;
+pub mod stance;
 pub mod trace;
 pub mod vehicle;
 
@@ -30,14 +32,35 @@ pub static LOCAL_MODEL: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 pub static LOCAL_VEH_EXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// The local player's held weapon hash (0 = none) and aiming bit (A78), written by `dedicated`,
 /// sent in PlayerState.weapon / flags::AIMING: bits 0..32 weapon, bit 32 aiming, bit 63 valid.
-/// A105: the local aim, set while aiming: bit 63 valid, bits 16..48 yaw (f32 bits, heading convention),
-/// bits 0..8 the pitch byte (0 = unknown, else 128 + degrees * 1.4).
-pub static LOCAL_AIM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub fn pitch_byte(pitch_rad: f32) -> u8 {
-    (128.0 + pitch_rad.to_degrees().clamp(-89.0, 89.0) * 1.4).round().clamp(1.0, 255.0) as u8
+/// Bits 33..38: jumping, climbing, ducking, in cover, a gun out of the vehicle.
+/// A105: the local aim `[yaw, pitch]` in radians (yaw as a heading), set while aiming, on foot or out of a vehicle:
+/// the bits of both numbers, or [`NO_AIM`].
+static LOCAL_AIM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(NO_AIM);
+const NO_AIM: u64 = u64::MAX; // two NaNs
+pub fn set_local_aim(aim: Option<[f32; 2]>) {
+    let v = aim.filter(|a| a.iter().all(|c| c.is_finite())).map_or(NO_AIM, |[y, p]| u64::from(y.to_bits()) << 32 | u64::from(p.to_bits()));
+    LOCAL_AIM.store(v, std::sync::atomic::Ordering::Relaxed);
 }
-pub fn pitch_of(byte: u8) -> Option<f32> {
-    (byte != 0).then(|| ((byte as f32 - 128.0) / 1.4).to_radians())
+pub fn local_aim() -> Option<[f32; 2]> {
+    let v = LOCAL_AIM.load(std::sync::atomic::Ordering::Relaxed);
+    (v != NO_AIM).then(|| [f32::from_bits((v >> 32) as u32), f32::from_bits(v as u32)])
+}
+/// SixM v0.2 (protocol 24): seat and attachment changes of ours for the session to send; how often we joined a
+/// server (each hears them anew); other players' seats (scenario types) and weapons with what is fitted, by id.
+pub static STANCE_OUT: std::sync::Mutex<Vec<revived_proto::Event>> = std::sync::Mutex::new(Vec::new());
+pub static STANCE_JOINS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static REMOTE_SITTING: std::sync::Mutex<std::collections::BTreeMap<u8, u32>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+pub static REMOTE_WEAPON_LOOKS: std::sync::Mutex<std::collections::BTreeMap<u8, (u32, Vec<u32>)>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// Another player left (`Some`) or we joined a server (`None`): forget what was kept of them.
+pub fn forget_stance(id: Option<u8>) {
+    if let Ok(mut m) = REMOTE_SITTING.lock() {
+        m.retain(|k, _| id.is_some_and(|id| id != *k));
+    }
+    if let Ok(mut m) = REMOTE_WEAPON_LOOKS.lock() {
+        m.retain(|k, _| id.is_some_and(|id| id != *k));
+    }
 }
 /// A102: state flag bits used until the protocol names them (B116).
 pub const FLAG_CLIMBING: u16 = 1 << 9;
@@ -144,14 +167,14 @@ pub static LOCAL_OUTFIT: std::sync::Mutex<Vec<[u32; 2]>> = std::sync::Mutex::new
 /// Remote players' outfits by player id (A77), filled by the session from `Event::Outfit`.
 pub static REMOTE_OUTFITS: std::sync::Mutex<std::collections::BTreeMap<u8, Vec<[u32; 2]>>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
-/// SixM v0.2 (protocol 24): the long guns the local player carries (`back::pick`), refreshed by `dedicated`; the
+/// SixM v0.2 (protocol 25): the long guns the local player carries (`back::pick`), refreshed by `dedicated`; the
 /// session sends them when they change.
 pub static LOCAL_BACK: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
-/// SixM v0.2 (protocol 24): long guns other players carry on their back, by player id, filled by the session from
+/// SixM v0.2 (protocol 25): long guns other players carry on their back, by player id, filled by the session from
 /// `Event::BackWeapons`.
 pub static REMOTE_BACKS: std::sync::Mutex<std::collections::BTreeMap<u8, Vec<u32>>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
-/// SixM v0.2 (protocol 24): a script keeps the player's long guns off its back (`SixM.ShowBackWeapons(false)`).
+/// SixM v0.2 (protocol 25): a script keeps the player's long guns off its back (`SixM.ShowBackWeapons(false)`).
 pub static BACK_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub const LIFE_VALID: u16 = 1 << 15;
 
@@ -176,6 +199,17 @@ impl Camera {
     /// bottom-right. Points off screen give values outside 0..1 (useful for edge arrows).
     /// `None` if the point is behind the camera.
     pub fn project(&self, world: [f64; 3]) -> Option<[f32; 2]> {
+        let clip = self.clip(world);
+        if clip[3] <= 1e-6 {
+            return None;
+        }
+        let ndc_x = clip[0] / clip[3];
+        let ndc_y = clip[1] / clip[3];
+        Some([(ndc_x + 1.0) * 0.5, (1.0 - ndc_y) * 0.5])
+    }
+
+    /// A world point in clip space (Direct3D's, before the division by the last number).
+    pub fn clip(&self, world: [f64; 3]) -> [f32; 4] {
         let rel = [
             (world[0] - self.pos[0]) as f32,
             (world[1] - self.pos[1]) as f32,
@@ -187,12 +221,7 @@ impl Camera {
         for (col, out) in clip.iter_mut().enumerate() {
             *out = (0..4).map(|row| rel[row] * m[row][col]).sum();
         }
-        if clip[3] <= 1e-6 {
-            return None;
-        }
-        let ndc_x = clip[0] / clip[3];
-        let ndc_y = clip[1] / clip[3];
-        Some([(ndc_x + 1.0) * 0.5, (1.0 - ndc_y) * 0.5])
+        clip
     }
 
     /// Straight-line distance from the camera, metres.

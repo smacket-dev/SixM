@@ -1,4 +1,4 @@
-//! SixM v0.2 (protocol 24): a networked aircraft belongs to whoever flies it (docs/sixm/vehicles.md "Who owns an
+//! SixM v0.2 (protocol 25): a networked aircraft belongs to whoever flies it (docs/sixm/vehicles.md "Who owns an
 //! aircraft").
 //!
 //! An aircraft moves too fast to be simulated by anyone but its pilot's game, so a player who takes the pilot's seat

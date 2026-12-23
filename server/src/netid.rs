@@ -52,7 +52,7 @@ pub struct NetEntity {
     /// SixM v0.2 (protocol 11): a vehicle's class and boat, aircraft or train state, once its owner or a
     /// script said.
     pub vehicle: Option<VehicleInfo>,
-    /// SixM v0.2 (protocol 24): its owner got it by flying it ([`Registry::set_pilot`]).
+    /// SixM v0.2 (protocol 25): its owner got it by flying it ([`Registry::set_pilot`]).
     pub(crate) flown: bool,
 }
 
@@ -312,7 +312,7 @@ impl Registry {
         Some(Change::Owner { net, owner, epoch: e.epoch })
     }
 
-    /// SixM v0.2 (protocol 24): [`Registry::set_owner`] for a player who took the pilot's seat of `net`.
+    /// SixM v0.2 (protocol 25): [`Registry::set_owner`] for a player who took the pilot's seat of `net`.
     pub fn set_pilot(&mut self, net: NetId, pilot: u8) -> Option<Change> {
         let change = self.set_owner(net, pilot)?;
         self.live.get_mut(&net.index).expect("changed above").flown = true;

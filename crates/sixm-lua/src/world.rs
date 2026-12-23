@@ -181,7 +181,7 @@ pub struct CombatInfo {
     /// The last death: killer's player id (0 = none) and weapon.
     pub killer: u8,
     pub cause: u32,
-    /// SixM v0.2 (protocol 24): the long guns it shows on its back.
+    /// SixM v0.2 (protocol 25): the long guns it shows on its back.
     pub back: Vec<u32>,
 }
 
@@ -767,7 +767,7 @@ pub(crate) fn install(n: &Table, lua: &Lua, sh: Weak<Shared>, handle: &ResHandle
         (i64::from(i.health), i64::from(i.max_health), i64::from(i.armor), i.dead, signed(i.weapon), killer_ped, signed(i.cause)).into_lua_multi(lua)
     })?)?;
 
-    // SixM v0.2 (protocol 24): the weapon hashes a player shows on its back (empty for nobody).
+    // SixM v0.2 (protocol 25): the weapon hashes a player shows on its back (empty for nobody).
     let c = ctx.clone();
     n.set("back_weapons", lua.create_function(move |_, p: Value| {
         let (sh, _) = c()?;

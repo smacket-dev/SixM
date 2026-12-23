@@ -38,12 +38,14 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"RVV0");
 /// were left out of its roster (they follow as reliable `Join` events, ahead of anything else on the session).
 /// 23 (SixM v0.4): the bulk lane (`Bulk`, `BulkAck`; messages 19-20). `Latent` and `ResourceData` travel there, in
 /// chunks of up to [`crate::bulk::BULK_CHUNK`] bytes.
-/// 24 (SixM v0.2): engine, lights and siren of every vehicle (`VehicleExt::lights`, 13 bytes, road vehicles too) and
+/// 24 (SixM v0.2): cover and drive-bys (`flags::IN_COVER`, `flags::DRIVE_BY`), sitting (`Sit`) and what is fitted
+/// to the weapon in hand (`WeaponLook`; events 104-105).
+/// 25 (SixM v0.2): engine, lights and siren of every vehicle (`VehicleExt::lights`, 13 bytes, road vehicles too) and
 /// long guns carried on the back (`BackWeapons`; event 57).
 /// The header, Hello (kind 1) and Refuse (kind 4) keep their v0 layout in every version, so a
 /// server can read a Hello of any version and answer it with a Refuse the sender can read
 /// ([`Packet::decode_mismatched`], [`Packet::encode_as`]).
-pub const PROTO: u16 = 24;
+pub const PROTO: u16 = 25;
 /// Largest UDP payload we send or accept.
 pub const MAX_PACKET: usize = 1200;
 /// Header bytes before the reliable part and the body.
@@ -541,6 +543,13 @@ pub enum Event {
     /// server fills `id` and relays it); `key` != 0: an ambient host's vehicle `key` (from a host only,
     /// relayed with `id` 0 to the players following it, and kept for players who start following later).
     VehicleLook { id: u8, key: u16, items: Vec<u32> },
+    /// SixM v0.2 (protocol 24): player `id` sits, leans or lies at one of the game's own spots: the scenario type's
+    /// hash, 0 = up again. Clients send id 0; the server fills in the sender's, keeps it for late joiners and ends
+    /// it on death or in a vehicle (docs/sixm/stance.md).
+    Sit { id: u8, scenario: u32 },
+    /// SixM v0.2 (protocol 24): what is fitted to `weapon`, the one player `id` holds (sights, grips, suppressors,
+    /// finishes), by item hash, at most [`MAX_WEAPON_LOOK`]. Empty = as it comes. Relayed and kept as `Sit` is.
+    WeaponLook { id: u8, weapon: u32, items: Vec<u32> },
     /// A113, both ways: the weather as the title holds it (the two weather types it blends and how far,
     /// 0..1). c→s from every client every few seconds; the server relays the weather authority's (the
     /// ambient host, else the lowest player id) to the others and gives the last one to joiners.
@@ -700,7 +709,7 @@ pub enum Event {
     /// the owner itself when a script set it. `class` is one of [`crate::veh_class`]; `engine` names the engine
     /// of the train a carriage belongs to (`NetId::NONE` for the engine itself and for anything else).
     NetVehicle { net: NetId, epoch: u16, class: u8, ext: VehicleExt, engine: NetId },
-    /// SixM v0.2 (protocol 24), both ways: the long guns player `id` carries on its back, at most
+    /// SixM v0.2 (protocol 25), both ways: the long guns player `id` carries on its back, at most
     /// [`MAX_BACK_WEAPONS`], none twice and none 0 (empty: nothing). c→s (`id` ignored) on every change, the gun in
     /// hand included; s→c to everyone else in the routing bucket and to late joiners. A receiver doesn't show the
     /// one that is `PlayerState::weapon` now: it is in the hands.
@@ -783,7 +792,7 @@ pub mod dispatch {
     }
 }
 
-/// SixM v0.2 (protocol 24): most long guns one player shows on its back ([`Event::BackWeapons`]).
+/// SixM v0.2 (protocol 25): most long guns one player shows on its back ([`Event::BackWeapons`]).
 pub const MAX_BACK_WEAPONS: usize = 2;
 
 /// SixM v0.2 (protocol 7): most weapons in one [`Event::Loadout`].
@@ -833,6 +842,8 @@ pub mod pvp_flags {
 pub const MAX_OUTFIT: usize = 64;
 /// A114: most item hashes in one `VehicleLook` (804 bytes).
 pub const MAX_LOOK: usize = 200;
+/// SixM v0.2 (protocol 24): most items in one [`Event::WeaponLook`].
+pub const MAX_WEAPON_LOOK: usize = 16;
 
 /// Outfit items: count u8 (at most [`MAX_OUTFIT`], more are cut), then `[hash u32, variant u32]` each.
 fn encode_items(w: &mut Writer, items: &[[u32; 2]]) {
@@ -925,6 +936,8 @@ impl Event {
             Event::SoundStop { .. } => 81,
             Event::WantedSet { .. } => 88,
             Event::WantedRules { .. } => 89,
+            Event::Sit { .. } => 104,
+            Event::WeaponLook { .. } => 105,
         }
     }
 
@@ -1222,6 +1235,19 @@ impl Event {
                     w.u32(*i);
                 }
             }
+            Event::Sit { id, scenario } => {
+                w.u8(*id);
+                w.u32(*scenario);
+            }
+            Event::WeaponLook { id, weapon, items } => {
+                w.u8(*id);
+                w.u32(*weapon);
+                let n = items.len().min(MAX_WEAPON_LOOK);
+                w.u8(n as u8);
+                for i in &items[..n] {
+                    w.u32(*i);
+                }
+            }
             Event::PvpState { id, flags, team } => {
                 w.u8(*id);
                 w.u8(*flags);
@@ -1308,6 +1334,18 @@ impl Event {
                 Event::VehicleLook { id, key, items }
             }
             20 => Event::WorldObject { id: r.u8()?, model: r.u32()?, pos: r.f32s()?, state: r.u8()? },
+            104 => Event::Sit { id: r.u8()?, scenario: r.u32()? },
+            105 => {
+                let (id, weapon, n) = (r.u8()?, r.u32()?, r.u8()? as usize);
+                if n > MAX_WEAPON_LOOK {
+                    return Err(Error::BadValue("weapon look"));
+                }
+                let mut items = Vec::with_capacity(n);
+                for _ in 0..n {
+                    items.push(r.u32()?);
+                }
+                Event::WeaponLook { id, weapon, items }
+            }
             21 => Event::PvpState { id: r.u8()?, flags: r.u8()?, team: r.u8()? },
             22 => Event::NetCreate { req: r.u16()?, kind: net_kind(r)?, model: r.u32()?, pos: r.f32s()? },
             23 => Event::NetSpawn {
@@ -1932,6 +1970,9 @@ mod tests {
             Event::Wanted { id: 2, level: 3 },
             Event::WorldObject { id: 2, model: 0x9614_E598, pos: [-920.5, -1043.0, 7.5], state: 3 },
             Event::VehicleLook { id: 0, key: 0x0018, items: vec![0xAABB_CCDD, 1, 2, 3] },
+            Event::Sit { id: 2, scenario: 0xC0FF_EE01 },
+            Event::WeaponLook { id: 2, weapon: 77, items: vec![0xAABB_CCDD, 5] },
+            Event::WeaponLook { id: 0, weapon: 77, items: vec![] },
             Event::EnterVehicle { seat: 0 },
             Event::ExitVehicle,
             Event::Shot { id: 4, origin: [1.0, 2.0, 3.0], dir: [0.0, 1.0, 0.0], weapon: 77 },

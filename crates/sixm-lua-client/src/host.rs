@@ -207,9 +207,9 @@ pub enum Feature {
     Wanted,
     /// SixM v0.6: capturing the game's screen for a moderator's screenshot request.
     Screenshot,
-    /// SixM v0.2 (protocol 24): a vehicle's siren (`SetVehicleSiren`, `SetVehicleHasMutedSirens`).
+    /// SixM v0.2 (protocol 25): a vehicle's siren (`SetVehicleSiren`, `SetVehicleHasMutedSirens`).
     Sirens,
-    /// SixM v0.2 (protocol 24): headlights and indicators (`SetVehicleLights`, `SetVehicleFullbeam`,
+    /// SixM v0.2 (protocol 25): headlights and indicators (`SetVehicleLights`, `SetVehicleFullbeam`,
     /// `SetVehicleIndicatorLights`).
     VehicleLights,
 }
@@ -349,7 +349,7 @@ pub enum VehicleControl {
     TrainCruise(f32),
     /// `SetTrainStopsForStations`.
     TrainStops(bool),
-    /// SixM v0.2 (protocol 24): `SetVehicleSiren`.
+    /// SixM v0.2 (protocol 25): `SetVehicleSiren`.
     Siren(bool),
     /// `SetVehicleHasMutedSirens`: the siren's lights without its sound.
     SirenMuted(bool),
@@ -595,6 +595,12 @@ pub enum Draw {
     Text { text: String, at: Anchor, style: TextStyle },
     /// `DrawRect`: centre and size, normalised.
     Rect { at: Anchor, size: [f32; 2], rgba: [u8; 4] },
+    /// SixM v0.5: `DrawSprite` with an in-world page's texture: centre and size, normalised, turned `heading`
+    /// degrees clockwise. `surface` is its picture in [`sixm_nui::surface::Surfaces`].
+    Sprite { surface: u32, at: Anchor, size: [f32; 2], heading: f32, rgba: [u8; 4] },
+    /// SixM v0.5: `DrawSpritePoly` with an in-world page's texture: a triangle in the world, seen from the side
+    /// its corners go round counter-clockwise, and where each corner is on the page (0..1, top left first).
+    SpritePoly { surface: u32, corners: [[f64; 3]; 3], uv: [[f32; 2]; 3], rgba: [u8; 4] },
 }
 
 /// What a key mapping listens to (FiveM's input mappers, docs.fivem.net "input mapper parameter ids").
@@ -869,7 +875,7 @@ pub trait GameHost {
         Err(HostError::unsupported("this game host doesn't control boats, aircraft or trains"))
     }
 
-    /// SixM v0.2 (protocol 24): whether this player's long guns show on its back, here and to others
+    /// SixM v0.2 (protocol 25): whether this player's long guns show on its back, here and to others
     /// (`SixM.ShowBackWeapons`).
     fn show_back_weapons(&mut self, _on: bool) {}
 
@@ -1183,7 +1189,7 @@ pub struct MockHost {
     /// SixM v0.2 (protocol 11): vehicle models' classes (default: car), and each vehicle's class state.
     pub model_classes: BTreeMap<u64, u8>,
     pub vehicle_states: BTreeMap<Entity, (u8, revived_net::proto::VehicleExt)>,
-    /// SixM v0.2 (protocol 24): long guns are kept off the back.
+    /// SixM v0.2 (protocol 25): long guns are kept off the back.
     pub back_hidden: bool,
     /// SixM v0.2 (protocol 15): sounds playing now (handle -> sound, frame it started), every sound played and
     /// stopped in order, variables set, and how many frames a sound lasts (0: until stopped).

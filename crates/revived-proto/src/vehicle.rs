@@ -115,7 +115,7 @@ pub mod ext_bits {
     pub const ALL: u8 = 0x1f;
 }
 
-/// SixM v0.2 (protocol 24): [`VehicleExt::lights`]: a vehicle's headlights, indicators and siren.
+/// SixM v0.2 (protocol 25): [`VehicleExt::lights`]: a vehicle's headlights, indicators and siren.
 pub mod light_bits {
     /// Bits 0-1, `SET_VEHICLE_LIGHTS`: [`AUTO`], [`OFF`] or [`ON`] (3 is refused on decode).
     pub const HEADLIGHTS: u8 = 0b11;
@@ -168,7 +168,7 @@ pub struct VehicleExt {
     pub carriage: u8,
     /// A train's cruise speed, m/s (`SET_TRAIN_CRUISE_SPEED`); 0 otherwise.
     pub cruise: f32,
-    /// SixM v0.2 (protocol 24): [`light_bits`].
+    /// SixM v0.2 (protocol 25): [`light_bits`].
     pub lights: u8,
 }
 
@@ -202,7 +202,7 @@ impl VehicleExt {
         }
     }
 
-    /// SixM v0.2 (protocol 24): whether every bit of `bits` ([`light_bits`], not the headlights) is on.
+    /// SixM v0.2 (protocol 25): whether every bit of `bits` ([`light_bits`], not the headlights) is on.
     pub fn lit(&self, bits: u8) -> bool {
         self.lights & bits == bits
     }

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Vehicle extras (docs/sixm/vehicles.md), **protocol 24** (event 57; protocols 0-23 are refused). Players see each other's
+- Vehicle extras (docs/sixm/vehicles.md), **protocol 25** (event 57; protocols 0-24 are refused). Players see each other's
   engine on or off, headlights, high beams, indicators and sirens, including a siren that flashes without sound. Long guns
   show on players' backs (docs/sixm/weapons.md "Guns on the back"), and a networked aircraft belongs to the player flying
   it. Client scripts get `SetVehicleSiren`, `SetVehicleHasMutedSirens`, `SetVehicleLights`, `SetVehicleFullbeam`,
@@ -10,6 +10,20 @@
   readers, and `GetVehiclePedIsIn` now gives a handle to vehicles the game made. The new stock resource `vehiclecontrols`
   adds commands and key bindings for all of it and `/flip` for a tipped-over vehicle. `revived-bot` sends and logs the new
   state. Not verified in game.
+- Other players now take cover, sit on benches and shoot out of vehicles, and their weapons show what is fitted to them
+  (docs/sixm/stance.md), **protocol 24** (events 104-105, two state flags; protocols 0-23 are refused). Crouching
+  shows at once on a standing player instead of within 2 seconds. Players who join later or change routing bucket see it
+  too. The aim pitch no longer travels in the armor field, where the server read it as armor. An area hand-off no longer
+  dresses an NPC of this game's own again, or a copy in the clothes of another model, either of which could crash the game.
+  `revived-bot --stance` and `--weapon-look` test it without the game. Not verified in game.
+- Browser pages on screens in the world (docs/sixm/nui.md#in-world-pages), FiveM's DUI, no protocol change: `CreateDui`,
+  `DestroyDui`, `IsDuiAvailable`, `SetDuiUrl`, `GetDuiHandle`, `SendDuiMessage`, `SendDuiMouse*`, runtime textures from
+  them, `DrawSpritePoly` and `DrawSprite`, in Lua and JavaScript. Pages render off screen, stop when nobody draws them,
+  share a copy budget and close with their resource. `resources/screen-example` shows one. The overlay draws them, so
+  they show through walls. Browser fixes on the way: pages opened while the browser is still starting no longer
+  fail, a page that fails to load is closed, and a page stopped from leaving its site isn't treated as failed.
+  Pages can no longer reach the player's local network, and a resource's callbacks answer only its own pages, not web
+  pages or frames from elsewhere. Web pages on in-world screens keep no cookies. Not verified in game.
 - Add-on vehicles, maps and clothing (docs/sixm/addons.md), no protocol change. Resources stream models, textures and map
   files in GTA VI formats. The launcher puts a server's files in place before the game starts and takes them out when it
   closes. It is off until the player turns it on in Settings > Game, asks once per server, and needs vicerpf's

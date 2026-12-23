@@ -304,7 +304,7 @@ function StopFireInRange(x, y, z, radius)
     N.stop_fire_in_range(x, y, z, radius)
 end
 
--- SixM v0.2 (protocol 24): the hashes of the long guns a player shows on its back.
+-- SixM v0.2 (protocol 25): the hashes of the long guns a player shows on its back.
 SixM.GetPlayerBackWeapons = function(player) return N.back_weapons(player) end
 
 SixM.AddExplosionInBucket = function(bucket, x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake)
@@ -338,7 +338,7 @@ function GetIsVehicleEngineRunning(v)
     return s ~= nil and s.engineOn
 end
 
--- SixM v0.2 (protocol 24): siren and lights. Headlights and indicators read as a script on the owner's game set
+-- SixM v0.2 (protocol 25): siren and lights. Headlights and indicators read as a script on the owner's game set
 -- them (GTA VI names no reader for them): headlights left to the game read as off.
 function IsVehicleSirenOn(v)
     local s = veh(v)

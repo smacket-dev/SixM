@@ -1,6 +1,6 @@
 # Vehicles: engine, lights, sirens, boats, aircraft and trains
 
-SixM v0.2, wire protocols 11 and 24. Road vehicles already synced their transform, seats, colours and damage; every
+SixM v0.2, wire protocols 11 and 25. Road vehicles already synced their transform, seats, colours and damage; every
 vehicle now also syncs its engine, headlights, indicators and siren. Boats,
 helicopters, planes, blimps and trains now also sync what makes them that kind of vehicle: landing gear, rotor
 and propeller speed, VTOL nozzles, the engine, a boat's anchor, and a train's track, direction, cruise speed,
@@ -11,7 +11,7 @@ named below, not its source. Wire details are in [protocol.md](../protocol.md) (
 
 | Vehicle | State | Where it comes from |
 | --- | --- | --- |
-| Any vehicle | Engine on or off, headlights, high beams, indicators, siren and whether it makes a sound (protocol 24) | The engine and siren as the driver's game reads them; headlights, indicators and a muted siren as a script there set them (GTA VI names no reader for those) |
+| Any vehicle | Engine on or off, headlights, high beams, indicators, siren and whether it makes a sound (protocol 25) | The engine and siren as the driver's game reads them; headlights, indicators and a muted siren as a script there set them (GTA VI names no reader for those) |
 | Plane | Landing gear (deployed, closing, opening, retracted, broken), engine, propeller speed, VTOL nozzle position | `GET_LANDING_GEAR_STATE`, `GET_IS_VEHICLE_ENGINE_RUNNING` on the owner's game |
 | Helicopter, blimp | Rotor speed, engine, main and tail rotor health, tail boom | Engine reader; rotor speed is sent as full while the engine runs (no rotor reader is named for GTA VI yet) |
 | Boat | Anchor, engine | The anchor as the owner's scripts last set it (no anchor reader is named yet) |
@@ -76,7 +76,7 @@ Server (Lua and JavaScript), from FiveM's server native reference:
   `GetHeliTailRotorHealth`, `GetHeliRearRotorHealth`, `IsHeliTailBoomBroken`, `GetTrainCarriageEngine`,
   `GetTrainCarriageIndex`, `GetTrainTrackIndex`, `GetTrainDirection`, `GetTrainCruiseSpeed`,
   `DoesTrainStopAtStations`, `GetTrainForwardCarriage`, `GetTrainBackwardCarriage`, `IsTrainCaboose`.
-- Lights and siren (protocol 24): `IsVehicleSirenOn`, `IsVehicleSirenAudioOn`, `GetVehicleLightsState` (whether the
+- Lights and siren (protocol 25): `IsVehicleSirenOn`, `IsVehicleSirenAudioOn`, `GetVehicleLightsState` (whether the
   vehicle is known, then lights and high beams as 1 or 0) and `GetVehicleIndicatorLights` (0 none, 1 left, 2 right,
   3 both).
 - SixM's own: `GetHeliBladesSpeed` (0..1), `GetVehicleFlightNozzlePosition`, `IsBoatAnchored`.
@@ -88,7 +88,7 @@ Client (Lua and JavaScript): `ControlLandingGear`, `GetLandingGearState`, `SetHe
 `SetHeliBladesSpeed`, `SetVehicleFlightNozzlePosition`, `GetVehicleFlightNozzlePosition`, `SetBoatAnchor`,
 `IsBoatAnchored`, `SetVehicleEngineOn`, `GetIsVehicleEngineRunning`, `SetTrainSpeed`, `SetTrainCruiseSpeed`,
 `SetTrainStopsForStations`, `GetTrainCarriageIndex`, `IsThisModelAPlane`, `IsThisModelAHeli`,
-`IsThisModelABoat`, `IsThisModelATrain`; for lights and sirens (protocol 24) `SetVehicleSiren`, `IsVehicleSirenOn`,
+`IsThisModelABoat`, `IsThisModelATrain`; for lights and sirens (protocol 25) `SetVehicleSiren`, `IsVehicleSirenOn`,
 `SetVehicleHasMutedSirens`, `IsVehicleSirenAudioOn`, `SetVehicleLights` (0 up to the game, 1 off, 2 on),
 `SetVehicleFullbeam`, `GetVehicleLightsState`, `SetVehicleIndicatorLights` (1 left, 0 right) and
 `GetVehicleIndicatorLights`; and the righting functions above. They work on vehicles scripts made and on any vehicle this
@@ -119,7 +119,7 @@ SixM, rotor speed on a remote helicopter, and boats and trains generally.
   `revived-bot --name heli --circle 300,0,50 --speed 30 --vehicle 4e11 --drive-from 0 --drive-to 60 --vehicle-class heli`
   and a third bot with `--loss 0.2 --latency-ms 60`. The third bot logs the plane's gear going 0, 1, 3 and the
   helicopter's rotors spinning up; the server logs no speed finding.
-- Lights, sirens and pilots (protocol 24): the same session filter covers a car's engine, lights and siren at 20% loss and
+- Lights, sirens and pilots (protocol 25): the same session filter covers a car's engine, lights and siren at 20% loss and
   a helicopter changing hands between pilots; `cargo test -p sixm-lua-client --test game sirens` and `--test stock vehicle`
   cover the natives and the stock commands. With bots:
   `revived-bot --name cop --vehicle ca2 --drive-from 0 --drive-to 60 --siren silent --lights high --indicators hazard`

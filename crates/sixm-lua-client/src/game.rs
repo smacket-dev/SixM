@@ -280,7 +280,7 @@ pub(crate) fn natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Tab
         t.set("carriage", if x.carriage == 0xff { -1 } else { i64::from(x.carriage) })?;
         Ok(Value::Table(t))
     })?)?;
-    // SixM v0.2 (protocol 24): how upright an entity is (1 upright, -1 upside down), and long guns on the back: hidden
+    // SixM v0.2 (protocol 25): how upright an entity is (1 upright, -1 upside down), and long guns on the back: hidden
     // while any resource hides them.
     let c = cx.clone();
     n.set("upright", lua.create_function(move |_, (native, e): (String, Value)| {

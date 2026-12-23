@@ -188,7 +188,7 @@ fn sixteen_aircraft_with_every_part_still_pack_and_reach_everyone() {
     }
 }
 
-/// SixM v0.2 (protocol 24): a road vehicle's engine, lights and silent siren reach others under loss, and their last
+/// SixM v0.2 (protocol 25): a road vehicle's engine, lights and silent siren reach others under loss, and their last
 /// change arrives.
 #[test]
 fn a_cars_engine_lights_and_siren_reach_others() {
@@ -232,7 +232,7 @@ fn known_helis(w: &mut World, nets: &[NetId]) {
     }
 }
 
-/// SixM v0.2 (protocol 24): who takes a network aircraft's pilot seat becomes its owner; passengers and players on
+/// SixM v0.2 (protocol 25): who takes a network aircraft's pilot seat becomes its owner; passengers and players on
 /// foot don't, and a script's choice during the flight stands.
 #[test]
 fn a_pilot_owns_the_aircraft_it_flies() {

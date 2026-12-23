@@ -1993,7 +1993,7 @@ end)
     run(&mut w, &mut console, &mut s, 6);
     let log = cmd(&mut w, &mut console, &mut s, &format!("vinfo {h}"));
     assert_eq!(log, [format!("[garage] vinfo\tplane\t3\ttrue\t1.0\t-1\tfalse\t-1\tfalse\tfalse\tfalse\tfalse")]);
-    // SixM v0.2 (protocol 24): its lights and a silent siren, and what a player carries on its back.
+    // SixM v0.2 (protocol 25): its lights and a silent siren, and what a player carries on its back.
     let log = cmd(&mut w, &mut console, &mut s, &format!("lights {h}"));
     assert_eq!(log, ["[garage] lights\tfalse\tfalse\ttrue\t0\t0\t0"]);
     use revived_net::proto::light_bits as l;

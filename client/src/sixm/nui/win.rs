@@ -18,13 +18,14 @@
 //!   the game wants it.
 //! - **Requests.** Every request a page makes passes [`route`]: its own files are answered from the asset cache
 //!   on this thread, its own callbacks are held (a WebView2 deferral) until its script answers, other
-//!   resources' files and callbacks and this computer's services are refused, and the rest goes out as usual.
+//!   resources' files and callbacks, this computer and the local network are refused, and the rest goes out as
+//!   usual (a page's or frame's own address once its name is looked up).
 //! - **Hardening.** No pop-up windows, downloads, permission prompts (camera, microphone, location...),
 //!   script dialogs, context menus, zoom or status bar; navigation away from a file page's own origin is
 //!   cancelled; SmartScreen reputation checks are off (the pages are the server's own files, and this keeps
 //!   page addresses from being sent to Microsoft). Developer tools only with `SIXM_NUI_DEVTOOLS=1`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::result::Result;
@@ -46,11 +47,31 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Largest file a page may load (pictures, fonts, sounds).
 const MAX_FILE: u64 = 64 * 1024 * 1024;
+/// How often in-world pages are looked at for a new picture.
+const CAPTURE_TIMER: usize = 2;
+const CAPTURE_MS: u32 = 16;
 const VIEW_CLASS: PCWSTR = windows::core::w!("SixMNuiView");
 const WAKE_CLASS: PCWSTR = windows::core::w!("SixMNuiWake");
 /// The overlay's class (client/src/overlay/win.rs): never mistaken for the game's window.
 const OVERLAY_CLASS: &str = "ReVIvedOverlay";
 const FOLLOW_TIMER: usize = 1;
+/// To the wake window: a name was looked up ([`Check`]).
+const WM_CHECKED: u32 = WM_APP + 1;
+/// Names looked up at once. More page openings than that are refused.
+const MAX_CHECKS: usize = 16;
+/// The browser's own guard for what we don't see (WebSockets, WebRTC, and names that lead to another address by the
+/// time it connects): pages from the web need a permission to reach private addresses, and every permission is denied
+/// (`hook`). Off in WebView2 unless asked for.
+const BROWSER_ARGS: &str = "--autoplay-policy=no-user-gesture-required --enable-features=msWebViewAllowLocalNetworkAccessChecks,LocalNetworkAccessChecks,LocalNetworkAccessChecksWebSockets,LocalNetworkAccessChecksWebTransport,LocalNetworkAccessChecksWebRTC";
+
+#[path = "offscreen.rs"]
+mod offscreen;
+#[cfg(test)]
+pub(super) use offscreen::LOSE;
+
+/// Tests run this in every page, also those from the web.
+#[cfg(test)]
+pub(super) static PROBE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 type Log = Box<dyn Fn(String) + Send + Sync>;
 
@@ -80,13 +101,24 @@ struct View {
     webview: ICoreWebView2,
     /// Interactive now (not click-through).
     interactive: bool,
+    /// An in-world page: no window to show, its pictures are captured (offscreen.rs).
+    offscreen: Option<offscreen::Offscreen>,
 }
 
 struct Pending {
     view: ViewId,
     args: ICoreWebView2WebResourceRequestedEventArgs,
     deferral: ICoreWebView2Deferral,
-    origin: String,
+    /// The page's origin, if it may read the answer.
+    origin: Option<String>,
+}
+
+/// A page or frame that is about to open an address on the web, while its name is looked up.
+struct Check {
+    view: ViewId,
+    host: String,
+    args: ICoreWebView2WebResourceRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
 }
 
 struct State {
@@ -96,6 +128,9 @@ struct State {
     /// Views waiting for the game's window to exist.
     waiting: Vec<(ViewId, String, String)>,
     pending: HashMap<u64, Pending>,
+    checks: HashMap<u64, Check>,
+    /// Look-ups that finished: the check and whether the name leads to a private address.
+    checked: (mpsc::Sender<(u64, bool)>, mpsc::Receiver<(u64, bool)>),
     next_request: u64,
     focus: FocusState,
     cursor_shown: bool,
@@ -104,12 +139,20 @@ struct State {
     events: mpsc::Sender<Event>,
     log: Log,
     devtools: bool,
+    /// This thread's own message window, and what in-world pages share (made for the first one).
+    wake: HWND,
+    graphics: Option<offscreen::Graphics>,
+    /// Declared after `graphics`, so its compositor goes first.
+    queue: Option<windows::System::DispatcherQueueController>,
 }
 
 type Shared = Rc<RefCell<State>>;
 
 thread_local! {
     static STATE: RefCell<Option<(Shared, mpsc::Receiver<Command>)>> = const { RefCell::new(None) };
+    /// Commands are being carried out. WebView2's calls run the message loop while they wait, so a wake can
+    /// arrive in the middle of one: its commands stay in the channel until this one is done, in order.
+    static BUSY: Cell<bool> = const { Cell::new(false) };
 }
 
 fn wide(s: &str) -> HSTRING {
@@ -145,6 +188,8 @@ fn run(cmds: mpsc::Receiver<Command>, events: mpsc::Sender<Event>, ready: mpsc::
         views: HashMap::new(),
         waiting: Vec::new(),
         pending: HashMap::new(),
+        checks: HashMap::new(),
+        checked: mpsc::channel(),
         next_request: 1,
         focus: FocusState::default(),
         cursor_shown: false,
@@ -153,10 +198,14 @@ fn run(cmds: mpsc::Receiver<Command>, events: mpsc::Sender<Event>, ready: mpsc::
         events,
         log,
         devtools,
+        wake,
+        graphics: None,
+        queue: None,
     }));
     STATE.with(|s| *s.borrow_mut() = Some((state.clone(), cmds)));
     let _ = ready.send(Ok(wake.0 as isize));
 
+    BUSY.set(true); // commands wait for the browser
     match environment() {
         Ok(env) => {
             let mut s = state.borrow_mut();
@@ -168,6 +217,8 @@ fn run(cmds: mpsc::Receiver<Command>, events: mpsc::Sender<Event>, ready: mpsc::
             let _ = s.events.send(Event::Gone(why));
         }
     }
+    BUSY.set(false);
+    drain();
     // SAFETY: a timer on our own message window.
     unsafe { SetTimer(Some(wake), FOLLOW_TIMER, 250, None) };
     let mut msg = MSG::default();
@@ -201,7 +252,7 @@ fn environment() -> Result<ICoreWebView2Environment, String> {
     let folder = wide(&folder.to_string_lossy());
     let options = CoreWebView2EnvironmentOptions::default();
     // SAFETY: setting a string option before the options object is handed to WebView2.
-    unsafe { options.set_additional_browser_arguments("--autoplay-policy=no-user-gesture-required".into()) };
+    unsafe { options.set_additional_browser_arguments(BROWSER_ARGS.into()) };
     let options: ICoreWebView2EnvironmentOptions = options.into();
     let (tx, rx) = mpsc::channel();
     CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
@@ -225,8 +276,18 @@ extern "system" fn wake_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT
             drain();
             LRESULT(0)
         }
+        WM_CHECKED => {
+            checked();
+            LRESULT(0)
+        }
         WM_TIMER if w.0 == FOLLOW_TIMER => {
             follow();
+            LRESULT(0)
+        }
+        WM_TIMER if w.0 == CAPTURE_TIMER => {
+            if !BUSY.get() {
+                offscreen::capture();
+            }
             LRESULT(0)
         }
         // SAFETY: the default handler for our own window.
@@ -265,6 +326,15 @@ fn shared() -> Option<Shared> {
 }
 
 fn drain() {
+    if BUSY.replace(true) {
+        return;
+    }
+    while drain_once() {}
+    BUSY.set(false);
+}
+
+/// Carries out the commands that are waiting. False once there are none.
+fn drain_once() -> bool {
     let (cmds, gone): (Vec<Command>, bool) = STATE.with(|s| {
         let s = s.borrow();
         let Some((_, rx)) = s.as_ref() else { return (Vec::new(), true) };
@@ -277,12 +347,15 @@ fn drain() {
             }
         }
     });
+    let more = !cmds.is_empty();
     drain_cmds(cmds);
     if gone {
         // The session dropped its end: every page is closed by now; end this thread.
         // SAFETY: ends this thread's own message loop.
         unsafe { PostQuitMessage(0) };
+        return false;
     }
+    more
 }
 
 fn drain_cmds(cmds: Vec<Command>) {
@@ -290,7 +363,9 @@ fn drain_cmds(cmds: Vec<Command>) {
     for c in cmds {
         match c {
             Command::Snapshot(snap) => st.borrow_mut().snap = snap,
-            Command::Open { view, url, init_script } => open(&st, view, url, init_script),
+            Command::Open { view, url, init_script, size: None } => open(&st, view, url, init_script),
+            Command::Open { view, url, init_script, size: Some(size) } => offscreen::open(&st, view, &url, &init_script, size),
+            Command::Mouse { view, input } => offscreen::mouse(&st, &view, input),
             Command::Close { view } => close(&st, &view),
             Command::Post { view, json } => {
                 let s = st.borrow();
@@ -371,13 +446,21 @@ fn game_rect(game: HWND) -> Option<RECT> {
 /// Every 250 ms: keep the pages over the game's client area, hidden while the game is minimised or another
 /// program is in front, and open pages that were waiting for the game's window.
 fn follow() {
+    if BUSY.get() {
+        return;
+    }
     let Some(st) = shared() else { return };
     let game = st.borrow().game.filter(|g| unsafe { IsWindow(Some(*g)) }.as_bool()).or_else(find_game);
     st.borrow_mut().game = game;
     let Some(game) = game else { return };
     let waiting = std::mem::take(&mut st.borrow_mut().waiting);
-    for (view, url, script) in waiting {
-        open(&st, view, url, script);
+    if !waiting.is_empty() {
+        BUSY.set(true);
+        for (view, url, script) in waiting {
+            open(&st, view, url, script);
+        }
+        BUSY.set(false);
+        drain();
     }
     let Some(rect) = game_rect(game) else { return };
     // SAFETY: plain window queries.
@@ -391,7 +474,7 @@ fn follow() {
     let mut s = st.borrow_mut();
     let moved = s.rect != rect;
     s.rect = rect;
-    for v in s.views.values() {
+    for v in s.views.values().filter(|v| v.offscreen.is_none()) {
         // SAFETY: our own popup windows and their controllers, on their thread.
         unsafe {
             if moved {
@@ -433,7 +516,7 @@ fn open(st: &Shared, view: ViewId, url: String, init_script: String) {
         };
         (env, game, s.devtools)
     };
-    match make_view(st, &env, game, &view, &url, &init_script, devtools) {
+    match make_view(&env, game, &view, &url, &init_script, devtools) {
         Ok(v) => {
             st.borrow_mut().views.insert(view, v);
         }
@@ -452,7 +535,7 @@ fn ex_style(interactive: bool, keyboard: bool) -> WINDOW_EX_STYLE {
     s
 }
 
-fn make_view(st: &Shared, env: &ICoreWebView2Environment, game: HWND, view: &ViewId, url: &str, init_script: &str, devtools: bool) -> windows::core::Result<View> {
+fn make_view(env: &ICoreWebView2Environment, game: HWND, view: &ViewId, url: &str, init_script: &str, devtools: bool) -> windows::core::Result<View> {
     let rect = game_rect(game).unwrap_or_default();
     let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
     // SAFETY: a popup of our own class, owned by the game's window.
@@ -484,31 +567,43 @@ fn make_view(st: &Shared, env: &ICoreWebView2Environment, game: HWND, view: &Vie
             }
             controller.SetBounds(RECT { left: 0, top: 0, right: w, bottom: h })?;
             controller.SetIsVisible(true)?;
-            let webview = controller.CoreWebView2()?;
-            let settings = webview.Settings()?;
-            settings.SetAreDevToolsEnabled(devtools)?;
-            settings.SetAreDefaultContextMenusEnabled(devtools)?;
-            settings.SetAreDefaultScriptDialogsEnabled(false)?;
-            settings.SetIsStatusBarEnabled(false)?;
-            settings.SetIsZoomControlEnabled(false)?;
-            if let Ok(s3) = settings.cast::<ICoreWebView2Settings3>() {
-                let _ = s3.SetAreBrowserAcceleratorKeysEnabled(devtools);
-            }
-            if let Ok(s8) = settings.cast::<ICoreWebView2Settings8>() {
-                let _ = s8.SetIsReputationCheckingRequired(false);
-            }
-            add_script(&webview, init_script)?;
-            webview.AddWebResourceRequestedFilter(&wide("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
-            hook(st, &webview, view, url)?;
-            webview.Navigate(&wide(url))?;
-            Ok(View { hwnd, controller, webview, interactive: false })
         }
+        let webview = set_up(&controller, view, url, init_script, devtools)?;
+        Ok(View { hwnd, controller, webview, interactive: false, offscreen: None })
     })();
     if made.is_err() {
         // SAFETY: our own popup.
         let _ = unsafe { DestroyWindow(hwnd) };
     }
     made
+}
+
+/// What every page gets, on the game's screen or in its world: settings, the init script, our handlers and its
+/// address.
+fn set_up(controller: &ICoreWebView2Controller, view: &ViewId, url: &str, init_script: &str, devtools: bool) -> windows::core::Result<ICoreWebView2> {
+    // SAFETY: calls on a live controller and its webview, on their thread.
+    unsafe {
+        let webview = controller.CoreWebView2()?;
+        let settings = webview.Settings()?;
+        settings.SetAreDevToolsEnabled(devtools)?;
+        settings.SetAreDefaultContextMenusEnabled(devtools)?;
+        settings.SetAreDefaultScriptDialogsEnabled(false)?;
+        settings.SetIsStatusBarEnabled(false)?;
+        settings.SetIsZoomControlEnabled(false)?;
+        if let Ok(s3) = settings.cast::<ICoreWebView2Settings3>() {
+            let _ = s3.SetAreBrowserAcceleratorKeysEnabled(devtools);
+        }
+        if let Ok(s8) = settings.cast::<ICoreWebView2Settings8>() {
+            let _ = s8.SetIsReputationCheckingRequired(false);
+        }
+        add_script(&webview, init_script)?;
+        #[cfg(test)]
+        add_script(&webview, &PROBE.lock().unwrap())?;
+        webview.AddWebResourceRequestedFilter(&wide("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+        hook(&webview, view, url)?;
+        webview.Navigate(&wide(url))?;
+        Ok(webview)
+    }
 }
 
 fn to_win(e: webview2_com::Error) -> windows::core::Error {
@@ -540,12 +635,17 @@ fn file_origins(view: &ViewId, url: &str) -> Option<[String; 2]> {
     url.starts_with(&o).then(|| [o, format!("https://{}{}/", route::COMPAT_HOST_PREFIX, view.resource.to_ascii_lowercase())])
 }
 
-fn hook(_st: &Shared, webview: &ICoreWebView2, view: &ViewId, url: &str) -> windows::core::Result<()> {
+fn hook(webview: &ICoreWebView2, view: &ViewId, url: &str) -> windows::core::Result<()> {
     let mut token = 0i64;
     // SAFETY (whole function): registering handlers on a live webview of this thread. The handlers run on this
     // thread from its message loop, and reach the shared state only through `with_state`/`shared`.
     unsafe {
         let v = view.clone();
+        // The newest navigation, and the last one we stopped (below). Only the newest one's end counts: a page
+        // that goes on to another address while it loads ends the first one as failed.
+        let newest = Rc::new(Cell::new(0u64));
+        let stopped = Rc::new(Cell::new(0u64));
+        let (last, ours) = (newest.clone(), stopped.clone());
         webview.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
@@ -556,6 +656,11 @@ fn hook(_st: &Shared, webview: &ICoreWebView2, view: &ViewId, url: &str) -> wind
                 } else {
                     let mut status = COREWEBVIEW2_WEB_ERROR_STATUS(0);
                     let _ = args.WebErrorStatus(&mut status);
+                    let mut id = 0;
+                    args.NavigationId(&mut id)?;
+                    if id != last.get() || id == ours.get() {
+                        return Ok(());
+                    }
                     Event::Failed { view: v.clone(), why: format!("the page didn't load (WebView2 error {})", status.0) }
                 };
                 if let Some(st) = shared() {
@@ -568,12 +673,18 @@ fn hook(_st: &Shared, webview: &ICoreWebView2, view: &ViewId, url: &str) -> wind
         let allowed = file_origins(view, url);
         webview.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |_, args| {
-                let (Some(args), Some(allowed)) = (args, allowed.as_ref()) else { return Ok(()) };
+                let Some(args) = args else { return Ok(()) };
+                let mut id = 0;
+                args.NavigationId(&mut id)?;
+                let before = newest.replace(id);
+                let Some(allowed) = allowed.as_ref() else { return Ok(()) };
                 let mut uri = PWSTR::null();
                 args.Uri(&mut uri)?;
                 let uri = CoTaskMemPWSTR::from(uri).to_string().to_ascii_lowercase();
                 if !allowed.iter().any(|o| uri.starts_with(o.as_str())) {
                     args.SetCancel(true)?;
+                    stopped.set(id);
+                    newest.set(before);
                 }
                 Ok(())
             })),
@@ -683,10 +794,10 @@ fn read_body(stream: Option<IStream>, max: usize) -> Vec<u8> {
     out
 }
 
-fn cors(origin: &str, content_type: &str) -> String {
-    format!(
-        "Content-Type: {content_type}\r\nAccess-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nCache-Control: no-store"
-    )
+/// Answer headers. Only the resource's own origin may read the answer from another host name.
+fn cors(origin: Option<&str>, content_type: &str) -> String {
+    let allow = origin.map(|o| format!("\r\nAccess-Control-Allow-Origin: {o}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type")).unwrap_or_default();
+    format!("Content-Type: {content_type}\r\nCache-Control: no-store{allow}")
 }
 
 fn reason(status: u16) -> &'static str {
@@ -730,43 +841,104 @@ fn on_request(st: &Shared, view: &ViewId, args: ICoreWebView2WebResourceRequeste
         let Some(env) = s.env.clone() else { return };
         (s.snap.clone(), env)
     };
-    let origin = header(&req, "Origin").filter(|o| !o.is_empty() && o != "null").or_else(|| route::origin(&view.resource).map(|o| o.trim_end_matches('/').to_string())).unwrap_or_else(|| "*".into());
-    match route(&snap, &view.resource, &Request { method, url: uri }) {
-        Route::Pass => {}
+    let from = header(&req, "Origin").filter(|o| !o.is_empty());
+    let own = from.clone().filter(|o| route::own_origin(&snap, &view.resource, o));
+    let origin = own.as_deref();
+    match route(&snap, &view.resource, &Request { method, url: uri.clone(), origin: from }) {
+        Route::Pass => {
+            let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT(0);
+            // SAFETY: a query on the live event.
+            let page = unsafe { args.ResourceContext(&mut context) }.is_ok() && context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT;
+            if let Some(host) = route::name_to_check(&uri).filter(|_| page) {
+                check(st, &env, view, host, args);
+            }
+        }
         Route::File { path, mime, head } => {
             let body = match std::fs::metadata(&path) {
-                Ok(m) if m.len() > MAX_FILE => return answer(&env, &args, 413, &cors(&origin, "text/plain"), b"file too large"),
+                Ok(m) if m.len() > MAX_FILE => return answer(&env, &args, 413, &cors(origin, "text/plain"), b"file too large"),
                 Ok(_) if head => Ok(Vec::new()),
                 Ok(_) => std::fs::read(&path),
                 Err(e) => Err(e),
             };
             match body {
-                Ok(b) => answer(&env, &args, 200, &cors(&origin, mime), &b),
-                Err(_) => answer(&env, &args, 404, &cors(&origin, "text/plain"), b"not in the cache"),
+                Ok(b) => answer(&env, &args, 200, &cors(origin, mime), &b),
+                Err(_) => answer(&env, &args, 404, &cors(origin, "text/plain"), b"not in the cache"),
             }
         }
-        Route::Preflight => answer(&env, &args, 204, &cors(&origin, "text/plain"), b""),
+        Route::Preflight => answer(&env, &args, 204, &cors(origin, "text/plain"), b""),
         Route::Refuse { status, why } => {
             let s = st.borrow();
             (s.log)(format!("nui: [{}] refused a request: {why}", view.resource));
             drop(s);
-            answer(&env, &args, status, &cors(&origin, "text/plain; charset=utf-8"), why.as_bytes());
+            answer(&env, &args, status, &cors(origin, "text/plain; charset=utf-8"), why.as_bytes());
         }
         Route::Callback { name } => {
             // SAFETY: reading the body stream of the live request.
             let body = read_body(unsafe { req.Content() }.ok(), MAX_CALLBACK_BODY);
             if body.len() > MAX_CALLBACK_BODY {
-                return answer(&env, &args, 413, &cors(&origin, "text/plain"), b"callback body too large");
+                return answer(&env, &args, 413, &cors(origin, "text/plain"), b"callback body too large");
             }
             // SAFETY: a deferral keeps the request open until `respond` completes it.
             let Ok(deferral) = (unsafe { args.GetDeferral() }) else { return };
             let mut s = st.borrow_mut();
             let request = s.next_request;
             s.next_request += 1;
-            s.pending.insert(request, Pending { view: view.clone(), args, deferral, origin });
+            s.pending.insert(request, Pending { view: view.clone(), args, deferral, origin: own });
             let _ = s.events.send(Event::Callback { request, view: view.clone(), name, body });
         }
     }
+}
+
+/// Holds a page's or frame's opening until its host's name is looked up: the browser's own guard is about what
+/// a page asks for, not about where it goes itself.
+fn check(st: &Shared, env: &ICoreWebView2Environment, view: &ViewId, host: String, args: ICoreWebView2WebResourceRequestedEventArgs) {
+    if st.borrow().checks.len() >= MAX_CHECKS {
+        return answer(env, &args, 429, &cors(None, "text/plain"), b"too many pages are opening");
+    }
+    // SAFETY: a deferral keeps the request open until `finish_check` completes it.
+    let Ok(deferral) = (unsafe { args.GetDeferral() }) else { return };
+    let mut s = st.borrow_mut();
+    let id = s.next_request;
+    s.next_request += 1;
+    let (done, wake) = (s.checked.0.clone(), s.wake.0 as isize);
+    s.checks.insert(id, Check { view: view.clone(), host: host.clone(), args, deferral });
+    drop(s);
+    let started = std::thread::Builder::new().name("sixm-nui-name".into()).spawn(move || {
+        use std::net::ToSocketAddrs;
+        // A name that can't be looked up here (a proxy may do it) is left to the browser.
+        let private = (host.as_str(), 443).to_socket_addrs().is_ok_and(|mut all| all.any(|a| route::inside(a.ip())));
+        let _ = done.send((id, private));
+        // SAFETY: posting a message to our own message-only window; a stale handle just fails.
+        let _ = unsafe { PostMessageW(Some(HWND(wake as *mut _)), WM_CHECKED, WPARAM(0), LPARAM(0)) };
+    });
+    if started.is_err() {
+        finish_check(st, id, Some("the address couldn't be checked"));
+    }
+}
+
+fn checked() {
+    let Some(st) = shared() else { return };
+    let done: Vec<(u64, bool)> = st.borrow().checked.1.try_iter().collect();
+    for (id, private) in done {
+        finish_check(&st, id, private.then_some(route::PRIVATE));
+    }
+}
+
+/// Lets a held page go on, or refuses it. Nothing if it is over already.
+fn finish_check(st: &Shared, id: u64, refuse: Option<&str>) {
+    let (c, env) = {
+        let mut s = st.borrow_mut();
+        let Some(c) = s.checks.remove(&id) else { return };
+        if let Some(why) = refuse {
+            (s.log)(format!("nui: [{}] refused a request to {}: {why}", c.view.resource, c.host));
+        }
+        (c, s.env.clone())
+    };
+    if let (Some(why), Some(env)) = (refuse, env) {
+        answer(&env, &c.args, 403, &cors(None, "text/plain; charset=utf-8"), why.as_bytes());
+    }
+    // SAFETY: completing the deferral we took for this request, once.
+    let _ = unsafe { c.deferral.Complete() };
 }
 
 fn respond(st: &Shared, request: u64, r: Response) {
@@ -776,24 +948,32 @@ fn respond(st: &Shared, request: u64, r: Response) {
         (p, s.env.clone())
     };
     if let Some(env) = env {
-        answer(&env, &p.args, r.status, &cors(&p.origin, r.content_type), &r.body);
+        answer(&env, &p.args, r.status, &cors(p.origin.as_deref(), r.content_type), &r.body);
     }
     // SAFETY: completing the deferral we took for this request, once.
     let _ = unsafe { p.deferral.Complete() };
 }
 
 fn close(st: &Shared, view: &ViewId) {
-    let (v, stale) = {
+    let (v, stale, checks) = {
         let mut s = st.borrow_mut();
+        let checks: Vec<u64> = s.checks.iter().filter(|(_, c)| c.view == *view).map(|(id, _)| *id).collect();
         s.waiting.retain(|(w, ..)| w != view);
         let stale: Vec<u64> = s.pending.iter().filter(|(_, p)| p.view == *view).map(|(id, _)| *id).collect();
-        (s.views.remove(view), stale)
+        (s.views.remove(view), stale, checks)
     };
+    for id in checks {
+        finish_check(st, id, Some("the page closed"));
+    }
     for id in stale {
         respond(st, id, Response::error(503, "the page closed"));
     }
     if let Some(v) = v {
-        // SAFETY: closing our own controller and popup, once (the view was removed from the map).
+        if let Some(o) = v.offscreen {
+            drop(o);
+            super::surfaces(|s, _| s.close(view.surface.unwrap_or(0)));
+        }
+        // SAFETY: closing our own controller and window, once (the view was removed from the map).
         unsafe {
             let _ = v.controller.Close();
             let _ = DestroyWindow(v.hwnd);
@@ -809,7 +989,7 @@ fn focus(st: &Shared, f: FocusState) {
     let mut s = st.borrow_mut();
     let had_keyboard = s.focus.view.is_some() && s.focus.keyboard && !s.focus.keep_input;
     let game = s.game;
-    for (id, v) in s.views.iter_mut() {
+    for (id, v) in s.views.iter_mut().filter(|(_, v)| v.offscreen.is_none()) {
         let mine = f.view.as_ref() == Some(id);
         let interactive = mine && (f.keyboard || f.cursor);
         let keyboard = mine && f.keyboard && !f.keep_input;

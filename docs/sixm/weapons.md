@@ -77,7 +77,7 @@ end, true)
 
 ## Guns on the back
 
-SixM v0.2, protocol 24. Players see each other's long guns: rifles, shotguns, sniper rifles, machine guns, launchers. The
+SixM v0.2, protocol 25. Players see each other's long guns: rifles, shotguns, sniper rifles, machine guns, launchers. The
 player's game says which of its weapons those are, since the server keeps no weapon list, and sends up to two when they
 change. Once a game has reported its loadout, the server shows only guns in it. It tells the others in the routing bucket, gives
 the list to late joiners, and takes a gun off when a script removes it, until a script gives

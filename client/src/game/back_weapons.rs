@@ -1,4 +1,4 @@
-//! SixM v0.2 (protocol 24): long guns on the back, on the game thread. Child of `dedicated.rs`; the rules are in
+//! SixM v0.2 (protocol 25): long guns on the back, on the game thread. Child of `dedicated.rs`; the rules are in
 //! `back.rs`.
 //!
 //! GTA VI shows the long guns in a ped's inventory on its body by itself, so a gun another player carries is put in

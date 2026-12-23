@@ -158,7 +158,7 @@ declare namespace SixM {
     function RevivePlayer(player: number | string): void;
     /** SixM v0.6: the cheat checks ignore the player's speed and teleports for up to 60 s (0 ends it). */
     function ExemptPlayerMovement(player: number | string, seconds: number): boolean;
-    /** SixM v0.2 (protocol 24): hashes of the long guns a player shows on its back. */
+    /** SixM v0.2 (protocol 25): hashes of the long guns a player shows on its back. */
     function GetPlayerBackWeapons(player: number | string): number[];
     /** SixM v0.2 (protocol 18): AddExplosion, StartScriptFire and StopFireInRange in another routing bucket. */
     function AddExplosionInBucket(bucket: number, x: number, y: number, z: number, explosionType: number, damageScale: number, isAudible: boolean, isInvisible: boolean, cameraShake: number): void;
@@ -242,7 +242,7 @@ declare function GetVehicleType(vehicle: number): string | undefined;
 /** 0 deployed, 1 closing, 2 opening, 3 retracted, 4 broken. */
 declare function GetLandingGearState(vehicle: number): number;
 declare function GetIsVehicleEngineRunning(vehicle: number): boolean;
-/** SixM v0.2 (protocol 24): the siren's lights flash. */
+/** SixM v0.2 (protocol 25): the siren's lights flash. */
 declare function IsVehicleSirenOn(vehicle: number): boolean;
 /** The siren is on and makes its sound. */
 declare function IsVehicleSirenAudioOn(vehicle: number): boolean;
