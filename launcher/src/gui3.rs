@@ -5,7 +5,8 @@
 use super::*;
 use revived_launcher::servers::{self, lobby, Listed, Source, Via};
 use revived_launcher::update::{self, Kept, Release};
-use revived_launcher::{host::Preset, theme};
+use revived_launcher::{host::{upload_note, Preset}, theme};
+use revived_proto::MAX_PLAYERS;
 use revived_launcher::sixm_version::SixmVersion; // SixM: -sixm.<n> counts in update checks
 use std::net::SocketAddr;
 use std::sync::mpsc;
@@ -1149,20 +1150,20 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.label(strong("Max players", 14.5, INK()));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(text(format!("2 to {}", revived_proto::MAX_PLAYERS), 12.5, MUTED())));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(text(format!("2 to {MAX_PLAYERS}"), 12.5, MUTED())));
                 });
                 ui.horizontal(|ui| {
                     if sized_button_h(ui, "−", 40.0, 40.0, self.s.hosting.max_players > 2, false).clicked() {
                         self.s.hosting.max_players = self.s.hosting.max_players.saturating_sub(1).max(2);
                     }
                     ui.label(strong(format!("{}", self.s.hosting.max_players), 20.0, INK()));
-                    if sized_button_h(ui, "+", 40.0, 40.0, self.s.hosting.max_players < revived_proto::MAX_PLAYERS, false).clicked() {
-                        self.s.hosting.max_players = (self.s.hosting.max_players + 1).min(revived_proto::MAX_PLAYERS);
+                    if sized_button_h(ui, "+", 40.0, 40.0, self.s.hosting.max_players < MAX_PLAYERS, false).clicked() {
+                        self.s.hosting.max_players = (self.s.hosting.max_players + 1).min(MAX_PLAYERS);
                     }
                     ui.spacing_mut().slider_width = ui.available_width() - 8.0;
-                    ui.add(egui::Slider::new(&mut self.s.hosting.max_players, 2..=revived_proto::MAX_PLAYERS).show_value(false));
+                    ui.add(egui::Slider::new(&mut self.s.hosting.max_players, 2..=MAX_PLAYERS).show_value(false));
                 });
-                ui.label(text("More than 16 players need a fast upload (docs/sixm/CAPACITY.md).", 12.5, MUTED()));
+                ui.label(text(upload_note(self.s.hosting.max_players), 12.5, MUTED()));
                 ui.add_space(8.0);
                 ui.label(strong("Welcome message", 14.5, INK()));
                 field(ui, &mut self.s.hosting.motd, ui.available_width(), "SixM session", false); // SixM

@@ -4,7 +4,13 @@ Implemented in `crates/revived-proto` (encoding) and `crates/revived-net` (acks,
 clock sync, interpolation). Any wire change bumps `PROTO` (`revived_proto::PROTO`) in the same commit
 as this file. Client and server refuse a different `PROTO`.
 
-**SixM protocol 29 (v0.1 game hosts):** `PROTO` is 29. AuthProof (message 14) ends with what the player's game runs on:
+**SixM protocol 30 (v0.3 up to 128 players):** `PROTO` is 30. A server holds up to 128 players (48 before). A packet's
+reliable part carries up to 32 events (8 before), and each rides at most once per server tick (below, "Reliable part"). An
+AmbientEntity takes 38 bytes instead of 60, and an Ambient message holds up to 24 of them (12 before; below, "Ambient
+sync"). A voice target lists up to 128 players (64 before). The server gives each player a budget for others' movement
+(below, "Movement budget"). Older builds (protocols 0-29) are refused with WrongVersion in their own version.
+
+**SixM protocol 29 (v0.1 game hosts):** `PROTO` was 29. AuthProof (message 14) ends with what the player's game runs on:
 the host program, its version, the game version and feature bits (below; docs/sixm/hosts.md). The game reports this
 itself. Hello is unchanged, so older builds (protocols 0-28) are refused with WrongVersion in their own version.
 
@@ -153,11 +159,14 @@ Header is 20 bytes. Strings are `u8 len + utf8`, cut at a char boundary to their
 
 **Reliable part** (only when `flags` bit0 is set), between the header and the body:
 ```
-count    u8   1..8
+count    u8   1..32 (8 before protocol 30)
 count × (rseq u16, len u16, event: type u8 + body)
 ```
 Events are numbered by `rseq` (wraps) and resent in every packet until a packet that carried them is
-acked through `ack`/`ackbits`. At most 8 in flight; more wait in a queue. The receiver drops
+acked through `ack`/`ackbits`. At most 32 in flight (8 before protocol 30); more wait in a queue.
+The server sends many packets a tick to a player in a crowd, so there an event rides at most once a tick: in the tick
+it was queued, the next one, and then every other one until its ack. A client that has 24 packets it has not answered
+sends an Events message at once, because one ack names only the newest 33. The receiver drops
 duplicates and delivers events in `rseq` order. Any message kind can carry a reliable part; kind 8
 (`Events`) has no body and is used when there is nothing else to send.
 
@@ -174,8 +183,8 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 8 | Events | both | no body; carries only the reliable part |
 | 9 | Bye | both | reason u8 (0 leaving, 1 server shutdown, 2 removed by the server: kick, ban or script; SixM v0.5, no `PROTO` change since receivers already treat unknown reasons as an ended session) |
 | 10 | Pong | s→c | t0 u64 (echoed), t1 u64 (server time at reply). Client takes t3 on receipt: rtt = t3 − t0, offset = t1 − (t0 + t3)/2; the lowest-rtt of the last 8 samples wins |
-| 11 | Ambient | both | time u64 µs (sender's clock), count u8 (≤ 12), count × AmbientEntity (60 bytes). c→s only from the ambient host; s→c the host's entities near the receiver (B99) |
-| 12 | Entities | both | time u64 µs (sender's clock), count u8 (≤ 16), count × EntityWrite (60 bytes, below). c→s owner writes; s→c the accepted ones, to everyone else in the world (protocol 1) |
+| 11 | Ambient | both | time u64 µs (sender's clock), count u8 (≤ 24), count × AmbientEntity (38 bytes; 12 and 60 before protocol 30). c→s only from the ambient host; s→c the host's entities near the receiver (B99) |
+| 12 | Entities | both | time u64 µs (sender's clock), count u8 (≤ 16), count × EntityWrite (60 bytes, below). c→s owner writes; s→c the accepted ones, to everyone else in the world, with `scoped_sync` once a second to those farther away than its radius (protocol 1) |
 | 13 | AuthChallenge | s→c | scope (32 bytes: names the server), nonce (32 bytes, fresh, good once for 10 s). The answer to a Hello that passed the version, build and password checks (protocol 3) |
 | 14 | AuthProof | c→s | nonce (32, echoed), key (32: the player's Ed25519 public key for this scope), signature (64) over `"SixM join proof v2\0"` ‖ scope ‖ nonce ‖ channel id (protocol 3; the channel since 27), then the game's host (protocol 29): name (u8 len, ≤ 16), version (u8 len, ≤ 24), game version (u8 len, ≤ 16), features u32 (bit 0: a mod loader for add-ons). Texts hold only `a-z 0-9 . _ -`; anything else is refused as malformed |
 | 15 | Connecting | s→c | text (u8 len + utf8, ≤ 250), position u16, queued u16. The proof was accepted and the join waits: scripts' progress text, and the place in the queue (1 = next; both 0 while not queued). Sent on every change and as the answer to every resent proof (protocol 8) |
@@ -235,7 +244,7 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 42 | Death | id u8, killer u8 (0: no player), weapon u32 (0: unknown). s→c to everyone in the world (protocol 7) |
 | 43 | Respawn | id u8, place f32×3, heading f32 (radians). c→s (id ignored): the dead sender asks to come back there; s→c to everyone in the world: it is back, at full health (protocol 7) |
 | 44 | VoiceSetup | range f32 (0-1000 m; 0 = muted), channel u32 (0 = proximity), listen count u8 (≤ 16) × channel u32. c→s: the sender's talker range and legacy Mumble channel (protocol 9) |
-| 45 | VoiceTarget | target u8 (1-30), count u8 (≤ 64) × player id u8, count u8 (≤ 16) × channel u32. c→s: replaces voice target `target` (empty lists clear it) (protocol 9) |
+| 45 | VoiceTarget | target u8 (1-30), count u8 (≤ 128; 64 before protocol 30) × player id u8, count u8 (≤ 16) × channel u32. c→s: replaces voice target `target` (empty lists clear it) (protocol 9) |
 | 46 | VoiceEnd | id u8, gen u8. s→c: drop queued audio. id = another player: their audio below generation `gen` is stale; id = the receiver: frames with an epoch other than `gen` are stale (protocol 9) |
 | 47 | VoiceMuted | id u8, muted u8 (0/1). s→c: the server muted or unmuted that player's voice (protocol 9) |
 | 48 | Fire | id u8, fire u32, handle u16, place f64×3, children u8 (≤ 25), gas u8 (0/1). c→s (id, fire 0): the sender started its fire `handle`; s→c: world fire `fire` (from 1) burns, started by player `id` as `handle` (0 and 0: a server script) (protocol 18) |
@@ -666,6 +675,13 @@ The `in_vehicle` flag decides whether the vehicle part follows. A whole state is
 tick's movement by encoded size into 980 bytes per datagram (`server/src/snapshot.rs`), which leaves at least 190 for
 reliable events: seven drivers with colours and aim as whole states, usually everyone as deltas.
 
+### Movement budget (SixM v0.3, protocol 30; `server/src/snapshot.rs`)
+Each player gets at most `movement_rate` (32 KiB a second) of other players' movement. While everyone due fits, everyone due
+goes out every tick, as before. Past it the nearest 12 still go out every tick, and at least two of the others: whoever is
+most overdue for their distance first (every tick within 50 m, every second within 150 m, every third within 400 m, every
+fourth beyond). A receiver draws a player it hears of less often further in the past (up to 500 ms) so they move without
+stopping. In a crowd that needs more, shots from over 60 m away are dropped for a player whose reliable queue is full.
+
 ### Snapshot deltas (SixM v0.2, protocol 20; `revived_proto::delta`, `revived_net::baseline`)
 Integers written as varint take 7 bits per byte, low bits first, with the top bit set on all but the last byte (32 bits
 at most). A signed step is zigzag coded first (0, -1, 1, -2 ... as 0, 1, 2, 3 ...).
@@ -704,16 +720,17 @@ ext       13 bytes       bit14  VehicleExt
 ## Ambient sync (B99, the plumbing for A80; off unless the server has `ambient = true`)
 Host-authoritative traffic and pedestrians.
 ```
-AmbientEntity (60 bytes)
+AmbientEntity (38 bytes; 60 before protocol 30)
 key       u16    the host's handle, stable while the entity exists
 kind      u8     0 vehicle, 1 ped
 model     u32    model hash (low 32 bits)
-pos       f64×3  world metres
-rot       f32×4  quaternion. Peds (A109, 0.0.52+): slots 2 and 3 are the yaw (z, w); slot 0 = scenario type
+pos       f32×3  world metres (f64 before protocol 30). NaN if any field of the sender's entity was not finite,
+                 so the receiver refuses it
+rot       f32×2, i16×2  quaternion: x and y exact, z and w in steps of 1/32767. Peds (A109, 0.0.52+): slots 2 and 3 are the yaw (z, w); slot 0 = scenario type
                  hash, low 24 bits; slot 1 = move blend ratio × 50 (8 bits) | activity flags << 8 (bit0 phone
                  task, bit1 item interaction, bit2 in a conversation, bit3 in a scenario, bit4 down: writhing or ragdoll, not dead) | scenario hash top
                  8 bits << 16; both whole numbers below 2^24 stored as f32 (finite, exact)
-vel       f32×3  m/s
+vel       i16×3  steps of 1/64 m/s
 flags     u8     bit0 driven (vehicle has a driver), bit1 dead/wrecked, bit2 police,
                  bit6 parked (B116/A101: no driver, standing; the receiver matches its own parked car)
 ```
@@ -735,16 +752,17 @@ flags     u8     bit0 driven (vehicle has a driver), bit1 dead/wrecked, bit2 pol
   afterwards. A player's own car carries the same hash in `VehicleState.colours` (4 bytes, little-endian; B102's
   field, which had no source until now).
 - **Host → server:** the host's client reports its entities near any player at 10 Hz (5 Hz before 0.0.52; at most 96 per report, 48 before,
-  nearest first, in messages of 12). Reports from anyone else are dropped; non-finite entities too. The server
+  nearest first, in messages of up to 24). Reports from anyone else are dropped; non-finite entities too. The server
   orders samples **per entity** by the report's `time` (B118): a report that arrives after a newer one doesn't
   move an entity back, but its other entities still count. After 250 ms without a newer sample any report wins
   (a host that restarted its clock). Messages of one scan share a `time`, so they all count.
 - **Server → others:** at 10 Hz (5 Hz before 0.0.52) each other player gets the host's entities within **150 m**
-  of their own position, nearest first, at most 60 (5 messages of 12, about 36 KB/s; 36 before 0.0.52). An entity not reported for 1 s is
+  of their own position, nearest first, at most 96. All of it goes or none: past a player's budget (the size of its movement budget; twice that
+  with up to 16 players on the server) the updates come less often. An entity not reported for 1 s is
   dropped from the relay; receivers treat an entity missing from the relays for ~1 s as gone. A host change
   clears everything (keys are per host).
-- **Parked cars (B117):** entities with the PARKED flag don't count toward the 60: each player also gets up to 48
-  parked cars (nearest first, 4 more messages; 24 before 0.0.61), and the server keeps a parked car 5 s after its last
+- **Parked cars (B117):** entities with the PARKED flag don't count toward the 96: each player also gets up to 48
+  parked cars (nearest first; 24 before 0.0.61), and the server keeps a parked car 5 s after its last
   report, so the host may send its parked list round-robin (e.g. 12 per message, ~1 Hz each) instead of every scan.
 - **Outfit asset references (A115, 0.0.64):** an outfit list (AmbientOutfit, and a player's own outfit) may end
   with the pair `[0x52564F31, n]` (n = 1..6), then `[f32 bits of the ped's scale, 0]`, then n references of three
@@ -947,7 +965,7 @@ The client opens an encrypted channel first ("Encrypted channel"). Packets befor
   newer (`server_time_us`) than the last one it passed on for that player, from any packet; per player, times only
   go forward.
 - Config file `revived-server.toml` (flat `key = value`): `port` (7777), `bind` ("0.0.0.0"),
-  `password` (""), `max_players` (16, valid range 1–48 since protocol 22), `download_rate` (256 KiB/s a player, 16–2048; protocol 23), `motd`, `exe_sha256` (""),
+  `password` (""), `max_players` (16, valid range 1–128 since protocol 30), `movement_rate` (32 KiB/s a player, 8–1024; protocol 30), `download_rate` (256 KiB/s a player, 16–2048; protocol 23), `motd`, `exe_sha256` (""),
   `clock_start` (720), `seconds_per_minute` (2.0), `weather` (0 = none), `ambient` (false), `pvp` ("on"; also
   `--pvp RULE`, B129), `identity_scope` (64 hex digits, "" = `sixm-server.identity`; SixM v0.3), `record` ("" = off;
   B107: a folder; each run writes `session-<unix time>/<nn>-<name>.path`, one path file per player stint at

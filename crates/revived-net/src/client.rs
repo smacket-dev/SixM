@@ -495,6 +495,10 @@ impl ClientLink {
                 }
                 let pkt = Packet { header: p.header, events: p.events, msg };
                 let Some(r) = self.conn.receive(pkt) else { return (out, evs) };
+                // SixM v0.3 (protocol 30): a crowd's voices can bring more packets between two of ours than one ack names.
+                if self.conn.acks_overdue() {
+                    out.push(self.conn.build(Message::Events));
+                }
                 self.last_heard_us = Some(now_us);
                 let index = self.conn.packet_index(seq);
                 self.heard.keep(index, &entries);

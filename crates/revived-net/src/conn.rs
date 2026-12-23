@@ -12,6 +12,8 @@ use crate::seq::{seq_diff, seq_newer};
 
 /// How many sent packets we remember for acks. Must cover `ackbits` (32) plus slack.
 const SENT_WINDOW: usize = 256;
+/// Answer after this many packets at the latest: an ack names the newest 33.
+const ACK_AT_LEAST_EVERY: u32 = 24;
 /// Bytes kept free in a packet for the header and reliable-part count.
 const RELIABLE_OVERHEAD: usize = 1;
 /// Largest gap ahead of the next expected `rseq` we buffer. The sender has at most 8 in flight.
@@ -67,7 +69,11 @@ pub struct Connection {
     remote_index: u64,
     recv_bits: u32,
     next_rseq: u16,
-    in_flight: VecDeque<(u16, Event)>,
+    in_flight: VecDeque<InFlight>,
+    /// Ticks begun with [`Connection::begin_tick`]; 0 on an end that never does.
+    tick: u32,
+    /// Packets taken in since the last one built, which carried their acks.
+    unanswered: u32,
     queued: VecDeque<Event>,
     next_expected_rseq: u16,
     early: BTreeMap<u16, Event>,
@@ -77,6 +83,15 @@ pub struct Connection {
     /// SixM v0.4 (protocol 23): script downloads and latent events, beside `in_flight` and `queued`.
     pub(crate) bulk: BulkLane,
     pub stats: Stats,
+}
+
+struct InFlight {
+    rseq: u16,
+    ev: Event,
+    /// The tick it first went out in, once it has.
+    first: Option<u32>,
+    /// The tick it last went out in.
+    last: u32,
 }
 
 /// Events that go ahead of queued bulk data (see [`Connection::send_event`]).
@@ -104,6 +119,8 @@ impl Connection {
             recv_bits: 0,
             next_rseq: 0,
             in_flight: VecDeque::new(),
+            tick: 0,
+            unanswered: 0,
             queued: VecDeque::new(),
             next_expected_rseq: 0,
             early: BTreeMap::new(),
@@ -113,7 +130,7 @@ impl Connection {
         }
     }
 
-    /// Queues a reliable event. It rides in every packet from now until acked.
+    /// Queues a reliable event. It rides in every packet from now until acked, or as [`Connection::begin_tick`] says.
     /// SixM v0.4 (protocol 23): script downloads and latent events go to the bulk lane instead
     /// ([`Connection::bulk_poll`]): in order among themselves, not with the other events.
     pub fn send_event(&mut self, ev: Event) {
@@ -158,7 +175,7 @@ impl Connection {
 
     /// Whether the peer has every reliable event sent before `mark` was taken.
     pub fn events_arrived(&self, mark: u64) -> bool {
-        self.in_flight.front().is_none_or(|(oldest, _)| self.stats.events_sent - u64::from(self.next_rseq.wrapping_sub(*oldest)) >= mark)
+        self.in_flight.front().is_none_or(|oldest| self.stats.events_sent - u64::from(self.next_rseq.wrapping_sub(oldest.rseq)) >= mark)
     }
 
     /// SixM v0.4 (protocol 23): how many more [`revived_proto::bulk::BULK_CHUNK`]s of bulk data to queue now.
@@ -205,10 +222,32 @@ impl Connection {
     fn fill_in_flight(&mut self) {
         while self.in_flight.len() < MAX_RELIABLE_IN_FLIGHT {
             let Some(ev) = self.queued.pop_front() else { break };
-            self.in_flight.push_back((self.next_rseq, ev));
+            self.in_flight.push_back(InFlight { rseq: self.next_rseq, ev, first: None, last: 0 });
             self.next_rseq = self.next_rseq.wrapping_add(1);
             self.stats.events_sent += 1;
         }
+    }
+
+    /// SixM v0.3: a new tick of a server that sends several packets a tick. From the first call on, a reliable event
+    /// rides in at most one packet a tick: the tick it is first sent, the next one, and every second one after that
+    /// until acked. Riding in all of them, as without this, multiplies its bytes by the number of packets.
+    pub fn begin_tick(&mut self) {
+        self.tick = self.tick.wrapping_add(1).max(1);
+    }
+
+    fn rides_now(&self, e: &InFlight) -> bool {
+        let Some(first) = e.first.filter(|_| self.tick > 0) else { return true };
+        e.last != self.tick && self.tick.wrapping_sub(first) % 2 == 1
+    }
+
+    /// Whether the next packet would carry a reliable event.
+    pub fn events_due(&self) -> bool {
+        self.in_flight.iter().any(|e| self.rides_now(e))
+    }
+
+    /// Whether the peer waits for acks that no packet built since carries: past 32 packets the oldest can't be acked.
+    pub fn acks_overdue(&self) -> bool {
+        self.unanswered >= ACK_AT_LEAST_EVERY
     }
 
     /// A packet around `msg` numbered `ahead` past the next one, built without touching any state
@@ -240,16 +279,23 @@ impl Connection {
         let base = p.encode().map(|b| b.len()).unwrap_or(MAX_PACKET);
         let mut room = MAX_PACKET.saturating_sub(base + RELIABLE_OVERHEAD);
         let mut rec = Sent { seq, index: self.next_index, valid: true, ..Default::default() };
-        for (rseq, ev) in &self.in_flight {
-            let n = ev.wire_len();
+        for i in 0..self.in_flight.len() {
+            if !self.rides_now(&self.in_flight[i]) {
+                continue;
+            }
+            let e = &mut self.in_flight[i];
+            let n = e.ev.wire_len();
             if n > room {
                 break;
             }
             room -= n;
-            rec.rseqs[rec.count as usize] = *rseq;
+            e.first.get_or_insert(self.tick);
+            e.last = self.tick;
+            rec.rseqs[rec.count as usize] = e.rseq;
             rec.count += 1;
-            p.events.push((*rseq, ev.clone()));
+            p.events.push((e.rseq, e.ev.clone()));
         }
+        self.unanswered = 0;
         self.sent[seq as usize % SENT_WINDOW] = rec;
         self.next_index += 1;
         self.stats.sent += 1;
@@ -324,6 +370,7 @@ impl Connection {
                 self.early.entry(rseq).or_insert(ev);
             }
         }
+        self.unanswered += 1;
         let mut events = Vec::new();
         while let Some(ev) = self.early.remove(&self.next_expected_rseq) {
             self.next_expected_rseq = self.next_expected_rseq.wrapping_add(1);
@@ -346,7 +393,9 @@ impl Connection {
                 slot.arrived = true;
                 this.stats.acked += 1;
                 let acked = &slot.rseqs[..slot.count as usize];
-                this.in_flight.retain(|(r, _)| !acked.contains(r));
+                if !acked.is_empty() {
+                    this.in_flight.retain(|e| !acked.contains(&e.rseq));
+                }
             }
         };
         ack_one(ack, self);
@@ -398,6 +447,36 @@ mod tests {
     }
 
     #[test]
+    fn with_ticks_an_event_rides_once_a_tick_and_less_often_after_two() {
+        let mut a = Connection::new(0);
+        a.send_event(Event::Leave { id: 3 });
+        let rode: Vec<usize> = (0..7)
+            .map(|_| {
+                a.begin_tick();
+                let due = a.events_due();
+                let n = (0..3).map(|_| ping(&mut a).events.len()).sum();
+                assert_eq!((due, a.events_due()), (n == 1, false));
+                n
+            })
+            .collect();
+        assert_eq!(rode, [1, 1, 0, 1, 0, 1, 0]);
+        a.send_event(Event::Leave { id: 4 });
+        assert_eq!(ping(&mut a).events.len(), 1, "a new one goes at once, and only it");
+    }
+
+    #[test]
+    fn an_answer_is_overdue_before_the_oldest_ack_is_lost() {
+        let (mut a, mut b) = (Connection::new(0), Connection::new(0));
+        for _ in 0..200 {
+            b.receive(ping(&mut a)).unwrap();
+            if b.acks_overdue() {
+                a.receive(ping(&mut b)).unwrap();
+            }
+        }
+        assert_eq!(a.stats.acked, 192, "all but those since the last answer");
+    }
+
+    #[test]
     fn events_resend_until_acked_then_stop() {
         let (mut a, mut b) = (Connection::new(0), Connection::new(0));
         a.send_event(Event::Leave { id: 3 });
@@ -416,15 +495,15 @@ mod tests {
     fn a_mark_is_reached_once_what_was_sent_before_it_arrived() {
         let (mut a, mut b) = (Connection::new(0), Connection::new(0));
         assert!(a.events_arrived(a.events_mark()));
-        (0..10).for_each(|id| a.send_event(Event::Leave { id }));
+        (0..MAX_RELIABLE_IN_FLIGHT as u8 + 2).for_each(|id| a.send_event(Event::Leave { id }));
         let mark = a.events_mark();
-        a.send_event(Event::Leave { id: 10 });
+        a.send_event(Event::Leave { id: 100 });
         for arrived in [false, true] {
             b.receive(ping(&mut a)).unwrap();
             a.receive(ping(&mut b));
-            assert_eq!(a.events_arrived(mark), arrived, "8 at a time");
+            assert_eq!(a.events_arrived(mark), arrived, "a window at a time");
         }
-        a.send_event(Event::Leave { id: 11 });
+        a.send_event(Event::Leave { id: 101 });
         assert!(a.events_arrived(mark) && !a.events_arrived(a.events_mark()));
     }
 
@@ -479,14 +558,15 @@ mod tests {
     #[test]
     fn urgent_events_go_ahead_of_queued_bulk() {
         let mut c = Connection::new(1);
-        for k in 0..20u16 {
+        const WINDOW: u16 = MAX_RELIABLE_IN_FLIGHT as u16;
+        for k in 0..WINDOW + 12 {
             c.send_event(Event::AmbientOutfit { key: k, items: vec![[1, 2]] });
         }
         c.send_event(Event::WorldObject { id: 0, model: 7, pos: [1.0, 2.0, 3.0], state: 1 });
         c.send_event(Event::Wanted { id: 0, level: 2 });
-        // 8 outfits are in flight already; the two urgent events are next, in their own order.
+        // A window of outfits is in flight already; the two urgent events are next, in their own order.
         assert!(matches!(c.queued[0], Event::WorldObject { .. }));
         assert!(matches!(c.queued[1], Event::Wanted { .. }));
-        assert!(matches!(c.queued[2], Event::AmbientOutfit { key: 8, .. }));
+        assert!(matches!(c.queued[2], Event::AmbientOutfit { key: WINDOW, .. }));
     }
 }

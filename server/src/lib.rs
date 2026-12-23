@@ -90,8 +90,19 @@ pub const PLAYER_TIMEOUT_US: u64 = 10_000_000;
 pub const TAKEOVER_SILENT_US: u64 = 1_000_000;
 /// Clock is sent this often.
 pub const CLOCK_EVERY_US: u64 = 30_000_000;
-/// Most addresses holding a Challenge at once; the oldest is forgotten past this.
-const MAX_PENDING: usize = 64;
+/// Most addresses holding a Challenge at once; the oldest is forgotten past this. Well above a full server (it was 64),
+/// whose players all come back at the same moment after a restart: with fewer places than players they push each other
+/// out, time after time, and few get in.
+const MAX_PENDING: usize = 2 * revived_net::proto::MAX_PLAYERS as usize;
+/// SixM v0.3: shots are only seen and heard; damage travels on its own. A player this many reliable events behind gets
+/// no more shots from farther than [`SHOT_NEAR_M`], and one twice as far behind none at all, so a firefight of a
+/// hundred players can't hold up everything else that player should hear.
+const SHOT_BEHIND: usize = revived_net::proto::MAX_RELIABLE_IN_FLIGHT;
+const SHOT_NEAR_M: f64 = 60.0;
+/// SixM v0.3: with `scoped_sync`, network entities out of a player's interest radius are sent to it this often.
+const FAR_ENTITIES_EVERY_US: u64 = 1_000_000;
+/// Most packets a tick that carry only reliable events, for one player.
+const EVENT_PACKETS: usize = 2;
 
 /// SixM v0.3: a join waiting for the player's identity proof (docs/protocol.md "Player identity"). Holds what the
 /// Hello said, so the join goes on from there once the proof is in.
@@ -116,6 +127,10 @@ struct Player {
     position_epoch: u64,
     position_receipts: u64,
     scope: scope::Scope, // SixM: lifetime of this connection
+    movement: snapshot::Budget, // SixM v0.3
+    ambient_budget: snapshot::Budget,
+    /// SixM v0.3: network entities outside its interest radius that moved since it was last told.
+    far_entities: std::collections::BTreeSet<NetId>,
     id: u8,
     name: String,
     addr: SocketAddr,
@@ -335,6 +350,7 @@ pub struct Server {
     last_clock_us: u64,
     /// A137: when PvP states were last checked.
     last_pvp_us: u64,
+    last_far_us: u64,
     /// A139: the first time the server saw (its first tick or packet), for the uptime in status answers.
     started_us: u64,
     /// Things worth a log line, drained by the caller.
@@ -517,6 +533,7 @@ impl Server {
             auth_refused: VecDeque::new(),
             last_clock_us: 0,
             last_pvp_us: 0,
+            last_far_us: 0,
             started_us: 0,
             log: Vec::new(),
             dropped_events: 0,
@@ -1172,6 +1189,12 @@ impl Server {
     /// brought up to date (or dropped) first, so nobody learns an entity under a stale owner or epoch.
     fn net_changes(&mut self, changes: &[netid::Change]) {
         for c in changes {
+            // SixM v0.3: a new owner goes on from where the entity is, so nobody waits for that.
+            if let netid::Change::Owner { net, .. } = c {
+                if self.players.values().any(|p| p.far_entities.contains(net)) {
+                    self.last_far_us = 0;
+                }
+            }
             for p in self.players.values_mut() {
                 let mut pending = false;
                 match *c {
@@ -1592,6 +1615,7 @@ impl Server {
                     pl.backlog = backlog;
                     pl.pvp_known.clear();
                     pl.scope = Default::default(); // SixM: new receiver has no prior samples
+                    pl.far_entities.clear();
                     pl.script_in.reset(); // SixM v0.4: a half-sent script event died with the old session
                     // SixM v0.2 (protocol 7): the new session's game starts its health revisions over; give it ours.
                     pl.fighter.rev = 0;
@@ -1701,7 +1725,7 @@ impl Server {
         backlog.extend(self.anim_backlog(now_us)); // SixM v0.2 (protocol 13): animations and attachments
         backlog.extend(self.pickup_backlog()); // SixM v0.2 (protocol 26)
         self.broadcast(Event::Join { id, name: name.clone() }, None);
-        self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), // SixM: fresh scope
+        self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), movement: Default::default(), ambient_budget: Default::default(), far_entities: Default::default(), // SixM: fresh scope
             id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, game_host: game_host.clone(), pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), settling: Settling::Sending, latent_turn: false, bulk_broken: 0,
             key, auth_nonce, identifiers: identifiers.clone(), placed: false, chat_muted: false,
             fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), stance: Default::default(), sounds: combat::Bucket::new(sound::SOUND_BURST), carried: Vec::new(), confiscated: Vec::new(), back: Vec::new(), loadout_reported: false, backs: combat::Bucket::new(carry::BACK_BURST), flying: None, controls: None, took_off_us: None });
@@ -1851,8 +1875,14 @@ impl Server {
         self.combat.shots_relayed += 1;
         let ev = Event::Shot { id, origin, dir, weapon };
         for p in self.players.values_mut().filter(|p| p.id != id) {
-            if p.state.is_none_or(|(_, s)| dist(s.pos, origin) <= SHOT_RANGE_M) {
-                p.conn.send_event(ev.clone());
+            let far = p.state.map_or(0.0, |(_, s)| dist(s.pos, origin));
+            if far <= SHOT_RANGE_M {
+                let behind = p.conn.unacked_events();
+                if behind >= 2 * SHOT_BEHIND || behind >= SHOT_BEHIND && far > SHOT_NEAR_M {
+                    self.combat.shots_shed += 1;
+                } else {
+                    p.conn.send_event(ev.clone());
+                }
             }
         }
     }
@@ -1894,8 +1924,10 @@ impl Server {
     fn send_pvp_states(&mut self, now_us: u64) {
         let names: Vec<(u8, String)> = self.players.values().map(|p| (p.id, p.name.clone())).collect();
         let states: Vec<(u8, (u8, u8))> = names.iter().map(|(id, name)| (*id, self.pvp.flags(name, now_us))).collect();
+        let mut here = [false; 256];
+        states.iter().for_each(|(id, _)| here[usize::from(*id)] = true);
         for p in self.players.values_mut().filter(|p| p.version >= PVP_STATE_SINCE) {
-            p.pvp_known.retain(|id, _| states.iter().any(|(s, _)| s == id));
+            p.pvp_known.retain(|id, _| here[usize::from(*id)]);
             for &(id, st) in &states {
                 if p.pvp_known.get(&id) != Some(&st) {
                     p.pvp_known.insert(id, st);
@@ -2044,6 +2076,9 @@ impl Server {
             })
             .collect();
         let mut out = Vec::with_capacity(self.players.len());
+        for p in self.players.values_mut() {
+            p.conn.begin_tick(); // SixM v0.3
+        }
         // B99: the host's ambient entities near each other player, at 5 Hz.
         // A118: who hosts where follows the players' places.
         if self.cfg.ambient {
@@ -2052,12 +2087,20 @@ impl Server {
             self.tell_sources(&changed);
         }
         if self.ambient_live() && self.ambient.relay_due(now_us) {
+            // SixM v0.3: up to 16 players get the fullest streets at the full rate.
+            let ambient_rate = self.cfg.movement_rate * if self.players.len() <= 16 { 2 } else { 1 };
             for p in self.players.values_mut() {
                 let Some((_, s)) = p.state else { continue };
+                p.ambient_budget.refill(ambient_rate * ambient::RELAY_EVERY_TICKS);
                 let near = self.ambient.near(p.id, s.pos);
                 // SixM: use exactly the entities selected by the host, range and capacity rules.
                 if self.cfg.scoped_sync {
                     p.scope.appearances(&self.ambient, self.ambient.source_of(p.id), &near, &mut p.backlog);
+                }
+                // SixM v0.3: all of it or none: half of it would age unevenly.
+                let bytes = || near.len() * revived_net::proto::AMBIENT_ENTITY_LEN;
+                if near.is_empty() || !p.ambient_budget.take(bytes) {
+                    continue;
                 }
                 for chunk in near.chunks(MAX_AMBIENT_PER_MSG) {
                     out.push((p.conn.build(Message::Ambient { time_us: now_us, entities: chunk.to_vec() }), p.addr));
@@ -2070,8 +2113,38 @@ impl Server {
         let writes = self.net.take_dirty();
         if !writes.is_empty() {
             for p in self.players.values_mut() {
-                let mine: Vec<EntityWrite> = writes.iter().filter(|(o, _)| *o != p.id).map(|(_, w)| *w).collect();
+                let own = p.state.as_ref().filter(|_| self.cfg.scoped_sync).map(|(_, s)| s.pos);
+                let mut mine = Vec::new();
+                for (from, w) in writes.iter().filter(|(o, _)| *o != p.id) {
+                    // The owner must hear of a script's move at once, or it writes the old place back.
+                    let to_owner = *from == 0 && self.net.get(w.net).is_some_and(|e| e.owner == p.id);
+                    if to_owner || own.is_none_or(|own| self.cfg.streaming.interest().in_focus(true, own, w.pos)) {
+                        p.far_entities.remove(&w.net);
+                        mine.push(*w);
+                    } else {
+                        p.far_entities.insert(w.net); // SixM v0.3
+                    }
+                }
                 for chunk in mine.chunks(MAX_WRITES_PER_MSG) {
+                    out.push((p.conn.build(Message::Entities { time_us: now_us, writes: chunk.to_vec() }), p.addr));
+                }
+            }
+        }
+        // SixM v0.3: what moved out of a player's interest radius, now and then, where it is by now.
+        if now_us.saturating_sub(self.last_far_us) >= FAR_ENTITIES_EVERY_US {
+            self.last_far_us = now_us;
+            for p in self.players.values_mut().filter(|p| !p.far_entities.is_empty()) {
+                let id = p.id;
+                let far: Vec<EntityWrite> = std::mem::take(&mut p.far_entities)
+                    .into_iter()
+                    .filter_map(|n| {
+                        let e = self.net.get(n)?;
+                        // Under today's epoch, or receivers refuse it. An owner that has written since needs none.
+                        let w = e.state.map(|(_, w)| w).filter(|w| e.owner != id || w.epoch != e.epoch)?;
+                        Some(EntityWrite { epoch: e.epoch, ..w })
+                    })
+                    .collect();
+                for chunk in far.chunks(MAX_WRITES_PER_MSG) {
                     out.push((p.conn.build(Message::Entities { time_us: now_us, writes: chunk.to_vec() }), p.addr));
                 }
             }
@@ -2132,32 +2205,41 @@ impl Server {
             // SixM v0.2: stream transitions ride in this tick's snapshot packet.
             let own = p.state.as_ref().map(|(_, own)| own.pos);
             let mut stream = Vec::new();
-            let players: Vec<_> = states
-                .iter()
-                // SixM: preserve heartbeat and reliable delivery even if no movement is due.
-                .filter(|(id, _, s)| {
-                    if *id == p.id || !self.cfg.scoped_sync {
-                        return *id != p.id;
-                    }
+            // SixM: preserve heartbeat and reliable delivery even if no movement is due.
+            let mut due = Vec::with_capacity(states.len());
+            for (at, (id, _, s)) in states.iter().enumerate().filter(|(_, (id, ..))| *id != p.id) {
+                if self.cfg.scoped_sync {
                     let (send, change) = p.scope.due(*id, own, s.pos, now_us, &self.cfg.streaming);
                     stream.extend(change);
-                    send
-                })
-                .map(|(id, t, s)| SnapshotEntry {
-                    id: *id,
-                    age_ms: (now_us.saturating_sub(*t) / 1000).min(u16::MAX as u64) as u16,
-                    state: *s,
-                })
-                .collect();
+                    if !send {
+                        continue;
+                    }
+                }
+                let far2 = own.map_or(0.0, |own| (0..3).map(|i| (own[i] - s.pos[i]).powi(2)).sum());
+                due.push(snapshot::Due { at, far2, waited_us: p.scope.waited_us(*id, now_us) });
+            }
+            p.movement.refill(self.cfg.movement_rate); // SixM v0.3
+            if p.movement.tight(due.len()) {
+                snapshot::order(&mut due);
+            }
             for ev in stream {
                 p.conn.send_event(ev);
             }
-            for packet in snapshot::movement(&mut p.conn, now_us, &players) {
-                out.push((packet, p.addr));
+            let entries = due.iter().map(|d| {
+                let (id, t, s) = &states[d.at];
+                SnapshotEntry { id: *id, age_ms: (now_us.saturating_sub(*t) / 1000).min(u16::MAX as u64) as u16, state: *s }
+            });
+            let (packets, sent) = snapshot::movement(&mut p.conn, now_us, &mut p.movement, entries);
+            out.extend(packets.into_iter().map(|q| (q, p.addr)));
+            for d in &due[..sent] {
+                p.scope.sent(states[d.at].0, now_us);
             }
             // Reliable events still waiting (e.g. a 515-byte Outfit that doesn't fit beside a full
             // in-vehicle batch): give them a packet of their own each tick until acked (B100).
-            if p.conn.unacked_events() > 0 {
+            for _ in 0..EVENT_PACKETS {
+                if !p.conn.events_due() {
+                    break;
+                }
                 out.push((p.conn.build(Message::Events), p.addr));
             }
             out.extend(p.conn.bulk_poll(now_us).into_iter().map(|q| (q, p.addr)));

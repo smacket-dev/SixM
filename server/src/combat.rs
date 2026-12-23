@@ -75,6 +75,8 @@ impl Bucket {
 pub struct CombatStats {
     pub shots_relayed: u64,
     pub shots_dropped: u64,
+    /// SixM v0.3: copies of relayed shots not sent to a player whose reliable events were piling up.
+    pub shots_shed: u64,
     pub hits_delivered: u64,
     pub hits_dropped: u64,
     pub damage_capped: u64,

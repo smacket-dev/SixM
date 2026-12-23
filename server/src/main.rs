@@ -621,6 +621,7 @@ fn main() -> ExitCode {
     let perf_every_us = u64::from(cfg.perf_every) * 1_000_000;
     let mut perf = revived_server::perf::PerfWindow::new(now_us(), sock.traffic());
     let mut perf_queues = revived_server::perf::QueueWindow::default();
+    let perf_kinds = std::cell::RefCell::new(revived_server::perf::Kinds::new(now_us()));
     let mut next_perf = now_us() + perf_every_us;
     // SixM v0.4: the asset server listens on TCP at the game's own address and port number.
     let assets_cfg = cfg.assets.then(|| {
@@ -694,9 +695,11 @@ fn main() -> ExitCode {
     }
     let send = |sock: &Socket, out: Vec<(revived_net::proto::Packet, SocketAddr)>| {
         for (p, to) in out {
-            if let Err(e) = sock.send(&p, to) {
+            match sock.send(&p, to) {
+                Ok(n) if perf_every_us > 0 => perf_kinds.borrow_mut().sent(&p, n),
+                Ok(_) => {}
                 // Over-size or a dead address: worth a line, never fatal.
-                println!("[{:9.3}] send to {to} failed: {e}", start.elapsed().as_secs_f64());
+                Err(e) => println!("[{:9.3}] send to {to} failed: {e}", start.elapsed().as_secs_f64()),
             }
         }
     };
@@ -966,6 +969,7 @@ fn main() -> ExitCode {
         if perf_every_us > 0 && t >= next_perf {
             next_perf = t + perf_every_us;
             log(perf.report(t, sock.traffic(), server.player_count()));
+            log(perf_kinds.borrow_mut().report(t));
             if let Some(line) = perf_queues.report() {
                 log(line);
             }
