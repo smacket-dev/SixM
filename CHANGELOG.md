@@ -1,6 +1,6 @@
 # SixM changelog
 
-## Unreleased
+## 0.0.92-sixm.7 (experimental) · Launcher 3.0.9
 
 - Pickups held by the server (docs/sixm/pickups.md), **protocol 26** (events 112-113; protocols 0-25 are refused). Server
   scripts make weapon, ammo, health, armour and custom pickups per routing bucket with FiveM's `CreatePickup`,

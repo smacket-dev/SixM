@@ -1,6 +1,6 @@
 # SixM known issues
 
-## Unreleased
+## Experimental 0.0.92-sixm.7
 
 - **Add-ons.** [Server vehicles, maps and clothing](addons.md) need a separate mod loader and a launcher setting, and
   haven't been seen in game. New vehicle and clothing names and custom audio don't work yet.
