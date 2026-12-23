@@ -1502,7 +1502,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(210.0);
                 panel(ui, |ui| {
-                    for (k, label) in ["Themes", "Game (VODKA)", "You", "Updates"].iter().enumerate() {
+                    for (k, label) in ["Themes", "Game", "You", "Updates"].iter().enumerate() {
                         let on = self.servers.settings_tab == k as u8;
                         let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), Sense::click());
                         if on {
@@ -1539,7 +1539,7 @@ impl App {
     fn you_body(&mut self, ui: &mut Ui) {
         panel(ui, |ui| {
             ui.label(strong("You", 20.0, INK()));
-            ui.label(text("How other players see you. Set the console profile in VODKA.", 13.5, MUTED()));
+            ui.label(text("How other players see you. The console profile is under Game.", 13.5, MUTED()));
             ui.add_space(6.0);
             row(ui, "Player name", "1 to 24 letters. Shown on your name tag, the player list and the kill feed.", |ui| {
                 field(ui, &mut self.s.name, ui.available_width(), "Jason", false);

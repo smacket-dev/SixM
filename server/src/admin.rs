@@ -140,6 +140,8 @@ pub struct Access {
     allowed: BTreeSet<String>,
     /// `sv_allowlist`: only identifiers on the allowlist may join.
     pub allowlist_on: bool,
+    /// SixM (protocol 29), `sixm_allowedHosts`: the game hosts players may join with.
+    pub hosts: crate::hosts::Allowed,
     bans_file: Option<PathBuf>,
     allow_file: Option<PathBuf>,
     clock: Box<dyn Fn() -> u64 + Send>,
@@ -148,7 +150,7 @@ pub struct Access {
 impl Default for Access {
     /// No files: everything lasts until the server stops.
     fn default() -> Self {
-        Self { bans: Vec::new(), allowed: BTreeSet::new(), allowlist_on: false, bans_file: None, allow_file: None, clock: Box::new(system_clock) }
+        Self { bans: Vec::new(), allowed: BTreeSet::new(), allowlist_on: false, hosts: Default::default(), bans_file: None, allow_file: None, clock: Box::new(system_clock) }
     }
 }
 

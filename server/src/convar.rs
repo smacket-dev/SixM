@@ -99,6 +99,9 @@ const STARTUP_ONLY: &[(&str, Check)] = &[("sv_maxclients", |v| match v.parse::<u
     _ => Err(format!("sv_maxClients must be a whole number from 1 to {} (SixM's player limit), not {v:?}", revived_net::proto::MAX_PLAYERS)),
 })];
 
+/// Convars whose value is checked whenever they are set.
+const CHECKED: &[(&str, Check)] = &[(crate::hosts::CONVAR, |v| crate::hosts::Allowed::parse(v).map(drop))];
+
 /// Every convar, by lower-case name.
 #[derive(Clone, Debug, Default)]
 pub struct Convars {
@@ -128,6 +131,9 @@ impl Convars {
             if self.sealed {
                 return Err(format!("{name} can only be set at startup, in server.cfg"));
             }
+            check(value)?;
+        }
+        if let Some((_, check)) = CHECKED.iter().find(|(n, _)| *n == key) {
             check(value)?;
         }
         if !self.vars.contains_key(&key) && self.vars.len() >= MAX_CONVARS {

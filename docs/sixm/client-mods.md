@@ -6,8 +6,8 @@ Joining players are checked before scripts see the join and before they can queu
 [the client's list](../../client/src/sixm/mods.rs), tests in [session::mods](../../server/tests/session/mods.rs).
 
 FiveM's nearest feature is [pure mode](https://docs.fivem.net/docs/server-manual/server-commands/) (`sv_pureLevel`),
-which blocks modified game files. GTA VI on VODKA has no loader for replaced game files
-([add-on policy](assets-policy.md)), so SixM checks what VODKA does load: `.dll` and `.asi` mods.
+which blocks modified game files. VODKA and larp have no loader for replaced game files
+([add-on policy](assets-policy.md)), so SixM checks what they do load: `.dll` and `.asi` mods.
 
 ## For hosts
 
@@ -36,15 +36,16 @@ mods_refuse = "trainer*.asi, sha256:<64 hex digits>"
 | --- | --- |
 | Allowed | Nothing. |
 | Warned | They join, and chat says `Warning: this server advises against your mod shaderpack.dll.` |
-| Refused | They don't join: `This server doesn't allow your mod trainer.asi. Take it out of VODKA's mods folder and restart the game.` |
+| Refused | They don't join: `This server doesn't allow your mod trainer.asi. Take it out of your game's mods folder and restart the game.` |
 
 A game that hasn't reported within 30 seconds, or that has more than 128 mods, is refused with that reason.
 
 ## For players
 
 A server with a policy asks your game for its mods, and only then does SixM send them: the file name and SHA-256
-checksum of everything the game has loaded from VODKA's `mods` folder, the folder SixM is in and `LARP_MODS_DIR`
-(subfolders included). SixM itself and the files beside `vodka.exe` are left out. Folder names, other programs and files that aren't loaded are never sent. The game says "The
+checksum of everything the game has loaded from VODKA's `mods`
+folder (or larp's `mods` and `bin\mods`), `%LOCALAPPDATA%\larp\mods`, the folder SixM is in and `LARP_MODS_DIR`
+(subfolders included). SixM itself and the files beside `vodka.exe` or `larp.exe` are left out. Folder names, other programs and files that aren't loaded are never sent. The game says "The
 server is checking your mods..." while you join, and `sixm.log` lists what was sent.
 A file name can itself be personal (say, one with your name in it), and the server keeps it in its log. Rename such a
 file before joining.

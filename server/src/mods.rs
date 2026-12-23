@@ -146,7 +146,7 @@ impl Policy {
             Some(naming(
                 &format!("This server doesn't allow your {what} "),
                 &refused,
-                &format!(". Take {it} out of VODKA's mods folder and restart the game."),
+                &format!(". Take {it} out of your game's mods folder and restart the game."),
                 MAX_REFUSE_TEXT,
             ))
         } else if total > MAX_MODS {
@@ -168,7 +168,7 @@ impl Policy {
 }
 
 /// `before`, as many of `names` as fit in `max` bytes (always one), `after`.
-fn naming(before: &str, names: &[String], after: &str, max: usize) -> String {
+pub(crate) fn naming(before: &str, names: &[String], after: &str, max: usize) -> String {
     let make = |n: usize| {
         let more = if n < names.len() { format!(" and {} more", names.len() - n) } else { String::new() };
         format!("{before}{}{more}{after}", names[..n].join(", "))
@@ -296,7 +296,7 @@ mod tests {
     fn verdict_texts_name_the_mods_and_fit() {
         let p = policy(Level::Allow, "", "w*", "r*");
         let v = p.judge(&report(&[entry("r.asi", 1), entry("ok.dll", 2)]));
-        assert_eq!(v.refuse.as_deref(), Some("This server doesn't allow your mod r.asi. Take it out of VODKA's mods folder and restart the game."));
+        assert_eq!(v.refuse.as_deref(), Some("This server doesn't allow your mod r.asi. Take it out of your game's mods folder and restart the game."));
         assert_eq!(v.warn, None);
         assert!(v.log.starts_with("refused r.asi sha256:0101") && v.log.contains(", allowed ok.dll sha256:0202"), "{}", v.log);
         let v = p.judge(&report(&[entry("w1.dll", 1), entry("w2.dll", 2)]));

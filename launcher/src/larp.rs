@@ -132,9 +132,14 @@ pub fn candidates() -> Vec<PathBuf> {
     v
 }
 
-/// The first candidate that is a larp folder.
+/// The first VODKA folder in the usual places, else the first larp folder.
 pub fn find() -> Option<PathBuf> {
-    crate::vodka::find() // SixM: only auto-select VODKA
+    crate::vodka::find().or_else(|| candidates().into_iter().find(|p| check(p).is_larp()))
+}
+
+/// SixM: the name of the program in a folder, for texts. VODKA until a larp folder is chosen.
+pub fn host_name(root: Option<&Path>) -> &'static str {
+    if root.is_some_and(|r| !crate::vodka::is_vodka(r) && check(r).is_larp()) { "larp" } else { "VODKA" }
 }
 
 /// A picked folder, or `bin\larp.exe` / a launcher in it, as the larp root.
@@ -333,6 +338,7 @@ mod tests {
         assert_eq!(c.game_dir.as_deref(), Some(game.as_path()));
         assert!(c.game_ok);
         assert_eq!(c.exe_size, 2);
+        assert_eq!((host_name(Some(root)), host_name(None), host_name(Some(&game))), ("larp", "VODKA", "VODKA"));
         assert_eq!(root_of(&root.join("bin/larp.exe")), root);
         assert_eq!(root_of(&root.join("series-s.cmd")), root);
         assert_eq!(game_folder_of(&game.join(GAME_EXE)), game);

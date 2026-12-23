@@ -4,14 +4,14 @@
 
 <!-- sixm-progress:start -->
 <p align="center">
-  <b>Progress to v1.0: 25.7%</b><br>
-  <img src="docs/sixm/branding/progress.svg" alt="25.7% complete" width="100%">
+  <b>Progress to v1.0: 25.8%</b><br>
+  <img src="docs/sixm/branding/progress.svg" alt="25.8% complete" width="100%">
 </p>
 <!-- sixm-progress:end -->
 
 <p align="center">
   <img alt="Windows 10 / 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-BC401A?style=for-the-badge&labelColor=151927">
-  <img alt="Runs on VODKA" src="https://img.shields.io/badge/runs%20on-VODKA-BC401A?style=for-the-badge&labelColor=151927">
+  <img alt="Runs on VODKA and larp" src="https://img.shields.io/badge/runs%20on-VODKA%20%7C%20larp-BC401A?style=for-the-badge&labelColor=151927">
   <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-BC401A?style=for-the-badge&labelColor=151927&logo=rust&logoColor=white">
   <img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-444C65?style=for-the-badge&labelColor=151927">
 </p>
@@ -52,7 +52,8 @@ JavaScript or C#, and build custom game modes the way you would on FiveM.
 
 **Play or host.** Download the latest test build from [Releases](https://github.com/smacket-dev/SixM/releases) and
 follow the [setup guide](tools/sixm/START-HERE.md).
-You need [VODKA](https://github.com/skuza-oss/vodka) and your own copy of the game. Every player and the server must use the same SixM build.
+You need [VODKA](https://github.com/skuza-oss/vodka) or larp, and your own copy of the game. Players on
+[both can share a server](docs/sixm/hosts.md). Every player and the server must use the same SixM build.
 
 **Write scripts.** Read the [scripting guide](docs/sixm/scripting.md), then start from an example in
 [`resources/`](resources).

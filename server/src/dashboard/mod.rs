@@ -113,6 +113,8 @@ pub struct PlayerRow {
     pub name: String,
     /// The `sixm:` identifier, or empty. Addresses are never shown.
     pub sixm: String,
+    /// What its game says it runs on (protocol 29).
+    pub host: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -417,7 +419,7 @@ impl Dashboard {
             match path {
                 "/api/players" => format!(
                     "{{\"players\":{}}}",
-                    json_list(&v.players, |p| format!("{{\"id\":{},\"name\":{},\"sixm\":{}}}", p.id, json_str(&p.name), json_str(&p.sixm)))
+                    json_list(&v.players, |p| format!("{{\"id\":{},\"name\":{},\"sixm\":{},\"host\":{}}}", p.id, json_str(&p.name), json_str(&p.sixm), json_str(&p.host)))
                 ),
                 "/api/perf" => v.health.to_json(),
                 // SixM v0.8: newest first. Identifiers are `sixm:` ones (an `ip:` fallback is hidden).

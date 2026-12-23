@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use sixm_resources::{Event, Manager, Runtime};
+use revived_net::proto::host::HostInfo;
 
 use crate::admin::{self, Shared};
 use crate::config::perms::Perms;
@@ -74,6 +75,8 @@ pub struct Online {
     /// `ip:port`, shown to the console only.
     pub endpoint: String,
     pub identifiers: Vec<String>,
+    /// SixM (protocol 29): what its game says it runs on.
+    pub game_host: HostInfo,
 }
 
 /// SixM v0.5: a player to remove, for the caller to pass to [`crate::Server::drop_player`].
@@ -250,6 +253,12 @@ impl<R: Runtime> Console<R> {
                 a.allowlist_on = matches!(value.to_ascii_lowercase().as_str(), "true" | "1" | "on" | "yes");
             }
         }
+        // SixM (protocol 29): which game hosts may join, from the next join on.
+        if name.eq_ignore_ascii_case(crate::hosts::CONVAR) {
+            if let (Ok(mut a), Ok(hosts)) = (self.access.lock(), crate::hosts::Allowed::parse(value)) {
+                a.hosts = hosts;
+            }
+        }
         // SixM v0.4: scripts read convars with GetConvar.
         if let Some(m) = &mut self.resources {
             m.runtime_mut().convar(name, value);
@@ -278,9 +287,9 @@ impl<R: Runtime> Console<R> {
 
     /// SixM v0.5: a player joined. Binds its identifiers' roles and ACEs ([`Perms::bind`]) and lists it for
     /// `status`, `clientkick` and `ban`.
-    pub fn joined(&mut self, id: u8, name: &str, endpoint: &str, identifiers: &[String]) {
+    pub fn joined(&mut self, id: u8, name: &str, endpoint: &str, identifiers: &[String], game_host: &HostInfo) {
         self.perms.bind(name, identifiers);
-        self.online.insert(id, Online { name: name.to_string(), endpoint: endpoint.to_string(), identifiers: identifiers.to_vec() });
+        self.online.insert(id, Online { name: name.to_string(), endpoint: endpoint.to_string(), identifiers: identifiers.to_vec(), game_host: game_host.clone() });
     }
 
     /// SixM v0.6: players online, by server ID (for the dashboard).
@@ -453,7 +462,7 @@ impl<R: Runtime> Console<R> {
                     let sixm = p.identifiers.iter().find(|i| i.starts_with("sixm:")).map_or("?", String::as_str);
                     // Addresses are for the console only.
                     let endpoint = if src == Source::Console { format!(" {}", p.endpoint) } else { String::new() };
-                    out.push(format!("#{id} {:?} {sixm}{endpoint}", p.name));
+                    out.push(format!("#{id} {:?} {sixm}{endpoint} on {}", p.name, p.game_host.label()));
                 }
                 out
             }
@@ -702,8 +711,8 @@ mod tests {
         assert_eq!(c.restarts, [RestartCmd::In { secs: 600, reason: "new map".into() }]);
         assert!(c.run(Source::Console, "restart_server soon")[0].starts_with("Error: usage"));
         c.restarts.clear();
-        c.joined(1, "Ann", "25.1.2.3:1", &["sixm:aa".into()]);
-        c.joined(2, "Bob", "25.1.2.4:1", &["sixm:bb".into()]);
+        c.joined(1, "Ann", "25.1.2.3:1", &["sixm:aa".into()], &HostInfo::default());
+        c.joined(2, "Bob", "25.1.2.4:1", &["sixm:bb".into()], &HostInfo::default());
         assert!(c.run(Source::Player(1, "Ann"), "restart_server cancel").is_empty());
         assert_eq!(c.run(Source::Player(2, "Bob"), "restart_server 1"), ["Error: access denied for command `restart_server` (needs command.restart_server)."]);
         assert_eq!(c.restarts, [RestartCmd::Cancel]);
@@ -870,7 +879,7 @@ mod tests {
     fn admin_commands_check_their_arguments() {
         let mut c = console(&[], &[]);
         let id = "sixm:0123456789abcdef0123456789abcdef01234567";
-        c.joined(4, "Ari", "25.1.2.3:5000", &[id.to_string(), "ip:25.1.2.3".to_string()]);
+        c.joined(4, "Ari", "25.1.2.3:5000", &[id.to_string(), "ip:25.1.2.3".to_string()], &HostInfo::new("larp", "1.3.1", "1.0.2.1", 0));
         assert!(c.run(Source::Console, "ban")[0].starts_with("Error: usage: ban"));
         assert!(c.run(Source::Console, "ban 4")[0].starts_with("Error: usage: ban"));
         assert!(c.run(Source::Console, "ban 4 forever")[0].contains("bad ban length"));
