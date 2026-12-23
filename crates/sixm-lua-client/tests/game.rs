@@ -291,6 +291,55 @@ fn boats_aircraft_and_trains() {
     assert_eq!(log[2], "[off] 0");
 }
 
+/// SixM v0.2 (protocol 25): sirens, lights, righting and long guns on the back against the mock game.
+#[test]
+fn sirens_lights_righting_and_back_weapons() {
+    let (mut c, host) = setup();
+    host.borrow_mut().loaded.insert(CAR);
+    deliver(&mut c, "lights", &format!(r#"
+        car = CreateVehicle({CAR}, 0.0, 0.0, 1.0, 0.0, true, false)
+        print(IsVehicleSirenOn(car), IsVehicleSirenAudioOn(car), GetVehicleLightsState(car))
+        SetVehicleSiren(car, true); print(IsVehicleSirenOn(car), IsVehicleSirenAudioOn(car))
+        SetVehicleHasMutedSirens(car, true); print(IsVehicleSirenOn(car), IsVehicleSirenAudioOn(car))
+        SetVehicleLights(car, 2); SetVehicleFullbeam(car, true); print(GetVehicleLightsState(car))
+        SetVehicleIndicatorLights(car, 1, true); print(GetVehicleIndicatorLights(car))
+        SetVehicleIndicatorLights(car, 0, true); print(GetVehicleIndicatorLights(car))
+        SetVehicleIndicatorLights(car, 1, false); print(GetVehicleIndicatorLights(car))
+        print(pcall(SetVehicleLights, car, 7))
+        print(GetVehicleLightsState(9999))
+        SixM.ShowBackWeapons(false)
+    "#));
+    let log = c.take_log();
+    assert_eq!(log[1], "[lights] false\tfalse\ttrue\t0\t0", "{log:?}");
+    assert_eq!(log[2], "[lights] true\ttrue");
+    assert_eq!(log[3], "[lights] true\tfalse");
+    assert_eq!(log[4], "[lights] true\t1\t1");
+    assert_eq!((&log[5][..], &log[6][..], &log[7][..]), ("[lights] 1", "[lights] 3", "[lights] 2"));
+    assert!(log[8].starts_with("[lights] false\t") && log[8].contains("1 (off)"), "{log:?}");
+    assert!(log[9].contains("GetVehicleLightsState"), "{log:?}");
+    assert_eq!(log[10], "[lights] false\t0\t0");
+    assert!(host.borrow().back_hidden);
+    // Another resource showing them doesn't undo it; the resource that hid them stopping does.
+    deliver(&mut c, "other", "SixM.ShowBackWeapons(true)");
+    assert!(host.borrow().back_hidden);
+    c.on_link_event(&LinkEvent::Event(Event::ResourceStop { name: "lights".into() }));
+    assert!(!host.borrow().back_hidden);
+
+    c.take_log();
+    deliver(&mut c, "tip", &format!("car = CreateVehicle({CAR}, 0.0, 0.0, 1.0, 0.0) CreateThread(function() Wait(100) print(IsEntityUpsidedown(car), IsEntityUpright(car, 60.0), GetEntityUprightValue(car)) print(SetVehicleOnGroundProperly(car)) print(IsEntityUpsidedown(car), IsEntityUpright(car, 60.0)) end)"));
+    host.borrow_mut().entities.values_mut().for_each(|i| i.upright = -1.0);
+    for t in 1..10 {
+        c.tick(10_000 + t * 50);
+    }
+    let log = c.take_log();
+    assert_eq!(log[1..], ["[tip] true\tfalse\t-1.0", "[tip] true", "[tip] false\ttrue"], "{log:?}");
+    // Turned off as a group: nothing done, logged once.
+    host.borrow_mut().off.insert(Feature::Sirens, "build mismatch".into());
+    deliver(&mut c, "off", &format!("local v = CreateVehicle({CAR}, 0.0, 0.0, 1.0, 0.0) SetVehicleSiren(v, true) SetVehicleSiren(v, true) print(IsVehicleSirenOn(v))"));
+    let log = c.take_log();
+    assert_eq!(log[1..], ["[off] SetVehicleSiren is turned off in this game (build mismatch); calls do nothing", "[off] false"], "{log:?}");
+}
+
 /// SixM v0.2 (protocol 17): wanted levels, the maximum and dispatch against the mock game, under the server's rules.
 #[test]
 fn wanted_levels_follow_the_server_rules() {

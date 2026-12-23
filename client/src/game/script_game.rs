@@ -76,6 +76,11 @@ static OFF: OnceLock<BTreeMap<Feature, String>> = OnceLock::new();
 /// The game's subtitle line matched at install (else subtitles show in SixM's text box).
 static SUBTITLES_OK: AtomicBool = AtomicBool::new(false);
 
+/// Whether a group was turned off at install (or its checks never ran).
+pub(super) fn group_off(f: Feature) -> bool {
+    OFF.get().is_none_or(|o| o.contains_key(&f))
+}
+
 /// Checks the game commands each group of natives calls (handler and command-table entry, as `install` does).
 pub(super) fn validate(base: usize) {
     let groups: [(Feature, Vec<viper_rt::layout::Command>); 5] = [
@@ -134,8 +139,18 @@ struct SBlip {
     styles: Vec<u32>,
 }
 
+/// SixM v0.2 (protocol 25): handles of vehicles the game made that this player was in: past every handle scripts'
+/// own entities get, below other players' peds (`REMOTE_PED_BASE`).
+const BORROWED_BASE: Entity = 0x7D00_0000_0000;
+/// Most of those kept; the oldest is dropped for a new one.
+const MAX_BORROWED: usize = 16;
+
 #[derive(Default)]
 pub(super) struct ScriptGame {
+    /// Vehicles the game made that this player was in, for `GetVehiclePedIsIn` and the vehicle natives. Scripts
+    /// can't delete them.
+    borrowed: BTreeMap<Entity, Ent>,
+    last_borrowed: Entity,
     blips: BTreeMap<Blip, SBlip>,
     /// The blip types the game defines (read once).
     blip_types: Option<BTreeSet<u32>>,
@@ -183,7 +198,7 @@ impl World {
         if let Some(id) = remote_player(e) {
             return self.actors.get(&id).filter(|a| a.live()).map(|a| (a.ptr, EntityKind::Ped));
         }
-        let x = self.script.ents.get(&e)?;
+        let x = self.script.ents.get(&e).or_else(|| self.script.borrowed.get(&e))?;
         let pool = match x.kind {
             EntityKind::Ped => engine::Pool::Peds,
             EntityKind::Vehicle => engine::Pool::Vehicles,
@@ -365,6 +380,7 @@ impl World {
         self.script.arming.clear();
         self.script.entering.clear();
         self.script.frozen.clear();
+        self.script.borrowed.clear();
         for d in std::mem::take(&mut self.script.dicts_wanted) {
             if let Some(n) = self.native(N_REMOVE_ANIM_DICT) {
                 let c = cstr(&d);
@@ -411,6 +427,10 @@ impl World {
                 let (ptr, kind) = ent(self, *e)?;
                 if kind != EntityKind::Vehicle {
                     return Err(format!("{op:?}: {e} is not a vehicle"));
+                }
+                // A copy of another player's vehicle follows what they send.
+                if self.cars.values().any(|c| c.ptr == ptr) {
+                    return Err(format!("{op:?}: another player drives {e}"));
                 }
                 self.class_control(ptr, *c)?;
             }
@@ -954,6 +974,25 @@ impl World {
         }
     }
 
+    /// The handle scripts know vehicle `car` by, 0 for none. With `borrow`, a vehicle no script made gets one.
+    fn script_vehicle_handle(&mut self, car: usize, borrow: bool) -> Entity {
+        let slot = engine::Pool::Vehicles.slot_of(car);
+        let known = self.script.ents.iter().chain(&self.script.borrowed).find(|(_, x)| x.ptr == car && x.slot == slot && x.kind == EntityKind::Vehicle);
+        if let Some((h, _)) = known {
+            return *h;
+        }
+        if !borrow || slot.is_none() {
+            return 0;
+        }
+        if self.script.borrowed.len() >= MAX_BORROWED {
+            self.script.borrowed.pop_first();
+        }
+        let h = self.script.last_borrowed.max(BORROWED_BASE) + 1;
+        self.script.last_borrowed = h;
+        self.script.borrowed.insert(h, Ent { ptr: car, slot, kind: EntityKind::Vehicle });
+        h
+    }
+
     fn script_info(&mut self, local: usize, e: Entity, armour_on: bool) -> Option<EntityInfo> {
         let (ptr, kind) = self.script_ent(local, e)?;
         // SAFETY: a live entity of the kind recorded (checked by script_ent), on the game thread.
@@ -970,10 +1009,11 @@ impl World {
                 armour: 0,
                 vehicle: 0,
                 weapon: 0,
+                upright: super::super::vehicle::upright(ptr),
             };
             if kind == EntityKind::Ped {
                 if let Some(car) = engine::ped_vehicle(ptr) {
-                    info.vehicle = self.script.ents.iter().find(|(_, x)| x.ptr == car && x.kind == EntityKind::Vehicle).map_or(0, |(h, _)| *h);
+                    info.vehicle = self.script_vehicle_handle(car, e == LOCAL_PED);
                 }
                 let held = engine::held_weapon(ptr);
                 info.weapon = if held == WEAPON_UNARMED { 0 } else { held };
@@ -989,7 +1029,10 @@ impl World {
 
     fn script_snapshot(&mut self, local: usize, off: BTreeMap<Feature, String>) -> Snapshot {
         let armour_on = !off.contains_key(&Feature::Armour);
-        let handles: Vec<Entity> = std::iter::once(LOCAL_PED).chain(self.script.ents.keys().copied()).collect();
+        if let Some(car) = (local != 0).then(|| unsafe { engine::ped_vehicle(local) }).flatten() {
+            self.script_vehicle_handle(car, true); // before the list, so its handle and its state come together
+        }
+        let handles: Vec<Entity> = std::iter::once(LOCAL_PED).chain(self.script.ents.keys().copied()).chain(self.script.borrowed.keys().copied()).collect();
         let mut entities = BTreeMap::new();
         let mut weapons = BTreeMap::new();
         let mut vehicles = BTreeMap::new();
@@ -997,6 +1040,7 @@ impl World {
             let Some(info) = self.script_info(local, e, armour_on) else {
                 if e != LOCAL_PED {
                     self.script.ents.remove(&e); // gone (the game removed it)
+                    self.script.borrowed.remove(&e);
                 }
                 continue;
             };

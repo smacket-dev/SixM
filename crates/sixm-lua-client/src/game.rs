@@ -233,6 +233,19 @@ pub(crate) fn natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Tab
             "train_speed" => V::TrainSpeed(number(&v)? as f32),
             "train_cruise" => V::TrainCruise(number(&v)? as f32),
             "train_stops" => V::TrainStops(truthy(&v)),
+            "siren" => V::Siren(truthy(&v)),
+            "siren_muted" => V::SirenMuted(truthy(&v)),
+            "headlights" => {
+                let l = number(&v)?;
+                if ![0.0, 1.0, 2.0].contains(&l) {
+                    return Err(lua_err(format!("{native}: the state is 0 (up to the game), 1 (off) or 2 (on)")));
+                }
+                V::Headlights(l as u8)
+            }
+            "fullbeam" => V::Fullbeam(truthy(&v)),
+            // FiveM: 1 is the left indicator, 0 the right.
+            "indicator" => V::Indicator { left: truthy(&v), on: truthy(&v2) },
+            "on_ground" => V::OnGround,
             "create_train" => {
                 c.get()?;
                 c.note(&native, &HostError::unsupported("GTA VI's train natives aren't named yet; trains made by the game or by other players still sync"));
@@ -244,7 +257,7 @@ pub(crate) fn natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Tab
     })?)?;
     let c = cx.clone();
     n.set("vehicle_state", lua.create_function(move |lua, (native, e): (String, Value)| {
-        use revived_net::proto::{ext_bits, gear, veh_class};
+        use revived_net::proto::{ext_bits, gear, light_bits, veh_class};
         let Some((class, x)) = c.host(&native, |h| h.vehicle_class_state(entity(&e)))? else { return Ok(Value::Nil) };
         let t = lua.create_table()?;
         t.set("class", class)?;
@@ -256,10 +269,38 @@ pub(crate) fn natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Tab
         t.set("nozzle", f64::from(x.nozzle_position()))?;
         t.set("engineOn", x.has(ext_bits::ENGINE_ON))?;
         t.set("anchored", x.has(ext_bits::ANCHORED))?;
+        t.set("headlights", x.headlights())?;
+        t.set("fullbeam", x.lit(light_bits::FULLBEAM))?;
+        t.set("left", x.lit(light_bits::LEFT))?;
+        t.set("right", x.lit(light_bits::RIGHT))?;
+        t.set("siren", x.lit(light_bits::SIREN))?;
+        t.set("sirenMuted", x.lit(light_bits::SIREN_MUTED))?;
         t.set("cruise", f64::from(x.cruise))?;
         t.set("stops", x.has(ext_bits::TRAIN_STOPS))?;
         t.set("carriage", if x.carriage == 0xff { -1 } else { i64::from(x.carriage) })?;
         Ok(Value::Table(t))
+    })?)?;
+    // SixM v0.2 (protocol 25): how upright an entity is (1 upright, -1 upside down), and long guns on the back: hidden
+    // while any resource hides them.
+    let c = cx.clone();
+    n.set("upright", lua.create_function(move |_, (native, e): (String, Value)| {
+        Ok(c.host(&native, |h| {
+            h.feature(crate::host::Feature::Entities).map_err(HostError::Unsupported)?;
+            Ok(h.entity(entity(&e)).map(|i| f64::from(i.upright)))
+        })?.flatten())
+    })?)?;
+    let c = cx.clone();
+    n.set("show_back", lua.create_function(move |_, on: Value| {
+        let side = c.get()?;
+        let on = matches!(on, Value::Boolean(true)) || matches!(on, Value::Integer(i) if i != 0);
+        let mut hidden = side.back_hidden.borrow_mut();
+        if on {
+            hidden.remove(c.res.name());
+        } else {
+            hidden.insert(c.res.name().to_string());
+        }
+        side.host.borrow_mut().show_back_weapons(hidden.is_empty());
+        Ok(())
     })?)?;
     let c = cx.clone();
     n.set("model_class", lua.create_function(move |_, (native, m): (String, Value)| {
@@ -558,6 +599,10 @@ pub(crate) fn cleanup(side: &ClientSide, resource: &str) -> Cleanup {
     side.keys.borrow_mut().forget(resource);
     sound::cleanup(side, resource);
     let mut host = side.host.borrow_mut();
+    let mut hidden = side.back_hidden.borrow_mut();
+    if hidden.remove(resource) {
+        host.show_back_weapons(hidden.is_empty());
+    }
     for b in &blips {
         host.remove_blip(*b);
     }

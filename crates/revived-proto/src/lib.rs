@@ -36,4 +36,4 @@ pub use packet::*;
 pub use statebag::{state_refuse, valid_key, BagId, Value, MAX_STATE_KEY, MAX_STATE_VALUE};
 pub use sound::SoundAt;
 pub use state::{flags, MoveMode, PlayerState, VehicleState};
-pub use vehicle::{ext_bits, gear, veh_class, VehicleExt, MAX_TRAIN_CARRIAGES, MAX_TRAIN_SPEED, ROTOR_HEALTH_UNKNOWN, VEHICLE_EXT_LEN};
+pub use vehicle::{ext_bits, gear, light_bits, veh_class, VehicleExt, MAX_TRAIN_CARRIAGES, MAX_TRAIN_SPEED, ROTOR_HEALTH_UNKNOWN, VEHICLE_EXT_LEN};

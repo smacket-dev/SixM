@@ -312,6 +312,80 @@ fn loadouts_gate_shots_and_scripts_win() {
     assert!(a.w.server.weapon_stats().loadouts_ignored >= 1);
 }
 
+/// SixM v0.2 (protocol 25): long guns on the back: relayed on a change, given to late joiners, limited to the loadout,
+/// taken off by a script's removal, and forgotten when their player leaves.
+#[test]
+fn long_guns_on_the_back_follow_the_loadout_and_reach_joiners() {
+    let mut a = Arena::new(Config::default(), &["ann", "bob"]);
+    a.w.loss = 0.1;
+    let ann = a.id(0);
+    // A game that never reports its loadout: a script's gift doesn't hide what it picked up, its removal does.
+    let change = |a: &mut Arena, c| assert!(a.w.server.change_weapons(a.id(1), c));
+    use revived_server::weapons::WeaponChange as C;
+    let bob = a.id(1);
+    a.w.clients[1].link.send_event(Event::BackWeapons { id: 0, weapons: vec![0x55, 0x66] });
+    a.run(20);
+    change(&mut a, C::Give { weapon: 0x11, ammo: 9, in_hand: false });
+    assert_eq!(a.w.server.back_weapons(bob), [0x55, 0x66]);
+    change(&mut a, C::Remove { weapon: 0x55 });
+    assert_eq!(a.w.server.back_weapons(bob), [0x66]);
+    // Taken and given back before its game looked: it sees no change and reports nothing, so the server shows it again.
+    change(&mut a, C::RemoveAll);
+    assert!(a.w.server.back_weapons(bob).is_empty());
+    change(&mut a, C::Give { weapon: 0x66, ammo: 9, in_hand: false });
+    assert_eq!(a.w.server.back_weapons(bob), [0x66]);
+    // Taken for good: a late report of the old list doesn't bring it back, finding one later does.
+    change(&mut a, C::RemoveAll);
+    for (list, shown) in [(vec![0x55, 0x66], vec![]), (vec![], vec![]), (vec![0x66], vec![0x66])] {
+        a.w.clients[1].link.send_event(Event::BackWeapons { id: 0, weapons: list });
+        a.run(20);
+        assert_eq!(a.w.server.back_weapons(bob), shown);
+    }
+    let backs = |a: &Arena, ci: usize| -> Vec<Vec<u32>> {
+        a.w.clients[ci].events.iter().filter_map(|e| match e {
+            LinkEvent::Event(Event::BackWeapons { id, weapons }) if *id == ann => Some(weapons.clone()),
+            _ => None,
+        }).collect()
+    };
+    a.w.clients[0].link.send_event(Event::Loadout { rev: 0, current: 0x77, weapons: vec![(0x77, 30), (0x88, 5), (0x99, 1)] });
+    a.run(10);
+    a.w.clients[0].link.send_event(Event::BackWeapons { id: 0, weapons: vec![0x77, 0x88] });
+    a.run(20);
+    a.w.clients[0].link.send_event(Event::BackWeapons { id: 0, weapons: vec![0x77, 0x88] });
+    a.run(20);
+    assert_eq!(backs(&a, 1), [vec![0x77, 0x88]], "told once");
+    assert!(backs(&a, 0).is_empty(), "not to its player");
+    // A gun the loadout doesn't hold isn't shown.
+    a.w.clients[0].link.send_event(Event::BackWeapons { id: 0, weapons: vec![0x88, 0x123] });
+    a.run(20);
+    assert_eq!(a.w.server.back_weapons(ann), [0x88]);
+    // It comes back once the loadout holds it.
+    a.w.clients[0].link.send_event(Event::BackWeapons { id: 0, weapons: vec![0x88, 0x123] });
+    a.w.clients[0].link.send_event(Event::Loadout { rev: 0, current: 0x77, weapons: vec![(0x77, 1), (0x88, 5), (0x123, 1)] });
+    a.run(20);
+    assert_eq!(a.w.server.back_weapons(ann), [0x88, 0x123]);
+    a.w.clients[0].link.send_event(Event::BackWeapons { id: 0, weapons: vec![0x88] });
+    a.run(20);
+    a.w.add(cfg("cat", ""));
+    a.games.push(Game::default());
+    a.run(60);
+    assert_eq!(backs(&a, 2), [vec![0x88]], "a late joiner");
+    a.w.server.change_weapons(ann, revived_server::weapons::WeaponChange::Remove { weapon: 0x88 });
+    a.run(20);
+    assert_eq!((backs(&a, 1).last().unwrap().len(), backs(&a, 2).last().unwrap().len()), (0, 0));
+    assert!(a.w.server.back_weapons(ann).is_empty());
+    // Bob in another routing bucket hears nothing until ann comes there too.
+    let (bob, heard) = (a.id(1), backs(&a, 1).len());
+    assert!(a.w.server.set_player_bucket(bob, 1, 60_000_000));
+    a.run(20);
+    a.w.clients[0].link.send_event(Event::BackWeapons { id: 0, weapons: vec![0x77] });
+    a.run(20);
+    assert_eq!((backs(&a, 1).len(), backs(&a, 2).last().unwrap().clone()), (heard, vec![0x77]));
+    assert!(a.w.server.set_player_bucket(ann, 1, 61_000_000));
+    a.run(20);
+    assert_eq!(backs(&a, 1)[heard..], [vec![0x77]]);
+}
+
 const RULES: &str = r#"
 AddEventHandler('weaponDamageEvent', function(sender, data)
     print('damage', sender, source, data.hitGlobalId, data.weaponDamage, data.weaponType == GetHashKey('weapon_blocked'),

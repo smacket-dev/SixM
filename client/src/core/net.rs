@@ -209,6 +209,7 @@ pub fn run(
                 Ok(ToNet::Chat(text)) => link.send_event(Event::Chat { id: 0, text }),
                 Ok(ToNet::Raw(ev)) => link.send_event(ev), // SixM v0.4: client scripts
                 Ok(ToNet::Outfit(items)) => link.send_event(Event::Outfit { id: 0, items }),
+                Ok(ToNet::BackWeapons(weapons)) => link.send_event(Event::BackWeapons { id: 0, weapons }),
                 Ok(ToNet::Shot { origin, dir, weapon }) => link.send_event(Event::Shot { id: 0, origin, dir, weapon }),
                 Ok(ToNet::Hit { target, damage }) => link.send_event(Event::Hit { id: 0, target, damage, weapon: 0, component: 0, flags: 0, time_ms: 0 }), // SixM v0.2: the game client doesn't report weapons yet
                 Ok(ToNet::AmbientOffer(on)) => link.send_event(Event::AmbientOffer { on }),

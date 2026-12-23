@@ -10,6 +10,7 @@ pub mod blips;
 pub mod dedicated;
 #[cfg(windows)]
 pub mod menu;
+pub mod back;
 pub mod handoff;
 pub mod mem;
 pub mod puppet;
@@ -166,6 +167,15 @@ pub static LOCAL_OUTFIT: std::sync::Mutex<Vec<[u32; 2]>> = std::sync::Mutex::new
 /// Remote players' outfits by player id (A77), filled by the session from `Event::Outfit`.
 pub static REMOTE_OUTFITS: std::sync::Mutex<std::collections::BTreeMap<u8, Vec<[u32; 2]>>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// SixM v0.2 (protocol 25): the long guns the local player carries (`back::pick`), refreshed by `dedicated`; the
+/// session sends them when they change.
+pub static LOCAL_BACK: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+/// SixM v0.2 (protocol 25): long guns other players carry on their back, by player id, filled by the session from
+/// `Event::BackWeapons`.
+pub static REMOTE_BACKS: std::sync::Mutex<std::collections::BTreeMap<u8, Vec<u32>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// SixM v0.2 (protocol 25): a script keeps the player's long guns off its back (`SixM.ShowBackWeapons(false)`).
+pub static BACK_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub const LIFE_VALID: u16 = 1 << 15;
 
 /// Handle for a remote player's puppet ped, handed out by [`GameApi::puppet_create`].

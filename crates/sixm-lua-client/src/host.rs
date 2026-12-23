@@ -109,6 +109,8 @@ pub struct EntityInfo {
     pub vehicle: Entity,
     /// Peds: the weapon in hand (0 = none or unarmed).
     pub weapon: u32,
+    /// SixM v0.2: the upward part of its up direction: 1 upright, 0 on its side, -1 upside down.
+    pub upright: f32,
 }
 
 /// What the game knows about a model hash.
@@ -205,10 +207,15 @@ pub enum Feature {
     Wanted,
     /// SixM v0.6: capturing the game's screen for a moderator's screenshot request.
     Screenshot,
+    /// SixM v0.2 (protocol 25): a vehicle's siren (`SetVehicleSiren`, `SetVehicleHasMutedSirens`).
+    Sirens,
+    /// SixM v0.2 (protocol 25): headlights and indicators (`SetVehicleLights`, `SetVehicleFullbeam`,
+    /// `SetVehicleIndicatorLights`).
+    VehicleLights,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 36] = [
+    pub const ALL: [Feature; 38] = [
         Feature::Entities,
         Feature::Health,
         Feature::Armour,
@@ -245,6 +252,8 @@ impl Feature {
         Feature::Sounds,
         Feature::Wanted,
         Feature::Screenshot,
+        Feature::Sirens,
+        Feature::VehicleLights,
     ];
 
     pub fn name(self) -> &'static str {
@@ -285,6 +294,8 @@ impl Feature {
             Feature::Doors => "doors",
             Feature::Sounds => "sounds",
             Feature::Wanted => "wanted",
+            Feature::Sirens => "sirens",
+            Feature::VehicleLights => "vehicle-lights",
         }
     }
 }
@@ -318,7 +329,8 @@ pub struct SoundSpec {
     pub range: f32,
 }
 
-/// SixM v0.2 (protocol 11): what a script asks of a boat, aircraft or train.
+/// SixM v0.2 (protocol 11): what a script asks of a vehicle: its engine, lights and siren, or what only a boat,
+/// aircraft or train has.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum VehicleControl {
     /// `ControlLandingGear`: 0 deploy (at once), 1 retract (moving), 2 deploy (moving), 3 retract (at once).
@@ -337,16 +349,31 @@ pub enum VehicleControl {
     TrainCruise(f32),
     /// `SetTrainStopsForStations`.
     TrainStops(bool),
+    /// SixM v0.2 (protocol 25): `SetVehicleSiren`.
+    Siren(bool),
+    /// `SetVehicleHasMutedSirens`: the siren's lights without its sound.
+    SirenMuted(bool),
+    /// `SetVehicleLights`: `revived_proto::light_bits::AUTO`, `OFF` or `ON`.
+    Headlights(u8),
+    /// `SetVehicleFullbeam`.
+    Fullbeam(bool),
+    /// `SetVehicleIndicatorLights`.
+    Indicator { left: bool, on: bool },
+    /// `SetVehicleOnGroundProperly`: back on its wheels where it is, facing the same way.
+    OnGround,
 }
 
 impl VehicleControl {
-    /// The group a host must serve for it ([`Feature::Entities`] for the engine, which every class has).
+    /// The group a host must serve for it ([`Feature::Entities`] for the engine and for putting it back on its
+    /// wheels, which every class has).
     pub fn feature(&self) -> Feature {
         match self {
             VehicleControl::Gear(_) | VehicleControl::Rotor(_) | VehicleControl::Nozzle(_) => Feature::Aircraft,
             VehicleControl::Anchor(_) => Feature::Boats,
-            VehicleControl::Engine { .. } => Feature::Entities,
+            VehicleControl::Engine { .. } | VehicleControl::OnGround => Feature::Entities,
             VehicleControl::TrainSpeed(_) | VehicleControl::TrainCruise(_) | VehicleControl::TrainStops(_) => Feature::Trains,
+            VehicleControl::Siren(_) | VehicleControl::SirenMuted(_) => Feature::Sirens,
+            VehicleControl::Headlights(_) | VehicleControl::Fullbeam(_) | VehicleControl::Indicator { .. } => Feature::VehicleLights,
         }
     }
 }
@@ -648,6 +675,7 @@ pub trait GameHost {
             armour: i32::from(s.armor),
             vehicle: 0,
             weapon: s.weapon,
+            upright: 1.0,
         })
     }
 
@@ -846,6 +874,10 @@ pub trait GameHost {
     fn control_vehicle(&mut self, _veh: Entity, _c: VehicleControl) -> HostResult<()> {
         Err(HostError::unsupported("this game host doesn't control boats, aircraft or trains"))
     }
+
+    /// SixM v0.2 (protocol 25): whether this player's long guns show on its back, here and to others
+    /// (`SixM.ShowBackWeapons`).
+    fn show_back_weapons(&mut self, _on: bool) {}
 
     /// SixM v0.2 (protocol 11): the class of a vehicle model (`IsThisModelAPlane` and the others).
     fn model_class(&self, _model: u64) -> HostResult<u8> {
@@ -1157,6 +1189,8 @@ pub struct MockHost {
     /// SixM v0.2 (protocol 11): vehicle models' classes (default: car), and each vehicle's class state.
     pub model_classes: BTreeMap<u64, u8>,
     pub vehicle_states: BTreeMap<Entity, (u8, revived_net::proto::VehicleExt)>,
+    /// SixM v0.2 (protocol 25): long guns are kept off the back.
+    pub back_hidden: bool,
     /// SixM v0.2 (protocol 15): sounds playing now (handle -> sound, frame it started), every sound played and
     /// stopped in order, variables set, and how many frames a sound lasts (0: until stopped).
     pub sounds: BTreeMap<SoundHandle, (SoundSpec, u64)>,
@@ -1238,6 +1272,7 @@ impl Default for MockHost {
             remote_peds: BTreeSet::new(),
             model_classes: BTreeMap::new(),
             vehicle_states: BTreeMap::new(),
+            back_hidden: false,
             sounds: BTreeMap::new(),
             sounds_played: Vec::new(),
             sounds_stopped: Vec::new(),
@@ -1289,7 +1324,7 @@ impl MockHost {
         let h = self.next_handle;
         self.next_handle += 1;
         let health = if kind == EntityKind::Ped { 200 } else { 1000 };
-        self.entities.insert(h, EntityInfo { kind, model: full, pos, heading: heading.rem_euclid(360.0), health, max_health: health, armour: 0, vehicle: 0, weapon: 0 });
+        self.entities.insert(h, EntityInfo { kind, model: full, pos, heading: heading.rem_euclid(360.0), health, max_health: health, armour: 0, vehicle: 0, weapon: 0, upright: 1.0 });
         if kind == EntityKind::Vehicle {
             use revived_net::proto::{gear, veh_class, VehicleExt};
             let class = self.model_classes.get(&full).copied().unwrap_or(veh_class::CAR);
@@ -1332,6 +1367,7 @@ impl GameHost for MockHost {
                 armour: self.local_armour,
                 vehicle: self.local_vehicle,
                 weapon: self.arms.get(&e).map_or(0, |a| a.selected),
+                upright: 1.0,
             });
         }
         let mut i = *self.entities.get(&e)?;
@@ -1779,15 +1815,20 @@ impl GameHost for MockHost {
         self.vehicle_states.get(&veh).copied().ok_or_else(|| HostError::failed(format!("entity {veh} is not a vehicle")))
     }
     fn control_vehicle(&mut self, veh: Entity, c: VehicleControl) -> HostResult<()> {
-        use revived_net::proto::{ext_bits, gear, veh_class};
+        use revived_net::proto::{ext_bits, gear, light_bits, veh_class};
         self.on(c.feature())?;
+        if c == VehicleControl::OnGround {
+            let i = self.entities.get_mut(&veh).filter(|i| i.kind == EntityKind::Vehicle).ok_or_else(|| HostError::failed(format!("entity {veh} is not a vehicle")))?;
+            i.upright = 1.0;
+            return Ok(());
+        }
         let Some((class, ext)) = self.vehicle_states.get_mut(&veh) else { return Err(HostError::failed(format!("entity {veh} is not a vehicle"))) };
         let fits = match c {
             VehicleControl::Gear(_) | VehicleControl::Nozzle(_) => *class == veh_class::PLANE,
             VehicleControl::Rotor(_) => veh_class::is_aircraft(*class),
             VehicleControl::Anchor(_) => veh_class::is_boat(*class),
             VehicleControl::TrainSpeed(_) | VehicleControl::TrainCruise(_) | VehicleControl::TrainStops(_) => veh_class::is_train(*class),
-            VehicleControl::Engine { .. } => true,
+            _ => true,
         };
         if !fits {
             return Err(HostError::failed(format!("entity {veh} is not that kind of vehicle")));
@@ -1801,8 +1842,17 @@ impl GameHost for MockHost {
             VehicleControl::TrainSpeed(_) => {}
             VehicleControl::TrainCruise(v) => ext.cruise = v.clamp(-revived_net::proto::MAX_TRAIN_SPEED, revived_net::proto::MAX_TRAIN_SPEED),
             VehicleControl::TrainStops(on) => ext.set(ext_bits::TRAIN_STOPS, on),
+            VehicleControl::Siren(on) => ext.set_light(light_bits::SIREN, on),
+            VehicleControl::SirenMuted(on) => ext.set_light(light_bits::SIREN_MUTED, on),
+            VehicleControl::Headlights(h) => ext.set_headlights(h),
+            VehicleControl::Fullbeam(on) => ext.set_light(light_bits::FULLBEAM, on),
+            VehicleControl::Indicator { left, on } => ext.set_light(if left { light_bits::LEFT } else { light_bits::RIGHT }, on),
+            VehicleControl::OnGround => {}
         }
         Ok(())
+    }
+    fn show_back_weapons(&mut self, on: bool) {
+        self.back_hidden = !on;
     }
     fn wanted_level(&self) -> HostResult<u8> {
         self.on(Feature::Wanted)?;
@@ -2017,6 +2067,7 @@ forward! {
     set_scenario_group(&mut self, group: u32, enabled: bool) -> HostResult<()>;
     remove_ambient(&mut self, kind: u8, key: u16) -> HostResult<()>;
     control_vehicle(&mut self, veh: Entity, c: VehicleControl) -> HostResult<()>;
+    show_back_weapons(&mut self, on: bool) -> ();
     play_sound(&mut self, id: SoundHandle, sound: &SoundSpec) -> HostResult<()>;
     stop_sound(&mut self, id: SoundHandle) -> ();
     set_sound_variable(&mut self, id: SoundHandle, name: &str, value: f32) -> HostResult<()>;

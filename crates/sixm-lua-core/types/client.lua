@@ -1039,6 +1039,10 @@ function SixM.SpectatePlayer(serverId) end
 ---@return boolean
 function SixM.StopSpectating() end
 
+---SixM v0.2 (protocol 25): long guns carried on this player's back, for everyone (on unless a resource hides them).
+---@param toggle boolean
+function SixM.ShowBackWeapons(toggle) end
+
 ---The server ID being watched, 0 for none.
 ---@return number
 function SixM.SpectatedPlayer() end
@@ -1754,6 +1758,70 @@ function SetVehicleEngineOn(vehicle, value, instantly, disableAutoStart) end
 ---@param vehicle number
 ---@return boolean
 function GetIsVehicleEngineRunning(vehicle) end
+
+---@param vehicle number
+---@param toggle boolean
+function SetVehicleSiren(vehicle, toggle) end
+
+---@param vehicle number
+---@return boolean
+function IsVehicleSirenOn(vehicle) end
+
+---The siren's lights without its sound.
+---@param vehicle number
+---@param toggle boolean
+function SetVehicleHasMutedSirens(vehicle, toggle) end
+
+---@param vehicle number
+---@return boolean
+function IsVehicleSirenAudioOn(vehicle) end
+
+---0 up to the game, 1 off, 2 on.
+---@param vehicle number
+---@param state number
+function SetVehicleLights(vehicle, state) end
+
+---@param vehicle number
+---@param toggle boolean
+function SetVehicleFullbeam(vehicle, toggle) end
+
+---Whether the vehicle is known, then lights and high beams as 1 or 0.
+---@param vehicle number
+---@return boolean
+---@return number
+---@return number
+function GetVehicleLightsState(vehicle) end
+
+---turnSignal: 1 left, 0 right.
+---@param vehicle number
+---@param turnSignal number
+---@param toggle boolean
+function SetVehicleIndicatorLights(vehicle, turnSignal, toggle) end
+
+---0 none, 1 left, 2 right, 3 both.
+---@param vehicle number
+---@return number
+function GetVehicleIndicatorLights(vehicle) end
+
+---Puts a vehicle back on its wheels where it is.
+---@param vehicle number
+---@return boolean
+function SetVehicleOnGroundProperly(vehicle) end
+
+---1 upright, 0 on its side, -1 upside down.
+---@param entity number
+---@return number
+function GetEntityUprightValue(entity) end
+
+---@param entity number
+---@return boolean
+function IsEntityUpsidedown(entity) end
+
+---Whether it leans at most `angle` degrees.
+---@param entity number
+---@param angle number
+---@return boolean
+function IsEntityUpright(entity, angle) end
 
 ---@param train number
 ---@param speed number

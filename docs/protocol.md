@@ -4,7 +4,12 @@ Implemented in `crates/revived-proto` (encoding) and `crates/revived-net` (acks,
 clock sync, interpolation). Any wire change bumps `PROTO` (`revived_proto::PROTO`) in the same commit
 as this file. Client and server refuse a different `PROTO`.
 
-**SixM protocol 24 (v0.2 cover, sitting, drive-bys and attachments):** `PROTO` is 24. Adds PlayerState flag bits 13
+**SixM protocol 25 (v0.2 lights, sirens and guns on the back):** `PROTO` is 25. VehicleExt gains a 13th byte, `lights`
+(headlights, high beams, indicators, siren), and road vehicles carry VehicleExt too, for their engine and lights. Adds
+event 57 (BackWeapons): the long guns a player carries on its back. The server gives a network aircraft to the player
+flying it (below, "Vehicle classes"). Older builds (protocols 0-24) are refused with WrongVersion in their own version.
+
+**SixM protocol 24 (v0.2 cover, sitting, drive-bys and attachments):** `PROTO` was 24. Adds PlayerState flag bits 13
 (`in_cover`) and 14 (`drive_by`) and events 104 (Sit) and 105 (WeaponLook; below, "Stance"; docs/sixm/stance.md). The
 game client now sends where it aims as `aim` and no longer puts the pitch in `armor`. Older builds (protocols 0-23)
 are refused with WrongVersion in their own version.
@@ -217,7 +222,8 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 50 | FireClear | id u8, place f64×3, radius f32 (0-500 m). Both ways: every fire within radius goes out (protocol 18) |
 | 51 | Ptfx | id u8, handle u16, asset u32, effect u32 (joaat), place f64×3 (offset when on an entity), rotation f32×3 (degrees), scale f32 (0-100), entity u32 (network id, script form; a player's ped is its id), axis u8 (bits 1 x, 2 y, 4 z), flags u8 (1 looped, 2 on entity). Both ways: a networked particle effect (protocol 18) |
 | 52 | PtfxStop | id u8, handle u16. Both ways: player `id`'s looped effect `handle` stopped (protocol 18) |
-| 56 | NetVehicle | NetId, epoch u16, class u8, VehicleExt (12 bytes, below), engine NetId (0:0 = none). c→s from the vehicle's owner under its epoch; s→c the newest accepted state to everyone else in the world, to late joiners after the NetSpawn, and to the owner too when a script set it (protocol 11) |
+| 56 | NetVehicle | NetId, epoch u16, class u8, VehicleExt (13 bytes, below), engine NetId (0:0 = none). c→s from the vehicle's owner under its epoch; s→c the newest accepted state to everyone else in the world, to late joiners after the NetSpawn, and to the owner too when a script set it (protocol 11) |
+| 57 | BackWeapons | id u8, count u8 (≤ 2), then count × weapon hash u32 (none 0, none twice). c→s (id 0) the long guns the player carries, the one in hand included, on every change; s→c less those a loadout its game reported doesn't hold and those a script took away, to everyone else in the world when that changes and to late joiners. Receivers don't show the one in the player's hands (protocol 25) |
 | 64 | MapIpl | name str (1-64 bytes, lowercase), state u8 (0 clear, 1 active, 2 removed). s→c: an IPL of the receiver's routing bucket (protocol 12) |
 | 65 | MapEntitySet | interior point f32×3, name str (1-64 bytes, lowercase), state u8 (as MapIpl). s→c: an entity set of the interior at that point (protocol 12) |
 | 66 | MapDoor | door hash u32, model u32, place f32×3, state u8 (0-6 as `DoorSystemSetDoorState`, 255 = removed), ratio tag u8 (0 none, 1 then f32 in -1..1). s→c: a door of the bucket's door system (protocol 12) |
@@ -528,17 +534,27 @@ others drop), or change bucket (carried to the new bucket); and an entity's when
 - **Classes** are the game's own `eVehicleType` numbers (`veh_class`: 0 car, 1 plane, 2 quad, 5 heli, 6 blimp, 7 bike,
   8 bicycle, 9-11 boat, 12-13 train; 0xfe trailer and 0xff unknown are SixM's). The server never derives one from a
   model: the owner's game reports it (`veh_type`, NetVehicle `class`) or a script names it (`CreateVehicleServerSetter`).
-- **VehicleExt** (12 bytes): gear u8 (0 deployed, 1 closing, 2 opening, 3 retracted, 4 broken, 0xff none), rotor u8
+- **VehicleExt** (13 bytes since protocol 25, 12 before): gear u8 (0 deployed, 1 closing, 2 opening, 3 retracted, 4 broken, 0xff none), rotor u8
   (0-255 = rotor or propeller speed 0-1), nozzle u8 (VTOL, 0 forward flight - 255 hover), bits u8 (bit0 engine on,
   bit1 anchored, bit2 train runs forward, bit3 train stops at stations, bit4 tail boom broken), main_rotor u8 and
   tail_rotor u8 (health ÷ 4, 0-250; 0xff unknown), track u8 (0xff none), carriage u8 (0 = the engine, 0xff none),
-  cruise f32 (train cruise speed m/s, |v| ≤ 200). Any other value is refused on decode.
-- **Players' own vehicles** carry it in PlayerState (bit 12). **Network vehicles** carry it in NetVehicle: only the
+  cruise f32 (train cruise speed m/s, |v| ≤ 200), lights u8 (bits 0-1 headlights: 0 up to the game, 1 off, 2 on; bit2
+  high beams, bit3 left and bit4 right indicator, bit5 siren, bit6 siren without sound; bit7 must be 0). Any other value
+  is refused on decode.
+- **Players' own vehicles** of every class carry it in PlayerState (bit 12; road vehicles since protocol 25). A road
+  vehicle without it has its engine on and its lights up to the receiver's game. **Network vehicles** carry it in NetVehicle: only the
   owner, under the current epoch, may report (others are counted as refused); the server keeps the newest, relays it
   once a tick at most, and hands it to the next owner on migration with the entity. A train link must name another
   live vehicle of the same world that isn't known to be something other than a train, else it is dropped (the rest
   still lands); carriages of a deleted engine lose their link, and a routing bucket move drops it. Late joiners get
   engines before carriages. Senders send on change; a rotor change under 1/16 is not worth a packet (`VehicleExt::differs`).
+- **Pilots own aircraft** (protocol 25, `server/src/pilots.rs`): four times a second the server looks for players in the
+  pilot's seat (`seat` 0, class 1, 5 or 6, alive) without a network aircraft, for 5 s after they sat down. The nearest network
+  vehicle of the same model within 15 m whose known class is an aircraft becomes theirs, unless another player is
+  flying it or sat at its controls first
+  (NetOwner, new epoch). The player's own `pos` must be within 25 m of `veh_pos`, and a player takes at most one over
+  every 2 s. This happens once per flight, so a script's `set owner` during it stands. The aircraft stays
+  with its last pilot after landing. A pilot can't `NetDelete` an aircraft the server made.
 
 ## Sounds (SixM v0.2, protocol 15; `revived_proto::sound`, `server/src/sound.rs`, docs/sixm/sounds.md)
 - **Anchor**: tag u8, then 1 Coord: place f32×3; 2 Player: id u8, place f32×3; 3 Entity: NetId, place f32×3. Every
@@ -561,7 +577,7 @@ others drop), or change bucket (carried to the new bucket); and an entity's when
 - State 0 (clear) means the bucket stops holding a state: the receiver puts back what its game had before the
   server's first state for that IPL or set. Door state 255 takes the door out of the door system.
 
-## PlayerState (53 bytes on foot, 129 in a vehicle, 133 with vehicle colours; +12 with vehicle ext; +4 with aim)
+## PlayerState (53 bytes on foot, 129 in a vehicle, 133 with vehicle colours; +13 with vehicle ext; +4 with aim)
 ```
 flags     u16  bit0 in_vehicle, bit1 paused/menu, bit2 aiming, bit3 firing, bit4 dead,
                bit5 jumping, bit6 ragdoll, bit7 in_interior, bit8 veh_colours (wire only, B102),
@@ -584,7 +600,7 @@ steer f32, throttle u8, brake u8
 colours   u8×4   the game's paint indices: primary, secondary, pearlescent, wheel. Absent = unknown,
                  the receiver keeps the car's own colours. bit8 without in_vehicle is ignored.
 -- if in_vehicle and veh_ext (protocol 11) --
-ext       12 bytes  VehicleExt (see "Vehicle classes"). bit12 without in_vehicle is ignored.
+ext       13 bytes  VehicleExt (see "Vehicle classes"). bit12 without in_vehicle is ignored.
 -- if aim_dir (0.0.50+), always last --
 aim_yaw   u16    where the player aims, same convention as heading, in 2π/65536 steps (0.0055°)
 aim_pitch i16    + up, ±32767 = ±90° (clamped)
@@ -594,7 +610,7 @@ aim_pitch i16    + up, ±32767 = ±90° (clamped)
 otherwise. `heading` is the body's facing; while aiming on foot the game client sends the aim's yaw there too, since
 a body on foot turns to where it aims. Receivers interpolate it (yaw the short way) only between two
 samples that both have it.
-The `in_vehicle` flag decides whether the vehicle part follows. A whole state is 53 to 149 bytes; the server packs a
+The `in_vehicle` flag decides whether the vehicle part follows. A whole state is 53 to 150 bytes; the server packs a
 tick's movement by encoded size into 980 bytes per datagram (`server/src/snapshot.rs`), which leaves at least 190 for
 reliable events: seven drivers with colours and aim as whole states, usually everyone as deltas.
 
@@ -618,7 +634,7 @@ veh_rot   4 steps        bit10  1/16384
 veh_vel   3 steps        bit11  1/256 m/s
 veh_angvel 3 steps       bit12  1/256 rad/s
 controls  1 step, throttle u8, brake u8   bit13  steering in 1/256
-ext       12 bytes       bit14  VehicleExt
+ext       13 bytes       bit14  VehicleExt
 ```
 - Steps are added to the baseline's value; everything else replaces it. The sender keeps the state the receiver ends up
   with, so rounding (at most half a step) never adds up.
