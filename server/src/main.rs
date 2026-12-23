@@ -600,9 +600,8 @@ fn main() -> ExitCode {
             Ok(a) => {
                 log(format!("assets: serving resources' files on tcp {} (http)", a.addr()));
                 // SixM v0.5: players' launchers remember this key, so nobody else can swap add-ons (docs/sixm/addons.md).
-                if console.resources.is_some() {
-                    log(format!("assets: signed; server key {}", a.sign_with(server_id.clone())));
-                }
+                // Without resources too: the game refuses an unsigned list even when it is empty.
+                log(format!("assets: signed; server key {}", a.sign_with(server_id.clone())));
                 scripting.assets = Some(a);
             }
             Err(e) => log(format!("assets: can't listen on tcp {at}: {e}; players won't get resources' files or streamed assets")),
