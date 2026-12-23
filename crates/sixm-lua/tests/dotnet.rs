@@ -354,3 +354,21 @@ fn csharp_garbage_dead_processes_and_failing_ticks_are_judged_fairly() {
         }
     }
 }
+
+#[test]
+fn judging_a_large_csharp_heap_does_not_end_its_process() {
+    let Some((_, fixture)) = built() else { return };
+    let dir = folder(fixture, &[("big", "", &[("Fixture.net.dll", "@fixture")])]);
+    let mut m = manager(&dir, limits());
+    m.runtime_mut().resource_limit(&["*".into(), "memory=512".into(), "tick=1000".into(), "action=warn".into()]).unwrap();
+    ensure(&mut m, "big");
+    for _ in 0..50 {
+        m.runtime_mut().run_command(0, "graph", &[], "graph").unwrap();
+    }
+    assert!(m.runtime().stats("big").unwrap().memory > 192 << 20);
+    m.runtime_mut().resource_limit(&["*".into(), "memory=64".into()]).unwrap();
+    let n = seconds(&mut m, 12, None);
+    let s = m.runtime().stats("big").unwrap();
+    assert!(s.overruns == 0 && s.memory > 192 << 20, "{s:?} {:?}", log(&mut m));
+    assert!(n.len() == 1 && !n[0].stop, "{n:?}");
+}

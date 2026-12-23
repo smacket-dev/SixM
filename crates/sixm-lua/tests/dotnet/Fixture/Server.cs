@@ -89,6 +89,12 @@ namespace Fixture
         [Command("hog")]
         private void Hog() { while (true) Hoard.Add(new byte[1 << 20]); }
 
+        private sealed class Node { public Node? Next; public byte[] Data = new byte[64]; }
+        private static Node? _graph;
+
+        [Command("graph")]
+        private void Graph() { for (int i = 0; i < 40000; i++) _graph = new Node { Next = _graph }; }
+
         [Command("garbage")]
         private void Garbage() { for (int i = 0; i < 30; i++) _ = new byte[1 << 20]; }
 
