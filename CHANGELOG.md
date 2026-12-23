@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Set up, edit and back up a server in the browser (docs/sixm/dashboard.md, docs/sixm/backups.md), no protocol change.
+  `sixm-server --setup`, or **Set up in the browser** on the launcher's Host page, opens a wizard for the name, password,
+  player limit, listing, stock resources (now built into the server) and an empty or free roam start. The Settings page
+  edits `sixm-server.toml` and `server.cfg` with the checks of a real start, a diff, an undo copy and a note when a restart is
+  needed. Passwords never leave the server. The Backups page and `backup_hours` save the config, resources, bans, KVP and
+  the server key in one zip. A restore checks the archive, saves the current state and swaps the files at the next start,
+  also after an interruption. For hosts only. **A backup holds the server key and passwords: keep it private.** Not
+  verified in game.
+- The launcher keeps the lines it doesn't own in the hosted server's `sixm-server.toml`, instead of writing the file new
+  at each start, and starts the server again after a restart asked for in the dashboard. Its player limit goes up to
+  the server's. A split screen game's server has a config of its own.
+- Fixed: `tools/sixm/server.example.cfg` had comments behind two `ensure` lines, so the admin menu and vehicle controls
+  didn't start. A comment in `server.cfg` needs a line of its own.
 - Players on VODKA and larp can share a server (docs/sixm/hosts.md), **protocol 29** (AuthProof grows; protocols 0-28 are
   refused). The launcher finds, prepares and starts larp again beside VODKA, with its game folder and console under
   Settings > Game. The game tells the server its host, versions and whether it has the add-on mod loader.

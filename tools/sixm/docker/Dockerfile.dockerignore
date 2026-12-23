@@ -16,4 +16,6 @@
 **/*.key
 **/*.log
 **/sixm-kvp
+**/sixm-backups
+**/sixm-restore*
 **/sixm-updates

@@ -13,6 +13,7 @@
 - [Client mod policy](sixm/client-mods.md)
 - [Game hosts: VODKA and larp in one session](sixm/hosts.md)
 - [Server directory and invite codes](sixm/directory.md)
+- [Setup wizard](sixm/dashboard.md#setup), [config editing](sixm/dashboard.md#settings) and [backups](sixm/backups.md)
 - [Health checks and restarts](sixm/monitoring.md) and [server updates](sixm/updates.md)
 - [Cheat detection](sixm/anticheat.md)
 - [Screenshots and crash reports](sixm/screenshots.md)

@@ -20,6 +20,8 @@
 - **Weapons and health.** The game client applies the server's weapons, ammo, health and armour, but nobody has seen it in
   GTA VI yet. The armour call was corrected from public databases, not from the game. Grenades, rockets and explosions
   aren't sent to the server ([weapons](weapons.md#in-the-game)).
+- **Backups.** A [backup](backups.md) holds the server key and passwords and isn't encrypted. Restoring needs a restart of
+  the server. Not tried on a server with real players.
 - **Event order.** Latent and ordinary events keep no order between them ([scripting](scripting.md)).
 
 ## Experimental 0.0.92-sixm.6

@@ -42,7 +42,7 @@ use revived_server::scripting::Scripting;
 use sixm_lua::{Limits, LuaRuntime};
 use sixm_resources::Manager;
 
-const USAGE: &str = "usage: sixm-server [--supervise [--max-failures N]] [--config FILE] [--port N] [--bind ADDR] [--password PW] [--ambient] [--record DIR] [--pvp off|opt-in|on|teams]\n       sixm-server --check-config FILE\n       sixm-server --check-config-ace FILE GROUP OBJECT allow|deny\n       sixm-server --check-host-layout CONFIG WORKDIR\n       sixm-server --snapshot-config FILE NEW_DIR\n       sixm-server --restore-config FILE NEW_DIR\n       sixm-server --restore-resource-kvp RESOURCE COLD_FILE NEW_DIR\n       sixm-server --version\n       sixm-server --make-update-key NEW_FILE\n       sixm-server --sign-update KEY_FILE DIR VERSION PLATFORM=ARCHIVE... [--valid-days N] [--revoke VERSION]..."; // SixM: name
+const USAGE: &str = "usage: sixm-server [--supervise [--max-failures N]] [--setup] [--config FILE] [--port N] [--bind ADDR] [--password PW] [--ambient] [--record DIR] [--pvp off|opt-in|on|teams]\n       sixm-server --check-config FILE\n       sixm-server --check-config-ace FILE GROUP OBJECT allow|deny\n       sixm-server --check-host-layout CONFIG WORKDIR\n       sixm-server --snapshot-config FILE NEW_DIR\n       sixm-server --restore-config FILE NEW_DIR\n       sixm-server --restore-resource-kvp RESOURCE COLD_FILE NEW_DIR\n       sixm-server --version\n       sixm-server --make-update-key NEW_FILE\n       sixm-server --sign-update KEY_FILE DIR VERSION PLATFORM=ARCHIVE... [--valid-days N] [--revoke VERSION]..."; // SixM: name
 
 static STOP: AtomicBool = AtomicBool::new(false);
 /// SixM v0.6: what `quit <reason>` said, told to players as they are let go.
@@ -148,6 +148,31 @@ fn load_config(args: &[String]) -> Result<Config, String> {
         }
     }
     Ok(cfg)
+}
+
+/// The config the server reads: `--config`, or the one found in the working folder.
+fn config_path(args: &[String]) -> std::path::PathBuf {
+    if let Some(p) = args.iter().rposition(|a| a == "--config").and_then(|i| args.get(i + 1)) {
+        return p.into();
+    }
+    let old = std::path::Path::new("revived-server.toml");
+    let new = std::path::Path::new("sixm-server.toml");
+    if !new.exists() && old.exists() { old.into() } else { new.into() }
+}
+
+/// SixM v0.6: puts a restore that waits for this start in place (docs/sixm/backups.md). `Err`: the server must not start.
+fn finish_restore(config: &std::path::Path) -> Result<Option<revived_server::backup::Last>, String> {
+    use revived_server::backup::{restore, Sources};
+    use revived_server::dashboard::audit::{Audit, Outcome, AUDIT_FILE};
+    let src = Sources { dir: ".".into(), config: config.into() };
+    let set = std::fs::read_to_string(config).ok().and_then(|t| Config::parse(&t).ok()).map(|c| c.backup).unwrap_or_default();
+    let Some(done) = restore::apply_pending(&src, &set, unix_now()) else { return Ok(None) };
+    let last = done.last;
+    println!("backups: {}", last.text);
+    last.notes.iter().for_each(|n| println!("backups: {n}"));
+    let outcome = if last.ok { Outcome::Ok } else { Outcome::Failed };
+    Audit::new(Some(AUDIT_FILE.into())).record(unix_now(), &done.by, "backup.restored", outcome, &last.text);
+    if done.stuck { Err(last.text) } else { Ok(Some(last)) }
 }
 
 fn check_config(args: &[std::ffi::OsString]) -> ExitCode {
@@ -353,12 +378,37 @@ fn main() -> ExitCode {
             _ => {}
         }
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // SixM v0.6: `--setup` turns the dashboard on in the config, then the server starts as usual.
+    if args.iter().any(|a| a == "--setup") {
+        args.retain(|a| a != "--setup");
+        match revived_server::setup::turn_on(&config_path(&args)) {
+            Ok(said) => println!("{said}"),
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::from(2);
+            }
+        }
+    }
     // SixM v0.6: the supervisor runs the server as its child and does nothing else.
     if args.iter().any(|a| a == "--supervise") {
         return supervise(args);
     }
     revived_server::crash::install_panic_hook(revived_server::crash::DIR.into(), Instant::now());
+    // SixM v0.6: a restore from the dashboard goes in before anything is read. Held until the server stops, so a
+    // second server started here by mistake doesn't swap files under this one.
+    let config_file = config_path(&args);
+    let folder_lock = revived_server::backup::restore::lock(std::path::Path::new("."));
+    let restored = match &folder_lock {
+        Some(_) => match finish_restore(&config_file) {
+            Ok(r) => r,
+            Err(_) => return ExitCode::from(2),
+        },
+        None => {
+            eprintln!("another server already runs in this folder; a waiting restore is left to that one");
+            None
+        }
+    };
     let mut cfg = match load_config(&args) {
         Ok(c) => c,
         Err(e) => {
@@ -366,6 +416,14 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // SixM v0.6: the config and server.cfg as this start read them, for the dashboard's Settings page.
+    let files = revived_server::settings::Files::new(
+        ".",
+        &config_file,
+        args.iter().filter(|a| ["--port", "--bind", "--password", "--record", "--pvp", "--ambient"].contains(&a.as_str())).cloned().collect(),
+        std::env::var_os(SUPERVISED_ENV).is_some(),
+    );
+    let backup_settings = cfg.backup;
     // SixM v0.3: the scope players' identifiers on this server are derived under. Kept in a file so they survive
     // restarts; losing it gives every player a new `sixm:` identifier here.
     if cfg.identity_scope.is_none() {
@@ -508,9 +566,22 @@ fn main() -> ExitCode {
     let audit: revived_server::dashboard::audit::SharedAudit = std::sync::Arc::new(std::sync::Mutex::new(
         revived_server::dashboard::audit::Audit::new(Some(std::path::PathBuf::from(revived_server::dashboard::audit::AUDIT_FILE))),
     ));
+    // SixM v0.6: backups, on a schedule and from the dashboard.
+    let backups = revived_server::backup::Service::new(
+        revived_server::backup::Sources { dir: ".".into(), config: config_file },
+        backup_settings,
+        audit.clone(),
+        Box::new(log.clone()),
+    );
+    restored.into_iter().for_each(|l| backups.set_last(l));
+    if backup_settings.hours > 0 {
+        log(format!("backups: every {} hours in {}/ (newest {} kept)", backup_settings.hours, revived_server::backup::DIR, backup_settings.keep));
+        backups.schedule();
+    }
+    let manage = revived_server::dashboard::manage::Manage { files, backups };
     let (dashboard_jobs, dashboard) = match dashboard_port {
         0 => (None, false),
-        port => match start_dashboard(port, &mut console, &view, &dashboard_controls, &audit, &log, start) {
+        port => match start_dashboard(port, &mut console, &view, &dashboard_controls, &audit, manage, &log, start) {
             Some(rx) => (Some(rx), true),
             None => (None, false),
         },
@@ -1119,6 +1190,7 @@ fn start_dashboard(
     view: &revived_server::dashboard::SharedView,
     controls: &revived_server::dashboard::Controls,
     audit: &revived_server::dashboard::audit::SharedAudit,
+    manage: revived_server::dashboard::manage::Manage,
     log: &(dyn Fn(String) + Sync),
     started: Instant,
 ) -> Option<mpsc::Receiver<DashboardJob>> {
@@ -1134,7 +1206,7 @@ fn start_dashboard(
     });
     let dash_log = Box::new(move |l: String| println!("[{:9.3}] {l}", started.elapsed().as_secs_f64()));
     let (d, pin) = match dashboard::Dashboard::new(std::path::Path::new("."), view.clone(), controls.clone(), exec, dash_log) {
-        Ok((d, pin)) => (d.with_shared_audit(audit.clone()), pin),
+        Ok((d, pin)) => (d.with_shared_audit(audit.clone()).with_manage(manage), pin),
         Err(e) => {
             log(format!("dashboard: {e}; running without the dashboard"));
             return None;
@@ -1775,10 +1847,10 @@ fn stdin_console() -> mpsc::Receiver<String> {
 /// the startup convars to `cfg` and seals them.
 /// SixM v0.4: where resources' key-value stores (`SetResourceKvp`) live, one file per resource (in the
 /// working folder, next to the identity file). Back it up with the server's data.
-const KVP_DIR: &str = "sixm-kvp";
+const KVP_DIR: &str = revived_server::backup::KVP_DIR;
 
 /// SixM v0.3: where the server keeps its identity scope when the config sets none (in its working folder).
-const SCOPE_FILE: &str = "sixm-server.identity";
+const SCOPE_FILE: &str = revived_server::backup::SCOPE_FILE;
 
 /// The scope in `path` (64 hex digits on the first line that isn't a comment), or a new random one written there.
 /// A file that can't be read or parsed is an error: replacing it would change every player's identifier.

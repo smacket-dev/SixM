@@ -7,6 +7,8 @@ stopping server sends the existing shutdown Bye.
 
 Everything here is off until it is configured, and nothing leaves the machine.
 
+For backups of a whole server, on demand or on a schedule, see [backups.md](backups.md).
+
 ## Offline server config snapshot and restore
 
 These Unix-only, standalone commands take exactly one explicit dedicated-server

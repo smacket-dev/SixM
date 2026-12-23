@@ -45,8 +45,10 @@ function flash(text, bad) {
   f.className = bad ? "error" : "ok";
 }
 
+const NO_ANSWER = "The server doesn't answer. If it is restarting, this page comes back by itself.";
+
 async function get(path) {
-  const r = await fetch(path, { credentials: "same-origin", cache: "no-store" });
+  const r = await fetch(path, { credentials: "same-origin", cache: "no-store" }).catch(() => { throw new Error(NO_ANSWER); });
   if (r.status === 401) { signedOut(); throw new Error("signed out"); }
   const body = await r.json();
   if (!r.ok) throw new Error(body.error || r.statusText);
@@ -56,7 +58,8 @@ async function get(path) {
 async function post(path, fields) {
   const headers = { "Content-Type": "application/x-www-form-urlencoded", "X-SixM-Dashboard": "1" };
   if (me) headers["X-CSRF-Token"] = me.csrf;
-  const r = await fetch(path, { method: "POST", credentials: "same-origin", headers, body: new URLSearchParams(fields) });
+  const r = await fetch(path, { method: "POST", credentials: "same-origin", headers, body: new URLSearchParams(fields) })
+    .catch(() => { throw new Error(NO_ANSWER); });
   const body = await r.json().catch(() => ({}));
   if (r.status === 401 && me) { signedOut(); }
   if (!r.ok) throw new Error(body.error || r.statusText);
@@ -74,7 +77,7 @@ function signedOut() {
   start();
 }
 
-function signedIn(m) {
+async function signedIn(m) {
   me = m;
   $("who-name").textContent = me.name;
   $("who-role").textContent = me.role;
@@ -82,7 +85,22 @@ function signedIn(m) {
     b.hidden = b.hasAttribute("data-host") && me.role !== "host";
   }
   show("app");
-  openTab("players");
+  restartNote(null);
+  wizardLoaded = null;
+  settingsLoaded = null;
+  // The launcher links to #setup. A server nobody set up yet starts there too.
+  const wanted = { "#setup": "wizard", "#settings": "settings", "#backups": "backups" }[location.hash];
+  let first = "players";
+  if (me.role === "host") {
+    first = wanted || first;
+    try {
+      const w = await get("/api/wizard");
+      restartNote(w);
+      if (w.fresh && !wanted) first = "wizard";
+    } catch (e) { /* the page itself says what is wrong */ }
+    if (!me) return;
+  }
+  openTab(first);
   clearInterval(timer);
   timer = setInterval(refresh, 2000);
 }
@@ -101,14 +119,15 @@ function openTab(name) {
   if (name === "console") { consoleSeq = 0; $("console-out").textContent = ""; }
   if (name === "screenshots") shotsKey = null;
   if (name === "crashes") crashesKey = null;
+  if (name === "backups") { backupsKey = null; $("restore-form").hidden = true; }
   refresh();
 }
 
-async function act(path, fields, done) {
+async function act(path, fields, done, said = "Done.") {
   try {
     const r = await post(path, fields);
     const out = (r.output || []).join("\n");
-    flash(out || "Done.", r.ok === false);
+    flash(out || said, r.ok === false);
     if (done) done(r);
     refresh();
   } catch (e) {
@@ -116,7 +135,228 @@ async function act(path, fields, done) {
   }
 }
 
+// ---------- Setup, Settings and Backups (hosts only) ----------
+
+let wizardLoaded = null;   // the answers the form started from
+let settingsLoaded = null; // {file, base, text}
+let settingsFile = "config";
+let undoShown = false;     // the review on the page is of an undo
+let backupsKey = null;
+
+// Says that saved changes wait for a restart. `s`: any answer with restart_needed and supervised.
+function restartNote(s) {
+  const on = !!s && s.restart_needed;
+  $("restart-note").hidden = !on;
+  if (!on) return;
+  $("restart-text").textContent = "Saved changes wait for a restart of the server." +
+    (s.supervised ? "" : " Stop and start it yourself: nothing would start it again after a restart from here (docs/sixm/monitoring.md, --supervise).");
+  $("restart-now").hidden = !s.supervised;
+}
+
+async function restart() {
+  const delay = prompt("Restart the server in how many minutes? Players are warned. (0: now)", "0");
+  if (delay !== null) act("/api/restart", { delay: delay.trim(), reason: "New settings" });
+}
+
+function findings(review) {
+  const ul = el("ul");
+  const line = ([n, text]) => (n ? `Line ${n}: ` : "") + text;
+  for (const e of review.errors) ul.appendChild(el("li", line(e), "error"));
+  for (const w of review.warnings) ul.appendChild(el("li", line(w), "warning"));
+  return ul;
+}
+
+function diffView(lines) {
+  const box = el("div", null, "diff");
+  const cls = { "+": "added", "-": "removed", "~": "gap" };
+  for (const [op, text] of lines) box.appendChild(el("div", op === "~" ? "⋯" : `${op} ${text}`, cls[op]));
+  return box;
+}
+
+// One file's review: mistakes, warnings and the diff.
+function reviewView(title, review) {
+  const box = el("div", null, "review");
+  box.appendChild(el("h4", title));
+  if (review.errors.length + review.warnings.length) box.appendChild(findings(review));
+  box.appendChild(review.diff.length ? diffView(review.diff) : el("p", review.errors.length ? "Not saved." : "No change.", "muted"));
+  return box;
+}
+
+function wizardFields() {
+  const f = $("wizard-form");
+  const fields = formFields(f);
+  for (const k of Object.keys(fields)) if (k.startsWith("stock:")) delete fields[k];
+  fields.stock = [...f.querySelectorAll("[data-stock]")].filter((c) => c.checked).map((c) => c.dataset.stock).join(",");
+  if (fields.password_mode !== "new") delete fields.password;
+  fields.base = wizardLoaded.base;
+  return fields;
+}
+
+function wizardShows() {
+  const f = $("wizard-form");
+  $("wizard-password").hidden = f.password_mode.value !== "new";
+  f.password.required = f.password_mode.value === "new";
+  $("wizard-directory").hidden = f.lobby.value === "local";
+  f.directory.required = f.lobby.value !== "local";
+}
+
+function wizardFill(w) {
+  const f = $("wizard-form");
+  f.reset();
+  wizardLoaded = w;
+  $("wizard-title").textContent = w.fresh ? "Set up this server" : "Change this server's setup";
+  f.elements.name.value = w.name;
+  f.description.value = w.description;
+  f.max_players.value = w.max_players;
+  f.max_players.max = w.most_players;
+  f.password_mode.options[0].hidden = f.password_mode.options[0].disabled = !w.has_password;
+  f.password_mode.value = w.has_password ? "keep" : w.fresh ? "new" : "none";
+  f.lobby.value = w.lobby;
+  f.directory.value = w.directory;
+  f.elements.template.value = w.template;
+  $("wizard-stock").replaceChildren(...w.stock.map((s) => {
+    const label = el("label", null, "pick");
+    const box = el("input");
+    box.type = "checkbox";
+    box.dataset.stock = s.name;
+    box.checked = s.on;
+    const text = el("span");
+    text.append(el("b", s.name), " " + s.about);
+    label.append(box, text);
+    return label;
+  }));
+  wizardShows();
+  wizardStep(false);
+}
+
+function wizardStep(review) {
+  $("wizard-form").hidden = review;
+  $("wizard-review").hidden = !review;
+}
+
+async function wizardSend(verb) {
+  flash("");
+  try {
+    const r = await post("/api/wizard/" + verb, wizardFields());
+    const p = r.plan;
+    if (r.saved) {
+      wizardLoaded = null;
+      settingsLoaded = null;
+      await views.wizard();
+      flash("Saved.");
+      return;
+    }
+    const parts = [reviewView("Server config", p.config), reviewView(p.startup_name + (p.startup_new ? " (new)" : ""), p.startup)];
+    if (p.adds.length) {
+      const box = el("div", null, "review");
+      box.appendChild(el("h4", "New resources"));
+      const ul = el("ul");
+      p.adds.forEach((a) => ul.appendChild(el("li", a)));
+      box.appendChild(ul);
+      parts.push(box);
+    }
+    $("wizard-changes").replaceChildren(...parts);
+    $("wizard-save").disabled = !p.ok || !(p.config.diff.length || p.startup.diff.length || p.adds.length);
+    wizardStep(true);
+    if (!p.ok) flash("Fix the mistakes below first.", true);
+  } catch (e) { flash(e.message, true); }
+}
+
+function settingsReviewed(review) {
+  undoShown = false;
+  $("settings-undo").textContent = "Undo the last save";
+  $("settings-review").replaceChildren(...(review ? [reviewView("What changes", review)] : []));
+  $("settings-save").disabled = !review || review.errors.length > 0 || review.diff.length === 0;
+}
+
+async function settingsLoad(file) {
+  const s = await get("/api/settings?file=" + file);
+  settingsFile = file;
+  settingsLoaded = s;
+  $("settings-name").textContent = s.name;
+  $("settings-text").value = s.text;
+  $("settings-undo").disabled = !s.can_undo;
+  settingsReviewed(null);
+  restartNote(s);
+}
+
+// Whether text typed since the file was loaded may be thrown away.
+function settingsLeave() {
+  return !settingsLoaded || $("settings-text").value === settingsLoaded.text || confirm("Throw away the changes you didn't save?");
+}
+
+async function settingsSend(verb, more) {
+  flash("");
+  try {
+    const fields = { file: settingsFile, base: settingsLoaded.base, ...more };
+    if (verb !== "undo") fields.text = $("settings-text").value;
+    const r = await post("/api/settings/" + verb, fields);
+    if (r.saved) {
+      wizardLoaded = null;
+      await settingsLoad(settingsFile);
+      flash(r.review.restart ? "Saved. The server uses it after a restart." : "Saved.");
+      return r;
+    }
+    settingsReviewed(r.review);
+    if (r.review.errors.length) flash("Not saved: fix the mistakes below first.", true);
+    return r;
+  } catch (e) { flash(e.message, true); }
+}
+
+function openRestore(file) {
+  const f = $("restore-form");
+  f.reset();
+  f.dataset.file = file;
+  $("restore-file").textContent = file;
+  f.hidden = false;
+  f.scrollIntoView({ block: "nearest" });
+}
+
 const views = {
+  // Loaded once, so the refresh doesn't undo what is being typed.
+  async wizard() {
+    if (wizardLoaded) return;
+    const w = await get("/api/wizard");
+    wizardFill(w);
+    restartNote(w);
+  },
+
+  async settings() {
+    for (const b of document.querySelectorAll("[data-file]")) b.classList.toggle("active", b.dataset.file === settingsFile);
+    if (!settingsLoaded) await settingsLoad(settingsFile);
+  },
+
+  async backups() {
+    const b = await get("/api/backups");
+    restartNote(b);
+    $("backups-plan").textContent = (b.hours ? `Every ${b.hours} h by itself` : "No schedule") + `, the newest ${b.keep} are kept in ${b.folder}`;
+    $("backup-make").disabled = !!b.busy;
+    const last = $("backups-last");
+    last.textContent = b.busy ? b.busy : b.last ? `${time(b.last.at)}: ${b.last.text}` : "";
+    last.className = b.busy || !b.last ? "muted" : b.last.ok ? "ok" : "error";
+    $("backups-notes").replaceChildren(...(b.busy || !b.last ? [] : b.last.notes.map((n) => el("li", n))));
+    $("backups-pending").hidden = !b.pending;
+    if (b.pending) {
+      $("backups-pending-text").textContent = `${b.pending.file} is checked and goes in at the next restart (${b.pending.parts.join(", ")}).` +
+        (b.supervised ? "" : " Stop and start the server yourself.");
+      if (b.supervised) restartNote({ restart_needed: true, supervised: true });
+    }
+    const key = JSON.stringify([b.backups, !!b.busy]);
+    if (key === backupsKey) return; // unchanged: keep the rows and the keyboard focus
+    backupsKey = key;
+    const why = { manual: "asked for", scheduled: "schedule", "before-restore": "before a restore" };
+    $("backups").replaceChildren(...b.backups.map((x) => row([
+      time(x.at), why[x.kind] || x.kind, x.bytes < 1048576 ? `${Math.ceil(x.bytes / 1024)} KiB` : `${(x.bytes / 1048576).toFixed(1)} MiB`,
+      el("td", x.file, "mono"),
+      actions(...[
+        button("Check", "", () => act("/api/backups/check", { file: x.file }, null, "Checking the backup.")),
+        button("Restore", "", () => openRestore(x.file)),
+        button("Delete", "danger", () => { if (confirm(`Delete ${x.file}?`)) act("/api/backups/delete", { file: x.file }); }),
+      ].map((c) => { c.disabled = !!b.busy; return c; })),
+    ])));
+    $("backups-empty").hidden = b.backups.length > 0;
+  },
+
   async players() {
     const { players } = await get("/api/players");
     const body = $("players");
@@ -382,6 +622,45 @@ document.addEventListener("DOMContentLoaded", () => {
     const line = ev.target.line.value.trim();
     if (!line) return;
     act("/api/console", { line }, () => { ev.target.reset(); });
+  });
+  $("restart-now").addEventListener("click", restart);
+  $("wizard-form").addEventListener("change", wizardShows);
+  $("wizard-form").addEventListener("submit", (ev) => { ev.preventDefault(); wizardSend("check"); });
+  $("wizard-save").addEventListener("click", () => wizardSend("apply"));
+  $("wizard-back").addEventListener("click", () => wizardStep(false));
+  for (const b of document.querySelectorAll("[data-file]")) b.addEventListener("click", async () => {
+    if (!settingsLeave()) return;
+    flash("");
+    try { await settingsLoad(b.dataset.file); } catch (e) { flash(e.message, true); }
+    refresh();
+  });
+  $("settings-text").addEventListener("input", () => settingsReviewed(null));
+  $("settings-check").addEventListener("click", () => settingsSend("check"));
+  $("settings-save").addEventListener("click", () => settingsSend("save"));
+  $("settings-reload").addEventListener("click", async () => {
+    if (!settingsLeave()) return;
+    flash("");
+    settingsLoaded = null;
+    refresh();
+  });
+  // The first press shows what going back changes, the second does it.
+  $("settings-undo").addEventListener("click", async () => {
+    if (undoShown) return settingsSend("undo", { confirm: "1" });
+    if (!settingsLeave()) return;
+    $("settings-text").value = settingsLoaded.text;
+    const r = await settingsSend("undo");
+    $("settings-save").disabled = true;
+    undoShown = !!r && !r.review.errors.length;
+    if (undoShown) $("settings-undo").textContent = "Go back to this version";
+  });
+  $("backup-make").addEventListener("click", () => act("/api/backups/make", {}, null, "Making a backup."));
+  $("backup-cancel").addEventListener("click", () => act("/api/backups/cancel", {}));
+  $("restore-close").addEventListener("click", () => { $("restore-form").hidden = true; });
+  $("restore-form").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    const parts = ["config", "resources", "bans", "kvp", "key"].filter((p) => f.elements[p].checked).join(",");
+    act("/api/backups/restore", { file: f.dataset.file, parts }, () => { f.hidden = true; }, "Checking the backup before the restore.");
   });
   $("ban-form").addEventListener("submit", (ev) => {
     ev.preventDefault();

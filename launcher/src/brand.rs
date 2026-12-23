@@ -24,6 +24,8 @@ pub const DISCORD_URL: Option<&str> = None;
 pub const SERVER_EXE: &str = "sixm-server.exe";
 pub const OLD_SERVER_EXE: &str = "revived-server.exe";
 pub const SERVER_CONFIG: &str = "sixm-server.toml";
+/// The config of the server a split screen game starts for itself.
+pub const SPLIT_CONFIG: &str = "sixm-server-split.toml";
 /// The launcher's exe, also its name in `%APPDATA%\SixM\versions\launcher-*` backups.
 pub const LAUNCHER_EXE: &str = "SixM-Launcher.exe";
 pub const OLD_LAUNCHER_EXE: &str = "ReVIved-Launcher.exe";
