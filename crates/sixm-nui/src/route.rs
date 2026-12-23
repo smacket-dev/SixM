@@ -85,7 +85,7 @@ pub fn origin(resource: &str) -> Option<String> {
     host_safe(resource).then(|| format!("https://{FILE_HOST_PREFIX}{}/", resource.to_ascii_lowercase()))
 }
 
-fn encode_path(p: &str) -> String {
+pub(crate) fn encode_path(p: &str) -> String {
     let mut out = String::with_capacity(p.len());
     for b in p.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~/!$&'()+,;=@".contains(&b) {
@@ -97,7 +97,7 @@ fn encode_path(p: &str) -> String {
     out
 }
 
-fn decode_path(p: &str) -> Option<String> {
+pub(crate) fn decode_path(p: &str) -> Option<String> {
     let b = p.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -137,7 +137,7 @@ pub enum Route {
 }
 
 /// Splits `http(s)://host[:port]/path?query#frag` into (https, host, port given, path without query).
-fn split_url(url: &str) -> Option<(bool, String, bool, String)> {
+pub(crate) fn split_url(url: &str) -> Option<(bool, String, bool, String)> {
     let (https, rest) = if url.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) {
         (true, &url[8..])
     } else if url.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://")) {
@@ -159,7 +159,7 @@ fn split_url(url: &str) -> Option<(bool, String, bool, String)> {
 }
 
 /// This computer: pages never reach it (the local dashboard and other local services live there).
-fn loopback(host: &str) -> bool {
+pub(crate) fn loopback(host: &str) -> bool {
     host == "localhost" || host.ends_with(".localhost") || host.starts_with("127.") || host == "[::1]" || host == "0.0.0.0" || host == "[::]"
 }
 

@@ -13,9 +13,9 @@ use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, TRUE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush, DeleteDC, DeleteObject,
+    BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateFontW, GdiFlush, CreateSolidBrush, DeleteDC, DeleteObject,
     DrawTextW, FillRect, GetDC, GetStockObject, Polygon, ReleaseDC, SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY,
-    BLACK_BRUSH, DEFAULT_CHARSET, DT_CENTER, DT_LEFT, DT_NOCLIP, DT_RIGHT, DT_SINGLELINE, DT_TOP, DT_WORDBREAK, FW_BOLD, FW_NORMAL, HBITMAP,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLACK_BRUSH, DIB_RGB_COLORS, DEFAULT_CHARSET, DT_CENTER, DT_LEFT, DT_NOCLIP, DT_RIGHT, DT_SINGLELINE, DT_TOP, DT_WORDBREAK, FW_BOLD, FW_NORMAL, HBITMAP,
     HDC, HFONT, NULL_PEN, OUT_DEFAULT_PRECIS, PS_SOLID, SRCCOPY, TRANSPARENT, CreatePen, Polyline,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -30,6 +30,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::{layout, script_items, Edge, Frame, Item, ScriptItem};
 use sixm_lua_client::Align;
+use sixm_nui::raster::{Painter as Raster, Target, Vertex};
 
 const CLASS: &str = "ReVIvedOverlay";
 const FRAME_MS: u64 = 33;
@@ -126,6 +127,8 @@ fn font(height: i32, weight: i32) -> HFONT {
 struct Painter {
     dc: HDC,
     bmp: HBITMAP,
+    /// SixM v0.5: the bitmap's own pixels (`w` x `h`, top row first), for in-world pages. Null without one.
+    bits: *mut u32,
     old: *mut c_void,
     w: i32,
     h: i32,
@@ -175,6 +178,24 @@ impl Painter {
         }
     }
 
+    /// SixM v0.5: draws half of an in-world page and tells the browser someone looks at it.
+    fn page(&self, painter: &mut Raster, surface: u32, corners: [Vertex; 3], rgb: [u8; 3]) {
+        let Some(frame) = crate::sixm::nui::look_at(surface) else { return };
+        if self.bits.is_null() || self.w <= 0 || self.h <= 0 {
+            return;
+        }
+        let (width, height) = (self.w as usize, self.h as usize);
+        let pic = super::picture(self.w as f32, self.h as f32);
+        // SAFETY: GdiFlush finishes GDI's own drawing into the bitmap first. `bits` is the DIB section selected
+        // into our DC: 32 bits a pixel and exactly `w` x `h` (made together in `run`), alive while `self.bmp` is,
+        // and only this thread draws into it, so the slice is the only access while it exists.
+        let px = unsafe {
+            GdiFlush();
+            std::slice::from_raw_parts_mut(self.bits, width * height)
+        };
+        painter.triangle(&mut Target { px, width, height, view: [pic.x, pic.y, pic.w, pic.h] }, corners, &frame, rgb);
+    }
+
     /// SixM v0.4: client scripts' markers, text and rectangles for this frame.
     fn paint_scripts(&self, frame: &Frame) {
         let draws = crate::sixm::game_bridge::DRAWS.lock().map(|d| d.clone()).unwrap_or_default();
@@ -182,8 +203,10 @@ impl Painter {
             return;
         }
         let t = self.born.elapsed().as_secs_f32();
+        let mut pages = Raster::default();
         for item in script_items(&draws, frame.camera.as_ref(), self.w as f32, self.h as f32, t) {
             match item {
+                ScriptItem::Page { surface, corners, rgb } => self.page(&mut pages, surface, corners, rgb),
                 ScriptItem::Rect { x, y, w, h, rgb } => {
                     let rc = RECT { left: x as i32, top: y as i32, right: (x + w) as i32, bottom: (y + h) as i32 };
                     // SAFETY: our memory DC; the brush is made and deleted here.
@@ -334,6 +357,7 @@ fn run(frame: Arc<Mutex<Frame>>, log: impl Fn(String)) {
         // SAFETY: plain calls.
         dc: unsafe { CreateCompatibleDC(screen_dc) },
         bmp: std::ptr::null_mut(),
+        bits: std::ptr::null_mut(),
         old: std::ptr::null_mut(),
         w: 0,
         h: 0,
@@ -387,7 +411,12 @@ fn run(frame: Arc<Mutex<Frame>>, log: impl Fn(String)) {
                     SelectObject(p.dc, p.old);
                     DeleteObject(p.bmp);
                 }
-                p.bmp = CreateCompatibleBitmap(screen_dc, w, h);
+                // SixM v0.5: a bitmap whose pixels we can reach, top row first (negative height).
+                let mut info: BITMAPINFO = std::mem::zeroed();
+                info.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..info.bmiHeader };
+                let mut bits = std::ptr::null_mut();
+                p.bmp = CreateDIBSection(screen_dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+                p.bits = if p.bmp.is_null() { std::ptr::null_mut() } else { bits.cast() };
                 p.old = SelectObject(p.dc, p.bmp);
             }
             p.w = w;

@@ -7,7 +7,7 @@ use revived_net::proto::resource::{self, FileList};
 use revived_net::proto::Event;
 use revived_net::LinkEvent;
 use sixm_lua_client::sixm_nui::{self, Command, FocusState, Snapshot, ViewId};
-use sixm_lua_client::{ClientScripts, Limits, MockHost};
+use sixm_lua_client::{Anchor, ClientScripts, Draw, Limits, MockHost};
 use sixm_nui::route::{route, Request, Route};
 
 fn deliver(c: &mut ClientScripts, name: &str, file: &str, src: &str) {
@@ -45,6 +45,9 @@ struct Browser {
     answers: Vec<(u64, u16, String)>,
     focus: FocusState,
     next: u64,
+    /// In-world pages' addresses and sizes, and the mouse input they got.
+    pages: Vec<(ViewId, String, (u32, u32))>,
+    mouse: Vec<sixm_nui::Mouse>,
 }
 
 impl Browser {
@@ -57,7 +60,8 @@ impl Browser {
             for cmd in cmds {
                 match cmd {
                     Command::Snapshot(s) => self.snap = s,
-                    Command::Open { view, init_script, .. } => {
+                    Command::Open { view, init_script, url, size } => {
+                        self.pages.extend(size.map(|s| (view.clone(), url, s)));
                         assert!(init_script.contains(&format!("const resource = \"{}\"", view.resource)));
                         self.open.push(view.clone());
                         c.nui_event(sixm_nui::Event::Loaded(view));
@@ -66,6 +70,7 @@ impl Browser {
                     Command::Post { view, json } => self.messages.push((view.resource, serde_json::from_str(&json).expect("posts are JSON"))),
                     Command::Focus(f) => self.focus = f,
                     Command::Respond { request, response } => self.answers.push((request, response.status, String::from_utf8(response.body).unwrap())),
+                    Command::Mouse { input, .. } => self.mouse.push(input),
                     Command::Shutdown => self.open.clear(),
                 }
             }
@@ -311,4 +316,120 @@ fn the_example_hud_and_loading_screen() {
     assert_eq!(b.focus, FocusState::default());
     let log = c.take_log().join("\n");
     assert!(!log.contains("error"), "{log}");
+}
+
+/// In-world pages from scripts: opened, drawn, clicked, and gone with their resource.
+#[test]
+fn the_example_screen_opens_draws_and_closes() {
+    use sixm_nui::{Button, Mouse};
+    let host = std::rc::Rc::new(std::cell::RefCell::new(MockHost {
+        player: Some(revived_net::proto::PlayerState { pos: [100.0, 200.0, 30.0], health: 180, ..Default::default() }),
+        ..Default::default()
+    }));
+    let mut c = ClientScripts::new(Limits::default(), Box::new(host.clone()), None);
+    c.on_link_event(&LinkEvent::Joined { player_id: 4, players: vec![] });
+    c.set_assets_ready(true);
+    let mut s = Snapshot::default();
+    s.files.entry("screen-example".into()).or_default().insert("html/screen.html".into(), "/cache/s".into());
+    c.nui_snapshot(s);
+    let mut b = Browser::default();
+    deliver(&mut c, "screen-example", "client.lua", include_str!("../../../resources/screen-example/client.lua"));
+    let _ = c.tick(10);
+    b.pump(&mut c);
+    assert!(b.open.is_empty(), "nothing opens before /screen");
+    assert!(c.run_command("screen"));
+    b.pump(&mut c);
+    let (view, url, size) = b.pages[0].clone();
+    assert_eq!((url.as_str(), size), ("https://sixm-nui-screen-example/html/screen.html", (1280, 720)));
+    let _ = c.tick(20);
+    let polys: Vec<_> = host.borrow().drawn.clone().into_iter().filter_map(|d| if let Draw::SpritePoly { surface, corners, uv, .. } = d { Some((surface, corners, uv)) } else { None }).collect();
+    assert_eq!(polys.len(), 2);
+    assert_eq!(Some(polys[0].0), view.surface);
+    // Heading 0 looks north: the screen is 4 m north, its left to the west, bottom left first.
+    assert_eq!((polys[0].1[0], polys[0].2[0]), ([98.4, 204.0, 29.6], [0.0, 1.0]));
+    assert_eq!((polys[0].1[2], polys[0].2[2]), ([101.6, 204.0, 31.4], [1.0, 0.0]));
+
+    c.run_command("screensay Welcome to the shop");
+    c.run_command("screenpress");
+    b.pump(&mut c);
+    assert_eq!(b.messages.last().unwrap().1, serde_json::json!({ "type": "say", "text": "Welcome to the shop" }));
+    assert_eq!(b.mouse, [Mouse::Move { x: 640, y: 560 }, Mouse::Down(Button::Left), Mouse::Up(Button::Left)]);
+    let id = b.fetch(&mut c, "screen-example", "https://screen-example/pressed", r#"{"count":2}"#);
+    assert_eq!(id, Ok(1));
+
+    c.on_link_event(&LinkEvent::Event(Event::ResourceStop { name: "screen-example".into() }));
+    b.pump(&mut c);
+    let _ = c.tick(30);
+    assert!(b.open.is_empty() && host.borrow().drawn.is_empty());
+    let log = c.take_log().join("\n");
+    assert!(!log.contains("error"), "{log}");
+}
+
+#[test]
+fn in_world_pages_from_scripts_that_ask_for_too_much() {
+    let host = std::rc::Rc::new(std::cell::RefCell::new(MockHost::default()));
+    let mut c = ClientScripts::new(Limits::default(), Box::new(host.clone()), None);
+    c.on_link_event(&LinkEvent::Joined { player_id: 4, players: vec![] });
+    c.set_assets_ready(true);
+    let mut b = Browser::default();
+    deliver(&mut c, "tv", "client.lua", r#"
+        print('bad', CreateDui('nui://bank/a.html', 10, 10), CreateDui('https://example.com', 9999, 10), CreateDui('https://example.com', 0/0, -5))
+        dui = CreateDui('https://example.com', 640, 360)
+        print('state', IsDuiAvailable(dui), GetDuiHandle(dui) ~= '', GetDuiHandle(99) == '', IsDuiAvailable(-1))
+        print('json', pcall(SendDuiMessage, dui, '{nope'))
+        print('button', pcall(SendDuiMouseDown, dui, 'thumb'))
+        local txd = CreateRuntimeTxd('Tv')
+        print('txd', HasStreamedTextureDictLoaded('TV'), HasStreamedTextureDictLoaded('commonmenu'), CreateRuntimeTextureFromDuiHandle(txd, 'x', 'nonsense'))
+        CreateRuntimeTextureFromDuiHandle(txd, 'screen', GetDuiHandle(dui))
+        AddReplaceTexture('prop_tv', 'screen', 'tv', 'screen'); AddReplaceTexture('prop_tv', 'screen', 'tv', 'screen')
+        print('nan', pcall(DrawSpritePoly, 0/0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 255, 255, 255, 255, 'tv', 'screen', 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0))
+        CreateThread(function() while true do
+            DrawSprite('tv', 'screen', 0.5, 0.25, 0.2, 0.1, 45.0, 255, 128, 0, 300)
+            DrawSprite('commonmenu', 'arrow', 0.5, 0.25, 0.2, 0.1, 0.0, 255, 255, 255, 255)
+            Wait(0)
+        end end)
+        RegisterCommand('wheel', function() SendDuiMouseWheel(dui, 120, -1e12) SetDuiUrl(dui, 'https://example.com/2') end, false)
+    "#);
+    let _ = c.tick(10);
+    b.pump(&mut c);
+    let _ = c.tick(20);
+    let log = c.take_log().join("\n");
+    for line in ["bad\t0\t0\t0", "state\tfalse\ttrue\ttrue\tfalse", "json\tfalse", "button\tfalse", "txd\ttrue\tfalse\t0", "nan\tfalse", "can't open files of another resource"] {
+        assert!(log.contains(line), "{line}: {log}");
+    }
+    assert_eq!(log.matches("can't be replaced").count(), 1, "{log}");
+    assert_eq!(log.matches("the texture isn't an open in-world page's").count(), 1, "{log}");
+    let surface = b.pages[0].0.surface.unwrap();
+    assert_eq!(host.borrow().drawn, vec![Draw::Sprite { surface, at: Anchor::Screen([0.5, 0.25]), size: [0.2, 0.1], heading: 45.0, rgba: [255, 128, 0, 255] }]);
+    c.run_command("wheel");
+    b.pump(&mut c);
+    assert_eq!(b.mouse, [sixm_nui::Mouse::Wheel { dy: 120, dx: -32_768 }]);
+    assert_eq!(b.open.len(), 1, "the new address replaced the old page");
+    let _ = c.tick(30);
+    assert!(matches!(host.borrow().drawn[0], Draw::Sprite { surface: s, .. } if s != surface));
+    c.on_link_event(&LinkEvent::Closed(revived_net::CloseReason::Silent));
+    b.pump(&mut c);
+    assert!(b.open.is_empty());
+}
+
+#[test]
+fn in_world_pages_from_javascript() {
+    let mut c = ClientScripts::new(Limits::default(), Box::new(MockHost::default()), None);
+    c.on_link_event(&LinkEvent::Joined { player_id: 4, players: vec![] });
+    let mut b = Browser::default();
+    deliver(&mut c, "tv", "client.js", r#"
+        const dui = CreateDui('https://example.com/', 800, 600);
+        SendDuiMessage(dui, JSON.stringify({ channel: 3 }));
+        const made = CreateRuntimeTextureFromDuiHandle(CreateRuntimeTxd('tv'), 'screen', GetDuiHandle(dui));
+        console.log('made ' + (made > 0));
+        RegisterCommand('off', () => DestroyDui(dui), false);
+    "#);
+    let _ = c.tick(10);
+    b.pump(&mut c);
+    assert_eq!((b.open.len(), &b.messages[0].1), (1, &serde_json::json!({ "channel": 3 })));
+    c.run_command("off");
+    b.pump(&mut c);
+    assert!(b.open.is_empty());
+    let log = c.take_log().join("\n");
+    assert!(log.contains("made true") && !log.contains("error"), "{log}");
 }

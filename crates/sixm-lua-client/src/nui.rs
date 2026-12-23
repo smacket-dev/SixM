@@ -128,10 +128,137 @@ pub(crate) fn natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Tab
         Ok(keep)
     })?)?;
 
+    dui_natives(&ctx, lua, n)?;
+
     let c = ctx;
     n.set("nui_loadscreen_done", lua.create_function(move |_, ()| {
         let (side, _) = c()?;
         side.nui.borrow_mut().shutdown_loadscreen();
+        Ok(())
+    })?)?;
+    Ok(())
+}
+
+/// In-world pages (FiveM's DUI): `dui_*`, wrapped in FiveM's names by client.lua. A page a script can't have is
+/// logged and gives 0, so a script made for FiveM goes on without its screen.
+fn dui_natives(ctx: &(impl Fn() -> mlua::Result<(Rc<ClientSide>, ResHandle)> + Clone + 'static), lua: &Lua, n: &Table) -> mlua::Result<()> {
+    use sixm_nui::{Button, Mouse};
+    fn id(v: i64) -> u32 {
+        u32::try_from(v).unwrap_or(0)
+    }
+    /// A pixel position or wheel step from a script's number.
+    fn px(v: f64) -> i32 {
+        if v.is_finite() { v as i32 } else { 0 }
+    }
+
+    let c = ctx.clone();
+    n.set("dui_create", lua.create_function(move |_, (url, width, height): (String, f64, f64)| {
+        let (side, res) = c()?;
+        let made = side.nui.borrow_mut().dui_create(res.name(), &url, px(width).max(0) as u32, px(height).max(0) as u32);
+        Ok(made.unwrap_or_else(|why| {
+            res.log(false, format!("CreateDui: {why}"));
+            0
+        }))
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("dui_set_url", lua.create_function(move |_, (dui, url): (i64, String)| {
+        let (side, res) = c()?;
+        let set = side.nui.borrow_mut().dui_set_url(res.name(), id(dui), &url);
+        if let Err(why) = set {
+            res.log(false, format!("SetDuiUrl: {why}"));
+        }
+        Ok(())
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("dui_destroy", lua.create_function(move |_, dui: i64| {
+        let (side, res) = c()?;
+        side.nui.borrow_mut().dui_destroy(res.name(), id(dui));
+        Ok(())
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("dui_available", lua.create_function(move |_, dui: i64| {
+        let (side, res) = c()?;
+        let ready = side.nui.borrow().dui_available(res.name(), id(dui));
+        Ok(ready)
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("dui_handle", lua.create_function(move |_, dui: i64| {
+        let (side, res) = c()?;
+        let handle = side.nui.borrow().dui_handle(res.name(), id(dui));
+        Ok(handle.unwrap_or_default())
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("dui_send", lua.create_function(move |_, (dui, text): (i64, mlua::LuaString)| {
+        let (side, res) = c()?;
+        let json = check_json(&text.as_bytes(), "SendDuiMessage")?;
+        side.nui.borrow_mut().dui_post(res.name(), id(dui), json);
+        Ok(())
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("dui_mouse", lua.create_function(move |_, (dui, what, a, b): (i64, String, Value, Value)| {
+        let (side, res) = c()?;
+        let num = |v: &Value| px(v.as_f64().or(v.as_i64().map(|i| i as f64)).unwrap_or(0.0));
+        let button = || match &a {
+            Value::String(s) => match s.to_string_lossy().to_ascii_lowercase().as_str() {
+                "left" => Ok(Button::Left),
+                "middle" => Ok(Button::Middle),
+                "right" => Ok(Button::Right),
+                other => Err(lua_err(format!("SendDuiMouse: expected 'left', 'middle' or 'right', got '{other}'"))),
+            },
+            _ => Err(lua_err("SendDuiMouse: expected 'left', 'middle' or 'right'")),
+        };
+        let input = match what.as_str() {
+            "move" => Mouse::Move { x: num(&a), y: num(&b) },
+            "down" => Mouse::Down(button()?),
+            "up" => Mouse::Up(button()?),
+            _ => Mouse::Wheel { dy: num(&a).clamp(-32_768, 32_767), dx: num(&b).clamp(-32_768, 32_767) },
+        };
+        side.nui.borrow_mut().dui_mouse(res.name(), id(dui), input);
+        Ok(())
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("txd_create", lua.create_function(move |_, name: String| {
+        let (side, res) = c()?;
+        let made = side.nui.borrow_mut().create_txd(&name);
+        Ok(made.unwrap_or_else(|why| {
+            res.log(false, format!("CreateRuntimeTxd: {why}"));
+            0
+        }))
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("txd_has", lua.create_function(move |_, name: String| {
+        let (side, _) = c()?;
+        let has = side.nui.borrow().has_txd(&name);
+        Ok(has)
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("dui_texture", lua.create_function(move |_, (txd, name, handle): (i64, String, String)| {
+        let (side, res) = c()?;
+        let made = side.nui.borrow_mut().create_dui_texture(res.name(), id(txd), &name, &handle);
+        Ok(match made {
+            Ok(()) => txd,
+            Err(why) => {
+                res.log(false, format!("CreateRuntimeTextureFromDuiHandle: {why}"));
+                0
+            }
+        })
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("texture_replace_note", lua.create_function(move |_, native: String| {
+        let (side, res) = c()?;
+        if side.nui.borrow_mut().first_time(format!("replace:{}", res.name())) {
+            res.log(false, format!("{native}: the game's own textures can't be replaced in GTA VI yet; draw the page with DrawSpritePoly instead"));
+        }
         Ok(())
     })?)?;
     Ok(())

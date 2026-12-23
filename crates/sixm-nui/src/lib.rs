@@ -9,7 +9,9 @@
 //! - `SetNuiFocus(hasFocus, hasCursor)` gives a page the keyboard and the mouse cursor (`SetNuiFocusKeepInput`
 //!   lets the game keep its input too);
 //! - each page runs in its own browser view and origin (`https://sixm-nui-<resource>/`), reads only its own
-//!   resource's delivered files and calls only its own resource's callbacks (see [`route`]).
+//!   resource's delivered files and calls only its own resource's callbacks (see [`route`]);
+//! - scripts may open more pages that show on surfaces in the world instead of over the game (`CreateDui`, see
+//!   [`dui`]), drawn from their pictures ([`surface`]) by the overlay ([`raster`]).
 //!
 //! [`Nui`] is the state the game thread keeps: no I/O and no clock. The game client feeds it the server's
 //! pages and files, resource starts and stops, script calls and the browser's [`Event`]s, and carries out the
@@ -20,9 +22,13 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
+pub mod dui;
+pub mod raster;
 pub mod route;
 pub mod shim;
+pub mod surface;
 
+pub use dui::{Button, Mouse};
 pub use route::{Route, Snapshot};
 
 /// Largest message to a page, as JSON text.
@@ -38,19 +44,24 @@ pub const CALLBACK_TIMEOUT_MS: u64 = 10_000;
 /// The longest a loading screen stays up, even with `loadscreen_manual_shutdown`, so nobody is stuck on it.
 pub const LOADSCREEN_CAP_MS: u64 = 5 * 60_000;
 
-/// One browser view: a resource's page or its loading screen.
+/// One browser view: a resource's page, its loading screen or an in-world page.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ViewId {
     pub resource: String,
     pub loadscreen: bool,
+    /// An in-world page's surface number ([`surface::Surfaces`]). Never used twice.
+    pub surface: Option<u32>,
 }
 
 impl ViewId {
     pub fn page(resource: &str) -> Self {
-        Self { resource: resource.to_string(), loadscreen: false }
+        Self { resource: resource.to_string(), loadscreen: false, surface: None }
     }
     pub fn loadscreen(resource: &str) -> Self {
-        Self { resource: resource.to_string(), loadscreen: true }
+        Self { resource: resource.to_string(), loadscreen: true, surface: None }
+    }
+    pub fn surface(resource: &str, surface: u32) -> Self {
+        Self { resource: resource.to_string(), loadscreen: false, surface: Some(surface) }
     }
 }
 
@@ -58,6 +69,8 @@ impl std::fmt::Display for ViewId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.loadscreen {
             write!(f, "{} (loading screen)", self.resource)
+        } else if let Some(n) = self.surface {
+            write!(f, "{} (in-world page {n})", self.resource)
         } else {
             f.write_str(&self.resource)
         }
@@ -107,11 +120,15 @@ pub enum Command {
     /// Use these files and pages for routing from now on.
     Snapshot(Arc<Snapshot>),
     /// Open a transparent full-screen view at `url`, running `init_script` before the page's own scripts.
-    Open { view: ViewId, url: String, init_script: String },
+    /// An in-world page has a `size` in pixels and is never shown as a window: its pictures go to
+    /// [`surface::Surfaces`].
+    Open { view: ViewId, url: String, init_script: String, size: Option<(u32, u32)> },
     Close { view: ViewId },
     /// Deliver a JSON message to the page (a `message` event on its `window`).
     Post { view: ViewId, json: String },
     Focus(FocusState),
+    /// Mouse input for an in-world page.
+    Mouse { view: ViewId, input: Mouse },
     /// Answer request `request` (a callback).
     Respond { request: u64, response: Response },
     /// Close everything: the session is over.
@@ -197,6 +214,8 @@ pub struct Nui {
     gone: Option<String>,
     /// Views that failed at this URL: not opened again until their resource restarts or the URL changes.
     failed: BTreeMap<ViewId, String>,
+    /// In-world pages and the textures made from them.
+    duis: dui::Duis,
     /// The player is still joining: loading screens may show.
     loading: bool,
     /// `ShutdownLoadingScreenNui` was called, or the cap passed.
@@ -249,6 +268,16 @@ impl Nui {
         }
     }
 
+    /// The files and pages again, for a browser that starts late.
+    pub fn snapshot_command(&self) -> Command {
+        Command::Snapshot(self.snap.clone())
+    }
+
+    /// Whether `key` wasn't said before (for lines that are logged once).
+    pub fn first_time(&mut self, key: String) -> bool {
+        self.once.insert(key)
+    }
+
     /// New files and pages from the server (after each asset sync).
     pub fn set_snapshot(&mut self, snap: Snapshot) {
         self.snap = Arc::new(snap);
@@ -269,6 +298,7 @@ impl Nui {
         self.running.remove(resource);
         self.failed.retain(|k, _| k.resource != resource);
         self.callbacks.remove(resource);
+        self.duis.resource_stopped(resource);
         let stale: Vec<u64> = self.pending.iter().filter(|(_, p)| p.resource == resource).map(|(id, _)| *id).collect();
         for id in stale {
             self.pending.remove(&id);
@@ -437,9 +467,10 @@ impl Nui {
             Event::Failed { view, why } => {
                 if let Some(old) = self.views.remove(&view) {
                     self.failed.insert(view.clone(), old.url);
+                    self.out.push(Command::Close { view: view.clone() });
                     let r = view.resource.clone();
-                    self.note(&r, format!("page {} closed: {why}; focus goes back to the game", view));
-                    if !view.loadscreen {
+                    self.note(&r, format!("page {view} closed: {why}{}", if view.surface.is_none() { "; focus goes back to the game" } else { "" }));
+                    if !view.loadscreen && view.surface.is_none() {
                         self.drop_focus(&r);
                     }
                 }
@@ -512,6 +543,7 @@ impl Nui {
         self.order.clear();
         self.running.clear();
         self.callbacks.clear();
+        self.duis.clear();
         self.apply_focus();
         self.out.push(Command::Shutdown);
     }
@@ -524,6 +556,9 @@ impl Nui {
                 if let Some(url) = self.snap.page_url(r, false) {
                     want.insert(ViewId::page(r), url);
                 }
+            }
+            for (id, url) in self.duis.wanted(&self.snap) {
+                want.insert(id, url);
             }
             let manual = self.snap.ui.loadscreens().next().is_some_and(|e| e.manual_shutdown);
             let show = !self.loadscreen_done && (self.loading || manual);
@@ -545,10 +580,13 @@ impl Nui {
             if self.views.contains_key(&id) || self.failed.get(&id) == Some(&url) {
                 continue;
             }
-            self.out.push(Command::Open { view: id.clone(), url: url.clone(), init_script: shim::init_script(&id.resource) });
+            self.out.push(Command::Open { view: id.clone(), url: url.clone(), init_script: shim::init_script(&id.resource), size: self.duis.size(&id) });
             self.views.insert(id, View { url, state: ViewState::Loading { queue: VecDeque::new(), bytes: 0 }, opened_ms: self.now });
         }
         // Pages that can't open, said once.
+        for (r, why) in self.duis.waiting(&self.snap) {
+            self.note_once(format!("dui:{r}:{why}"), &r, why);
+        }
         let names: Vec<String> = self.running.iter().filter(|r| self.snap.ui.page(r).is_some() && !route::host_safe(r)).cloned().collect();
         for r in names {
             self.note_once(format!("host:{r}"), &r, "its name can't be a web address (use letters, digits, - and _), so its ui_page doesn't open");

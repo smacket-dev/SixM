@@ -39,7 +39,7 @@ fn page_opens_with_its_resource_and_messages_wait_for_it() {
     n.resource_started("hud");
     let c = cmds(&mut n);
     match &c[..] {
-        [Command::Open { view, url, init_script }] => {
+        [Command::Open { view, url, init_script, size: None }] => {
             assert_eq!(view, &ViewId::page("hud"));
             assert_eq!(url, "https://sixm-nui-hud/html/index.html");
             assert!(init_script.contains("GetParentResourceName"));
@@ -114,7 +114,7 @@ fn a_failed_page_gives_focus_back_and_stays_closed_until_restart() {
     n.set_focus("hud", true, true);
     cmds(&mut n);
     n.on_event(Event::Failed { view: ViewId::page("hud"), why: "renderer crashed".into() });
-    assert_eq!(cmds(&mut n), vec![Command::Focus(FocusState::default())]);
+    assert_eq!(cmds(&mut n), vec![Command::Close { view: ViewId::page("hud") }, Command::Focus(FocusState::default())]);
     assert!(n.take_log()[0].contains("renderer crashed"));
     n.set_snapshot(n.snap.as_ref().clone());
     assert!(opened(&cmds(&mut n)).is_empty(), "not reopened at the same URL");
