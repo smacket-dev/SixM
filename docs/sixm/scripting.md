@@ -446,8 +446,8 @@ end
 
 - **The box** is SixM's own, over the game, with a Windows text field in it. Enter accepts and Esc cancels. The caret,
   selecting, copy and paste, Unicode and input methods for Chinese, Japanese and Korean are Windows' own.
-  It has the keyboard while it is open, so the game, key mappings, the F8 menu and push-to-talk don't
-  hear what is typed. A controller still reaches the game. An emoji counts as two characters.
+  It is the window in front while it is open, so Windows sends the keys to it and not to the game. Key mappings, the
+  F8 menu and push-to-talk ignore them too. A controller still reaches the game. An emoji counts as two characters.
 - **One box at a time.** While one is open, another resource's request is refused (status 3). A second request
   from the same resource leaves its box as it is. A request is also refused while a browser page has the keyboard.
 - **Who reads it.** Only the resource that asked. Its status and text stay until it asks again or stops.

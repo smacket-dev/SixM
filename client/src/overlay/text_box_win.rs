@@ -1,4 +1,4 @@
-//! The text box's windows, on a thread of their own that lives as long as the box: a dark, see-through sheet over the
+//! The text box's windows, on a thread of their own that ends with the last box: a dark, see-through sheet over the
 //! game's client area (owned by the game's window) and the panel on top of it, with a Windows `EDIT` field.
 //!
 //! - **Focus.** The panel is made the foreground window, so keys go to it and not to the game. If another window of
@@ -10,7 +10,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::Ordering::{Acquire, Relaxed};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -22,13 +22,13 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Controls::{EM_SETLIMITTEXT, EM_SETPASSWORDCHAR, EM_SETSEL};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState, SetFocus, VK_APPS, VK_CONTROL, VK_ESCAPE, VK_F10, VK_F4, VK_RETURN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetForegroundWindow, GetMessageW, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, LoadCursorW, RegisterClassExW, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
+    GetWindowThreadProcessId, IsIconic, IsWindow, LoadCursorW, PostQuitMessage, RegisterClassExW, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetTimer,
     SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, EN_CHANGE, ES_AUTOHSCROLL, ES_PASSWORD, IDC_ARROW, LWA_ALPHA, MA_NOACTIVATEANDEAT, MSG,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, SW_SHOWNA, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_MOUSEACTIVATE,
-    WM_PAINT, WM_SETFOCUS, WM_SETFONT, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, SW_SHOWNA, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_MOUSEACTIVATE,
+    WM_PAINT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SETFONT, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 use sixm_lua_client::{TextBoxEnd, TextBoxSpec};
@@ -83,7 +83,7 @@ struct Ui {
     layout: Cell<Layout>,
     fonts: RefCell<Option<Fonts>>,
     card: Brush,
-    /// Alt+F4.
+    /// Asked to close by Windows (Alt+F4 is handled as a key).
     closed: Cell<bool>,
 }
 
@@ -230,6 +230,12 @@ unsafe extern "system" fn panel_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     };
     match msg {
         WM_ERASEBKGND => 1,
+        WM_DESTROY => {
+            // The game's window went, and its owned windows with it: ends the loop.
+            // SAFETY: a plain call.
+            unsafe { PostQuitMessage(0) };
+            0
+        }
         WM_CLOSE => {
             ui.closed.set(true); // the loop ends the box
             0
@@ -309,16 +315,50 @@ pub(super) fn start(spec: TextBoxSpec, shared: Arc<Shared>) -> Result<(), String
     if !front().1 {
         return Err("the game isn't in front".into());
     }
-    std::thread::Builder::new()
-        .name("sixm-text-box".into())
-        .spawn(move || {
-            let end = run(spec, game as HWND, &shared);
-            if let Ok(mut e) = shared.end.lock() {
-                *e = end;
-            }
-        })
-        .map(|_| ())
-        .map_err(|e| format!("no thread for the text box: {e}"))
+    let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    q.next = Some(Job { spec, shared, game }); // one still waiting was closed before it was shown
+    if !q.running {
+        std::thread::Builder::new().name("sixm-text-box".into()).spawn(serve).map_err(|e| {
+            q.next = None;
+            format!("no thread for the text box: {e}")
+        })?;
+        q.running = true;
+    }
+    Ok(())
+}
+
+struct Job {
+    spec: TextBoxSpec,
+    shared: Arc<Shared>,
+    game: usize,
+}
+
+/// The box to show once the last one is gone. One thread shows them in turn, so boxes never overlap, however fast a
+/// script opens and closes them.
+struct Queue {
+    running: bool,
+    next: Option<Job>,
+}
+
+static QUEUE: Mutex<Queue> = Mutex::new(Queue { running: false, next: None });
+
+fn serve() {
+    loop {
+        let job = {
+            let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+            let next = q.next.take();
+            q.running = next.is_some();
+            next
+        };
+        let Some(Job { spec, shared, game }) = job else { return };
+        if shared.close.load(Acquire) {
+            continue;
+        }
+        let end = run(spec, game as HWND, &shared);
+        if let Ok(mut e) = shared.end.lock() {
+            *e = end;
+        };
+    }
 }
 
 fn register(name: &[u16], proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT) {
@@ -382,14 +422,22 @@ fn run(spec: TextBoxSpec, game: HWND, shared: &Shared) -> Option<TextBoxEnd> {
             // The caret goes behind the text once the field has its size, so it scrolls only as far as it must.
             let n = GetWindowTextLengthW(edit);
             SendMessageW(edit, EM_SETSEL, n as WPARAM, n as LPARAM);
-            ShowWindow(sheet, SW_SHOWNA);
-            ShowWindow(panel, SW_SHOW);
-            SetForegroundWindow(panel);
-            SetFocus(edit);
-            SetTimer(panel, TIMER, TIMER_MS, None);
         }
-        end = messages(&ui, game, sheet, &mut area, shared);
+        // Closed already, perhaps for a page that has the keyboard by now: it must not be taken away.
+        if !shared.close.load(Acquire) {
+            // SAFETY: as above.
+            unsafe {
+                ShowWindow(sheet, SW_SHOWNA);
+                ShowWindow(panel, SW_SHOW);
+                SetForegroundWindow(panel);
+                SetFocus(edit);
+                SetTimer(panel, TIMER, TIMER_MS, None);
+            }
+        }
+        end = if shared.close.load(Acquire) { None } else { messages(&ui, game, sheet, &mut area, shared) };
     }
+    // First, so that the panel's end isn't taken for the game window's (`WM_DESTROY`).
+    UI.with(|u| *u.borrow_mut() = None);
     // SAFETY: our own windows on their thread; the panel's timer and field go with it.
     unsafe {
         let ours = !panel.is_null() && front().0 == panel;
@@ -401,7 +449,6 @@ fn run(spec: TextBoxSpec, game: HWND, shared: &Shared) -> Option<TextBoxEnd> {
             SetForegroundWindow(game);
         }
     }
-    UI.with(|u| *u.borrow_mut() = None);
     end
 }
 
@@ -429,8 +476,12 @@ fn messages(ui: &Ui, game: HWND, sheet: HWND, area: &mut RECT, shared: &Shared) 
                     return Some(end);
                 }
                 // SAFETY: as above.
-                if unsafe { IsWindow(game) == 0 || IsIconic(game) != 0 } {
-                    return Some(TextBoxEnd::Cancelled("the game's window is gone".into()));
+                if unsafe { IsWindow(game) } == 0 {
+                    break;
+                }
+                // SAFETY: as above.
+                if unsafe { IsIconic(game) } != 0 {
+                    return Some(TextBoxEnd::Cancelled("the game was minimised".into()));
                 }
                 let (front, ours) = front();
                 if !front.is_null() && !ours {
@@ -460,12 +511,13 @@ fn messages(ui: &Ui, game: HWND, sheet: HWND, area: &mut RECT, shared: &Shared) 
                     continue;
                 }
                 match key {
+                    VK_APPS | VK_F10 => continue,
                     // While an input method composes, these come as VK_PROCESSKEY and are its own.
                     VK_RETURN => {
                         ending = Some((key, TextBoxEnd::Accepted(ui.typed())));
                         continue;
                     }
-                    VK_ESCAPE => {
+                    VK_ESCAPE | VK_F4 if key == VK_ESCAPE || m.message == WM_SYSKEYDOWN => {
                         ending = Some((key, TextBoxEnd::Cancelled(String::new())));
                         continue;
                     }
@@ -477,6 +529,9 @@ fn messages(ui: &Ui, game: HWND, sheet: HWND, area: &mut RECT, shared: &Shared) 
                     _ => {}
                 }
             }
+            // The field's context menu runs a loop of its own, in which nothing could close the box.
+            WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK => continue,
+            WM_KEYUP if key == VK_APPS => continue,
             // Control characters a text field would beep at or, as Ctrl+Backspace, put in as a box.
             WM_CHAR if ending.is_some() || matches!(m.wParam, 0x0A | 0x0D | 0x1B | 0x7F) => continue,
             _ => {}
@@ -487,7 +542,7 @@ fn messages(ui: &Ui, game: HWND, sheet: HWND, area: &mut RECT, shared: &Shared) 
             DispatchMessageW(&m);
         }
     }
-    None
+    Some(TextBoxEnd::Cancelled("the game's window is gone".into()))
 }
 
 #[cfg(test)]

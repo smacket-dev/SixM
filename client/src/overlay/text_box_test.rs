@@ -8,8 +8,8 @@
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Graphics::Gdi::{GetDIBits, UpdateWindow, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_BACK, VK_HOME};
-use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, PostMessageW, GetSystemMetrics, PostQuitMessage, SM_CXSCREEN, SM_CYSCREEN, WM_COPY, WM_PASTE};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_HOME;
+use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, PostMessageW, GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, WM_COPY, WM_PASTE};
 
 use super::super::Open;
 use super::*;
@@ -66,6 +66,7 @@ impl Drop for Game {
     }
 }
 
+#[track_caller]
 fn until(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
@@ -105,12 +106,14 @@ fn write(s: &str) {
     s.encode_utf16().for_each(|u| post(WM_CHAR, u as usize, 1));
 }
 
+#[track_caller]
 fn ask(title: &str, text: &str, max: usize, password: bool) -> Open {
     let open = Open::new(&TextBoxSpec { title: title.into(), text: text.into(), max, password }).unwrap();
     until("the box is in front", || !field().is_null() && front().0 == panel());
     open
 }
 
+#[track_caller]
 fn ended(open: &Open) -> TextBoxEnd {
     let mut end = None;
     until("the box ends", || {
@@ -170,8 +173,7 @@ fn typing_editing_pasting_and_every_way_out() {
     write(" Señor 日本 😀");
     until("typed", || shown() == "Comet Señor 日本 😀");
     picture_of_the_screen("typing", &game);
-    key(VK_BACK); // the key itself; its character does the work
-    write("\u{8}\u{8}");
+    write("\u{8}"); // Windows takes the whole emoji, Wine half of it
     until("erased", || !shown().contains('😀'));
     key(VK_HOME);
     write("My ");
@@ -230,7 +232,26 @@ fn typing_editing_pasting_and_every_way_out() {
     unsafe { PostMessageW(panel(), WM_CLOSE, 0, 0) };
     assert_eq!(ended(&open), TextBoxEnd::Cancelled(String::new()));
     drop(open);
+    // Alt+F4 as a key, and a context menu that must not open.
+    let open = ask("Alt+F4", "abc", 20, false);
+    post(windows_sys::Win32::UI::WindowsAndMessaging::WM_RBUTTONUP, 0, 0);
+    key(VK_APPS);
+    post(WM_SYSKEYDOWN, VK_F4 as usize, 0x2000_0001);
+    assert_eq!(ended(&open), TextBoxEnd::Cancelled(String::new()));
+    drop(open);
+    // However fast a script opens and closes boxes, only one is ever there, and the last one works.
+    let spec = TextBoxSpec { title: "Fast".into(), text: String::new(), max: 9, password: false };
+    for _ in 0..500 {
+        Open::new(&spec).unwrap().close(false);
+    }
+    let open = ask("Last", "ok", 9, false);
+    until("the last box is up", || !field().is_null() && shown() == "ok");
+    // SAFETY: a plain query.
+    assert!(unsafe { FindWindowExW(std::ptr::null_mut(), panel(), wide(PANEL).as_ptr(), std::ptr::null()) }.is_null(), "two boxes");
     assert_eq!(GAME_KEYS.load(Relaxed), before, "the game got no keys");
+    // The game's window goes away under the box.
+    drop(game);
+    assert_eq!(ended(&open), TextBoxEnd::Cancelled("the game's window is gone".into()));
 }
 
 #[test]
