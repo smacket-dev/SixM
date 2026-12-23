@@ -17,7 +17,8 @@ use sixm_resources::{Event, Manager, Runtime};
 
 use crate::admin::{self, Shared};
 use crate::config::perms::Perms;
-use crate::convar::{Convars, Kind};
+use crate::convar::{withheld, Convars, Kind};
+use revived_net::proto::info;
 
 /// `exec` may nest this deep (a file run by a file run by ...).
 pub const MAX_EXEC_DEPTH: usize = 16;
@@ -237,6 +238,44 @@ impl<R: Runtime> Console<R> {
         }
     }
 
+    /// `set`, `setr` or `sets`. Prints nothing when it works and does what its kind says.
+    fn set_convar(&mut self, kind: Kind, name: &str, value: &str) -> Vec<String> {
+        let before = self.convars.get(name).map(|c| c.kind);
+        if let Err(e) = self.convars.set(kind, name, value) {
+            return vec![format!("Error: {e}")];
+        }
+        // SixM v0.5: sv_allowlist turns the allowlist on or off.
+        if name.eq_ignore_ascii_case("sv_allowlist") {
+            if let Ok(mut a) = self.access.lock() {
+                a.allowlist_on = matches!(value.to_ascii_lowercase().as_str(), "true" | "1" | "on" | "yes");
+            }
+        }
+        // SixM v0.4: scripts read convars with GetConvar.
+        if let Some(m) = &mut self.resources {
+            m.runtime_mut().convar(name, value);
+        }
+        // Said once, not on every new value.
+        if before == Some(kind) {
+            return Vec::new();
+        }
+        match kind {
+            Kind::Replicated if withheld(kind, name) => vec![format!("Warning: {name} is not sent to players: sv_ settings and secrets stay on the server")],
+            Kind::ServerInfo if withheld(kind, name) => vec![format!("Warning: {name} is not shown in the server's details: it looks like a secret")],
+            Kind::ServerInfo if !info::var_fits(name, value) => {
+                vec![format!("Warning: {name} is too long for the server's details (at most {} bytes)", info::MAX_VAR_VALUE)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// SixM v0.4: a script's `SetConvar` and its kin: the same command, within what scripts may set.
+    pub fn script_convar(&mut self, kind: Kind, name: &str, value: &str) -> Vec<String> {
+        match operator_only(kind.command(), std::slice::from_ref(&name.to_string())) {
+            Some(why) => vec![why.into()],
+            None => self.set_convar(kind, name, value),
+        }
+    }
+
     /// SixM v0.5: a player joined. Binds its identifiers' roles and ACEs ([`Perms::bind`]) and lists it for
     /// `status`, `clientkick` and `ban`.
     pub fn joined(&mut self, id: u8, name: &str, endpoint: &str, identifiers: &[String]) {
@@ -307,22 +346,7 @@ impl<R: Runtime> Console<R> {
             w if CONVAR.contains(&w) => {
                 let kind = Kind::from_command(w).expect("convar command");
                 match args {
-                    [name, value] => match self.convars.set(kind, name, value) {
-                        Ok(_) => {
-                            // SixM v0.5: sv_allowlist turns the allowlist on or off.
-                            if name.eq_ignore_ascii_case("sv_allowlist") {
-                                if let Ok(mut a) = self.access.lock() {
-                                    a.allowlist_on = matches!(value.to_ascii_lowercase().as_str(), "true" | "1" | "on" | "yes");
-                                }
-                            }
-                            // SixM v0.4: scripts read convars with GetConvar.
-                            if let Some(m) = &mut self.resources {
-                                m.runtime_mut().convar(name, value);
-                            }
-                            Vec::new()
-                        }
-                        Err(e) => vec![format!("Error: {e}")],
-                    },
+                    [name, value] => self.set_convar(kind, name, value),
                     _ => vec![format!("Error: usage: {w} <name> <value> (quote a value with spaces: {w} sv_hostname \"My server\")")],
                 }
             }

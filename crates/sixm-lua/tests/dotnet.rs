@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use sixm_lua::{Bag, ConnectOutcome, Limits, LuaRuntime, ScriptValue, StateWrite};
+use sixm_lua::{Bag, ConnectOutcome, ConsoleCall, ConvarKind, Limits, LuaRuntime, ScriptValue, StateWrite};
 use sixm_resources::{Manager, Runtime};
 
 fn repo() -> PathBuf {
@@ -167,6 +167,16 @@ fn csharp_runs_handlers_exports_commands_ticks_and_natives_beside_lua() {
     assert_eq!(m.runtime_mut().take_client_events()[0].latent, Some(sixm_lua::Latent { id: 1, bps: 9000 }));
     m.runtime_mut().run_command(0, "pickup", &[], "pickup").unwrap();
     assert_eq!(log(&mut m), ["race: pickup True False"]);
+    m.runtime_mut().run_command(0, "convars", &[], "convars").unwrap();
+    assert_eq!(log(&mut m), ["race: convars 0.5 True True drift"]);
+    let calls = m.runtime_mut().take_console_calls();
+    let kinds: Vec<_> = calls.iter().filter_map(|c| match c { ConsoleCall::SetConvar { kind, name, .. } => Some((*kind, name.as_str())), _ => None }).collect();
+    assert_eq!(kinds, [(ConvarKind::Server, "cs:grip"), (ConvarKind::Replicated, "cs:night"), (ConvarKind::ServerInfo, "cs:tags")]);
+    m.runtime_mut().convar("other", "1");
+    m.runtime_mut().convar("cs:grip", "0.5");
+    m.runtime_mut().convar("cs:grip", "0.7"); // the listener took itself away
+    m.runtime_mut().convars_settled();
+    assert_eq!(log(&mut m), ["race: changed cs:grip 0.5 True"]);
     m.runtime_mut().run_command(0, "async", &[], "async").unwrap();
     m.runtime_mut().tick(1200);
     let l = log(&mut m);

@@ -4,7 +4,12 @@ Implemented in `crates/revived-proto` (encoding) and `crates/revived-net` (acks,
 clock sync, interpolation). Any wire change bumps `PROTO` (`revived_proto::PROTO`) in the same commit
 as this file. Client and server refuse a different `PROTO`.
 
-**SixM protocol 27 (v0.3 encrypted channel):** `PROTO` is 27. The server proves its key before the client says who it
+**SixM protocol 28 (v0.4 replicated convars):** `PROTO` is 28. Adds event 114 (Convars; below, "Replicated convars"): the
+server settings client scripts may read (`setr`), all of them on a join and then what changes. The status answer gains the
+server's `sets` convars at its end, which older launchers ignore. Older builds (protocols 0-27) are refused with
+WrongVersion in their own version.
+
+**SixM protocol 27 (v0.3 encrypted channel):** `PROTO` was 27. The server proves its key before the client says who it
 is, and everything after that is encrypted to that key (below, "Encrypted channel"; docs/sixm/server-identity.md). Adds
 messages 21 (KeyRequest) and 22 (ServerKey). The password hash and the identity proof (now `SixM join proof v2`) are good
 only on the channel they were made for, so a server can't use them on another one. Older builds (protocols 0-26) are
@@ -255,6 +260,7 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 105 | WeaponLook | id u8, weapon u32, count u8 (≤ 16), count × item hash u32. Both ways: what is fitted to the weapon the player holds (protocol 24; below, "Stance") |
 | 112 | Pickup | pickup u32, model u32 (0 = no prop), pos f32×3, heading f32 (degrees, 0 to under 360). s→c: a pickup of the receiver's bucket can be collected; the same number again replaces it (protocol 26; below, "Pickups") |
 | 113 | PickupOut | pickup u32. s→c: it was collected or removed (protocol 26) |
+| 114 | Convars | count u8, then per part: name str ≤ 64 (letters, digits, `_ - . :`), total u16; unless total is 0xFFFF (clients may no longer read it), at u16, len u16, bytes. s→c: parts of convars' values, at most 480 bytes of parts (protocol 28; below, "Replicated convars") |
 
 Ids in Chat, Outfit, Shot and Hit are the sender's: clients send 0, the server fills them in.
 
@@ -599,6 +605,20 @@ others drop), or change bucket (carried to the new bucket); and an entity's when
   foot within the radius that has a use for the reward gets it, through Loadout or Health. Scripts may refuse first.
 - A change goes to every player of the bucket, replacing a still-queued copy for the same pickup in a joiner's backlog. A
   joiner (and a restarted session) gets the pickups that can be collected. MapReset clears them on a bucket move.
+
+## Replicated convars (SixM v0.4, protocol 28; `revived_proto::convar`, `server/src/convar_sync.rs`, docs/sixm/console.md)
+- Only convars set with `setr` are sent. Those set with `set`, every `sv_` name and names that hold secrets never leave
+  the server, and a client's Convars event is dropped.
+- **Parts.** A value of up to 4,096 bytes of UTF-8 without control characters travels as consecutive parts, each naming its
+  offset and the value's whole size. Short values are one part, and an event holds as many parts as fit. A part out of
+  place drops the value, and the receiver keeps what it had.
+- **Join.** A new or restarted session gets every replicated convar before its first ResourceStart, on the same ordered
+  lane, so a client script reads them from its first line. All together take at most 32 KiB of names and values.
+- **Changes** go to every player in every routing bucket, at most 8 KiB a second after a burst of 16 KiB. A convar that
+  changes again before its turn is sent once, with its newest value. Names ignore case.
+- **Status answer.** After the player names: count u8 (≤ 24), then per `sets` convar its name (≤ 64) and value (≤ 128), both
+  u8 length and UTF-8, at most 512 bytes together. One that doesn't fit is left out, and all are when the answer would
+  pass 1,200 bytes. An answer that ends at the player names has none.
 
 ## PlayerState (53 bytes on foot, 129 in a vehicle, 133 with vehicle colours; +13 with vehicle ext; +4 with aim)
 ```

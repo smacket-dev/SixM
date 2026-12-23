@@ -20,7 +20,7 @@ use sixm_resources::{PreparedRestartSources, Resource, RestartSourceBudget, Runt
 
 pub use sixm_lua_core::latent::Progress as LatentProgress;
 pub use sixm_lua_core::budget::{self, Action as LimitAction, Budget, BudgetChange, LimitNotice, Overuse};
-pub use sixm_lua_core::{kvp, Bag, INTERNAL_EVENT_PREFIX, KvpLimits, KvpValue, Limits, LogLine, ResourceStats, RuntimeMeasurement, RuntimeUsage, ScriptValue, StateWrite, KVP_FLUSH_MS, MAX_DEPTH, MAX_ENTRIES, MAX_NESTING};
+pub use sixm_lua_core::{kvp, Bag, ConsoleCall, ConvarKind, INTERNAL_EVENT_PREFIX, KvpLimits, KvpValue, Limits, LogLine, ResourceStats, RuntimeMeasurement, RuntimeUsage, ScriptValue, StateWrite, KVP_FLUSH_MS, MAX_DEPTH, MAX_ENTRIES, MAX_NESTING};
 
 mod http;
 mod voice; // SixM v0.3: voice channels and mute (protocol 9)
@@ -663,9 +663,15 @@ impl LuaRuntime {
         self.engine.take_state_writes()
     }
 
-    /// Console lines from `ExecuteCommand` since the last call, in order.
-    pub fn take_commands(&mut self) -> Vec<String> {
-        self.engine.take_commands()
+    /// What `ExecuteCommand` and `SetConvar` ask of the console since the last call, in order. Say
+    /// [`LuaRuntime::convars_settled`] once they are carried out.
+    pub fn take_console_calls(&mut self) -> Vec<ConsoleCall> {
+        self.engine.take_console_calls()
+    }
+
+    /// SixM v0.4: the console decided every convar write taken with [`LuaRuntime::take_console_calls`].
+    pub fn convars_settled(&mut self) {
+        self.engine.convars_settled();
     }
 
     /// SixM v0.4: `TriggerClientEvent` calls since the last call, in order, for the host to send.

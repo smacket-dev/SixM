@@ -27,6 +27,7 @@ use std::sync::mpsc;
 
 use revived_net::latent::{LatentReceiver, LatentSender};
 use revived_net::proto::netevent::{pack, split, unpack, Arg, Reassembly, AMBIENT_REMOVE_EVENT, MAX_EVENT_PAYLOAD};
+use revived_net::proto::convar::ConvarView;
 use revived_net::proto::{BagId, Event, Value as Wire};
 use revived_net::resources::{ClientResources, ResourceAction};
 use revived_net::statebag::{StateChange, StateView};
@@ -320,6 +321,8 @@ pub struct ClientScripts {
     latent_out: LatentSender,
     latent_room: usize,
     state: StateView,
+    /// SixM v0.4 (protocol 28): the server's replicated convars.
+    convars: ConvarView,
     changes: mpsc::Receiver<StateChange>,
     outbox: Vec<Event>,
     log: Vec<String>,
@@ -391,6 +394,7 @@ impl ClientScripts {
             latent_out: LatentSender::client(),
             latent_room: 0,
             state,
+            convars: ConvarView::default(),
             changes: rx,
             outbox: Vec::new(),
             log: Vec::new(),
@@ -599,6 +603,11 @@ impl ClientScripts {
         &self.state
     }
 
+    /// SixM v0.4 (protocol 28): the server's replicated convars, as `GetConvar` reads them.
+    pub fn convars(&self) -> &ConvarView {
+        &self.convars
+    }
+
     /// Feed it every [`LinkEvent`] from the connection, in order.
     pub fn on_link_event(&mut self, ev: &LinkEvent) {
         match ev {
@@ -672,6 +681,12 @@ impl ClientScripts {
             LinkEvent::Event(e @ (Event::Pickup { .. } | Event::PickupOut { .. } | Event::MapReset)) => game::pickup::on_event(&self.side, e),
             // SixM v0.2 (protocol 13): other players' and server scripts' animations and attachments.
             LinkEvent::Event(e) if game::anim::server_event(&self.side, e) => {}
+            // SixM v0.4 (protocol 28): `setr` convars. On a join they come ahead of the resources that read them.
+            LinkEvent::Event(Event::Convars { parts }) => {
+                for (name, value) in self.convars.apply(parts) {
+                    self.engine.convar_changed(&name, value.as_deref());
+                }
+            }
             LinkEvent::Event(e) => {
                 self.state.apply_event(e);
             }
@@ -711,6 +726,11 @@ impl ClientScripts {
                     }
                 }
             }
+        }
+        // After the last session's resources stopped, so no listener runs for settings that merely ended.
+        if matches!(ev, LinkEvent::Joined { .. } | LinkEvent::Closed(_)) {
+            self.convars.clear();
+            self.engine.clear_convars();
         }
         self.outbox.extend(self.downloads.wants());
         self.flush();
@@ -804,7 +824,7 @@ impl ClientScripts {
 
     /// Chunks and latent parts from the server that made no sense.
     pub fn broken_events(&self) -> u64 {
-        self.reassembly.broken + self.latent_in.broken
+        self.reassembly.broken + self.latent_in.broken + self.convars.broken
     }
 
     /// The parts of latent events due this tick, behind what the tick already sends.

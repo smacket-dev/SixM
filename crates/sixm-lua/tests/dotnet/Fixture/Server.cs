@@ -22,6 +22,19 @@ namespace Fixture
             EventHandlers["race:join"] += new Action<Player, string>(([FromSource] player, car) => Debug.WriteLine($"join from {player.Handle} {car}"));
             Exports.Add("add", new Func<int, int, object>((a, b) => new { sum = a + b, list = new[] { a, b }, nested = new Dictionary<string, object> { ["ok"] = true } }));
             Exports.Add("hits", new Func<int>(() => _hits));
+            API.RegisterCommand("convars", new Action<int, List<object>, string>((src, args, raw) =>
+            {
+                var cookie = 0;
+                cookie = API.AddConvarChangeListener("cs:*", new Action<string, object>((name, reserved) =>
+                {
+                    Debug.WriteLine($"changed {name} {API.GetConvar(name, "gone")} {reserved == null}");
+                    API.RemoveConvarChangeListener(cookie);
+                }));
+                API.SetConvar("cs:grip", "0.5");
+                API.SetConvarReplicated("cs:night", "true");
+                API.SetConvarServerInfo("cs:tags", "drift");
+                Debug.WriteLine($"convars {API.GetConvarFloat("cs:grip", 1f)} {API.GetConvarBool("cs:night", false)} {API.GetConvarBool("cs:none", true)} {API.GetConvar("cs:tags", "")}");
+            }), false);
             API.RegisterCommand("laps", new Action<int, List<object>, string>((src, args, raw) =>
             {
                 Debug.WriteLine($"laps by {src} {args.Count} {args[0]} {raw}");

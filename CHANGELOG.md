@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Client scripts read the server's settings (docs/sixm/console.md "Who reads a convar"), **protocol 28** (event 114;
+  protocols 0-27 are refused). `setr` convars reach every player before its first client script runs, and again when they
+  change. `GetConvarFloat`, `GetConvarBool` and `AddConvarChangeListener` work on both sides, and server scripts get
+  `SetConvar`, `SetConvarReplicated` and `SetConvarServerInfo`, in Lua, JavaScript and C#. `sets` convars are part of the
+  server's status answer. `set` values, `sv_` settings and names that look like secrets are never sent. `GetConvar` ignores the
+  case of names, as the console does. Not verified in game.
+- Fixed: in a routing bucket first used after the server started, a player's game that restarted, or was still
+  downloading, didn't get the client scripts.
 - Pickups held by the server (docs/sixm/pickups.md), **protocol 26** (events 112-113; protocols 0-25 are refused). Server
   scripts make weapon, ammo, health, armour and custom pickups per routing bucket with FiveM's `CreatePickup`,
   `CreatePickupRotate`, `CreateAmbientPickup`, `SetPickupRegenerationTime` and their readers, in Lua, JavaScript and C#.

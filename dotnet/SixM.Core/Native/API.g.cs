@@ -21,6 +21,11 @@ namespace CitizenFX.Core.Native
         public static string GetConvar(string name, string defaultValue) => Native.Invoke<string>("GetConvar", new object?[] { name, defaultValue });
         /// <remarks>From shared.d.ts: <c>GetConvarInt(name: string, defaultValue: number): number</c></remarks>
         public static int GetConvarInt(string name, object defaultValue) => Native.Invoke<int>("GetConvarInt", new object?[] { name, defaultValue });
+        /// <remarks>From shared.d.ts: <c>GetConvarFloat(name: string, defaultValue: number): number</c></remarks>
+        public static float GetConvarFloat(string name, object defaultValue) => Native.Invoke<float>("GetConvarFloat", new object?[] { name, defaultValue });
+        /// <summary>'true' and '1' read as true, 'false' and '0' as false, anything else as `defaultValue`.</summary>
+        /// <remarks>From shared.d.ts: <c>GetConvarBool(name: string, defaultValue: boolean): boolean</c></remarks>
+        public static bool GetConvarBool(string name, bool defaultValue) => Native.Invoke<bool>("GetConvarBool", new object?[] { name, defaultValue });
         /// <remarks>From shared.d.ts: <c>GetCurrentResourceName(): string</c></remarks>
         public static string GetCurrentResourceName() => Native.Invoke<string>("GetCurrentResourceName", System.Array.Empty<object?>());
         /// <remarks>From shared.d.ts: <c>GetInvokingResource(): string | null</c></remarks>
@@ -75,6 +80,15 @@ namespace CitizenFX.Core.Native
         public static string? GetPlayerName(object player) => Native.Invoke<string?>("GetPlayerName", new object?[] { player });
         /// <remarks>From shared.d.ts: <c>GetPlayerPed(player: number | string): number</c></remarks>
         public static int GetPlayerPed(object player) => Native.Invoke<int>("GetPlayerPed", new object?[] { player });
+        /// <summary>As the console's `set`: only the server's scripts read it.</summary>
+        /// <remarks>From server.d.ts: <c>SetConvar(name: string, value: string): void</c></remarks>
+        public static void SetConvar(string name, string value) => Native.InvokeVoid("SetConvar", new object?[] { name, value });
+        /// <summary>As `setr`: clients' scripts may read it too. Never for secrets.</summary>
+        /// <remarks>From server.d.ts: <c>SetConvarReplicated(name: string, value: string): void</c></remarks>
+        public static void SetConvarReplicated(string name, string value) => Native.InvokeVoid("SetConvarReplicated", new object?[] { name, value });
+        /// <summary>As `sets`: part of the server's public details. Never for secrets.</summary>
+        /// <remarks>From server.d.ts: <c>SetConvarServerInfo(name: string, value: string): void</c></remarks>
+        public static void SetConvarServerInfo(string name, string value) => Native.InvokeVoid("SetConvarServerInfo", new object?[] { name, value });
         /// <remarks>From server.d.ts: <c>GetPlayers(): string[]</c></remarks>
         public static string[] GetPlayers() => Native.Invoke<string[]>("GetPlayers", System.Array.Empty<object?>());
         /// <remarks>From server.d.ts: <c>GetPlayerIdentifiers(player: number | string): string[]</c></remarks>

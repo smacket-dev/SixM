@@ -26,6 +26,7 @@
 //! - Values passed to another resource are copied ([`ScriptValue`]); functions cannot cross.
 
 pub mod budget; // SixM: per-resource time and memory budgets
+mod convar; // SixM v0.4: convars as scripts see them
 pub mod json; // SixM v0.5: shared by server and client scripts
 pub mod kvp;
 pub mod latent; // SixM v0.4: latent events' ids, progress and cancelling
@@ -45,6 +46,7 @@ use mlua::{Function, HookTriggers, Lua, LuaOptions, MultiValue, StdLib, Table, T
 use sixm_resources::{Resource, Runtime, ScriptKind};
 
 pub use mlua;
+pub use convar::{ConsoleCall, ConvarKind, MAX_PENDING_WRITES};
 pub use kvp::{KvpLimits, KvpValue};
 pub use value::{CopyBudget, ScriptValue, MAX_DEPTH, MAX_ENTRIES};
 
@@ -429,6 +431,8 @@ struct Registry {
     commands: BTreeMap<String, (String, u64, bool)>,
     /// (id, resource, key filter, bag filter).
     state_handlers: Vec<(u64, String, Option<String>, Option<String>)>,
+    /// (id, resource, name filter).
+    convar_handlers: Vec<(u64, String, convar::Filter)>,
 }
 
 impl Registry {
@@ -442,6 +446,7 @@ impl Registry {
         self.exports.retain(|(r, _), _| r != res);
         self.commands.retain(|_, (r, ..)| r != res);
         self.state_handlers.retain(|(_, r, ..)| r != res);
+        self.convar_handlers.retain(|(_, r, _)| r != res);
     }
 }
 
@@ -527,12 +532,12 @@ struct Shared {
     /// How long each resource has been over its budget, by name; kept while it restarts.
     limit_records: RefCell<BTreeMap<String, Rc<budget::Record>>>,
     limit_notices: RefCell<Vec<budget::LimitNotice>>,
-    convars: RefCell<BTreeMap<String, String>>,
+    convars: RefCell<convar::Convars>,
     state: RefCell<BTreeMap<(Bag, String), ScriptValue>>,
     state_writes: RefCell<Vec<QueuedStateWrite>>,
     owned_entity_pending: Cell<usize>,
     resource_incarnation: Cell<u64>,
-    commands_out: RefCell<Vec<String>>,
+    commands_out: RefCell<Vec<ConsoleCall>>,
     /// Where resources' key-value stores live; `None` turns resource KVP off.
     kvp_dir: RefCell<Option<PathBuf>>,
     /// Open key-value stores, by resource. Opened on first use, closed when the resource stops.
@@ -1241,12 +1246,13 @@ fn natives(sh: &Rc<Shared>, lua: &Lua, me: &str) -> mlua::Result<Table> {
     let c = ctx.clone();
     n.set("execute", lua.create_function(move |_, line: String| {
         let (sh, _) = c()?;
-        sh.commands_out.borrow_mut().push(line);
+        sh.commands_out.borrow_mut().push(ConsoleCall::Line(line));
         Ok(())
     })?)?;
 
     let c = ctx.clone();
-    n.set("convar", lua.create_function(move |_, name: String| Ok(c()?.0.convars.borrow().get(&name).cloned()))?)?;
+    n.set("convar", lua.create_function(move |_, name: String| Ok(c()?.0.convars.borrow().get(&name).map(str::to_string)))?)?;
+    convar::install(&n, lua, &ctx, sh.side)?;
 
     let c = ctx.clone();
     n.set("invoking", lua.create_function(move |_, ()| {
@@ -1830,6 +1836,7 @@ impl Host {
         reg.handlers.retain(|_, l| !l.is_empty());
         reg.connecting.retain(|(n, i)| !(*n == r.name && *i == id));
         reg.state_handlers.retain(|(i, n, ..)| !(*i == id && *n == r.name));
+        reg.convar_handlers.retain(|(i, n, _)| !(*i == id && *n == r.name));
         reg.exports.retain(|(n, _), i| !(*n == r.name && *i == id));
         reg.commands.retain(|_, (n, i, _)| !(*n == r.name && *i == id));
         r.forget(id);
@@ -1916,6 +1923,13 @@ impl Host {
         let (sh, r, id) = self.own(res)?;
         let nonempty = |s: Option<String>| s.filter(|s| !s.is_empty());
         sh.reg.borrow_mut().state_handlers.push((id, r.name.clone(), nonempty(key), nonempty(bag)));
+        Ok(id)
+    }
+
+    /// `AddConvarChangeListener` for `res`; the engine calls it through [`Foreign::call`] with `(name, nil)`.
+    pub fn add_convar_handler(&self, res: &str, filter: Option<String>) -> Result<u64, String> {
+        let (sh, r, id) = self.own(res)?;
+        sh.reg.borrow_mut().convar_handlers.push((id, r.name.clone(), convar::Filter::new(filter)));
         Ok(id)
     }
 
@@ -2337,8 +2351,8 @@ impl Engine {
         })
     }
 
-    /// Console lines from `ExecuteCommand` since the last call, in order.
-    pub fn take_commands(&mut self) -> Vec<String> {
+    /// What `ExecuteCommand` and `SetConvar` ask of the console since the last call, in order.
+    pub fn take_console_calls(&mut self) -> Vec<ConsoleCall> {
         std::mem::take(&mut self.sh.commands_out.borrow_mut())
     }
 
@@ -2773,7 +2787,7 @@ impl Runtime for Engine {
     }
 
     fn convar(&mut self, name: &str, value: &str) {
-        self.sh.convars.borrow_mut().insert(name.to_string(), value.to_string());
+        self.convar_changed(name, Some(value));
     }
 
     fn command(&self, name: &str) -> Option<bool> {

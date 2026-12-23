@@ -29,7 +29,7 @@ namespace CitizenFX.Core.Host
 
     internal static class Runtime
     {
-        public const uint Version = 2;
+        public const uint Version = 3;
 
         private static Stream _in = Stream.Null;
         private static Stream _out = Stream.Null;

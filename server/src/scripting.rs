@@ -34,9 +34,10 @@ use std::sync::mpsc;
 
 use revived_net::proto::netevent::unpack;
 use revived_net::proto::{BagId, Value};
-use sixm_lua::{Bag, ConnectOutcome, LuaRuntime, ScriptValue};
+use sixm_lua::{Bag, ConnectOutcome, ConsoleCall, ConvarKind, LuaRuntime, ScriptValue};
 
 use crate::console::{Console, Source};
+use crate::convar::Kind;
 use crate::delivery::ClientResource;
 use crate::netevent::EventTarget;
 use crate::statebag::StateChange;
@@ -108,6 +109,8 @@ pub struct Scripting {
     pub captures: crate::captures::Captures,
     /// SixM v0.6: the permissions revision and players `IsPlayerAceAllowed`'s copy of the access list was made for.
     ace_key: Option<(u64, Vec<(u8, String)>)>,
+    /// SixM v0.4: the convars' revision the server was last given.
+    convars_at: u64,
 }
 
 /// SixM v0.6: `IsPlayerAceAllowed`'s copy of the access list and each player's principals.
@@ -133,7 +136,7 @@ impl Scripting {
         });
         // SixM v0.2 (protocol 7): hits, explosions and projectiles wait for the scripts' verdict (one pass).
         server.set_script_gate(true);
-        Self { changes: rx, unregistered_events: 0, malformed_events: 0, client_sig: Vec::new(), world: Default::default(), now_us: 0, deferrals: false, http: None, assets: None, audit: None, captures: Default::default(), ace_key: None }
+        Self { changes: rx, unregistered_events: 0, malformed_events: 0, client_sig: Vec::new(), world: Default::default(), now_us: 0, deferrals: false, http: None, assets: None, audit: None, captures: Default::default(), ace_key: None, convars_at: 0 }
     }
 
     /// SixM v0.4: passes requests from `rx` to resources' `SetHttpHandler` handlers on every pump.
@@ -207,6 +210,7 @@ impl Scripting {
 
     pub fn pump(&mut self, console: &mut Console<LuaRuntime>, server: &mut Server, now_ms: Option<u64>) -> Vec<String> {
         let mut out = Vec::new();
+        self.sync_convars(console, server);
         // SixM v0.3 (protocol 9): server scripts' voice natives reach the server's channels.
         if let Some(m) = &mut console.resources {
             if !m.runtime_mut().has_voice_host() {
@@ -476,12 +480,27 @@ impl Scripting {
                     }
                 }
             }
-            let lines = rt.take_commands();
-            for line in lines {
-                busy = true;
-                for l in console.run(Source::Script, &line) {
-                    out.push(format!("ExecuteCommand {line:?}: {l}"));
+            let calls = rt.take_console_calls();
+            busy |= !calls.is_empty();
+            for call in calls {
+                match call {
+                    ConsoleCall::Line(line) => {
+                        for l in console.run(Source::Script, &line) {
+                            out.push(format!("ExecuteCommand {line:?}: {l}"));
+                        }
+                    }
+                    ConsoleCall::SetConvar { resource, kind, name, value } => {
+                        let (kind, what) = match kind {
+                            ConvarKind::Server => (Kind::Server, "SetConvar"),
+                            ConvarKind::Replicated => (Kind::Replicated, "SetConvarReplicated"),
+                            ConvarKind::ServerInfo => (Kind::ServerInfo, "SetConvarServerInfo"),
+                        };
+                        out.extend(console.script_convar(kind, &name, &value).iter().map(|l| format!("[{resource}] {what} {name:?}: {l}")));
+                    }
                 }
+            }
+            if let Some(m) = &mut console.resources {
+                m.runtime_mut().convars_settled();
             }
             if !busy {
                 break;
@@ -493,6 +512,7 @@ impl Scripting {
             self.record_audits(server, audits, &mut out);
             out.extend(m.runtime_mut().take_log().iter().map(ToString::to_string));
         }
+        self.sync_convars(console, server); // before the resources that read them
         self.sync_client_resources(console, server, &mut out);
         // SixM v0.4: running resources' files and stream/ folders for players to download.
         if let (Some(a), Some(m)) = (&mut self.assets, &console.resources) {
@@ -575,6 +595,16 @@ impl Scripting {
                     out.push(e);
                 }
             }
+        }
+    }
+
+    /// SixM v0.4 (protocol 28): gives the server the convars players may read and its public details, when any changed.
+    fn sync_convars(&mut self, console: &Console<LuaRuntime>, server: &mut Server) {
+        let vars = &console.convars;
+        if vars.revision() != self.convars_at {
+            self.convars_at = vars.revision();
+            server.set_client_convars(vars.replicated().map(|c| (c.name.as_str(), c.value.as_str())), self.now_us);
+            server.set_info_vars(vars.server_info().map(|c| (c.name.clone(), c.value.clone())).collect());
         }
     }
 

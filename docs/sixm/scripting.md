@@ -79,7 +79,7 @@ the server log as `[hello] ...`.
 | Events | `AddEventHandler` (returns a handle), `RemoveEventHandler`, `RegisterNetEvent`/`RegisterServerEvent`, `TriggerEvent`, `TriggerClientEvent(name, playerId or -1, ...)`, `TriggerLatentClientEvent(name, playerId or -1, bps, ...)`, SixM's `SixM.GetLatentEventProgress(id)` and `SixM.CancelLatentEvent(id)`, `CancelEvent`, `WasEventCanceled`, the `source` global |
 | Exports | `exports('name', fn)` to offer one, `exports.resource:name(...)` or `exports['resource'].name(...)` to call one |
 | Commands | `RegisterCommand(name, fn(source, args, rawCommand), restricted)`, `ExecuteCommand(line)` |
-| Convars | `GetConvar(name, default)`, `GetConvarInt(name, default)` |
+| Convars | `GetConvar(name, default)`, `GetConvarInt`, `GetConvarFloat`, `GetConvarBool`, `AddConvarChangeListener(filter, fn(name, reserved))`, `RemoveConvarChangeListener(cookie)`, and on the server `SetConvar(name, value)`, `SetConvarReplicated`, `SetConvarServerInfo` |
 | State bags | `GlobalState.key`, `GlobalState:set(key, value, replicated)`, `Player(id).state` and server Lua `Entity(handle).state` (same), server JavaScript `Entity(handle).state` (reads only), `AddStateBagChangeHandler(key, bagName, fn(bagName, key, value, reserved, replicated))`, `RemoveStateBagChangeHandler` |
 | Players and resources | `GetPlayers` (IDs as strings), `GetPlayerName`, `GetPlayerIdentifiers`, `GetNumPlayerIdentifiers`, `GetPlayerIdentifier`, `GetPlayerIdentifierByType`, `DropPlayer(source, reason)` ([admin.md](admin.md)), `IsPlayerAceAllowed(source, object)` ([admin-menu.md](admin-menu.md#new-script-functions)), `SixM.AuditLog`, `GetCurrentResourceName`, `GetInvokingResource`, `GetResourceState` |
 | Entities | `CreateVehicle`, `CreateVehicleServerSetter`, `CreatePed`, `CreateObject`/`CreateObjectNoOffset`, `DeleteEntity`, `DoesEntityExist`, `GetEntityCoords`, `SetEntityCoords`, `GetEntityHeading`, `SetEntityHeading`, `GetEntityModel`, `GetEntityType`, `GetPlayerPed`, `NetworkGetNetworkIdFromEntity`, `NetworkGetEntityFromNetworkId`, `NetworkGetEntityOwner`, `GetHashKey`, `vector3` |
@@ -157,7 +157,13 @@ How SixM applies them:
 - **`DropPlayer`** removes the player after the script yields; the player sees the reason, and
   `playerDropped` gets `dropped by a script: <reason>`. An unknown ID does nothing.
   `GetPlayerIdentifiers` returns `sixm:<hex>` then `ip:<address>`.
-- **Convars.** Scripts read every convar set by `set`, `setr` or `sets`.
+- **Convars.** Server scripts read every convar, and client scripts those set with `setr` or `SetConvarReplicated`
+  (protocol 28), from their first line. Names ignore case. `GetConvarBool` takes `true` and `1`, `false` and `0`; anything
+  else reads as the default. `SetConvar`, `SetConvarReplicated` and `SetConvarServerInfo` do what `set`, `setr` and `sets` do,
+  with [the same limits](console.md#who-reads-a-convar): the last one decides who reads the convar, so `SetConvar` on a
+  replicated one takes it away from clients. A script reads back what it wrote at once. A write the server refuses, such
+  as `sixm_http*` or `sv_maxClients`, is logged, and scripts read the old value again. A listener runs after the value
+  changed, on the side it was added; its filter is a name, a pattern such as `hud:*`, or nil for all.
 - **State bags.** Reads see the server's value. Writes replicate unless
   `:set(key, value, false)` says otherwise. Values are nil (removes the key), booleans,
   numbers and strings: the protocol has no tables yet, so a table is an error. A write the
@@ -894,7 +900,7 @@ A change that adds a native adds it to the JavaScript typings, then rewrites the
 - Client natives beyond the [game control groups](#game-control-on-the-client), handles for other
   players' peds and the game's own entities, client `Entity(...).state`, client KVP. Browser UI (`ui_page`, `SendNUIMessage`, NUI callbacks and focus) and pages on screens in the world (`CreateDui`) are in [nui.md](nui.md).
   GPS routes to blips and large message screens.
-- `Citizen.Await`, `ClearTimeout`, `SetConvar`, and server game
+- `Citizen.Await`, `ClearTimeout`, and server game
   natives beyond the entity, player and routing functions above (health, weapons, vehicles, time,
   weather). Script entities exist on the server and in its network IDs, but the game client doesn't
   spawn network entities yet.

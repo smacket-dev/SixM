@@ -20,6 +20,14 @@ declare function on(eventName: 'playerConnecting', callback: SixMConnectingHandl
 declare function addEventListener(eventName: 'playerConnecting', callback: SixMConnectingHandler): SixMConnectingHandler;
 declare function AddEventHandler(eventName: 'playerConnecting', callback: SixMConnectingHandler): SixMConnectingHandler;
 
+// Convars (docs/sixm/console.md). The last write decides who may read the convar.
+/** As the console's `set`: only the server's scripts read it. */
+declare function SetConvar(name: string, value: string): void;
+/** As `setr`: clients' scripts may read it too. Never for secrets. */
+declare function SetConvarReplicated(name: string, value: string): void;
+/** As `sets`: part of the server's public details. Never for secrets. */
+declare function SetConvarServerInfo(name: string, value: string): void;
+
 // Players.
 /** Connected players' server IDs, as strings. */
 declare function getPlayers(): string[];
