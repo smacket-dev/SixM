@@ -407,9 +407,15 @@ repository access and does not publish releases.
 1. Set the workspace version, and the launcher's if it changed. Head the first sections of `CHANGELOG.md` and
    `KNOWN-ISSUES.md` with the new version. The release notes show the changelog section up to its first `###`
    heading, so say there what was not checked in game.
-2. Run the **SixM release** workflow on the branch with the new revision and `publish` off. It runs the tests and
-   builds the Windows and Linux archives from that commit.
-3. After the merge, run it on `main` with `publish` on. It builds again, attests where the archives were built and
+2. Run **SixM release** on the branch with `publish` off. For 0.0.x enter the numeric revision.
+   For a stable candidate enter the exact workspace version, for example `0.2.1`.
+   The workflow tests both platforms, compares the server BUILD.txt files to the requested
+   version, checks the Windows digest against the notes and records both hashes in the run summary.
+   Run `python tools/sixm/test_release_pair.py` with Python 3.11+ to test those checks locally.
+3. For 0.0.x prereleases only, after the merge run it on `main` with `publish` on.
+   Stable requests with publication enabled fail before building while the
+   [signed-in update and rollback checks](ROADMAP.md) are outstanding.
+   The prerelease run builds again, attests where the archives were built and
    uploads a draft, downloads it again to compare every file, then publishes it as a prerelease with its tag. It never replaces a published version.
 4. Record the release in the [history](evidence/history.md).
 
