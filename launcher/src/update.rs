@@ -123,7 +123,11 @@ pub fn parse_releases(json: &str) -> Result<Vec<Release>, String> {
 
 /// The newest release for the channel (`test`: pre-releases count too).
 pub fn latest(list: &[Release], test: bool) -> Option<&Release> {
-    list.iter().filter(|r| test || !r.prerelease).filter(|r| r.mod_version().is_some()).max_by_key(|r| crate::sixm_version::SixmVersion::of_release(r)) // SixM: -sixm.<n> counts
+    list.iter()
+        .filter_map(|r| crate::sixm_version::SixmVersion::of_release(r).map(|v| (v, r)))
+        .filter(|(v, r)| test || (!r.prerelease && v.pre.is_empty()))
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, r)| r)
 }
 
 fn curl() -> std::process::Command {
@@ -659,6 +663,36 @@ mod tests {
         let bad = format!("{}  mods/revived-0.0.81-lan.dll\n", sha256_bytes(b"something else"));
         std::fs::write(&zip, zip_of(&[("mods/revived-0.0.81-lan.dll", dll), ("SHA256SUMS.txt", bad.as_bytes())])).unwrap();
         assert!(unpack(&zip).unwrap().verified(is_mod_file).unwrap_err().contains("doesn't match"));
+    }
+
+    #[test]
+    fn release_candidate_upgrade_and_rollback_keep_distinct_versions() {
+        use crate::sixm_version::SixmVersion;
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let versions = temp.path().join("versions");
+        let installed = || SixmVersion::of_dll(crate::join::find_dll(&home.join("mods")).as_deref());
+        let rc = "mods/sixm-1.0.0-rc.10-lan.dll";
+        let stable = "mods/sixm-1.0.0-lan.dll";
+        install_mod(&home, &[(rc, b"candidate")]).unwrap();
+        let settings = home.join("mods/revived.toml");
+        std::fs::write(&settings, b"legacy settings").unwrap();
+        let before = installed();
+        assert_eq!(before.to_string(), "1.0.0-rc.10");
+        back_up(&home, &versions, "mod", &before.to_string(), &is_mod_file).unwrap();
+        install_mod(&home, &[(stable, b"stable")]).unwrap();
+        let current = installed();
+        assert!(current > before);
+        assert_eq!(current.to_string(), "1.0.0");
+        assert!(!home.join(rc).exists());
+        let saved = kept(&versions, "mod").pop().unwrap();
+        assert_eq!(saved.version, before.to_string());
+        roll_back_mod(&home, &versions, &current.to_string(), &saved).unwrap();
+        assert_eq!(installed(), before);
+        assert_eq!(std::fs::read(home.join(rc)).unwrap(), b"candidate");
+        assert!(!home.join(stable).exists());
+        assert_eq!(std::fs::read(settings).unwrap(), b"legacy settings");
+        assert!(kept(&versions, "mod").iter().any(|k| k.version == "1.0.0"));
     }
 
     #[test]

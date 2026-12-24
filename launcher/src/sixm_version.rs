@@ -1,5 +1,6 @@
-//! SixM: SixM's release versions, `<upstream a.b.c>-sixm.<n>`. A SixM-only release built on the same upstream version
-//! only differs in `n`, so the updater compares these instead of the bare triple that `update::parse_version` reads.
+//! The updater bridges legacy 0.0.x-sixm.N revisions and SemVer releases.
+//! Legacy revisions sort above the corresponding upstream build. For newer
+//! versions, prereleases sort below stable and build metadata has no precedence.
 //!
 //! Where `n` is read from:
 //! - a release: its tag (`v0.0.91-sixm.2`) or else its name (`SixM 0.0.91-sixm.2`);
@@ -12,33 +13,52 @@ use crate::update::Release;
 use std::fmt;
 use std::path::Path;
 
-/// An upstream version plus SixM's build number on top of it. Orders by upstream first, then `sixm`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// Field order defines precedence. Only 0.0.x legacy builds carry a revision.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SixmVersion {
     pub upstream: [u16; 3],
+    pub pre: semver::Prerelease,
     pub sixm: u16,
 }
 
 impl SixmVersion {
-    /// The first `a.b.c[-sixm.n]` in `s`.
+    /// Read a release tag, title or installed client filename.
     pub fn parse(s: &str) -> Option<Self> {
         let start = s.find(|c: char| c.is_ascii_digit())?;
-        let mut rest = &s[start..];
-        let mut upstream = [0u16; 3];
-        for (i, x) in upstream.iter_mut().enumerate() {
-            if i > 0 {
-                rest = rest.strip_prefix('.')?;
+        let token = s[start..].split_whitespace().next()?;
+        // Only strip packaging suffixes from DLL names. A tag ending in
+        // "-lan" is a prerelease in its own right.
+        let token = if crate::brand::dll_rest(s).is_some() && token.to_ascii_lowercase().ends_with(".dll") {
+            let stem = &token[..token.len() - 4];
+            if stem.to_ascii_lowercase().ends_with("-lan") { &stem[..stem.len() - 4] } else { stem }
+        } else {
+            token
+        };
+        // Only a complete legacy suffix is a revision. In particular,
+        // "-sixm.7-rc.1" must never be offered on the stable channel.
+        if let Some((core, suffix)) = token.split_once('-') {
+            if core.starts_with("0.0.") && suffix.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("sixm.")) {
+                let digits = &suffix[5..];
+                if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                    let patch = core.strip_prefix("0.0.")?.parse().ok()?;
+                    let sixm = digits.parse().ok()?;
+                    return Some(Self { upstream: [0, 0, patch], sixm, ..Self::default() });
+                }
             }
-            let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
-            *x = rest[..end].parse().ok()?;
-            rest = &rest[end..];
         }
-        Some(Self { upstream, sixm: sixm_suffix(rest) })
+        let version = semver::Version::parse(token).ok()?;
+        let upstream = [version.major.try_into().ok()?, version.minor.try_into().ok()?, version.patch.try_into().ok()?];
+        Some(Self { upstream, pre: version.pre, sixm: 0 })
     }
 
     /// The release's version: from the tag, or else the name.
     pub fn of_release(r: &Release) -> Option<Self> {
-        Self::parse(&r.tag).or_else(|| Self::parse(&r.name))
+        // A malformed version tag must not become stable via its display name.
+        if r.tag.trim_start_matches(['v', 'V']).starts_with(|c: char| c.is_ascii_digit()) {
+            Self::parse(&r.tag)
+        } else {
+            Self::parse(&r.tag).or_else(|| Self::parse(&r.name))
+        }
     }
 
     /// The installed mod's version, from its DLL's name (`revived-0.0.91-sixm.2-lan.dll`). Default (0.0.0) when none.
@@ -56,6 +76,9 @@ impl fmt::Display for SixmVersion {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let [a, b, c] = self.upstream;
         write!(f, "{a}.{b}.{c}")?;
+        if !self.pre.is_empty() {
+            write!(f, "-{}", self.pre)?;
+        }
         if self.sixm > 0 {
             write!(f, "-sixm.{}", self.sixm)?;
         }
@@ -63,16 +86,7 @@ impl fmt::Display for SixmVersion {
     }
 }
 
-/// `n` from text that starts right after the upstream version: `-sixm.2...` -> 2, anything else -> 0.
-fn sixm_suffix(rest: &str) -> u16 {
-    let Some(tail) = rest.get(..6).filter(|p| p.eq_ignore_ascii_case("-sixm.")).map(|_| &rest[6..]) else {
-        return 0;
-    };
-    let end = tail.find(|c: char| !c.is_ascii_digit()).unwrap_or(tail.len());
-    tail[..end].parse().unwrap_or(0)
-}
-
-/// SixM's build number in a client DLL's name, 0 when it has none: the tie-break after `join::dll_version`.
+/// SixM's legacy build number in a client DLL's name, 0 when it has none.
 pub fn dll_sixm(name: &str) -> u16 {
     SixmVersion::parse(name).map(|v| v.sixm).unwrap_or(0)
 }
@@ -88,15 +102,58 @@ mod tests {
 
     #[test]
     fn parses_tags_names_and_dlls() {
-        assert_eq!(v("v0.0.91-sixm.2"), SixmVersion { upstream: [0, 0, 91], sixm: 2 });
-        assert_eq!(v("SixM 0.0.91-sixm.2"), SixmVersion { upstream: [0, 0, 91], sixm: 2 });
-        assert_eq!(v("SixM 0.0.91-SIXM.12 (test)"), SixmVersion { upstream: [0, 0, 91], sixm: 12 });
-        assert_eq!(v("revived-0.0.91-sixm.2-lan.dll"), SixmVersion { upstream: [0, 0, 91], sixm: 2 });
-        assert_eq!(v("revived-0.0.91-lan.dll"), SixmVersion { upstream: [0, 0, 91], sixm: 0 });
-        assert_eq!(v("v0.0.91"), SixmVersion { upstream: [0, 0, 91], sixm: 0 });
-        assert_eq!(v("0.0.91-sixm."), SixmVersion { upstream: [0, 0, 91], sixm: 0 });
+        assert_eq!(v("v0.0.91-sixm.2"), SixmVersion { upstream: [0, 0, 91], sixm: 2, ..Default::default() });
+        assert_eq!(v("SixM 0.0.91-sixm.2"), SixmVersion { upstream: [0, 0, 91], sixm: 2, ..Default::default() });
+        assert_eq!(v("SixM 0.0.91-SIXM.12 (test)"), SixmVersion { upstream: [0, 0, 91], sixm: 12, ..Default::default() });
+        assert_eq!(v("revived-0.0.91-sixm.2-lan.dll"), SixmVersion { upstream: [0, 0, 91], sixm: 2, ..Default::default() });
+        assert_eq!(v("revived-0.0.91-lan.dll"), SixmVersion { upstream: [0, 0, 91], sixm: 0, ..Default::default() });
+        assert_eq!(v("v0.0.91"), SixmVersion { upstream: [0, 0, 91], sixm: 0, ..Default::default() });
+        assert_eq!(SixmVersion::parse("0.0.91-sixm."), None);
         assert_eq!(SixmVersion::parse("nothing"), None);
         assert_eq!(SixmVersion::parse("0.91"), None);
+    }
+
+    #[test]
+    fn bridge_order_and_metadata() {
+        assert!(v("0.1.0-alpha.1") > v("0.0.92-sixm.100"));
+        assert!(v("1.0.0-rc.10") > v("1.0.0-rc.2"));
+        assert!(v("1.0.0") > v("1.0.0-rc.10"));
+        assert_eq!(v("1.0.0+build.4"), v("1.0.0+build.9"));
+        assert_eq!(v("sixm-1.0.0-rc.2-LAN.DLL").to_string(), "1.0.0-rc.2");
+        assert_eq!(v("v1.0.0-lan").to_string(), "1.0.0-lan");
+        assert!(!v("0.0.92-sixm.7-rc.1").pre.is_empty());
+    }
+
+    #[test]
+    fn stable_channel_checks_tag_and_github_flag_independently() {
+        let release = |tag: &str, prerelease| Release {
+            tag: tag.into(), name: "SixM 2.0.0".into(), prerelease,
+            notes: "Launcher 3.0.8".into(), ..Default::default()
+        };
+        let list = [
+            release("v1.0.0-rc.01", false),
+            release("v0.0.99-sixm.", false),
+            release("v0.1.0-rc.10", false),
+            release("v0.1.0-rc.2", true),
+            release("v0.0.92-sixm.7", false),
+        ];
+        assert_eq!(crate::update::latest(&list, false).unwrap().tag, "v0.0.92-sixm.7");
+        assert_eq!(crate::update::latest(&list, true).unwrap().tag, "v0.1.0-rc.10");
+        let list = [release("v0.2.0", true), release("v0.1.0", false), release("v0.1.0-rc.10", false)];
+        let stable = crate::update::latest(&list, false).unwrap();
+        assert_eq!(stable.tag, "v0.1.0");
+        assert_eq!(stable.launcher_version(), Some([3, 0, 8]));
+        assert_eq!(crate::update::latest(&list, true).unwrap().tag, "v0.2.0");
+    }
+
+    #[test]
+    fn mixed_folder_follows_release_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["revived-0.0.92-sixm.7-lan.dll", "sixm-0.1.0-rc.2-lan.dll",
+                     "sixm-0.1.0-rc.10-lan.dll", "sixm-0.1.0-lan.dll"] {
+            std::fs::write(dir.path().join(file), b"fixture").unwrap();
+            assert_eq!(crate::join::find_dll(dir.path()).unwrap(), dir.path().join(file));
+        }
     }
 
     #[test]
