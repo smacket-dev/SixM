@@ -514,9 +514,16 @@ pub fn stage_launcher(exe: &Path, new: &[u8]) -> std::io::Result<PathBuf> {
 }
 
 pub(crate) fn stage_launcher_in(exe: &Path, new: &[u8], config: &Path) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    if new.is_empty() {
+        return Err(std::io::Error::other("Empty launcher update"));
+    }
     let staged = staged_launcher(exe);
-    std::fs::write(&staged, new)?;
-    write_swap(&staged, exe, config)
+    let mut file = tempfile::NamedTempFile::new_in(staged.parent().unwrap_or(Path::new(".")))?;
+    file.write_all(new)?;
+    file.as_file().sync_all()?;
+    file.persist(&staged).map_err(|e| e.error)?;
+    write_swap(config)
 }
 
 /// Where [`stage_launcher`] puts the new exe: beside the running one.
@@ -524,10 +531,10 @@ fn staged_launcher(exe: &Path) -> PathBuf {
     exe.parent().unwrap_or(Path::new(".")).join("SixM-Launcher.new.exe") // SixM: name
 }
 
-fn write_swap(staged: &Path, exe: &Path, config: &Path) -> std::io::Result<PathBuf> {
+fn write_swap(config: &Path) -> std::io::Result<PathBuf> {
     let script = config.join("swap-launcher.cmd");
     std::fs::create_dir_all(config)?;
-    std::fs::write(&script, swap_script(std::process::id(), staged, exe))?;
+    std::fs::write(&script, swap_script(std::process::id()))?;
     Ok(script)
 }
 
@@ -539,14 +546,13 @@ pub fn resume_staged(exe: &Path) -> Option<std::io::Result<PathBuf>> {
 
 fn resume_staged_in(exe: &Path, config: &Path) -> Option<std::io::Result<PathBuf>> {
     let staged = staged_launcher(exe);
-    staged.is_file().then(|| write_swap(&staged, exe, config))
+    staged.is_file().then(|| write_swap(config))
 }
 
 /// SixM: the swap script's text. Windows tools are named by full path, because a PATH with Git's `usr\bin`
 /// first runs the Unix `find`, which skipped the wait and left the old launcher in place. The move is
 /// retried for about 20 seconds in case the exe is still held, and the launcher starts either way.
-fn swap_script(pid: u32, staged: &Path, exe: &Path) -> String {
-    let (staged, exe) = (staged.display(), exe.display());
+fn swap_script(pid: u32) -> String {
     format!(
         "@echo off\r\n\
          set \"SYS=%SystemRoot%\\System32\"\r\n\
@@ -554,23 +560,51 @@ fn swap_script(pid: u32, staged: &Path, exe: &Path) -> String {
          \"%SYS%\\tasklist.exe\" /nh /fi \"PID eq {pid}\" | \"%SYS%\\find.exe\" \" {pid} \" >nul && (\"%SYS%\\ping.exe\" -n 2 127.0.0.1 >nul & goto wait)\r\n\
          set /a tries=0\r\n\
          :move\r\n\
-         move /y \"{staged}\" \"{exe}\" >nul 2>&1 && goto start\r\n\
+         move /y \"%SIXM_STAGED%\" \"%SIXM_LAUNCHER%\" >nul 2>&1 && goto start\r\n\
          set /a tries+=1\r\n\
          if %tries% lss 20 (\"%SYS%\\ping.exe\" -n 2 127.0.0.1 >nul & goto move)\r\n\
          :start\r\n\
-         start \"\" \"{exe}\"\r\n"
+         start \"\" \"%SIXM_LAUNCHER%\"\r\n"
     )
 }
 
-/// Starts the swap script (Windows; does nothing elsewhere).
-pub fn run_swap(script: &Path) {
+/// Keep paths out of batch source so Unicode, literal percent signs and
+/// shell metacharacters in the installation directory survive a restart.
+#[cfg(windows)]
+fn swap_command(script: &Path, exe: &Path) -> std::io::Result<std::process::Command> {
+    use std::os::windows::process::CommandExt;
+    if script.file_name() != Some(std::ffi::OsStr::new("swap-launcher.cmd")) {
+        return Err(std::io::Error::other("Unexpected launcher update script"));
+    }
+    let staged = staged_launcher(exe);
+    for path in [script, &staged] {
+        let meta = std::fs::symlink_metadata(path)?;
+        if !meta.is_file() || crate::mod_install::is_link(&meta) || meta.len() == 0 {
+            return Err(std::io::Error::other("Missing or invalid launcher update file"));
+        }
+    }
+    let root = std::env::var_os("SystemRoot").ok_or_else(|| std::io::Error::other("Missing SystemRoot"))?;
+    let mut cmd = std::process::Command::new(PathBuf::from(root).join("System32").join("cmd.exe"));
+    cmd.args(["/d", "/v:off", "/c", "swap-launcher.cmd"])
+        .current_dir(script.parent().unwrap_or(Path::new(".")))
+        .env("SIXM_STAGED", staged)
+        .env("SIXM_LAUNCHER", exe)
+        .creation_flags(0x0800_0000);
+    Ok(cmd)
+}
+
+/// Only close the running launcher once Windows accepts the restart request.
+pub fn run_swap(script: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("cmd.exe").arg("/c").arg(script).creation_flags(0x0800_0000).spawn();
+        swap_command(script, &std::env::current_exe()?)?.spawn()?;
+        Ok(())
     }
     #[cfg(not(windows))]
-    let _ = script;
+    {
+        let _ = script;
+        Err(std::io::Error::other("Launcher restart requires Windows"))
+    }
 }
 
 #[cfg(test)]
@@ -795,6 +829,21 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_restart_keeps_the_existing_launcher() {
+        let t = tempfile::tempdir().unwrap();
+        let exe = t.path().join("SixM-Launcher.exe");
+        std::fs::write(&exe, b"current").unwrap();
+        let script = stage_launcher_in(&exe, b"complete", t.path()).unwrap();
+        assert!(stage_launcher_in(&exe, b"", t.path()).is_err());
+        assert_eq!(std::fs::read(staged_launcher(&exe)).unwrap(), b"complete");
+        std::fs::remove_file(staged_launcher(&exe)).unwrap();
+        #[cfg(windows)]
+        assert!(swap_command(&script, &exe).is_err());
+        assert!(script.is_file());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"current");
+    }
+
+    #[test]
     fn a_staged_launcher_is_resumed_by_the_next_run() {
         let t = tempfile::tempdir().unwrap();
         let (exe, config) = (t.path().join("SixM-Launcher.exe"), t.path().join("config"));
@@ -806,7 +855,7 @@ mod tests {
         let script = resume_staged_in(&exe, &config).unwrap().unwrap();
         let text = std::fs::read_to_string(&script).unwrap();
         assert!(text.contains(&format!("\"PID eq {}\"", std::process::id())), "waits for this run");
-        assert!(text.contains(&staged_launcher(&exe).display().to_string()));
+        assert!(text.contains("%SIXM_STAGED%"));
     }
 
     #[test]
@@ -865,7 +914,8 @@ mod tests {
     fn swap_script_waits_with_unix_tools_first_on_path() {
         let t = tempfile::tempdir().unwrap();
         let sys = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
-        let (exe, staged) = (t.path().join("Old-Launcher.exe"), t.path().join("Old-Launcher.new.exe"));
+        let exe = t.path().join("Old-Launcher.exe");
+        let staged = staged_launcher(&exe);
         std::fs::copy(sys.join("ping.exe"), &exe).unwrap();
         std::fs::copy(sys.join("ping.exe"), &staged).unwrap();
         std::fs::write(&staged, [std::fs::read(&staged).unwrap(), b"new".to_vec()].concat()).unwrap();
@@ -876,10 +926,10 @@ mod tests {
             std::fs::write(decoys.join(tool), "@exit /b 1\r\n").unwrap();
         }
         let mut running = std::process::Command::new(&exe).args(["-n", "4", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
-        let script = t.path().join("swap.cmd");
-        std::fs::write(&script, swap_script(running.id(), &staged, &exe)).unwrap();
+        let script = t.path().join("swap-launcher.cmd");
+        std::fs::write(&script, swap_script(running.id())).unwrap();
         let path = format!("{};{}", decoys.display(), std::env::var("PATH").unwrap_or_default());
-        let status = std::process::Command::new("cmd.exe").arg("/c").arg(&script).env("PATH", path).status().unwrap();
+        let status = swap_command(&script, &exe).unwrap().env("PATH", path).status().unwrap();
         assert!(status.success());
         assert!(running.try_wait().unwrap().is_some(), "the swap waited for the running exe to end");
         assert!(!staged.exists(), "the staged launcher was moved into place");
