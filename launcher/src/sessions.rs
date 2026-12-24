@@ -79,8 +79,12 @@ pub struct Stats {
     /// When it first joined (seconds since load).
     pub joined_at: Option<f64>,
     pub refused: Option<String>,
-    /// The server closed the session or went silent.
-    pub dropped: bool,
+    /// Total time connected, excluding time spent offline after a disconnect.
+    pub connected_seconds: f64,
+    /// The last client-reported disconnect, including the older generic message.
+    pub disconnect: Option<String>,
+    /// None when the log contains no joined world-state sample.
+    pub world_observed: Option<bool>,
     pub ping_min: Option<f64>,
     pub ping_max: Option<f64>,
     pub ping_avg: Option<f64>,
@@ -95,9 +99,8 @@ pub struct Stats {
 }
 
 impl Stats {
-    /// Seconds spent joined (to the last line).
     pub fn joined_seconds(&self) -> Option<f64> {
-        self.joined_at.map(|j| (self.seconds - j).max(0.0))
+        self.joined_at.map(|_| self.connected_seconds)
     }
 
     pub fn sync_total(&self) -> u64 {
@@ -127,6 +130,7 @@ fn quoted(s: &str) -> Vec<String> {
 
 pub fn parse_log(text: &str) -> Stats {
     let mut st = Stats::default();
+    let mut connected_since = None;
     let mut others: BTreeSet<String> = BTreeSet::new();
     let (mut ping_sum, mut seen) = (0.0, BTreeSet::new());
     // Counters the client keeps for the whole session (take the largest) and per-5-s ones (add up).
@@ -154,12 +158,19 @@ pub fn parse_log(text: &str) -> Stats {
                 // The join itself: `joined as #2; already in: [...]`.
                 st.player_id = id.trim().parse().ok();
                 st.joined_at.get_or_insert(t);
+                connected_since.get_or_insert(t);
                 others = quoted(rest).into_iter().collect();
                 st.others.extend(others.iter().cloned());
-            } else if let Some(r) = number_after(v, "rtt ") {
+            } else {
+                if let Some((_, rest)) = v.split_once(", in world ") {
+                    match rest.split(',').next() {
+                        Some("true") => st.world_observed = Some(true),
+                        Some("false") => { st.world_observed.get_or_insert(false); }
+                        _ => {}
+                    }
+                }
                 // The 5-second summary: `joined as #2, in world true, ..., rtt 2.1 ms`.
-                if v.contains("rtt ") && !seen.contains(&(t.to_bits())) {
-                    seen.insert(t.to_bits());
+                if let Some(r) = number_after(v, "rtt ").filter(|_| seen.insert(t.to_bits())) {
                     st.ping_samples += 1;
                     ping_sum += r;
                     st.ping_min = Some(st.ping_min.map_or(r, |m: f64| m.min(r)));
@@ -186,8 +197,13 @@ pub fn parse_log(text: &str) -> Stats {
         } else if let Some(v) = msg.strip_prefix("refused by the server: ") {
             st.refused = Some(v.to_string());
             add_error(&mut st, msg);
-        } else if msg.starts_with("server closed the session") {
-            st.dropped = true;
+        } else if let Some(reason) = msg.strip_prefix("session closed: ")
+            .or_else(|| msg.starts_with("server closed the session").then_some(msg))
+        {
+            if let Some(start) = connected_since.take() {
+                st.connected_seconds += (t - start).max(0.0);
+            }
+            st.disconnect = Some(reason.chars().filter(|c| !c.is_control()).take(160).collect());
             add_error(&mut st, msg);
         } else if msg.starts_with("dedicated: ") {
             let n = |k: &str| number_after(msg, k).unwrap_or(0.0) as u64;
@@ -218,6 +234,9 @@ pub fn parse_log(text: &str) -> Stats {
             }
         }
         st.players_max = st.players_max.max(if st.joined_at.is_some() { others.len() + 1 } else { 0 });
+    }
+    if let Some(start) = connected_since {
+        st.connected_seconds += (st.seconds - start).max(0.0);
     }
     if st.ping_samples > 0 {
         st.ping_avg = Some(ping_sum / f64::from(st.ping_samples));
@@ -352,9 +371,46 @@ mod tests {
         assert_eq!(n("Slow ticks"), 2);
         assert_eq!(s.sync.iter().find(|c| c.what == "Slow ticks").unwrap().of, Some(597));
         assert_eq!(n("Game stalls"), 1);
-        assert!(s.dropped);
+        assert_eq!(s.disconnect.as_deref(), Some("server closed the session or went silent"));
+        assert_eq!(s.world_observed, Some(true));
         assert_eq!(s.error_count, 3, "{:?}", s.errors);
         assert_eq!(s.joined_seconds(), Some(20.0 - 1.544));
+    }
+
+    #[test]
+    fn client_disconnects_stop_the_session_clock() {
+        use revived_net::CloseReason;
+        for why in [CloseReason::Shutdown, CloseReason::Silent, CloseReason::Removed, CloseReason::Ended { reason: 9 }] {
+            let s = parse_log(&format!("[1] joined as #1; already in: []\n[5] session closed: {why}\n[16] closed as #1"));
+            assert_eq!(s.disconnect, Some(why.to_string()));
+            assert_eq!(s.joined_seconds(), Some(4.0));
+            assert_eq!(s.error_count, 1);
+            assert_eq!(s.world_observed, None);
+        }
+        let s = parse_log("[1] session closed: no network socket");
+        assert_eq!(s.disconnect.as_deref(), Some("no network socket"));
+        assert_eq!(s.joined_seconds(), None);
+    }
+
+    #[test]
+    fn distinguishes_network_join_from_world_entry_and_counts_rejoins() {
+        let log = "[1] joined as #1; already in: []\n[6] joined as #1, in world false, sent 0, snapshots 100, rtt -";
+        let s = parse_log(log);
+        assert_eq!(s.world_observed, Some(false));
+        assert_eq!(s.joined_seconds(), Some(5.0));
+        assert_eq!(s.ping_samples, 0);
+        let s = parse_log(&format!("{log}\n[7] session closed: the server shut down\n[10] joined as #2; already in: []\n\
+            [15] joined as #2, in world true, sent 2, snapshots 10, rtt -\n[20] joined as #2, in world false, sent 2, snapshots 12, rtt -"));
+        assert_eq!(s.joined_seconds(), Some(16.0));
+        assert_eq!(s.world_observed, Some(true));
+    }
+
+    #[test]
+    fn refusal_is_not_a_disconnect() {
+        let s = parse_log("[1] refused by the server: Full: try later\n[2] chat #3: session closed: no network socket");
+        assert_eq!(s.refused.as_deref(), Some("Full: try later"));
+        assert_eq!(s.disconnect, None);
+        assert_eq!(s.joined_seconds(), None);
     }
 
     #[test]
@@ -370,7 +426,8 @@ mod tests {
 fn real_log() {
     let p = std::env::var("REAL_LOG").unwrap();
     let s = parse_log(&String::from_utf8_lossy(&std::fs::read(p).unwrap()));
-    eprintln!("{:?} {:?} {:?} {} {:?}", s.version, s.server, s.name, s.seconds, s.joined_at);
-    eprintln!("ping {:?} {:?} {:?} n={} players {} {:?} errors {} {:#?}", s.ping_min, s.ping_avg, s.ping_max, s.ping_samples, s.players_max, s.others, s.error_count, s.errors);
+    eprintln!("build {:?}, duration {}, joined {:?}, world observed {:?}, disconnected {}",
+        s.version, s.seconds, s.joined_seconds(), s.world_observed, s.disconnect.is_some());
+    eprintln!("ping {:?} {:?} {:?} n={} players {} errors {}", s.ping_min, s.ping_avg, s.ping_max, s.ping_samples, s.players_max, s.error_count);
     for c in &s.sync { eprintln!("{} = {}", c.what, c.n); }
 }

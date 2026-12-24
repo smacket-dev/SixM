@@ -2128,6 +2128,9 @@ fn game_details(ui: &mut Ui, g: &sessions::Stats) {
         None => format!("{} (never joined)", duration(g.seconds)),
     };
     kv(ui, "Lasted", lasted);
+    if let Some(observed) = g.world_observed {
+        kv(ui, "Game world", if observed { "Entered" } else { "No entry recorded" }.into());
+    }
     let others: Vec<String> = g.others.iter().cloned().collect();
     kv(
         ui,
@@ -2156,8 +2159,8 @@ fn game_details(ui: &mut Ui, g: &sessions::Stats) {
     if let Some(r) = &g.refused {
         kv(ui, "Refused", r.clone());
     }
-    if g.dropped {
-        kv(ui, "Ended by", "the server closing or going silent".into());
+    if let Some(reason) = &g.disconnect {
+        kv(ui, "Last disconnect", reason.clone());
     }
     ui.add_space(4.0);
     ui.label(strong("Out of sync", 14.5, INK()));
