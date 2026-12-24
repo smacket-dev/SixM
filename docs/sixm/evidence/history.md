@@ -1,5 +1,7 @@
 # Test and release history
 
+- 2026-12-23 in this repository. [VODKA and two bots](2026-12-23-vodka-loopback.md) and [Windows UDP sessions](2026-12-23-windows-session.md) with the locally staged protocol 30 package.
+
 Dated results as they were recorded. For the current state see the [feature comparison](../FEATURE-PARITY.md).
 Pull request numbers, commits and CI runs here and in the other evidence files refer to SixM's original
 development repository up to 2026-12-22, so they don't match this repository's own.
