@@ -304,7 +304,12 @@ Add a regression test for each failure you can reproduce.
 `python3 bot/soak/soak.py --minutes 30 --bots 16 --out <fresh folder>`. It keeps 16
 bots on an ambient server with walkers, client-shaped drivers, shooters, deaths,
 outfits, an ambient host, lossy and jittery links, crashes, clean departures, same-name
-returns and refused joins past the limit. Pass when it exits 0. Also run
+returns and refused joins past the limit. Pass when it exits 0. Windows reads
+server CPU time and working set through the Windows process APIs. Linux reads
+them from procfs. CPU is a percentage of one logical core. Add
+`--loopback-source` to keep the client source addresses on loopback too.
+Run `python bot/soak/test_soak.py` to check the report failure cases and
+Windows counter access. Also run
 `.\tools\sixm\Test-BotSession.ps1` with no switch, with `-TimeoutTest` and with
 `-RestartTest` on Windows.
 

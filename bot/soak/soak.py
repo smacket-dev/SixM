@@ -2,7 +2,7 @@
 """B106: bot soak / stress run against a local revived-server.
 
 Starts revived-server (ambient on) and keeps a crowd of revived-bot processes around it for --minutes,
-with churn: bots crash (SIGKILL, no Bye), leave cleanly (--seconds), and come back, some under the same
+with churn: bots crash (process killed, no Bye), leave cleanly (--seconds), and come back, some under the same
 name (a restarted client). The mix: walkers, client-shaped drivers, shooters, die/respawn, outfits,
 bad links (loss/jitter), one ambient host, and extra joiners past max_players.
 
@@ -22,7 +22,6 @@ import collections
 import os
 import random
 import re
-import signal
 import subprocess
 import sys
 import time
@@ -31,8 +30,38 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 REL = os.path.join(ROOT, "target", "release")
 
 
+def windows_stat(pid):
+    """Sample the server's cumulative CPU seconds and working set in MiB."""
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class Counters(c.Structure):
+        _fields_ = [("cb", w.DWORD), ("faults", w.DWORD),
+                    ("peak", c.c_size_t), ("working_set", c.c_size_t),
+                    ("remaining", c.c_size_t * 6)]
+
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = w.HANDLE
+    handle = w.HANDLE(kernel.OpenProcess(0x0400 | 0x0010, False, pid))
+    if not handle:
+        raise c.WinError(c.get_last_error())
+    try:
+        times = (c.c_ulonglong * 4)()
+        counters = Counters()
+        counters.cb = c.sizeof(counters)
+        if not kernel.GetProcessTimes(handle, *(c.byref(times, i * 8) for i in range(4))):
+            raise c.WinError(c.get_last_error())
+        if not kernel.K32GetProcessMemoryInfo(handle, c.byref(counters), counters.cb):
+            raise c.WinError(c.get_last_error())
+        return (times[2] + times[3]) / 10_000_000, counters.working_set / (1024 * 1024)
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def proc_stat(pid):
-    """(cpu seconds, rss MB) of a pid from /proc."""
+    """Return cumulative CPU seconds and resident memory in MiB."""
+    if os.name == "nt":
+        return windows_stat(pid)
     try:
         with open(f"/proc/{pid}/stat") as f:
             parts = f.read().rsplit(")", 1)[1].split()
@@ -48,8 +77,10 @@ def proc_stat(pid):
 class Bot:
     def __init__(self, name, args, log_path, kind):
         self.name, self.kind, self.log_path = name, kind, log_path
-        self.log = open(log_path, "w")
-        self.p = subprocess.Popen([os.path.join(REL, "revived-bot")] + args, stdout=self.log, stderr=subprocess.STDOUT)
+        # The child retains its own handle. Keeping one open in the parent for
+        # every completed run eventually exhausts Windows file descriptors.
+        with open(log_path, "w") as log:
+            self.p = subprocess.Popen([os.path.join(REL, "revived-bot")] + args, stdout=log, stderr=subprocess.STDOUT)
         self.started = time.time()
         self.killed = False
 
@@ -171,21 +202,28 @@ def main():
                 extra.append(eb)
         if now >= next_sample:
             next_sample = now + 5
-            samples.append((now,) + proc_stat(srv.pid))
+            try:
+                samples.append((now,) + proc_stat(srv.pid))
+            except OSError as error:
+                # Still clean up children if the server exited during sampling.
+                print(f"Server counters unavailable: {error}", file=sys.stderr)
         time.sleep(0.1)
     srv_dead = srv.poll()
     for b in bots.values():
-        b.p.send_signal(signal.SIGKILL); b.p.wait(); b.killed = True
+        b.p.kill(); b.p.wait(); b.killed = True
         finished.append(b)
     for b in extra:
         b.p.wait()
     if srv_dead is None:
-        cpu, rss = proc_stat(srv.pid)
-        srv.stdin.write(b"quit\n"); srv.stdin.flush()
         try:
+            srv.stdin.write(b"quit\n"); srv.stdin.flush()
             srv.wait(5)
-        except subprocess.TimeoutExpired:
+        except (BrokenPipeError, subprocess.TimeoutExpired):
             srv.kill()
+            srv.wait()
+            srv_dead = srv.returncode
+        if srv.returncode:
+            srv_dead = srv.returncode
     srv_log.close()
     report(o, finished, extra, samples, srv_dead)
 
@@ -260,7 +298,8 @@ def roster_errors(name, text):
 
 def report(o, finished, extra, samples, srv_dead):
     lines, problems = [], []
-    srv_text = open(os.path.join(o.out, "server.log")).read()
+    with open(os.path.join(o.out, "server.log"), encoding="utf-8", errors="replace") as log:
+        srv_text = log.read()
     leaves = collections.Counter(re.findall(r"leave #\d+ \".*?\" \((.*)\)$", srv_text, re.M))
     refused = collections.Counter(re.findall(r"refused \S+: (\w+):", srv_text))
     joins = len(re.findall(r"join  #", srv_text))
@@ -273,7 +312,11 @@ def report(o, finished, extra, samples, srv_dead):
             cheats += 1
             problems.append("server (anticheat false positive): " + l)
     if srv_dead is not None:
-        problems.append(f"server exited early with {srv_dead}")
+        problems.append(f"server exited early or failed to shut down cleanly (code {srv_dead})")
+    if not joins:
+        problems.append("no bot joined the server")
+    if not samples:
+        problems.append("no server resource samples")
     if samples:
         t0, c0, _ = samples[0]
         t1, c1, _ = samples[-1]
@@ -288,7 +331,8 @@ def report(o, finished, extra, samples, srv_dead):
     for b in finished + extra:
         code = b.p.returncode
         codes["killed" if b.killed else code] += 1
-        text = open(b.log_path).read()
+        with open(b.log_path, encoding="utf-8", errors="replace") as log:
+            text = log.read()
         for l in text.splitlines():
             if BAD.search(l):
                 problems.append(f"{b.name}: {l}")
