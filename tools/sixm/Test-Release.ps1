@@ -5,6 +5,7 @@
 param(
     [Parameter(Mandatory)][string]$Zip,
     [string]$WorkspaceVersion,
+    [string]$StableVersion,
     [string]$LauncherVersion,
     [ValidateRange(1, 65535)][int]$Revision,
     [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$Sha256,
@@ -115,6 +116,7 @@ function Assert-ReleaseContents([IO.Compression.ZipArchive]$Archive) {
         $entries.Add($name, $entry)
     }
     if ($Candidate) { $required += $docs }
+    elseif (!$build) { $required += 'server/BUILD.txt' }
     foreach ($name in $required) {
         if (!$entries.ContainsKey($name)) { throw "Missing required file $name" }
     }
@@ -127,6 +129,9 @@ function Assert-ReleaseContents([IO.Compression.ZipArchive]$Archive) {
         $expected, $name = $Matches[1], $Matches[2]
         if (!$entries.ContainsKey($name)) { throw 'Unexpected or duplicate manifest path' }
         $bytes = Read-ReleaseEntry $entries[$name]
+        if ($name -ceq 'server/BUILD.txt' -and $utf8.GetString($bytes) -cne "$version`n") {
+            throw 'Server BUILD.txt does not match release version'
+        }
         if ($Candidate) {
             # Detect drive-qualified Windows profile paths in UTF-8 or UTF-16LE.
             $text = [Text.Encoding]::ASCII.GetString($bytes).Replace([string][char]0, '')
@@ -158,15 +163,23 @@ function Assert-ReleaseContents([IO.Compression.ZipArchive]$Archive) {
 }
 
 $file = Get-Item -LiteralPath $Zip
-if ($file.Name -cnotmatch '^SixM-([0-9]+\.[0-9]+\.[0-9]+)-sixm\.([1-9][0-9]*)\.zip$') {
-    throw 'Expected SixM-<workspace version>-sixm.<revision>.zip'
+if ($file.Name -cmatch '^SixM-v([0-9]+\.[0-9]+\.[0-9]+)\.zip$') {
+    $workspace = $version = $Matches[1]
+    if ($Revision -or $workspace.StartsWith('0.0.') -or ($StableVersion -and $StableVersion -cne $workspace)) {
+        throw 'Unexpected stable version or revision'
+    }
+    $build = 0
+} elseif ($file.Name -cmatch '^SixM-([0-9]+\.[0-9]+\.[0-9]+)-sixm\.([1-9][0-9]*)\.zip$') {
+    if ($StableVersion) { throw 'Expected a stable archive' }
+    $workspace, $build = $Matches[1], [uint16]$Matches[2]
+    $version = "$workspace-sixm.$build"
+} else {
+    throw 'Expected SixM-vX.Y.Z.zip or SixM-X.Y.Z-sixm.N.zip'
 }
-$workspace, $build = $Matches[1], [uint16]$Matches[2]
 if (($WorkspaceVersion -and $WorkspaceVersion -cne $workspace) -or ($Revision -and $Revision -ne $build)) {
     throw 'Unexpected workspace version or SixM revision'
 }
 $stem = $file.BaseName
-$version = "$workspace-sixm.$build"
 $notes = [IO.File]::ReadAllText((Join-Path $file.DirectoryName "$stem-release-notes.md"))
 $title = ($notes -split '\r?\n', 2)[0]
 if ($title -cnotmatch '^SixM (\S+) - Launcher ([0-9]+\.[0-9]+\.[0-9]+)$' -or $Matches[1] -cne $version) {

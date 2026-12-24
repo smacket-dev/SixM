@@ -1,6 +1,7 @@
 # Build and test the native Windows MSVC kit. Never publish from this script.
 param(
-    [Parameter(Mandatory)][ValidateRange(1,65535)][int]$Sixm,
+    [Parameter(Mandatory,ParameterSetName='Legacy')][ValidateRange(1,65535)][int]$Sixm,
+    [Parameter(Mandatory,ParameterSetName='Stable')][ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string]$StableVersion,
     [string]$Out = 'target\candidates'
 )
 $ErrorActionPreference = 'Stop'
@@ -53,10 +54,19 @@ try {
     $changes = git status --porcelain
     if ($LASTEXITCODE -or $changes -or (git rev-parse HEAD) -ne $source) { throw 'Source changed while building' }
     $report | Set-Content -LiteralPath 'target\sixm-test-results.md' -Encoding utf8
-    & "$PSScriptRoot\Build-Release.ps1" -Sixm $Sixm -Out $Out -TestResults 'target\sixm-test-results.md' -Native
-    $zip = @(Get-ChildItem -LiteralPath $Out -Filter "SixM-*-sixm.$Sixm.zip")
+    if ($PSCmdlet.ParameterSetName -eq 'Stable') {
+        $options = @{ StableVersion = $StableVersion }
+        $check = @{ StableVersion = $StableVersion }
+        $filter = "SixM-v$StableVersion.zip"
+    } else {
+        $options = @{ Sixm = $Sixm }
+        $check = @{ Revision = $Sixm }
+        $filter = "SixM-*-sixm.$Sixm.zip"
+    }
+    & "$PSScriptRoot\Build-Release.ps1" @options -Out $Out -TestResults 'target\sixm-test-results.md' -Native
+    $zip = @(Get-ChildItem -LiteralPath $Out -Filter $filter)
     if ($zip.Count -ne 1) { throw 'Expected exactly one archive for this revision' }
-    & "$PSScriptRoot\Test-Release.ps1" -Zip $zip[0].FullName -Candidate -Revision $Sixm -TestTampering
+    & "$PSScriptRoot\Test-Release.ps1" -Zip $zip[0].FullName -Candidate @check -TestTampering
     # The launcher's updater must accept what is about to be released.
     $env:SIXM_RELEASE_ZIP = $zip[0].FullName
     Invoke-CheckedCargo @('test','--manifest-path','launcher/Cargo.toml','--locked','--lib','release_zip_installs','--','--ignored')
