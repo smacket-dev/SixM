@@ -2,10 +2,16 @@
 .SYNOPSIS
   Test isolated SixM worlds and clean rejoining over real loopback UDP.
 .EXAMPLE
+  .\tools\sixm\Test-BotSession.ps1 -BinDir .\bots -ReleaseServerDir .\kit\server
+  Use a packaged SixM server with a bot built from the same revision.
+.EXAMPLE
   cargo build -p revived-server -p revived-bot
   .\tools\sixm\Test-BotSession.ps1
 .EXAMPLE
   .\tools\sixm\Test-BotSession.ps1 -BinDir .\target\release
+.EXAMPLE
+  .\tools\sixm\Test-BotSession.ps1 -MoveTest
+  Move a connected bot between worlds and back using a temporary server Lua resource.
 .EXAMPLE
   .\tools\sixm\Test-BotSession.ps1 -TimeoutTest
   Run the separate process-loss scenario. Only the disposable guest bot is killed.
@@ -16,17 +22,25 @@
 param(
     [string]$BinDir = (Join-Path $PSScriptRoot '..\..\target\debug'),
     [switch]$TimeoutTest,
-    [switch]$RestartTest
+    [switch]$RestartTest,
+    [switch]$MoveTest,
+    [string]$ReleaseServerDir
 )
-if ($TimeoutTest -and $RestartTest) { throw 'Choose one of -TimeoutTest and -RestartTest.' }
+if (([int]$TimeoutTest.IsPresent + [int]$RestartTest.IsPresent + [int]$MoveTest.IsPresent) -gt 1) {
+    throw 'Choose one of -TimeoutTest, -RestartTest and -MoveTest.'
+}
 $ErrorActionPreference = 'Stop'
 # Cargo emits extensionless binaries on Unix. Windows PowerShell 5.1 has no $IsWindows.
 $suffix = if ([IO.Path]::DirectorySeparatorChar -eq '\') { '.exe' } else { '' }
-$serverExe = Join-Path $BinDir "revived-server$suffix"
+$serverExe = if ($ReleaseServerDir) {
+    Join-Path $ReleaseServerDir "sixm-server$suffix"
+} else {
+    Join-Path $BinDir "revived-server$suffix"
+}
 $botExe = Join-Path $BinDir "revived-bot$suffix"
 foreach ($exe in $serverExe, $botExe) {
     if (!(Test-Path -LiteralPath $exe -PathType Leaf)) {
-        throw "Missing $exe. Run cargo build -p revived-server -p revived-bot first."
+        throw "Missing $exe. Check the supplied directories or build revived-server and revived-bot with Cargo."
     }
 }
 
@@ -34,6 +48,7 @@ $children = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
 $serverLog = [System.Text.StringBuilder]::new()
 function Start-SessionProcess([string]$File, [string]$Arguments) {
     $info = [System.Diagnostics.ProcessStartInfo]::new((Resolve-Path -LiteralPath $File).Path, $Arguments)
+    $info.WorkingDirectory = $sessionDir
     $info.CreateNoWindow = $true
     $info.UseShellExecute = $false
     $info.RedirectStandardInput = $true
@@ -64,6 +79,12 @@ max_players = 4
 scoped_sync = true
 bucket.1 = "Ari,Bea"
 "@ | Set-Content -LiteralPath $config -Encoding ASCII
+    if ($MoveTest) {
+        Add-Content -LiteralPath $config -Encoding ASCII -Value @'
+resources = "resources"
+server_cfg = "startup.cfg"
+'@
+    }
     $script:server = Start-SessionProcess $serverExe ('--config "' + $config + '"')
     $script:endpoint = Wait-ServerLine 'listening on udp (127\.0\.0\.1:\d+) '
 }
@@ -84,7 +105,7 @@ function Start-SessionBot([string]$Name, [int]$Seconds, [string]$Chat = '', [swi
     return @{ Name = $Name; Id = $id; Process = $bot; Output = $output }
 }
 
-function Read-SessionBot($Bot, [string]$Roster, [string]$PeerId, [string[]]$Events = @(), [switch]$TimeoutObserver, [int]$Visits = 1) {
+function Read-SessionBot($Bot, [string]$Roster, [string]$PeerId, [string[]]$Events = @(), [switch]$TimeoutObserver, [int]$Visits = 1, [string[]]$ExpectedPeers = @()) {
     # The bot forgets a peer that leaves, so it reports a returning one as alive once per visit.
     if (!$Bot.Process.WaitForExit(12000)) { throw "$($Bot.Name) failed to exit" }
     $log = $Bot.Output.Result
@@ -102,12 +123,14 @@ function Read-SessionBot($Bot, [string]$Roster, [string]$PeerId, [string[]]$Even
         }
     }
     $peers = [regex]::Matches($peerLog, 'peer #(\d+) is alive')
+    if (!$ExpectedPeers.Count) { $ExpectedPeers = @($PeerId) * $Visits }
+    $seen = @($peers | ForEach-Object { $_.Groups[1].Value })
     $received = [regex]::Matches($log, 'event: ((?:Join|Leave|Chat) \{[^\r\n]+\})')
     $actual = @($received | ForEach-Object { $_.Groups[1].Value })
     if ($Bot.Process.ExitCode -ne 0 -or $log -notmatch 'done \(--seconds reached\)' -or
         $log -match 'send failed|recv error' -or
         $joined.Count -ne 1 -or $joined[0].Value -cne "joined as #$($Bot.Id); already in: $Roster" -or
-        $peers.Count -ne $Visits -or @($peers | Where-Object { $_.Groups[1].Value -ne $PeerId }).Count -or
+        ($seen -join ',') -cne ($ExpectedPeers -join ',') -or
         ($actual -join '|') -cne ($Events -join '|')) {
         throw "Unexpected $($Bot.Name) session. Expected roster $Roster, peer $PeerId and events $Events. Received $log"
     }
@@ -234,11 +257,53 @@ function Test-ServerRestart {
     return 'Server shutdown with an observer connected, shutdown reason on both bots, restart on the same port, observer rejoin, late guest join, chat and fresh snapshots.'
 }
 
-$config = [System.IO.Path]::GetTempFileName()
+function Test-LiveMove {
+    $ari = Start-SessionBot Ari 9
+    $cam = Start-SessionBot Cam 9
+    $bea = Start-SessionBot Bea 6
+    foreach ($world in 0, 1) {
+        Start-Sleep -Milliseconds 1500
+        $server.StandardInput.WriteLine("movepeer $($bea.Id) $world")
+        [void](Wait-ServerLine "moved peer ($($bea.Id)) to $world")
+    }
+    Read-SessionBot $bea ('[(' + $ari.Id + ', "Ari")]') $ari.Id @(
+        "Leave { id: $($ari.Id) }"
+        ('Join { id: ' + $cam.Id + ', name: "Cam" }')
+        "Leave { id: $($cam.Id) }"
+        ('Join { id: ' + $ari.Id + ', name: "Ari" }')
+    ) -ExpectedPeers @($ari.Id,$cam.Id,$ari.Id)
+    $visit = @(('Join { id: ' + $bea.Id + ', name: "Bea" }'), "Leave { id: $($bea.Id) }")
+    Read-SessionBot $ari '[]' $bea.Id ($visit + $visit) -Visits 2
+    Read-SessionBot $cam '[]' $bea.Id $visit
+    return 'Live routing round trip, stable player ID, ordered membership and peer snapshots in both worlds.'
+}
+
+$sessionDir = Join-Path ([IO.Path]::GetTempPath()) ('sixm-session-' + [guid]::NewGuid().ToString('N'))
+[void](New-Item -ItemType Directory -Path $sessionDir)
+$config = Join-Path $sessionDir 'session.toml'
 try {
+    if ($MoveTest) {
+        $resource = Join-Path $sessionDir 'resources/sessionmove'
+        [void](New-Item -ItemType Directory -Path $resource -Force)
+        'ensure sessionmove' | Set-Content (Join-Path $sessionDir 'startup.cfg') -Encoding ASCII
+        @'
+fx_version 'cerulean'
+game 'gta6'
+server_script 'server.lua'
+'@ | Set-Content (Join-Path $resource 'fxmanifest.lua') -Encoding ASCII
+        @'
+RegisterCommand('movepeer', function(source, args)
+    if source ~= 0 then return end
+    local id, world = tonumber(args[1]), tonumber(args[2])
+    SetPlayerRoutingBucket(id, world)
+    print(('moved peer %d to %d'):format(id, GetPlayerRoutingBucket(id)))
+end, true)
+'@ | Set-Content (Join-Path $resource 'server.lua') -Encoding ASCII
+    }
     Start-SessionServer 0
     $result = if ($TimeoutTest) { Test-TimeoutRecovery }
               elseif ($RestartTest) { Test-ServerRestart }
+              elseif ($MoveTest) { Test-LiveMove }
               else { Test-WorldIsolation }
     Stop-SessionServer
     Write-Output "PASS  $result"
@@ -250,5 +315,8 @@ try {
         }
         $child.Dispose()
     }
-    Remove-Item -LiteralPath $config
+    if ((Resolve-Path -LiteralPath $sessionDir).Path -eq $sessionDir -and
+        (Split-Path -Leaf $sessionDir) -match '^sixm-session-[0-9a-f]{32}$') {
+        Remove-Item -LiteralPath $sessionDir -Recurse -Force
+    }
 }
