@@ -21,7 +21,9 @@ ROOT = Path(__file__).resolve().parents[2]
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--bin", type=Path, default=ROOT / "target/release", help="folder with the built programs")
-    ap.add_argument("--revision", type=int, help="the N of -sixm.N, 1 or more; without it only the server/ folder is made, no archive")
+    channel = ap.add_mutually_exclusive_group()
+    channel.add_argument("--revision", type=int, help="the N of -sixm.N, 1 or more")
+    channel.add_argument("--stable-version", help="exact workspace X.Y.Z for a SixM-vX.Y.Z Linux archive")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--dotnet", type=Path, help="published SixM.DotNetHost folder, for C# resources")
     a = ap.parse_args()
@@ -33,7 +35,16 @@ def main() -> int:
     if not core:
         ap.error("no workspace version in Cargo.toml")
     version = core[1] + (f"-sixm.{a.revision}" if a.revision else "")
-    name = f"SixM-{version}-linux-{platform.machine()}"
+    stable = a.stable_version is not None
+    if stable:
+        fields = version.split(".")
+        if (version != a.stable_version or len(fields) != 3
+                or not all(re.fullmatch(r"0|[1-9][0-9]{0,4}", field) for field in fields)):
+            ap.error("--stable-version must match the numeric workspace version X.Y.Z")
+        parts = tuple(map(int, fields))
+        if parts < (0, 1, 0) or max(parts) > 65535:
+            ap.error("stable versions start at 0.1.0 and each component must fit in u16")
+    name = f"SixM-{'v' if stable else ''}{version}-linux-{platform.machine()}"
     server, archive = a.out / "server", a.out / f"{name}.zip"
     if server.exists() or archive.exists():
         ap.error("the output already exists; choose a new folder")
@@ -49,8 +60,8 @@ def main() -> int:
     shutil.copytree(ROOT / "crates/sixm-js/types", server / "types/js")
     if a.dotnet:
         shutil.copytree(a.dotnet, server / "dotnet", ignore=shutil.ignore_patterns("*.pdb"))
-    (server / "BUILD.txt").write_text(version + "\n")
-    if not a.revision:
+    (server / "BUILD.txt").write_bytes((version + "\n").encode("ascii"))
+    if not a.revision and not stable:
         print(server)
         return 0
     with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as z:
