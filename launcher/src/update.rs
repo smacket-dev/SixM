@@ -599,11 +599,17 @@ mod tests {
     #[test]
     fn the_linux_server_is_not_the_windows_zip() {
         let asset = |n: &str| Asset { name: n.into(), ..Default::default() };
-        let linux = asset("SixM-0.0.92-sixm.5-linux-x86_64.zip");
-        let mut r = Release { assets: vec![asset("SHA256SUMS.txt"), linux.clone(), asset("SixM-0.0.92-sixm.5.zip")], ..Default::default() };
-        assert_eq!(r.zip().unwrap().name, "SixM-0.0.92-sixm.5.zip");
-        r.assets = vec![linux];
-        assert!(r.zip().is_none());
+        for label in ["0.0.92-sixm.5", "v0.1.0", "v0.2.1"] {
+            let linux = asset(&format!("SixM-{label}-linux-x86_64.zip"));
+            let windows = format!("SixM-{label}.zip");
+            let mut r = Release {
+                assets: vec![asset("SHA256SUMS.txt"), linux.clone(), asset(&windows)],
+                ..Default::default()
+            };
+            assert_eq!(r.zip().unwrap().name, windows);
+            r.assets = vec![linux];
+            assert!(r.zip().is_none());
+        }
     }
 
     fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {

@@ -1,5 +1,5 @@
 # Build a SixM release archive and draft release notes.
-#   SixM-<workspace version>-sixm.<n>.zip
+#   SixM-<workspace version>-sixm.<n>.zip or SixM-v<X.Y.Z>.zip with -StableVersion X.Y.Z
 #     SixM-<...>/SixM-Launcher.exe      the launcher (its updater swaps in any top-level .exe, so the name is free)
 #     SixM-<...>/mods/sixm-<v>-sixm.<n>-lan.dll  built as revived.dll; the launcher finds it by its sixm- prefix and reads -sixm.<n> (launcher/src/sixm_version.rs)
 #     SixM-<...>/server/sixm-server.exe (built as revived-server.exe), sixm-directory.exe, sixm-relay.exe, presets/, SHA256SUMS.txt
@@ -14,7 +14,8 @@
 #   cargo build --release --manifest-path launcher/Cargo.toml
 # Then: powershell -File tools/sixm/Build-Release.ps1 -Sixm 1 [-Out target\sixm-release]
 param(
-    [Parameter(Mandatory)][ValidateRange(1,65535)][int]$Sixm,
+    [Parameter(Mandatory,ParameterSetName='Legacy')][ValidateRange(1,65535)][int]$Sixm,
+    [Parameter(Mandatory,ParameterSetName='Stable')][ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string]$StableVersion,
     [string]$TestResults,
     [switch]$Native,
     [string]$Out = 'target\sixm-release',
@@ -61,7 +62,19 @@ function Convert-KitText([string]$t) {
 
 $ver = Get-CargoVersion 'Cargo.toml'
 $lver = Get-CargoVersion 'launcher\Cargo.toml'
-$name = "SixM-$ver-sixm.$Sixm"
+if ($PSCmdlet.ParameterSetName -eq 'Stable') {
+    if ($ver -cne $StableVersion -or $ver.StartsWith('0.0.')) { throw 'Expected a matching stable workspace version from 0.1.0 onward' }
+    foreach ($part in $ver.Split('.')) {
+        if ($part -cne ([uint16]$part).ToString()) { throw 'Noncanonical stable version' }
+    }
+    $version = $ver
+    $name = "SixM-v$version"
+    $buildOption = "-StableVersion $version"
+} else {
+    $version = "$ver-sixm.$Sixm"
+    $name = "SixM-$version"
+    $buildOption = "-Sixm $Sixm"
+}
 $rel = 'target\release', 'target\x86_64-pc-windows-msvc\release', 'target\x86_64-pc-windows-gnu\release'
 $lrel = 'launcher\target\release', 'launcher\target\x86_64-pc-windows-msvc\release', 'launcher\target\x86_64-pc-windows-gnu\release'
 
@@ -71,11 +84,11 @@ function Get-FirstSection([string]$Path) {
     if (-not $line) { throw "No section heading in $Path" }
     $line
 }
-if ((Get-FirstSection 'CHANGELOG.md') -cnotlike "## $ver-sixm.$Sixm (*) * Launcher $lver") {
-    throw "Add a CHANGELOG.md entry headed like '## $ver-sixm.$Sixm (experimental) - Launcher $lver' first."
+if ((Get-FirstSection 'CHANGELOG.md') -cnotlike "## $version (*) * Launcher $lver") {
+    throw "Add a CHANGELOG.md entry headed like '## $version (experimental) - Launcher $lver' first."
 }
-if ((Get-FirstSection 'docs\sixm\KNOWN-ISSUES.md') -cnotlike "## * $ver-sixm.$Sixm") {
-    throw "Update the first KNOWN-ISSUES.md heading to name $ver-sixm.$Sixm first."
+if ((Get-FirstSection 'docs\sixm\KNOWN-ISSUES.md') -cnotlike "## * $version") {
+    throw "Update the first KNOWN-ISSUES.md heading to name $version first."
 }
 
 $dir = Join-Path $Out $name
@@ -83,9 +96,9 @@ if ($Native) { $rel = @($rel[0]); $lrel = @($lrel[0]) }
 if ((Test-Path -LiteralPath $dir) -or (Test-Path -LiteralPath "$dir.zip") -or
     (Test-Path -LiteralPath "$dir-release-notes.md")) { throw 'Build already exists. Choose a new output folder.' }
 New-Item -ItemType Directory -Force "$dir\mods", "$dir\server", "$dir\presets" | Out-Null
-Copy-Item (Find-Built 'revived.dll' $rel) "$dir\mods\sixm-$ver-sixm.$Sixm-lan.dll"  # SixM: -sixm.<n> in the name, so the updater knows the installed build
+Copy-Item (Find-Built 'revived.dll' $rel) "$dir\mods\sixm-$version-lan.dll"
 Copy-Item (Find-Built 'revived-server.exe' $rel) "$dir\server\sixm-server.exe"
-[IO.File]::WriteAllText("$dir\server\BUILD.txt", "$ver-sixm.$Sixm`n")  # SixM v0.6: the server compares updates with this
+[IO.File]::WriteAllText("$dir\server\BUILD.txt", "$version`n")  # SixM v0.6: the server compares updates with this
 Copy-Item (Find-Built 'sixm-directory.exe' $rel) "$dir\server\sixm-directory.exe"  # SixM v0.3: self-hosted directory
 Copy-Item (Find-Built 'sixm-relay.exe' $rel) "$dir\server\sixm-relay.exe"  # SixM: self-hosted relay (docs/sixm/hosting.md)
 Copy-Item (Find-Built 'revived-launcher.exe' $lrel) "$dir\SixM-Launcher.exe"
@@ -114,14 +127,14 @@ if (Get-Command dotnet -ErrorAction SilentlyContinue) {
 $commit = git rev-parse --verify HEAD
 if ($LASTEXITCODE) { throw 'Cannot determine source revision' }
 @"
-# SixM $ver-sixm.$Sixm source
+# SixM $version source
 
 Corresponding source, license notices and locked dependency revisions are available
 at https://github.com/smacket-dev/SixM/tree/$commit .
 Download https://github.com/smacket-dev/SixM/archive/$commit.zip for a copy without Git.
 See client/Cargo.toml for VIper and both Cargo.lock files for exact dependencies.
 On Windows x64 with Rust MSVC and Visual Studio C++ tools, run
-tools/sixm/Build-Candidate.ps1 -Sixm $Sixm from a clean checkout.
+tools/sixm/Build-Candidate.ps1 $buildOption from a clean checkout.
 "@ | Set-Content -Encoding utf8 "$dir\SOURCE.md"
 # Relative links only work inside the repository, so the packed copy's point at this commit.
 $issues = [IO.File]::ReadAllText("$root\docs\sixm\KNOWN-ISSUES.md") -replace '\]\((?!https?://|#)([^)]+)\)',
@@ -164,7 +177,7 @@ if ($UpdateKey) {
         $archives += "$($Matches[1])=$leaf"
         if ([IO.Path]::GetFullPath($LinuxArchive) -ne [IO.Path]::GetFullPath((Join-Path $Out $leaf))) { Copy-Item -LiteralPath $LinuxArchive -Destination $Out }
     }
-    & "$dir\server\sixm-server.exe" --sign-update $UpdateKey $Out "$ver-sixm.$Sixm" @archives
+    & "$dir\server\sixm-server.exe" --sign-update $UpdateKey $Out "$version" @archives
     if ($LASTEXITCODE) { throw 'Signing the update list failed' }
 }
 
@@ -179,7 +192,7 @@ function Get-NotesSection([string]$Path) {
 }
 # The release notes. The updater reads "Launcher x.y.z" from them, so keep that line.
 @"
-SixM $ver-sixm.$Sixm - Launcher $lver
+SixM $version - Launcher $lver
 
 $(Get-NotesSection "$dir\CHANGELOG.md")
 
