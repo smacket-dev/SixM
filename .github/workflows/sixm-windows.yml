@@ -4,8 +4,11 @@ on:
   workflow_call:
     inputs:
       revision:
-        required: true
+        default: ''
         type: string
+      stable_version:
+        type: string
+        default: ''
       fixture_only:
         type: boolean
         default: false
@@ -69,7 +72,14 @@ jobs:
         shell: pwsh
         env:
           REVISION: ${{ inputs.revision }}
-        run: ./tools/sixm/Build-Candidate.ps1 -Sixm ([int]$env:REVISION)
+          STABLE_VERSION: ${{ inputs.stable_version }}
+        run: |
+          if ($env:STABLE_VERSION) {
+            if ($env:REVISION) { throw 'Choose one release channel' }
+            ./tools/sixm/Build-Candidate.ps1 -StableVersion $env:STABLE_VERSION
+          } else {
+            ./tools/sixm/Build-Candidate.ps1 -Sixm ([int]$env:REVISION)
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: SixM-validation-${{ github.sha }}
