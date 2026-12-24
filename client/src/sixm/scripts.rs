@@ -1356,8 +1356,26 @@ impl Scripts {
         self.nui_wanted |= cmds.iter().any(|c| matches!(c, sixm_lua_client::sixm_nui::Command::Open { .. }));
         if self.nui.is_none() && !self.nui_tried {
             // Kept in order for the browser. The page's messages wait elsewhere, until it has loaded.
-            self.nui_held.extend(cmds);
-            self.start_browser();
+            // Shutdown must win even if the first eligible game frame arrived
+            // between the last tick and disconnect. Never launch a browser to close it.
+            if cmds.contains(&sixm_lua_client::sixm_nui::Command::Shutdown) {
+                self.nui_wanted = false;
+                self.nui_held.clear();
+            } else if self.nui_wanted {
+                // Bound the queue even if the host stays on its startup screen.
+                const MAX_HELD: usize = 1024;
+                if self.nui_held.len().saturating_add(cmds.len()) > MAX_HELD {
+                    self.nui_held.clear();
+                    self.nui_tried = true;
+                    self.nui_wanted = false;
+                    self.rt.nui_event(sixm_lua_client::sixm_nui::Event::Gone(
+                        "too many UI commands before the game started".into(),
+                    ));
+                } else {
+                    self.nui_held.extend(cmds);
+                    self.start_browser();
+                }
+            }
             if self.nui_tried {
                 let held = std::mem::take(&mut self.nui_held);
                 if let Some(link) = &self.nui {
@@ -1365,18 +1383,11 @@ impl Scripts {
                     link.send(vec![self.rt.with_nui(|n| n.snapshot_command())]);
                     link.send(held);
                 }
-            } else {
-                if self.nui_held.contains(&sixm_lua_client::sixm_nui::Command::Shutdown) {
-                    self.nui_wanted = false; // the session ended before the browser could start
-                }
-                if !self.nui_wanted {
-                    self.nui_held.clear();
-                }
             }
         } else if let Some(link) = &self.nui {
             link.send(cmds);
         }
-        crate::sixm::nui::set_blocks_input(self.rt.nui_focus().blocks_game_input());
+        crate::sixm::nui::set_blocks_input(self.nui.is_some() && self.rt.nui_focus().blocks_game_input());
     }
 
     fn apply_assets(&mut self, set: &sixm_assets::ActiveSet) {
@@ -1451,9 +1462,18 @@ pub(crate) mod tests {
         assert!(!s.nui_tried);
         let held = s.nui_held.len();
         assert_eq!((held > 0, opens(&s)), (true, 1));
-        // The session ends first: nothing is left to open.
+        // The session ends as the game becomes ready. Shutdown still wins.
+        s.host.0.borrow_mut().local = Some(PlayerState::default());
         s.close_ui();
         assert_eq!((s.nui_wanted, s.nui_held.len(), s.nui_tried), (false, 0, false));
+
+        let mut s = Scripts::new(None);
+        s.nui_wanted = true;
+        s.nui_held = vec![sixm_lua_client::sixm_nui::Command::Focus(Default::default()); 1024];
+        s.rt.nui_snapshot(page());
+        s.tick(None, None, 1_000);
+        assert!(s.nui_held.is_empty() && s.nui_tried && s.nui.is_none());
+        assert!(!s.rt.nui_focus().blocks_game_input());
 
         // The player is in the world: it starts, once.
         let mut s = Scripts::new(None);

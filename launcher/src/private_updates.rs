@@ -141,7 +141,7 @@ mod tests {
         let launcher = launcher_bytes(&first);
         fs::write(&exe, launcher).unwrap();
         update::install_mod(&home, &original).unwrap();
-        check_mod(&home, old, &original);
+        check_mod(&home, old.clone(), &original);
         assert_eq!(
             update::sha256_file(&exe).unwrap(),
             update::sha256_bytes(launcher)
@@ -173,7 +173,7 @@ mod tests {
         )
         .unwrap();
         update::install_mod(&home, &upgrade).unwrap();
-        check_mod(&home, new, &upgrade);
+        check_mod(&home, new.clone(), &upgrade);
         assert_eq!(fs::read_to_string(&config).unwrap(), "port = 7788");
         fs::write(&config, "port = 7789").unwrap();
         let keep = update::kept(&versions, "mod").pop().unwrap();

@@ -2040,6 +2040,7 @@ dependencies = [
  "revived-net",
  "revived-proto",
  "rfd",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
