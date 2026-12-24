@@ -2173,8 +2173,10 @@ impl App {
             self.roll_back(&k);
         }
         if let Some(script) = restart {
-            update::run_swap(&script);
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            match update::run_swap(&script) {
+                Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                Err(e) => self.servers.up.note = Some((BAD(), format!("Restart failed: {e}. Check the staged update and retry."))),
+            }
         }
     }
 
