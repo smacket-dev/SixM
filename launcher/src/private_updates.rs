@@ -65,6 +65,26 @@ mod tests {
         releases().unwrap();
     }
 
+    fn windows_asset_name(version: &SixmVersion) -> String {
+        let prefix = if version.upstream >= [0, 1, 0] && version.pre.is_empty() && version.sixm == 0 {
+            "v"
+        } else {
+            ""
+        };
+        format!("SixM-{prefix}{version}.zip")
+    }
+
+    #[test]
+    fn signed_in_archive_names() {
+        for (tag, expected) in [
+            ("v0.0.92-sixm.7", "SixM-0.0.92-sixm.7.zip"),
+            ("v0.1.0", "SixM-v0.1.0.zip"),
+            ("v0.2.1", "SixM-v0.2.1.zip"),
+        ] {
+            assert_eq!(windows_asset_name(&SixmVersion::parse(tag).unwrap()), expected);
+        }
+    }
+
     fn fetch_verified(
         list: &[Release],
         root: &Path,
@@ -77,7 +97,7 @@ mod tests {
             .expect("tag missing from launcher list");
         let version = SixmVersion::of_release(release).expect("unrecognized version");
         let asset = release.zip().expect("no Windows archive");
-        assert_eq!(asset.name, format!("SixM-{version}.zip"));
+        assert_eq!(asset.name, windows_asset_name(&version));
         assert!(asset.id.is_some_and(|id| id > 0) && asset.size > 0);
         let expected = pin.trim().to_ascii_lowercase();
         assert_eq!(asset.sha256.as_deref(), Some(expected.as_str()));

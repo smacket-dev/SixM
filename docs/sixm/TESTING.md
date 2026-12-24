@@ -313,8 +313,9 @@ Windows counter access. Also run
 `.\tools\sixm\Test-BotSession.ps1` with no switch, with `-TimeoutTest` and with
 `-RestartTest` on Windows.
 
-[Recorded Linux bot-soak results](evidence/v0.1-part-a-linux-4adf72e.md) cover the
-Linux portion only; the Windows fixtures remain separate.
+Recorded Part A runs include [Windows protocol 31](evidence/v0.1-part-a-windows-37816a1.md)
+and [Linux protocol 6](evidence/v0.1-part-a-linux-4adf72e.md). Keep results from
+different builds separate when evaluating the full exit test.
 
 **Part B: in-game session with bot partners, 30 minutes or more.** Build as in
 [restart and slot reuse](#in-game-restart-and-slot-reuse), start
@@ -388,6 +389,12 @@ evidence.
 
 From a clean, committed Windows MSVC checkout run
 `./tools/sixm/Build-Candidate.ps1 -Sixm 1 -Out target/check`.
+For a stable candidate from 0.1.0 onward, replace `-Sixm 1` with
+`-StableVersion X.Y.Z` matching the workspace and both release headings.
+The archive is `SixM-vX.Y.Z.zip`. The DLL is `sixm-X.Y.Z-lan.dll`, and the
+server's BUILD.txt contains `X.Y.Z`. Pin the same `-StableVersion X.Y.Z`
+when running Test-Release.ps1 separately. Building a candidate does not
+publish it or change the prerelease workflow.
 Choose a fresh output directory. This runs both test suites, builds native release
 binaries with remapped paths, checks the loopback session and produces a ZIP and
 release notes. Candidate validation checks the exact file list, Windows binary
