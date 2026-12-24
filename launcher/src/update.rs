@@ -510,9 +510,13 @@ pub fn roll_back_mod(home: &Path, versions: &Path, current: &str, keep: &Kept) -
 /// The launcher swap: writes `new` beside the running exe and a script that waits for this process to end, puts
 /// the new exe in place and starts it. The caller then closes the launcher.
 pub fn stage_launcher(exe: &Path, new: &[u8]) -> std::io::Result<PathBuf> {
+    stage_launcher_in(exe, new, &crate::config::dir())
+}
+
+pub(crate) fn stage_launcher_in(exe: &Path, new: &[u8], config: &Path) -> std::io::Result<PathBuf> {
     let staged = staged_launcher(exe);
     std::fs::write(&staged, new)?;
-    write_swap(&staged, exe, &crate::config::dir())
+    write_swap(&staged, exe, config)
 }
 
 /// Where [`stage_launcher`] puts the new exe: beside the running one.
