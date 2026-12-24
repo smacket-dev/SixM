@@ -1,5 +1,6 @@
 # Test and release history
 
+- 2026-12-24 [Windows protocol 31 Part A](v0.1-part-a-windows-37816a1.md) passed the 30-minute soak and four UDP sessions at `37816a1`.
 - 2026-12-23 in this repository. [VODKA and two bots](2026-12-23-vodka-loopback.md) and [Windows UDP sessions](2026-12-23-windows-session.md) with the locally staged protocol 30 package.
 
 Dated results as they were recorded. For the current state see the [feature comparison](../FEATURE-PARITY.md).
