@@ -146,9 +146,18 @@ and the same with `--name b --seed 4`, and after 8 s a late joiner, `revived-bot
 `state counters [#1=.. #2=..]`: once the writers stop, all three bots must show `#1=150 #2=150` with `stale 0`
 and `unknown bag 0`.
 
+To test public downloads and rollback on two pinned [published builds](evidence/2026-12-24-public-rollback.md),
+run `cargo test --locked --manifest-path launcher/Cargo.toml --lib private_updates::tests::public_release_rollback -- --ignored --exact`.
+This requires network access and both tags in the launcher's latest 20 releases.
+
 To check updates from a private fork or test repository, sign in to GitHub CLI and run
 `cargo test --manifest-path launcher/Cargo.toml signed_in_release_list -- --ignored`.
-This checks release enumeration only. For two locally built revisions set
+This checks release enumeration only. For a signed-in installation and rollback, set
+`SIXM_TEST_TAG`, `SIXM_TEST_SHA256`, `SIXM_TEST_NEXT_TAG` and `SIXM_TEST_NEXT_SHA256`
+to the older and newer release tags and independently verified Windows ZIP hashes.
+Run `cargo test --locked --manifest-path launcher/Cargo.toml --lib private_updates::tests::signed_in_install -- --ignored --exact`.
+Both installation tests work in temporary directories without running the downloaded executables.
+For two locally built revisions set
 `SIXM_RELEASES` to their folder and run
 `cargo test --manifest-path launcher/Cargo.toml sixm_zips -- --ignored`.
 The real-log test requires a separate local fixture. Never commit logs.
