@@ -142,7 +142,7 @@ pub fn find_dll(dir: &Path) -> Option<PathBuf> {
         .ok()?
         .flatten()
         .filter(|e| is_client_dll(&e.file_name().to_string_lossy()))
-        .max_by_key(|e| { let n = e.file_name().to_string_lossy().to_string(); (dll_version(&n), crate::sixm_version::dll_sixm(&n)) }) // SixM: then -sixm.<n>
+        .max_by_key(|e| crate::sixm_version::SixmVersion::of_dll(Some(&e.path())))
         .map(|e| e.path())
 }
 

@@ -22,6 +22,7 @@ path = "src/main.rs"
 preview = ["dep:eframe", "dep:image"]
 
 [dependencies]
+semver = "1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 if-addrs = "0.16.0"
 serde = { version = "1", features = ["derive"] }
