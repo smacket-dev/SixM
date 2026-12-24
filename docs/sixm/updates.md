@@ -124,6 +124,12 @@ prereleases and carry no signed list yet.
   archive. Add `-LinuxArchive out\SixM-0.0.92-sixm.3-linux-x86_64.zip` to sign the Linux one with it.
 - Linux: `tools/sixm/Pack-Server.py --revision 3 --out out` packs a built server as
   `SixM-<version>-sixm.<revision>-linux-<arch>.zip`, or use Docker below. The revision is 1 or more.
+  For stable builds from 0.1.0 onward, replace `--revision 3` with
+  `--stable-version X.Y.Z` (Docker build argument `STABLE_VERSION=X.Y.Z`).
+  The version must match Cargo.toml. The archive and its root use
+  `SixM-vX.Y.Z-linux-<arch>` and BUILD.txt contains only `X.Y.Z`.
+  Omitting both options stages the server directory without an archive.
+  Packaging alone does not publish a release.
 
 The list is plain text:
 

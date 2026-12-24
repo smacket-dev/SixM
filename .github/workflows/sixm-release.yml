@@ -37,7 +37,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Build the server archive in the Dockerfile
+      - name: Test Linux archive names, versions and executable modes
+        run: python3 tools/sixm/test_pack_server.py
+      - name: Build the server archive with Docker
         run: docker build -f tools/sixm/docker/Dockerfile --build-arg "REVISION=$REVISION" --target archive --output out .
       - name: Start the packed programs on plain Debian
         run: |

@@ -9,13 +9,15 @@
 #
 # The image holds no game files, keys or configuration. C# resources need the .NET 10 runtime, which it leaves out.
 FROM rust:1-bookworm AS build
-# The release revision (-sixm.N), 1 or more. The archive needs one; an image without one counts as older than any
-# numbered release of its version.
+# Supply one version option for an archive. Leave both empty for a local image.
 ARG REVISION=
+# For a stable archive supply STABLE_VERSION=X.Y.Z instead of REVISION.
+ARG STABLE_VERSION=
 WORKDIR /src
 COPY . .
 RUN cargo build --release --locked -p revived-server -p sixm-directory -p sixm-relay
-RUN python3 tools/sixm/Pack-Server.py --bin target/release ${REVISION:+--revision "$REVISION"} --out /out
+RUN python3 tools/sixm/Pack-Server.py --bin target/release ${REVISION:+--revision "$REVISION"} \
+    ${STABLE_VERSION:+--stable-version "$STABLE_VERSION"} --out /out
 
 FROM scratch AS archive
 COPY --from=build /out/*.zip /
