@@ -9,6 +9,8 @@
   `Entity(handle).state`, in Lua and JavaScript, and a server script's `TaskWarpPedIntoVehicle` puts a player in one. Not verified in game.
 - Fixed: a ped a client script made was hidden and deleted while another player supplied the area's traffic and pedestrians,
   and was sent to others as a pedestrian of the game's own.
+- Launcher session history now shows the last disconnect reason and whether the client recorded entry into the
+  game world. Time spent disconnected no longer counts toward time in the session.
 - Server scripts can act on players (docs/sixm/player-control.md), **protocol 31** (events 120-121, and State names the newest
   order done; protocols 0-30 are refused). `SetEntityCoords`, `SetEntityHeading`, `FreezeEntityPosition`,
   `SetEntityVelocity`, `SetPlayerModel` and `TaskLeaveVehicle` work on a player's ped in Lua, JavaScript and C#, and
