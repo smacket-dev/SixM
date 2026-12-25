@@ -4,44 +4,29 @@
   src: url(../../../site/assets/fonts/archivo.woff2) format("woff2");
   font-weight: 100 900;
 }
-/* --s scales the 100-unit mark; --x and --y place it. The darker plane follows the mark's own cut. */
 body {
   margin: 0;
   height: 100vh;
   box-sizing: border-box;
-  position: relative;
   overflow: hidden;
-  background: #bc401a;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  background: linear-gradient(#11131e38, #20132326 55%, #11131eef),
+              url(../../../site/assets/bay.jpg) center 65% / cover #11131e;
   color: white;
   font-family: Archivo, "Segoe UI", sans-serif;
 }
-.plane {
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: 300vh;
-  top: calc(var(--y) + var(--s) * 47);
-  background: #a03212;
-  transform-origin: calc(var(--x) + var(--s) * 22) 0;
-  transform: skewY(-24.03deg);
-}
-.mark { position: absolute; left: var(--x); top: var(--y); width: calc(var(--s) * 100); }
-main, footer { position: absolute; left: 76px; }
-.name { display: block; }
-p { margin: 0; font-weight: 650; letter-spacing: -.01em; line-height: 1.12; }
-
-.banner { --s: 4.05px; --x: 822px; --y: 15px; }
-.banner main { top: 82px; }
-.banner .name { width: 262px; }
-.banner p { margin-top: 26px; font-size: 37px; }
-.banner footer { bottom: 34px; font-size: 15px; }
-
-.social { --s: 6.45px; --x: 565px; --y: 48px; }
-.social main { top: 158px; }
-.social .name { width: 244px; }
-.social p { margin-top: 48px; font-size: 54px; }
-.social footer { bottom: 34px; font-size: 21px; line-height: 1.4; }
-
+.brand { display: flex; align-items: center; justify-content: center; gap: 17px; }
+.brand img:first-child { width: 116px; height: 116px; }
+.brand img + img { width: 232px; }
+main { margin-bottom: 46px; filter: drop-shadow(0 3px 12px #180c21aa); }
+p { margin: 14px 0 0; font-size: 30px; font-weight: 620; letter-spacing: -.025em; }
+footer { position: absolute; bottom: 16px; font-size: 14px; color: #f3e8e9; }
+.social main { transform: scale(1.32); margin-bottom: 72px; }
+.social footer { bottom: 30px; font-size: 18px; }
+body.nav { background: linear-gradient(90deg, #11131ed9, #11131eaa), url(../../../site/assets/bay.jpg) center 78% / cover; }
+body.launcher { justify-items: start; }
 body.launcher { display: grid; align-items: center; background: transparent; padding-left: 6px; }
 .launcher header { display: flex; align-items: center; gap: 19px; margin-bottom: 12px; }
 .launcher header img:first-child { width: 124px; margin-left: -6px; }

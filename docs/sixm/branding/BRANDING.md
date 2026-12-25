@@ -16,9 +16,10 @@ GPL-3.0-or-later. Name GTA VI only to say what SixM works with, and keep the tra
 ## Pieces
 | File | What it is |
 |---|---|
-| [logo.svg](logo.svg) | White split 6 on transparency. The renderer adds a rounded charcoal tile for Windows icons. |
+| [logo.svg](logo.svg) | White split 6 on transparency. The renderer adds a rounded midnight tile for Windows icons. |
 | [wordmark.svg](wordmark.svg) | Custom outlined lettering for dark backgrounds. |
-| [brand.css](brand.css) | Shared layout for both banners: burnt orange, a darker plane along the mark's cut, and the website's Archivo font. |
+| [brand.css](brand.css) | Shared sunset artwork and locally hosted Archivo type. |
+| [nav-source.html](nav-source.html) → `launcher/assets/sixm-nav.png` | Skyline for the default launcher theme. |
 | [banner-source.html](banner-source.html) → `banner.png` | README banner, 1920x600. |
 | [social-source.html](social-source.html) → `social.png` | GitHub social preview, 1152x576 (repo Settings > Social preview). |
 | `launcher/assets/sixm.png`, `sixm.ico` | Window and executable icons rendered from logo.svg. |
@@ -28,6 +29,8 @@ GPL-3.0-or-later. Name GTA VI only to say what SixM works with, and keep the tra
 
 In the launcher, the name, links and theme live in [launcher/src/brand.rs](../../../launcher/src/brand.rs). The
 wordmark is drawn in [launcher/src/gui_sixm.rs](../../../launcher/src/gui_sixm.rs).
+
+Use [bay.jpg](../../../site/assets/bay.jpg) as the master landscape. The dashboard embeds it at build time. Copy it to `resources/loading-example/html/bay.jpg` for standalone use. Keep the [Archivo license](../../../site/assets/fonts/Archivo-OFL.txt) with the font. Run `pwsh -File docs/sixm/branding/render.ps1` from the repository root to refresh cards and icons.
 
 ## Wordmark
 Use the SVG for display artwork. The launcher tints the transparent header with the active theme's text colour.
@@ -49,14 +52,15 @@ Rebuild `tags.gfx` with `client/src/overlay/nametags/build.py` after changing Ma
 ## Default colours
 | Role | Hex |
 |---|---|
-| Slate background | `#151927` |
-| Cards | `#202537` |
+| Midnight background | `#11131E` |
+| Cards | `#191D2C` |
 | Text | `#FFFFFF` |
-| Secondary text | `#B4BAC6` |
-| Highlights | `#FF763F` |
-| Primary button | `#BC401A` |
+| Secondary text | `#BDC1D1` |
+| Highlights | `#FF8658` |
+| Primary button with dark text | `#FF713B` on the button, `#1C1016` for text |
+| Controls with white text | `#BA401C` |
 | Success | `#6FE3C1` |
 | Warning | `#FFC46B` |
 
 The launcher's test `text_is_readable_in_every_theme` checks text contrast.
-README badges pair slate labels with burnt orange (`#BC401A`) or blue-grey (`#444C65`).
+README badges pair slate labels with burnt orange (`#BA401C`) or blue-grey (`#35394D`).

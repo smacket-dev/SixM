@@ -224,6 +224,11 @@ impl App {
     pub(super) fn top_nav(&mut self, ui: &mut Ui) {
         let (up, players) = self.servers.list.totals();
         let [a, b, c] = self.mod_version();
+        if theme::current_name() == "sixm" {
+            let rect = ui.max_rect().expand2(egui::vec2(28.0, 12.0));
+            let area = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), 92.0));
+            ui.painter().image(self.sunset.id(), area, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+        }
         ui.horizontal(|ui| {
             ui.add(super::gui_sixm::header(&self.logo, 32.0, INK()));
             ui.add_space(22.0);

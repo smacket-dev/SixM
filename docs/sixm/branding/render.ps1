@@ -29,12 +29,15 @@ function Invoke-Shot($url, $w, $h, $scale, $out) {
 Invoke-Shot ([Uri](Join-Path $here 'banner-source.html')).AbsoluteUri 1280 400 1.5 (Join-Path $here 'banner.png')
 Invoke-Shot ([Uri](Join-Path $here 'social-source.html')).AbsoluteUri 1280 640 0.9 (Join-Path $here 'social.png')
 
+Invoke-Shot ([Uri](Join-Path $here 'social-source.html')).AbsoluteUri 1200 630 1 (Join-Path $here '..\..\..\site\assets\social.png')
+Invoke-Shot ([Uri](Join-Path $here 'nav-source.html')).AbsoluteUri 1280 160 1 (Join-Path $assets 'sixm-nav.png')
+
 # Render the same two SVGs and spacing as the banners on a transparent canvas.
 Invoke-Shot ([Uri](Join-Path $here 'header-source.html')).AbsoluteUri 390 124 2 (Join-Path $assets 'sixm-header.png')
 
 # The logo at 512, on a transparent page.
 $svg = ([Uri](Join-Path $here 'logo.svg')).AbsoluteUri
-Set-Content -Encoding utf8 "$tmp\logo.html" "<html><body style='margin:0;background:transparent'><img src='$svg' width='512' height='512' style='display:block;box-sizing:border-box;padding:48px;background:#101218;border-radius:112px'></body></html>"
+Set-Content -Encoding utf8 "$tmp\logo.html" "<html><body style='margin:0;background:transparent'><img src='$svg' width='512' height='512' style='display:block;box-sizing:border-box;padding:48px;background:linear-gradient(155deg,#652d43,#11131e 68%);border-bottom:14px solid #ff713b;border-radius:112px'></body></html>"
 $png = Join-Path $assets 'sixm.png'
 Invoke-Shot ([Uri]"$tmp\logo.html").AbsoluteUri 512 512 1 $png
 

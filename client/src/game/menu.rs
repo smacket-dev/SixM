@@ -1797,6 +1797,6 @@ mod panel_tests {
         let table = &hx[hx.find("static var THEMES").unwrap()..];
         let table = &table[..table.find("];").unwrap()];
         assert_eq!(table.matches("        [0x").count(), THEME_KEYS.len());
-        assert!(table.contains("[0x151927, 0x484E59, 0xFFFFFF, 0xE2E4EA, 0xB4BAC6, 0x9199A9, 0xBC401A, 0x482A23, 0xFF763F"));
+        assert!(table.contains("[0x11131E, 0x4E5065, 0xFFFFFF, 0xE2E4EA, 0xBDC1D1, 0x9FA3B6, 0xBA401C, 0x482631, 0xFF8658"));
     }
 }
