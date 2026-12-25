@@ -5,35 +5,28 @@
 <title>SixM example loading screen</title>
 <style>
   /* SixM colours and mark: docs/sixm/branding/BRANDING.md. Replace them with your server's own look. */
-  :root { --slate: #151927; --card: #202537; --text: #ffffff; --muted: #b4bac6; --neon: #ff763f; --fill: #bc401a; }
+  :root { --slate: #11131e; --card: #191d2c; --text: #ffffff; --muted: #bdc1d1; --neon: #ff8658; --fill: #ba401c; }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; overflow: hidden; font: 16px/1.45 "Segoe UI", system-ui, sans-serif; color: var(--text); user-select: none; }
   body {
-    background:
-      linear-gradient(0deg, #141725 0%, transparent 45%),
-      radial-gradient(70% 90% at 78% 30%, #bc401a2e 0%, transparent 60%),
-      linear-gradient(100deg, #151a2b 0%, #191f33 55%, #1d2238 100%);
+    background: linear-gradient(90deg, #11131ecc, transparent 88%),
+                linear-gradient(transparent 30%, #11131ef5), url(bay.jpg) center / cover var(--slate);
     display: grid; place-items: end start;
   }
-  .stripes { position: absolute; right: -8vw; top: -10vh; width: 60vw; height: 120vh; transform: skewX(-24deg); opacity: .5;
-    background: repeating-linear-gradient(90deg, transparent 0 7vw, #ffffff06 7vw 9vw, transparent 9vw 13vw, #ff763f0d 13vw 13.6vw); }
-  .big { position: absolute; right: 9vw; top: 50%; transform: translateY(-55%); width: 34vh; height: 34vh; color: #ffffff10; }
   main { position: relative; margin: 0 0 9vh 7vw; width: min(600px, 80vw); }
   header { display: flex; align-items: center; gap: 12px; margin-bottom: 28px; }
   header .mark { width: 62px; height: 62px; margin-left: -3px; }
   header .wordmark { width: 124px; height: 50px; }
-  h1 { margin: 0; font-size: 30px; font-weight: 600; letter-spacing: .01em; }
+  h1 { margin: 0; font-size: clamp(30px, 4vw, 56px); font-weight: 750; letter-spacing: -.04em; }
   .status { margin: 4px 0 18px; color: var(--muted); }
   .track { height: 6px; border-radius: 3px; background: #ffffff1f; overflow: hidden; }
-  .fill { height: 100%; width: 0; border-radius: 3px; background: linear-gradient(90deg, var(--fill), var(--neon)); box-shadow: 0 0 12px #ff763f88; transition: width .3s ease-out; }
+  .fill { height: 100%; width: 0; border-radius: 3px; background: linear-gradient(90deg, var(--fill), var(--neon)); box-shadow: 0 0 12px #ff865888; transition: width .3s ease-out; }
   .tip { margin-top: 22px; min-height: 3em; padding-left: 12px; border-left: 2px solid var(--neon); color: #e2e4ea; transition: opacity .4s; }
   .tip.fade { opacity: 0; }
-  footer { position: absolute; left: 7vw; bottom: 3vh; font-size: 12px; color: #d0d3dc99; }
+  footer { position: absolute; left: 7vw; bottom: 3vh; font-size: 12px; color: var(--muted); }
 </style>
 </head>
 <body>
-  <div class="stripes"></div>
-  <svg class="big" viewBox="0 0 100 100" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M48 3H71L56 28L25 42ZM19 52L71 29L92 95H9L5 84ZM32 78H68L61 58L39 68Z"/></svg>
   <main>
     <header><svg class="mark" viewBox="0 0 100 100" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M48 3H71L56 28L25 42ZM19 52L71 29L92 95H9L5 84ZM32 78H68L61 58L39 68Z"/></svg><svg class="wordmark" viewBox="0 0 190 76" aria-hidden="true"><g fill="currentColor"><path d="M49 24H41.5C40.6 16 35.5 12 26 12C17 12 12 16 12 22C12 28 16.5 30 28.5 33C44 36.6 51 40.6 51 51.5C51 64 41 71 26.5 71C11.5 71 2 63.5 1.5 49.5H9.5C10.2 59 16.5 64 27 64C37 64 43 59.7 43 52.5C43 46 38 43.5 25 40.5C11 37.2 4 33.5 4 23C4 12 13.3 5 26.5 5C40 5 48.3 12 49 24Z"/><path d="M60 8H67.5V17H60ZM60 23H67.5V70H60Z"/><path d="M74 23H83L95 40L107 23H115.5L99.3 45.5L117 70H108L95 51.5L82 70H73.5L90.8 45.8Z"/><path d="M124 70V6H134L155.5 60L177 6H187V70H180V16L159 70H152L131 16V70Z"/></g></svg></header>
     <h1>Joining the server</h1>
@@ -61,7 +54,7 @@
       document.getElementById('fill').style.width = `${Math.round(m.loadFraction * 100)}%`;
     } else if (m.eventName === 'scriptsStarted') {
       document.getElementById('fill').style.width = '100%';
-      document.getElementById('status').textContent = 'Ready. Spawning...';
+      document.getElementById('status').textContent = 'Scripts loaded. Waiting for the game…';
     }
   });
 </script>

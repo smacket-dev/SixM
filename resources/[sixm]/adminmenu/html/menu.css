@@ -1,13 +1,13 @@
 /* SixM admin menu. Transparent page: only the panel, dialogs and banners draw. */
 :root {
   /* SixM colours: docs/sixm/branding/BRANDING.md (the launcher's SixM theme). */
-  --bg: rgba(21, 25, 39, 0.96);
-  --panel: #202537;
-  --line: #323850;
+  --bg: rgba(17, 19, 30, 0.96);
+  --panel: #191d2c;
+  --line: #35394d;
   --text: #ffffff;
-  --dim: #b4bac6;
-  --accent: #ff763f;
-  --fill: #bc401a;
+  --dim: #bdc1d1;
+  --accent: #ff8658;
+  --fill: #ba401c;
   --good: #6fe3c1;
   --danger: #ff5c6c;
   --warn: #ffc46b;
@@ -21,7 +21,7 @@ html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
 [hidden] { display: none !important; }
 
 button {
-  font: inherit; color: var(--text); background: #282d42; border: 1px solid var(--line);
+  font: inherit; color: var(--text); background: #25283a; border: 1px solid var(--line);
   border-radius: 6px; padding: 6px 12px; cursor: pointer;
 }
 button:hover:not(:disabled) { border-color: var(--accent); }
@@ -29,7 +29,7 @@ button:disabled { opacity: 0.35; cursor: not-allowed; }
 button.ghost { background: transparent; }
 button.danger { background: #4a1f29; border-color: #7a2e3a; }
 button.danger:hover:not(:disabled) { border-color: var(--danger); }
-button.on { background: #482a23; border-color: var(--accent); color: #ffad84; }
+button.on { background: #482631; border-color: var(--accent); color: #ffad89; }
 input, select, textarea {
   font: inherit; color: var(--text); background: #10131e; border: 1px solid var(--line);
   border-radius: 6px; padding: 6px 8px;
@@ -43,7 +43,7 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
   background: var(--bg); border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: 10px;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
 }
-header { display: flex; align-items: center; gap: 16px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+header { background: linear-gradient(110deg, #522337, var(--bg) 80%); display: flex; align-items: center; gap: 16px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
 header h1 { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 14px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--accent); }
 header h1 .mark { width: 22px; height: 22px; color: var(--text); }
 header nav { display: flex; gap: 6px; flex: 1; }
@@ -59,7 +59,7 @@ header nav { display: flex; gap: 6px; flex: 1; }
 #players li.selected { box-shadow: inset 3px 0 var(--accent); }
 #players .pid { color: var(--dim); width: 34px; }
 #players .pname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.badge { font-size: 11px; padding: 1px 6px; border-radius: 10px; background: #323850; color: var(--dim); }
+.badge { font-size: 11px; padding: 1px 6px; border-radius: 10px; background: #35394d; color: var(--dim); }
 .badge.dead { background: #4a1f29; color: #ffb3bb; }
 .badge.frozen { background: #1d3b3a; color: var(--good); }
 

@@ -148,7 +148,7 @@ fn apply_style(ctx: &egui::Context) {
         v.hyperlink_color = ACCENT_TEXT();
         v.warn_fg_color = WARN();
         v.error_fg_color = BAD();
-        v.selection.bg_fill = ACCENT();
+        v.selection.bg_fill = if revived_launcher::theme::current_name() == "sixm" { FILL() } else { ACCENT() };
         v.selection.stroke = Stroke::new(1.0, INK());
         v.window_corner_radius = CornerRadius::same(6);
         v.menu_corner_radius = CornerRadius::same(4);
@@ -247,6 +247,7 @@ struct App {
     saved: Settings,
     page: Page,
     logo: TextureHandle,
+    sunset: TextureHandle,
     has_icons: bool,
     release: PathBuf,
     larp: larp::LarpCheck,
@@ -334,6 +335,9 @@ impl App {
         let img = image::load_from_memory(include_bytes!("../assets/sixm-header.png")).expect("SixM header").to_rgba8();
         let size = [img.width() as usize, img.height() as usize];
         let logo = ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR);
+        let sky = image::load_from_memory(include_bytes!("../assets/sixm-nav.png")).expect("SixM skyline").to_rgba8();
+        let sunset = ctx.load_texture("sunset", egui::ColorImage::from_rgba_unmultiplied(
+            [sky.width() as usize, sky.height() as usize], sky.as_raw()), egui::TextureOptions::LINEAR);
         let mut s = Settings::load();
         if s.larp_root.is_none() {
             s.larp_root = larp::find();
@@ -357,6 +361,7 @@ impl App {
             s,
             page,
             logo,
+            sunset,
             has_icons,
             dll: join::find_dll(&release.join("mods")),
             presets: Some(release.join("presets").join("locations.tsv")).filter(|p| p.is_file()),
@@ -2221,7 +2226,10 @@ fn sized_button_h(ui: &mut Ui, label: &str, width: f32, height: f32, enabled: bo
             p.rect_filled(rect.expand(grow), CornerRadius::same(10), NEON().gamma_multiply(if hovered { alpha * 1.6 } else { alpha }));
         }
     }
+    let sunset = primary && enabled && revived_launcher::theme::current_name() == "sixm";
     let fill = match (primary, enabled, hovered) {
+        _ if sunset && hovered => Color32::from_rgb(255, 147, 95),
+        _ if sunset => ACCENT(),
         (true, true, true) => FILL_HOVER(),
         (true, true, false) => FILL(),
         (true, false, _) => FILL().gamma_multiply(0.45),
@@ -2230,7 +2238,7 @@ fn sized_button_h(ui: &mut Ui, label: &str, width: f32, height: f32, enabled: bo
     };
     p.rect_filled(rect, CornerRadius::same(6), fill);
     p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, if primary { ACCENT() } else { EDGE() }), StrokeKind::Inside);
-    let color = if enabled { Color32::WHITE } else { FAINT() };
+    let color = if sunset { Color32::from_rgb(28, 16, 22) } else if enabled { Color32::WHITE } else { FAINT() };
     let size = if height < 50.0 { 15.0 } else if width < 180.0 { 16.0 } else { 19.0 };
     p.text(rect.center(), Align2::CENTER_CENTER, label, FontId::new(size, bold()), color);
     if enabled {

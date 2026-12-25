@@ -341,6 +341,9 @@ impl Dashboard {
             (true, "/") => Response::new(200, "text/html; charset=utf-8", INDEX_HTML),
             (true, "/app.js") => Response::new(200, "text/javascript; charset=utf-8", APP_JS),
             (true, "/app.css") => Response::new(200, "text/css; charset=utf-8", APP_CSS),
+            (true, "/bay.jpg") => Response::new(200, "image/jpeg", include_bytes!("../../../site/assets/bay.jpg").as_slice()),
+            (true, "/archivo.woff2") => Response::new(200, "font/woff2", include_bytes!("../../../site/assets/fonts/archivo.woff2").as_slice()),
+            (true, "/archivo-license.txt") => Response::new(200, "text/plain; charset=utf-8", include_str!("../../../site/assets/fonts/Archivo-OFL.txt")),
             (true, "/api/state") => {
                 let setup = self.pin.as_ref().is_some_and(|p| now < p.until);
                 let me = req.cookie(COOKIE).and_then(|t| self.sessions.get(t, &self.ops, now));
