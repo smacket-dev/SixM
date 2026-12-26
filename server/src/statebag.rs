@@ -109,10 +109,6 @@ impl StateBags {
         self.next_rev
     }
 
-    /// Sets (or with `None` removes) `key` of `bag` at revision `rev` (from [`StateBags::next_rev`], or the root
-    /// world's for the global bag). The caller checks that the bag exists and that `source` may write it. Errors
-    /// with a [`state_refuse`] code.
-    #[allow(clippy::too_many_arguments)]
     /// Says who wrote `key` last, for a value brought over from another world.
     pub(crate) fn keep_writer(&mut self, bag: BagId, key: &str, by_client: bool) {
         if let Some(e) = self.bags.get_mut(&bag).and_then(|b| b.get_mut(key)) {
@@ -120,6 +116,10 @@ impl StateBags {
         }
     }
 
+    /// Sets (or with `None` removes) `key` of `bag` at revision `rev` (from [`StateBags::next_rev`], or the root
+    /// world's for the global bag). The caller checks that the bag exists and that `source` may write it. Errors
+    /// with a [`state_refuse`] code.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn set_at(&mut self, bag: BagId, key: &str, value: Option<Value>, replicated: bool, rev: u64, source: u8, bucket: u8, occupation: Option<u64>) -> Result<Applied, u8> {
         if !valid_key(key) || key.len() > MAX_STATE_KEY || value.as_ref().is_some_and(|v| !v.is_valid()) {
             self.stats.refused += 1;
