@@ -91,6 +91,15 @@ pub fn dll_sixm(name: &str) -> u16 {
     SixmVersion::parse(name).map(|v| v.sixm).unwrap_or(0)
 }
 
+/// Only upgrade installed components whose versions are known.
+pub fn upgrades(r: &Release, installed: SixmVersion, launcher: &str) -> Option<(Option<String>, Option<String>)> {
+    let m = SixmVersion::of_release(r).filter(|v| !installed.is_none() && *v > installed).map(|v| v.to_string());
+    let l = crate::update::parse_version(launcher)
+        .and_then(|current| r.launcher_version().filter(|v| *v > current))
+        .map(crate::update::version_text);
+    (m.is_some() || l.is_some()).then_some((m, l))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +107,17 @@ mod tests {
 
     fn v(s: &str) -> SixmVersion {
         SixmVersion::parse(s).unwrap()
+    }
+
+    #[test]
+    fn upgrades_are_independent() {
+        let r = Release { tag: "v0.2.0".into(), notes: "Launcher 3.0.8".into(), ..Default::default() };
+        for installed in [v("0.2.1"), v("0.2.0"), SixmVersion::default()] {
+            assert_eq!(upgrades(&r, installed, "3.0.7"), Some((None, Some("3.0.8".into()))));
+        }
+        assert_eq!(upgrades(&r, v("0.1.0"), "3.0.9"), Some((Some("0.2.0".into()), None)));
+        assert_eq!(upgrades(&r, v("0.1.0"), "3.0.7"), Some((Some("0.2.0".into()), Some("3.0.8".into()))));
+        assert_eq!(upgrades(&r, v("0.2.1"), "3.0.8"), None);
     }
 
     #[test]
