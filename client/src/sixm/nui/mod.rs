@@ -3,10 +3,10 @@
 //! none, and scripts see the browser as gone (their pages don't open and focus stays with the game).
 //!
 //! The browser starts the first time the server has a page to show or a script opens an in-world page, so servers
-//! without pages cost nothing. `SIXM_NUI=0` turns it off. `SIXM_NUI_DEVTOOLS=1` lets pages open the browser's
+//! without pages cost nothing. It waits until the game runs its frames ([`game_runs`]). `SIXM_NUI=0` turns it off. `SIXM_NUI_DEVTOOLS=1` lets pages open the browser's
 //! developer tools (F12).
 
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -75,6 +75,23 @@ impl Drop for Link {
         (self.wake)();
         set_blocks_input(false);
     }
+}
+
+/// Frames the game has run its input for. It runs none before it has reserved its memory.
+static GAME_FRAMES: AtomicU32 = AtomicU32::new(0);
+/// Frames before the browser may start.
+const FRAMES_FIRST: u32 = 30;
+
+/// Counts a frame of the game (dedicated.rs calls this from its per-frame hook).
+pub(crate) fn game_frame() {
+    if GAME_FRAMES.load(Relaxed) < FRAMES_FIRST {
+        GAME_FRAMES.fetch_add(1, Relaxed);
+    }
+}
+
+/// Whether the game is past its start, so the browser can't take memory the game still has to reserve.
+pub(crate) fn game_runs() -> bool {
+    GAME_FRAMES.load(Relaxed) >= FRAMES_FIRST
 }
 
 /// Whether the browser UI may start (`SIXM_NUI=0` turns it off).

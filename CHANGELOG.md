@@ -1,6 +1,6 @@
 # SixM changelog
 
-## Unreleased
+## 0.0.92-sixm.7 (experimental) · Launcher 3.0.9
 
 - Players come back by themselves when a server restarts, crashes or stops answering
   (docs/sixm/monitoring.md#players-come-back-by-themselves). No protocol change. A panel counts down, and holding Backspace or
@@ -19,6 +19,9 @@
   - Client scripts keep KVP on the player's PC, per server and resource.
   - `IsControlJustPressed(0, 38)` and its relatives read the key a FiveM control number stands for, and client scripts get
     `GetDistanceBetweenCoords` and `Vdist`.
+- SixM waits for game frames or a local player before starting WebView2. This addresses an early memory
+  allocation failure seen with VODKA 0.9.1. The loading page and HUD passed a Windows browser test.
+  In-game rendering and focus still need verification.
 - A playable street race made only of scripts, `resources/street-race` (docs/sixm/race.md). Join at its marker or with
   `/race`, race in a server-made car through checkpoints the server decides, with positions and lap times on screen. Several
   races run at once without seeing each other. Routes are JSON files; `/racerecord` makes one by driving it. No protocol

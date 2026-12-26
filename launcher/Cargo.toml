@@ -1,6 +1,6 @@
 [package]
 name = "revived-launcher"
-version = "3.0.8"        # the launcher's own version (separate from the mod's 0.<m>.<n>)
+version = "3.0.9"        # the launcher's own version (separate from the mod's 0.<m>.<n>)
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
