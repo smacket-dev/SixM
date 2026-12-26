@@ -228,6 +228,8 @@ pub struct Nui {
     loading: bool,
     /// `ShutdownLoadingScreenNui` was called, or the cap passed.
     loadscreen_done: bool,
+    /// The session is over: no loading screen until the next one.
+    ended: bool,
     pub stats: NuiStats,
 }
 
@@ -322,6 +324,14 @@ impl Nui {
     pub fn set_loading(&mut self, loading: bool) {
         self.loading = loading;
         self.reconcile();
+    }
+
+    /// SixM: joined. After an earlier session this one gets its own loading screen.
+    pub fn session_started(&mut self) {
+        if std::mem::take(&mut self.ended) {
+            self.loadscreen_done = false;
+            self.reconcile();
+        }
     }
 
     /// `ShutdownLoadingScreenNui`.
@@ -564,6 +574,7 @@ impl Nui {
         self.running.clear();
         self.callbacks.clear();
         self.duis.clear();
+        self.ended = true;
         self.apply_focus();
         self.out.push(Command::Shutdown);
     }
@@ -581,7 +592,7 @@ impl Nui {
                 want.insert(id, url);
             }
             let manual = self.snap.ui.loadscreens().next().is_some_and(|e| e.manual_shutdown);
-            let show = !self.loadscreen_done && (self.loading || manual);
+            let show = !self.ended && !self.loadscreen_done && (self.loading || manual);
             if show {
                 // One loading screen, as in FiveM: the first resource's.
                 if let Some(e) = self.snap.ui.loadscreens().next() {

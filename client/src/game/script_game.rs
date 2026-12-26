@@ -345,9 +345,10 @@ impl World {
     pub(super) fn script_tick(&mut self, local: usize) {
         // SAFETY: the game thread, inside the tick hook.
         unsafe { self.net_emptying_step() };
-        if !bridge::ACTIVE.load(Relaxed) {
-            if self.script.active {
-                self.script_stop();
+        let active = bridge::ACTIVE.load(Relaxed);
+        if !active && !self.script.active {
+            if let Ok(mut q) = bridge::OPS.lock() {
+                q.clear();
             }
             return;
         }
@@ -375,6 +376,11 @@ impl World {
                 self.last_ammo = None;
             }
             self.script.applied = seq;
+        }
+        if !active {
+            // What they asked for while stopping is done above, and not left for the next session's scripts.
+            self.script_stop();
+            return;
         }
         // SAFETY: as above.
         unsafe {

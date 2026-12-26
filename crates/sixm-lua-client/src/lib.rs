@@ -643,6 +643,7 @@ impl ClientScripts {
         match ev {
             LinkEvent::Joined { player_id, players } => {
                 self.side.me.set(Some(*player_id));
+                self.side.nui.borrow_mut().session_started();
                 let mut p = self.side.players.borrow_mut();
                 p.clear();
                 p.extend(players.iter().cloned());

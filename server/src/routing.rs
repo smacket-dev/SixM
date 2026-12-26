@@ -115,9 +115,11 @@ impl Server {
         self.worlds().flat_map(|(_, world)| world.players.values())
     }
 
-    /// SixM (protocol 27): the encrypted channels of every player and waiting join.
+    /// SixM (protocol 27): the encrypted channels of every player and waiting join, and of players removed lately, who may
+    /// have to hear their goodbye again.
     pub fn channels(&self) -> Vec<revived_net::proto::ChannelId> {
-        self.worlds().flat_map(|(_, w)| w.players.values().map(|p| p.conn.channel).chain(w.connecting.iter().map(|p| p.channel))).collect()
+        let worlds = self.worlds().flat_map(|(_, w)| w.players.values().map(|p| p.conn.channel).chain(w.connecting.iter().map(|p| p.channel)));
+        worlds.chain(self.removed.iter().map(|r| r.bye.header.channel)).collect()
     }
 
     /// Per-world membership for the operator. Never included in discovery replies.
@@ -147,6 +149,9 @@ impl Server {
         if self.worlds().any(|(_, w)| !w.connecting.is_empty()) {
             self.expire_connecting(now_us);
         }
+        if let Some(bye) = self.goodbye_again(&p, from, now_us) {
+            return vec![bye];
+        }
         let channel = p.header.channel;
         let mut out = self.route(p, from, now_us);
         // SixM (protocol 27): an answer to a packet outside a session goes back on the channel it came in on.
@@ -172,6 +177,7 @@ impl Server {
             .find(|(_, w)| w.by_addr.contains_key(&from) || w.is_connecting(from)) // SixM v0.3: or waiting to join
             .map(|(id, _)| id);
         let mut reserved = Vec::new();
+        let mut proof = None;
         let target = if let Message::Hello { name, .. } = &p.msg {
             // A generated playerN name could collide with a configured assignment.
             if clean_name(name).is_empty() && !self.cfg.buckets.is_empty() {
@@ -185,11 +191,6 @@ impl Server {
             // SixM v0.4: a player a script moved stays in that world when its Hello is resent.
             if let Some(cur) = current.filter(|&c| self.worlds().any(|(id, w)| id == c && w.by_addr.get(&from).is_some_and(|p| w.players[p].placed))) {
                 target = cur;
-            }
-            // SixM v0.4: names are unique on the whole server, now that scripts move players between worlds.
-            let taken = |w: &Server| w.players.values().any(|p| p.addr != from && p.name.eq_ignore_ascii_case(&clean_name(name)));
-            if !clean_name(name).is_empty() && self.worlds().any(|(id, w)| id != target && taken(w)) {
-                return vec![self.refuse(from, RefuseReason::NameTaken, format!("the name {:?} is taken", clean_name(name)))];
             }
             if current.is_some_and(|id| id != target) {
                 return vec![self.refuse(
@@ -209,10 +210,25 @@ impl Server {
             let Some(target) = current.or_else(|| self.worlds().find(|(_, w)| knows(w)).map(|(id, _)| id)) else {
                 return Vec::new();
             };
-            // One identity plays once on the whole server, not once per world.
-            if self.worlds().filter(|(id, _)| *id != target).any(|(_, w)| w.players.values().any(|p| p.key == *key)) {
+            // One identity plays once on the whole server, not once per world. SixM: one that went quiet in another world
+            // (a script moved it there) comes back here; its old self goes below, once this world took the proof.
+            let pending = self.world(target).and_then(|w| w.auth_pending.iter().find(|a| a.addr == from)).map(|a| (a.issued_us, clean_name(&a.name)));
+            let others = || self.worlds().filter(|(id, _)| *id != target).map(|(_, w)| w);
+            if pending.as_ref().is_some_and(|(issued, _)| others().any(|w| w.old_self_leaving(*issued, from, key, now_us))) {
+                return Vec::new();
+            }
+            let heard = |p: &Player| now_us.saturating_sub(p.last_heard_us) < super::TAKEOVER_SILENT_US;
+            if others().any(|w| w.players.values().any(|p| p.key == *key && heard(p))) {
                 return vec![self.refuse(from, RefuseReason::Identity, "this identity is already playing on this server".into())];
             }
+            // SixM v0.4: names are unique on the whole server, now that scripts move players between worlds. Asked here and
+            // not at the Hello, which doesn't tell a player coming back from someone else with the name.
+            if let Some((_, name)) = pending.filter(|(_, n)| !n.is_empty()) {
+                if others().any(|w| w.players.values().any(|p| p.key != *key && p.name.eq_ignore_ascii_case(&name))) {
+                    return vec![self.refuse(from, RefuseReason::NameTaken, format!("the name {name:?} is taken"))];
+                }
+            }
+            proof = Some(*key);
             for (_, world) in self.worlds().filter(|(id, _)| *id != target) {
                 reserved.extend(world.players.keys().copied());
             }
@@ -223,14 +239,33 @@ impl Server {
             return Vec::new();
         };
         if target == 0 {
-            return self.handle_local(p, from, now_us, &reserved);
+            let out = self.handle_local(p, from, now_us, &reserved);
+            self.old_selves_leave(target, from, proof, now_us);
+            return out;
         }
         let world = self.buckets.get_mut(&target).expect("configured bucket");
         let out = world.handle_local(p, from, now_us, &reserved);
         self.log.append(&mut world.log);
         self.commands.append(&mut world.commands); // SixM v0.4
         self.dropped_events += std::mem::take(&mut world.dropped_events);
+        self.old_selves_leave(target, from, proof, now_us);
         out
+    }
+
+    /// SixM: world `target` took the proof of `key` from `from`: the same player's old self in another world makes room.
+    fn old_selves_leave(&mut self, target: u8, from: SocketAddr, key: Option<[u8; 32]>, now_us: u64) {
+        let Some(key) = key else { return };
+        let taken = |w: &Server| w.by_addr.get(&from).is_some_and(|id| w.players[id].key == key) || w.connecting.iter().any(|p| p.addr == from && p.key == key);
+        if !self.world(target).is_some_and(taken) {
+            return;
+        }
+        let old: Vec<(u8, u8)> = self.worlds().filter(|(w, _)| *w != target).flat_map(|(w, s)| s.players.values().filter(|p| p.key == key).map(move |p| (w, p.id))).collect();
+        for (bucket, id) in old {
+            let world = self.world_mut(bucket);
+            world.remove(id, "restarted (same identity)", now_us);
+            let log = std::mem::take(&mut world.log);
+            self.log.extend(log);
+        }
     }
 
     /// Advance every world with the same server clock, including empty worlds
@@ -238,6 +273,7 @@ impl Server {
     pub fn tick(&mut self, now_us: u64) -> Vec<(Packet, SocketAddr)> {
         let mut out = std::mem::take(&mut self.outbox); // SixM v0.5: kicks
         self.clock_us = self.clock_us.max(now_us); // SixM v0.2 (protocol 7)
+        self.removed.retain(|r| now_us.saturating_sub(r.at_us) < super::REMOVED_US);
         self.voice_membership_changes(); // SixM v0.3 (protocol 9): server channel changes drain first
         self.tidy_latent(now_us); // SixM v0.4 (protocol 21)
         self.send_convar_changes(now_us); // SixM v0.4 (protocol 28)

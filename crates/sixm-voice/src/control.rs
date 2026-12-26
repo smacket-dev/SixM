@@ -31,6 +31,8 @@ pub struct TargetSpec {
 pub struct ControlState {
     /// Voice on at all (`MumbleSetActive`, and the settings page).
     pub active: bool,
+    /// The player's own choice of `active` (the settings page): scripts change it for one session only.
+    pub enabled: bool,
     pub input_mode: InputMode,
     /// The push-to-talk key is held.
     pub ptt_down: bool,
@@ -81,6 +83,7 @@ impl Default for ControlState {
     fn default() -> Self {
         Self {
             active: true,
+            enabled: true,
             input_mode: InputMode::PushToTalk,
             ptt_down: false,
             target: 0,
@@ -110,6 +113,20 @@ impl Default for ControlState {
 }
 
 impl ControlState {
+    /// A new session: what the last server's scripts chose, and settings for its players by id, are gone. The player's own
+    /// settings stay.
+    pub fn new_session(&mut self) {
+        let new = Self::default();
+        self.active = self.enabled;
+        (self.target, self.range, self.channel, self.output_distance) = (new.target, new.range, new.channel, new.output_distance);
+        self.listen.clear();
+        self.targets.clear();
+        self.volume.clear();
+        self.muted.clear();
+        self.last_heard.clear();
+        self.server_muted = false;
+    }
+
     /// Whether player `id` (our own id included) is talking now.
     pub fn talking(&self, id: u8) -> bool {
         let last = if Some(id) == self.me { self.last_sent } else { self.last_heard.get(&id).copied() };

@@ -77,12 +77,12 @@ impl World {
             for (to, from, p) in batch {
                 match to {
                     None => {
-                        let ci = self.clients.iter().position(|c| c.addr == from).unwrap();
+                        let Some(ci) = self.clients.iter().position(|c| c.addr == from) else { continue };
                         if self.clients[ci].cut {
                             continue;
                         }
                         for (q, a) in self.server.handle(p, from, self.now) {
-                            let ci = self.clients.iter().position(|c| c.addr == a).unwrap();
+                            let Some(ci) = self.clients.iter().position(|c| c.addr == a) else { continue }; // it moved to another port
                             let sa = addr(999);
                             self.put(Some(ci), sa, q);
                         }
@@ -122,7 +122,7 @@ impl World {
         self.deliver();
         let out = self.server.tick(self.now);
         for (q, a) in out {
-            let ci = self.clients.iter().position(|c| c.addr == a).unwrap();
+            let Some(ci) = self.clients.iter().position(|c| c.addr == a) else { continue }; // it moved to another port
             self.put(Some(ci), addr(999), q);
         }
         self.deliver();
@@ -1466,3 +1466,6 @@ mod full;
 // SixM v0.2: server-made vehicles, peds and props in players' games.
 #[path = "session/entity_sync.rs"]
 mod entity_sync;
+
+#[path = "session/rejoin.rs"]
+mod rejoin; // SixM: players coming back by themselves

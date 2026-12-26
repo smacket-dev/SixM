@@ -19,6 +19,7 @@ pub mod netview; // SixM v0.2: network entities as a receiver sees them
 pub mod focus; // SixM: shared distance policy for snapshot rate and body lifetime
 pub mod stream; // SixM v0.2: explicit stream-in and stream-out (protocol 4)
 pub mod path;
+pub mod rejoin; // SixM: when to go back to a server that restarted (docs/sixm/monitoring.md)
 pub mod route; // SixM: direct path, hole punching or relay (docs/sixm/hosting.md)
 pub mod resources; // SixM v0.4: client scripts from the server (protocol 6)
 pub mod statebag; // SixM v0.2: state bags as a client holds them (protocol 2)
