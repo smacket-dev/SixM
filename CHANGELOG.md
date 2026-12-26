@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Updating the launcher alone now preserves a newer installed mod and server. The updater reports missing launcher files before installing a combined update.
+
 - Vehicles, peds and props that server scripts create now appear in the players' games (docs/sixm/entity-sync.md). No
   protocol change. Each game shows those within 300 m, a few per frame, and follows their owner. A vehicle belongs to
   whoever drives it, and an entity far from its owner goes to a player near it. A script's move is repeated until it is seen.
