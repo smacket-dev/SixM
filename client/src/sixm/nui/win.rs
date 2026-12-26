@@ -598,7 +598,12 @@ fn set_up(controller: &ICoreWebView2Controller, view: &ViewId, url: &str, init_s
         }
         add_script(&webview, init_script)?;
         #[cfg(test)]
-        add_script(&webview, &PROBE.lock().unwrap())?;
+        {
+            let probe = PROBE.lock().unwrap().clone();
+            if !probe.is_empty() {
+                add_script(&webview, &probe)?;
+            }
+        }
         webview.AddWebResourceRequestedFilter(&wide("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
         hook(&webview, view, url)?;
         webview.Navigate(&wide(url))?;

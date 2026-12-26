@@ -1,5 +1,7 @@
 # Test and release history
 
+- 2026-12-26 [Windows WebView2 loading page and HUD](2026-12-26-webview.md) passed with a temporary host window on main and the combined #18 build.
+
 - 2026-12-24 [LarpMoreBetter 0.8.1 and two bots](2026-12-24-lmb.md) reached the world on Windows. State exchange and rejoin worked. Dedicated bodies failed validation.
 - 2026-12-24 [Windows public upgrade, rollback and undo](2026-12-24-public-rollback.md) passed with the published sixm.5 and sixm.6 archives.
 - 2026-12-24 [Windows game startup on protocol 31](2026-12-24-windows-startup.md) reached the server and loaded two scripts. World entry and browser rendering remain open.

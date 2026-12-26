@@ -53,6 +53,10 @@ jobs:
         if: ${{ !cancelled() && steps.revision.outcome == 'success' && steps.checkout.outcome == 'success' && inputs.suite == 'startup-cli' }}
         shell: pwsh
         run: cargo +stable test --locked -p revived-server --test config_check --test startup_required_resource --test config_discovery
+      - name: Test the loading screen and HUD with WebView2
+        if: ${{ !cancelled() && steps.revision.outcome == 'success' && steps.checkout.outcome == 'success' && inputs.suite == 'browser' }}
+        shell: pwsh
+        run: cargo +stable test --locked -p revived --lib windows_example_pages -- --ignored --nocapture
       - name: Test in-world pages in the real WebView2 browser
         if: ${{ !cancelled() && steps.revision.outcome == 'success' && steps.checkout.outcome == 'success' && inputs.suite == 'browser' }}
         shell: pwsh
