@@ -44,12 +44,14 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:USERPROFILE=/build","--remap-path-prefix=$root=/SixM",'-C','link-arg=/PDBALTPATH:%_PDB%') -join [char]31
     Invoke-CheckedCargo @('build','--locked','--workspace','--release')
     Invoke-CheckedCargo @('build','--locked','--release','--manifest-path','launcher/Cargo.toml')
-    foreach ($scenario in @{}, @{ TimeoutTest = $true }, @{ RestartTest = $true }) {
+    $serverHash = (Get-FileHash -LiteralPath "$root\target\release\revived-server.exe" -Algorithm SHA256).Hash
+    foreach ($scenario in @{}, @{ MoveTest = $true }, @{ TimeoutTest = $true }, @{ RestartTest = $true }) {
         $result = & "$PSScriptRoot\Test-BotSession.ps1" -BinDir "$root\target\release" @scenario
         if ($result -notmatch '^PASS ') { throw 'Bot verification failed' }
         $report.Add("- $result")
     }
     $report.Add('')
+    $report.Add("Tested server SHA-256 $serverHash")
     $report.Add('No game, physical multiplayer or clean-machine verification in this run.')
     $changes = git status --porcelain
     if ($LASTEXITCODE -or $changes -or (git rev-parse HEAD) -ne $source) { throw 'Source changed while building' }
@@ -66,7 +68,7 @@ try {
     & "$PSScriptRoot\Build-Release.ps1" @options -Out $Out -TestResults 'target\sixm-test-results.md' -Native
     $zip = @(Get-ChildItem -LiteralPath $Out -Filter $filter)
     if ($zip.Count -ne 1) { throw 'Expected exactly one archive for this revision' }
-    & "$PSScriptRoot\Test-Release.ps1" -Zip $zip[0].FullName -Candidate @check -TestTampering
+    & "$PSScriptRoot\Test-Release.ps1" -Zip $zip[0].FullName -Candidate @check -TestTampering -TestedServerSha256 $serverHash
     # The launcher's updater must accept what is about to be released.
     $env:SIXM_RELEASE_ZIP = $zip[0].FullName
     Invoke-CheckedCargo @('test','--manifest-path','launcher/Cargo.toml','--locked','--lib','release_zip_installs','--','--ignored')

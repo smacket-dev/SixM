@@ -111,8 +111,10 @@ Use `-BinDir .\target\release` to exercise optimized binaries. A timeout or miss
 `-TimeoutTest` kills a guest bot and waits for the server's ten-second timeout.
 `-RestartTest` stops the server with an observer and a guest connected, checks that both
 report a shutdown rather than a lost connection, starts a new server on the same port and
-checks the observer's rejoin, a late guest join, chat and fresh snapshots. The candidate
-script runs all three scenarios. For tick time, traffic and recovery at 2–16 clients see
+checks the observer's rejoin, a late guest join, chat and fresh snapshots. `-MoveTest` moves a player between worlds and back,
+checking the player ID, membership changes and peer snapshots. The candidate
+script runs all four scenarios and verifies the server inside the Windows zip
+against the SHA-256 recorded before the bot tests. For tick time, traffic and recovery at 2–16 clients see
 [the capacity baseline](CAPACITY.md).
 
 For a Linux check of the same loopback behavior, build with
