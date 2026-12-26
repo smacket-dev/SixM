@@ -112,6 +112,19 @@ const REFRESH_QUICK_ROUNDS: u8 = 40;
 /// Most packets a tick that carry only reliable events, for one player.
 const EVENT_PACKETS: usize = 2;
 
+/// SixM: how long a removed player's goodbye is repeated to its game (longer than it waits before it takes the server
+/// for gone), how often at most, and for how many players.
+const REMOVED_US: u64 = 15_000_000;
+const REMOVED_AGAIN_US: u64 = 200_000;
+const MAX_REMOVED: usize = 256;
+
+struct Removed {
+    addr: SocketAddr,
+    bye: Packet,
+    at_us: u64,
+    said_us: u64,
+}
+
 /// SixM v0.3: a join waiting for the player's identity proof (docs/protocol.md "Player identity"). Holds what the
 /// Hello said, so the join goes on from there once the proof is in.
 struct PendingAuth {
@@ -425,6 +438,8 @@ pub struct Server {
     access: admin::Shared,
     /// SixM v0.5: packets made outside `handle` and `tick` (a kick's Bye), sent with the next tick.
     outbox: Vec<(Packet, SocketAddr)>,
+    /// SixM: the goodbyes of players removed lately ([`Server::goodbye_again`]). On the root only.
+    removed: VecDeque<Removed>,
     /// SixM v0.4: whole script events from this world's players, drained by [`Server::take_script_events`].
     script_events: Vec<netevent::ScriptEventIn>,
     script_stats: netevent::ScriptEventStats,
@@ -573,6 +588,7 @@ impl Server {
             state_cookie: 0,
             access: admin::Access::default().shared(),
             outbox: Vec::new(),
+            removed: VecDeque::new(),
             script_events: Vec::new(),
             script_stats: Default::default(),
             latent_memory: netevent::LATENT_MEMORY,
@@ -681,8 +697,23 @@ impl Server {
         world.remove(id, why, now_us);
         let lines: Vec<LogLine> = world.log.drain(..).collect();
         self.log.extend(lines);
+        if let Some((bye, addr)) = out.first() {
+            if self.removed.len() >= MAX_REMOVED {
+                self.removed.pop_front();
+            }
+            self.removed.push_back(Removed { addr: *addr, bye: bye.clone(), at_us: now_us, said_us: now_us });
+        }
         self.outbox.extend(out);
         true
+    }
+
+    /// SixM: a removed player whose game goes on sending missed the goodbye. It hears it again, or it would take the
+    /// silence for a lost connection and come back by itself (`revived_net::rejoin`).
+    pub(crate) fn goodbye_again(&mut self, p: &Packet, from: SocketAddr, now_us: u64) -> Option<(Packet, SocketAddr)> {
+        let of = |r: &Removed| r.addr == from && r.bye.header.session == p.header.session && r.bye.header.channel == p.header.channel;
+        let r = self.removed.iter_mut().find(|r| of(r) && now_us.saturating_sub(r.said_us) >= REMOVED_AGAIN_US)?;
+        r.said_us = now_us;
+        Some((r.bye.clone(), from))
     }
 
     pub fn config(&self) -> &Config {
@@ -1538,6 +1569,9 @@ impl Server {
             out.push((raw(Message::AuthChallenge { scope: self.scope, nonce: self.auth_pending[i].nonce }), from));
             return;
         }
+        if self.old_self_leaving(self.auth_pending[i].issued_us, from, key, now_us) {
+            return;
+        }
         let a = self.auth_pending.remove(i);
         let first = out.len();
         self.check_proof(a, from, nonce, key, signature, game_host, now_us, out, reserved);
@@ -1547,6 +1581,15 @@ impl Server {
             }
             self.auth_refused.push_back((from, *nonce, p.clone(), now_us));
         }
+    }
+
+    /// SixM: whether this world heard the same player's old self so lately that it may still be on its way out: after the
+    /// server hung, the old self's last packets are read just before the player's return. The join then waits, unanswered
+    /// (its game says the proof again), until the old self is silent or clearly playing. The key isn't proven yet.
+    pub(crate) fn old_self_leaving(&self, issued_us: u64, from: SocketAddr, key: &[u8; 32], now_us: u64) -> bool {
+        !self.admissions_paused // refused either way
+            && now_us.saturating_sub(issued_us) < 2 * TAKEOVER_SILENT_US
+            && self.players.values().any(|p| p.key == *key && p.addr != from && now_us.saturating_sub(p.last_heard_us) < TAKEOVER_SILENT_US)
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -299,7 +299,13 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
     // SixM: the server's files and pages (TCP, same port number) and uploads to it, once it proved its key: a server the
     // player didn't accept must not get to show pages in the game.
     let (alog, astop, adir) = (log.clone(), stop.clone(), dir.clone());
+    let mut assets_started = false;
     let proven = move |key: [u8; 32]| {
+        // Back on the same server (the net thread takes no other key): the download thread still runs.
+        if std::mem::replace(&mut assets_started, true) {
+            crate::sixm::assets::check_again();
+            return;
+        }
         // SixM v0.4: resources' key-value stores are kept per server.
         if let Ok(mut k) = crate::sixm::scripts::SERVER_KEY.lock() {
             *k = Some(key);
@@ -313,7 +319,7 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
             let cache = adir.join("sixm-cache").join("assets");
             alog.line(&format!("assets on: kept in {} (up to {} MiB)", cache.display(), crate::sixm::assets::cache_limit() >> 20));
             let log = alog.clone();
-            crate::sixm::assets::start(server, key, cache, astop, move |l| log.line(&l));
+            crate::sixm::assets::start(server, key, cache, astop.clone(), move |l| log.line(&l));
         } else {
             alog.line("assets off (SIXM_ASSETS=0)");
         }
@@ -336,6 +342,7 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
     } else {
         log.line("overlay off (overlay = false / REVIVED_OVERLAY=0)");
     }
+    let mut overlay_started = cfg.overlay;
 
     let mut session = Session::new();
     let game = RealGame::with_puppets(cfg.puppets && !dedicated);
@@ -425,6 +432,17 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
                     f.hud = session.hud(VERSION);
                     f.ghosts.clone_from(&session.views);
                     f.camera = session.camera; // SixM v0.4: scripts' 3D text and markers
+                }
+            }
+            // SixM: the way back to a lost server shows with the overlay off too; its window starts when first needed.
+            let panel = session.rejoin_panel();
+            if panel.is_some() && !std::mem::replace(&mut overlay_started, true) {
+                let olog = log.clone();
+                crate::overlay::win::start(frame.clone(), move |l| olog.line(&l));
+            }
+            if overlay_started {
+                if let Ok(mut f) = frame.lock() {
+                    f.rejoin = panel;
                 }
             }
             if record.is_some() && Instant::now() >= next_record {

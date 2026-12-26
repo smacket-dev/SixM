@@ -2,6 +2,12 @@
 
 ## 0.0.92-sixm.7 (experimental) · Launcher 3.0.9
 
+- Players come back by themselves when a server restarts, crashes or stops answering
+  (docs/sixm/monitoring.md#players-come-back-by-themselves). No protocol change. A panel counts down, and holding Backspace or
+  View on a controller stops it. The waits grow and differ per player, and end after 10 minutes. A return passes the same
+  checks as any join and starts clean. A kick, ban, refusal, full server, other version or changed server key ends it.
+  Not verified in game.
+- Fixed: a kicked player whose game missed the goodbye packet saw a silent server instead of the kick.
 - Common FiveM scripts run with fewer changes (docs/sixm/scripting.md), **protocol 32** (event 115, packed state values and
   vectors in script events; protocols 0-31 are refused). Not verified in game.
   - `#(a - b)` between vectors is the distance, as on FiveM. It was the number of components. `quat`, `dot`, `cross`,

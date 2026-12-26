@@ -986,6 +986,14 @@ The client opens an encrypted channel first ("Encrypted channel"). Packets befor
   Clients send reason 0. A client reports reason 1 as a server shutdown, reason 2 as being removed (a kick or
   ban; the reason arrives as a server chat line in the same packet, see docs/sixm/admin.md), another reason as an
   ended session, and 10 s of silence as a lost server (it writes the reason to its status file).
+- **A lost goodbye.** For 15 s after it removes a player (reason 2), the server answers what their old session still sends
+  with that Bye again, at most five times a second. A new join over the same address isn't touched.
+- **An old self just heard.** A proof whose identity was heard over another connection within the last second is left
+  unanswered for up to 2 s after its challenge (the client repeats it). Then the old self is either silent and replaced,
+  in whichever routing bucket it was, or still playing and the newcomer is refused. A name in use in another bucket is
+  refused at the proof, not at the Hello.
+- **Coming back.** After reason 1 or silence the client joins again by itself, as a new join over a new channel and only
+  to the same server key. It doesn't after reason 2 or a Refuse (docs/sixm/monitoring.md, "Players come back by themselves").
 - Names are unique (case ignored): NameTaken otherwise. **Except (B106, 0.0.48; SixM v0.3):** a join with a joined
   player's key (protocol 2 and older: name and IP), whose old self has been silent for 1 s or more, replaces it
   (Leave for the old id, then a normal join, checked before Full). That's a client restarted after a crash or a

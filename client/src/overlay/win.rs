@@ -15,7 +15,7 @@ use windows_sys::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POIN
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateFontW, GdiFlush, CreateSolidBrush, DeleteDC, DeleteObject,
     DrawTextW, FillRect, GetDC, GetStockObject, Polygon, ReleaseDC, SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLACK_BRUSH, DIB_RGB_COLORS, DEFAULT_CHARSET, DT_CENTER, DT_LEFT, DT_NOCLIP, DT_RIGHT, DT_SINGLELINE, DT_TOP, DT_WORDBREAK, FW_BOLD, FW_NORMAL, HBITMAP,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLACK_BRUSH, DIB_RGB_COLORS, DEFAULT_CHARSET, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOCLIP, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_TOP, DT_VCENTER, DT_WORDBREAK, FW_BOLD, FW_NORMAL, HBITMAP,
     HDC, HFONT, NULL_PEN, OUT_DEFAULT_PRECIS, PS_SOLID, SRCCOPY, TRANSPARENT, CreatePen, Polyline,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -28,7 +28,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use super::{layout, script_items, Edge, Frame, Item, ScriptItem};
+use super::text_box::MARK;
+use super::{layout, rejoin, script_items, Edge, Frame, Item, ScriptItem};
 use sixm_lua_client::Align;
 use sixm_nui::raster::{Painter as Raster, Target, Vertex};
 
@@ -49,7 +50,12 @@ const NAME: COLORREF = rgb(255, 255, 255);
 const NAME_FADED: COLORREF = rgb(170, 170, 170);
 const DIST: COLORREF = rgb(120, 220, 255);
 const HUD: COLORREF = rgb(230, 230, 230);
-const MARK: COLORREF = rgb(255, 200, 40);
+const ARROW: COLORREF = rgb(255, 200, 40);
+// SixM: docs/sixm/branding/BRANDING.md, "Default colours".
+const SLATE: COLORREF = rgb(0x11, 0x13, 0x1E);
+const CARD: COLORREF = rgb(0x19, 0x1D, 0x2C);
+const SECOND: COLORREF = rgb(0xBD, 0xC1, 0xD1);
+const HIGHLIGHT: COLORREF = rgb(0xFF, 0x86, 0x58);
 
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if msg == WM_NCHITTEST {
@@ -275,7 +281,7 @@ impl Painter {
         for item in layout(frame, self.w as f32, self.h as f32) {
             match item {
                 Item::Tag { x, y, name, dist, faded } => {
-                    self.triangle([(x - 7.0, y - 10.0), (x + 7.0, y - 10.0), (x, y)], MARK);
+                    self.triangle([(x - 7.0, y - 10.0), (x + 7.0, y - 10.0), (x, y)], ARROW);
                     self.text(&name, x as i32, y as i32 - 52, if faded { NAME_FADED } else { NAME }, self.big, true);
                     self.text(&dist, x as i32, y as i32 - 30, DIST, self.small, true);
                 }
@@ -287,10 +293,61 @@ impl Painter {
                         Edge::Top => ([(x, y - s), (x - s, y), (x + s, y)], x, y + 6.0, true),
                         Edge::Bottom => ([(x, y + s), (x - s, y), (x + s, y)], x, y - 30.0, true),
                     };
-                    self.triangle(tri, MARK);
+                    self.triangle(tri, ARROW);
                     self.text(&label, tx as i32, ty as i32, NAME, self.small, centred);
                 }
             }
+        }
+        if let Some(panel) = &frame.rejoin {
+            self.rejoin(panel, pic);
+        }
+    }
+
+    /// SixM: the panel while the player is taken back to a lost server.
+    fn rejoin(&self, panel: &rejoin::Panel, pic: super::Rect) {
+        let l = rejoin::layout(pic);
+        for (part, c) in [(l.panel, SLATE), (l.edge, HIGHLIGHT), (l.track, CARD), (l.filled(panel.held), HIGHLIGHT)] {
+            self.fill(part, c);
+        }
+        for (points, c) in MARK.iter().zip([NAME, NAME, SLATE]) {
+            let p: Vec<POINT> = points.iter().map(|(x, y)| POINT { x: (l.mark.x + x * l.mark.w / 100.0) as i32, y: (l.mark.y + y * l.mark.h / 100.0) as i32 }).collect();
+            // SAFETY: our memory DC; the brush is made and deleted here; `p` outlives the call.
+            unsafe {
+                let b = CreateSolidBrush(c);
+                let ob = SelectObject(self.dc, b);
+                let op = SelectObject(self.dc, GetStockObject(NULL_PEN));
+                Polygon(self.dc, p.as_ptr(), p.len() as i32);
+                SelectObject(self.dc, op);
+                SelectObject(self.dc, ob);
+                DeleteObject(b);
+            }
+        }
+        for (text, at, px, bold, c) in [
+            (panel.title.as_str(), l.title, l.title_px, true, NAME),
+            (panel.line.as_str(), l.line, l.line_px, false, HIGHLIGHT),
+            (rejoin::HINT, l.hint, l.hint_px, false, SECOND),
+        ] {
+            let w: Vec<u16> = text.encode_utf16().collect();
+            let mut rc = RECT { left: at.x as i32, top: at.y as i32, right: (at.x + at.w) as i32, bottom: (at.y + at.h) as i32 };
+            // SAFETY: our memory DC and a font made and deleted here; DrawTextW reads `w` for its length.
+            unsafe {
+                let f = font(px as i32, if bold { FW_BOLD } else { FW_NORMAL } as i32);
+                let old = SelectObject(self.dc, f);
+                SetTextColor(self.dc, c);
+                DrawTextW(self.dc, w.as_ptr(), w.len() as i32, &mut rc, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+                SelectObject(self.dc, old);
+                DeleteObject(f);
+            }
+        }
+    }
+
+    fn fill(&self, r: super::Rect, c: COLORREF) {
+        let rc = RECT { left: r.x as i32, top: r.y as i32, right: (r.x + r.w) as i32, bottom: (r.y + r.h) as i32 };
+        // SAFETY: our memory DC; the brush is made and deleted here.
+        unsafe {
+            let b = CreateSolidBrush(c);
+            FillRect(self.dc, &rc, b);
+            DeleteObject(b);
         }
     }
 }
@@ -395,7 +452,8 @@ fn run(frame: Arc<Mutex<Frame>>, log: impl Fn(String)) {
             fg_pid == GetCurrentProcessId() && IsIconic(owner) == 0 && IsWindowVisible(owner) != 0
         };
         let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
-        if !visible || w < 64 || h < 64 {
+        let f = frame.lock().map(|f| f.clone()).unwrap_or_default();
+        if !visible || f.is_blank() || w < 64 || h < 64 {
             if shown {
                 // SAFETY: our window.
                 unsafe { ShowWindow(hwnd, SW_HIDE) };
@@ -422,7 +480,6 @@ fn run(frame: Arc<Mutex<Frame>>, log: impl Fn(String)) {
             p.w = w;
             p.h = h;
         }
-        let f = frame.lock().map(|f| f.clone()).unwrap_or_default();
         p.paint(&f);
         // SAFETY: our window and DCs.
         unsafe {
