@@ -1,5 +1,6 @@
 # Test and release history
 
+- 2026-12-24 [LarpMoreBetter 0.8.1 and two bots](2026-12-24-lmb.md) reached the world on Windows. State exchange and rejoin worked. Dedicated bodies failed validation.
 - 2026-12-24 [Windows public upgrade, rollback and undo](2026-12-24-public-rollback.md) passed with the published sixm.5 and sixm.6 archives.
 - 2026-12-24 [Windows game startup on protocol 31](2026-12-24-windows-startup.md) reached the server and loaded two scripts. World entry and browser rendering remain open.
 - 2026-12-24 [Windows protocol 31 Part A](v0.1-part-a-windows-37816a1.md) passed the 30-minute soak and four UDP sessions at `37816a1`.

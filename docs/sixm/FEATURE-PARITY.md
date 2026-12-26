@@ -26,7 +26,7 @@ and [remote bodies](../../client/src/game/dedicated.rs).
 
 | Capability | SixM evidence | Remaining proof or work |
 | --- | --- | --- |
-| Install and join | Local · VODKA join and clean exit on one PC. [Launcher](../../launcher/src/vodka.rs) detects the host. | Repeat from a clean PC, restore a save, confirm isolation of conflicting mods and export sanitized logs. |
+| Install and join | Local · VODKA join and clean exit on one PC. [LarpMoreBetter 0.8.1](evidence/2026-12-24-lmb.md) joined and handled server shutdown. [Launcher](../../launcher/src/vodka.rs) detects the host. | Repeat from a clean PC, restore a save, confirm isolation of conflicting mods and export sanitized logs. |
 | Dedicated hosting | Code · [UDP server](../../server/src/main.rs), [configuration](../../server/src/config.rs) and launcher hosting | Deploy from a release ZIP without a checkout. Verify bad configuration diagnostics and remote joining. |
 | Admission | Code · Password challenge, version, build, capacity and name checks | Verify actionable launcher errors for each refusal and successful retry with corrected settings. |
 | Timeout and recovery | Code · Bye, interrupted client, late hello, same-address restart and server restart cases; shutdown and silence reported separately | Disconnect mid-drive, lose packets, restart either side and verify a single current identity and clean scene. |
