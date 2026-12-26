@@ -8,6 +8,17 @@
   checks as any join and starts clean. A kick, ban, refusal, full server, other version or changed server key ends it.
   Not verified in game.
 - Fixed: a kicked player whose game missed the goodbye packet saw a silent server instead of the kick.
+- Common FiveM scripts run with fewer changes (docs/sixm/scripting.md), **protocol 32** (event 115, packed state values and
+  vectors in script events; protocols 0-31 are refused). Not verified in game.
+  - `#(a - b)` between vectors is the distance, as on FiveM. It was the number of components. `quat`, `dot`, `cross`,
+    `norm`, swizzles such as `.xy`, and vectors in place of coordinates in more functions. `vector_length` still works.
+  - Vectors stay vectors through events, exports and state bags. C# handlers with `dynamic` now get a `Vector3` with `X`,
+    `Y` and `Z` where they got an object with `x`, `y` and `z`.
+  - Tables in state bags, up to 8 KiB a value, and `Entity(handle).state` writes from server JavaScript and C#.
+  - Functions passed in exports and local events work between Lua, JavaScript and C#.
+  - Client scripts keep KVP on the player's PC, per server and resource.
+  - `IsControlJustPressed(0, 38)` and its relatives read the key a FiveM control number stands for, and client scripts get
+    `GetDistanceBetweenCoords` and `Vdist`.
 - A playable street race made only of scripts, `resources/street-race` (docs/sixm/race.md). Join at its marker or with
   `/race`, race in a server-made car through checkpoints the server decides, with positions and lap times on screen. Several
   races run at once without seeing each other. Routes are JSON files; `/racerecord` makes one by driving it. No protocol

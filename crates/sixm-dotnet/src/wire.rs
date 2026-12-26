@@ -5,15 +5,15 @@
 //! A frame is a little-endian `u32` body length and the body: one kind byte, then its fields.
 //! Integers are little-endian. `text` is a `u32` byte length and UTF-8 bytes, `blob` the same with
 //! any bytes. A value is a tag byte: 0 nil, 1 false, 2 true, 3 `i64`, 4 `f64`, 5 string (`blob`),
-//! 6 table (`u32` pair count, then key and value of each pair). A value list is a `u32` count and
-//! the values.
+//! 6 table (`u32` pair count, then key and value of each pair), 7 vector (`Vector::kind` byte, then its
+//! components as `f64`), 8 function (a [`func`] byte and a `u64`). A value list is a `u32` count and the values.
 
 use std::io::{self, Read, Write};
 
-use sixm_lua_core::{ScriptValue, MAX_DEPTH, MAX_ENTRIES};
+use sixm_lua_core::{FuncRef, ScriptValue, Vector, MAX_DEPTH, MAX_ENTRIES};
 
 /// Version both ends check in [`Msg::Init`]; bump it on any change to the frames below.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// Largest frame either end accepts (assemblies are at most 16 MiB).
 pub const MAX_FRAME: usize = 32 * 1024 * 1024;
 
@@ -28,6 +28,16 @@ pub mod to {
     pub const STOP: u8 = 7;
     /// 1: start freeing garbage in the background. The answer, also to 0: whether that has finished.
     pub const COLLECT: u8 = 8;
+    /// Calls one of the process's functions others hold, by its [`super::func::PROCESS`] number.
+    pub const CALL_REF: u8 = 9;
+}
+
+/// Whose function a value is.
+pub mod func {
+    /// The process's own, by the number it gave it when it first sent it.
+    pub const PROCESS: u8 = 0;
+    /// Another resource's, by the engine's id. The process says how often it let go of one with its statistics.
+    pub const HOST: u8 = 1;
 }
 
 /// Process to host.
@@ -56,6 +66,8 @@ pub mod op {
     pub const CONNECTING_ACTION: u8 = 14;
     pub const LOAD_FILE: u8 = 15;
     pub const ADD_CONVAR_HANDLER: u8 = 16;
+    /// Calls another resource's function: the function, then its arguments.
+    pub const CALL_REF: u8 = 17;
 }
 
 /// Writes frame bodies.
@@ -86,7 +98,12 @@ impl Out {
     pub fn text(&mut self, s: &str) -> &mut Self {
         self.blob(s.as_bytes())
     }
+    /// A value without functions in it: one would arrive as nil.
     pub fn value(&mut self, v: &ScriptValue) -> &mut Self {
+        self.value_with(v, &mut |_| None)
+    }
+    /// A value, with `name` naming its functions ([`func`]).
+    pub fn value_with(&mut self, v: &ScriptValue, name: &mut dyn FnMut(&FuncRef) -> Option<(u8, u64)>) -> &mut Self {
         match v {
             ScriptValue::Nil => self.u8(0),
             ScriptValue::Bool(false) => self.u8(1),
@@ -105,16 +122,30 @@ impl Out {
             ScriptValue::Table(items) => {
                 self.u8(6).u32(items.len() as u32);
                 for (k, v) in items {
-                    self.value(k).value(v);
+                    self.value_with(k, name).value_with(v, name);
                 }
                 self
             }
+            ScriptValue::Vec(v) => {
+                self.u8(7).u8(v.kind());
+                for c in v.parts() {
+                    self.0.extend_from_slice(&c.to_le_bytes());
+                }
+                self
+            }
+            ScriptValue::Func(f) => match name(f) {
+                Some((whose, id)) => self.u8(8).u8(whose).u64(id),
+                None => self.u8(0),
+            },
         }
     }
     pub fn values(&mut self, vs: &[ScriptValue]) -> &mut Self {
+        self.values_with(vs, &mut |_| None)
+    }
+    pub fn values_with(&mut self, vs: &[ScriptValue], name: &mut dyn FnMut(&FuncRef) -> Option<(u8, u64)>) -> &mut Self {
         self.u32(vs.len() as u32);
         for v in vs {
-            self.value(v);
+            self.value_with(v, name);
         }
         self
     }
@@ -150,11 +181,18 @@ pub struct In<'a> {
     b: &'a [u8],
     at: usize,
     entries: usize,
+    funcs: Option<FuncReader<'a>>,
 }
+
+/// Makes the function a value names ([`func`]).
+type FuncReader<'a> = &'a dyn Fn(u8, u64) -> Result<FuncRef, String>;
 
 impl<'a> In<'a> {
     pub fn new(b: &'a [u8]) -> Self {
-        In { b, at: 0, entries: MAX_ENTRIES }
+        In { b, at: 0, entries: MAX_ENTRIES, funcs: None }
+    }
+    pub fn with_funcs(b: &'a [u8], funcs: FuncReader<'a>) -> Self {
+        In { funcs: Some(funcs), ..Self::new(b) }
     }
     fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
         let end = self.at.checked_add(n).filter(|e| *e <= self.b.len()).ok_or("a frame ended early")?;
@@ -215,6 +253,19 @@ impl<'a> In<'a> {
                 }
                 ScriptValue::Table(items)
             }
+            7 => {
+                let kind = self.u8()?;
+                let mut parts = [0f64; 4];
+                let n = usize::from(kind.min(4));
+                for c in &mut parts[..n] {
+                    *c = f64::from_le_bytes(self.take(8)?.try_into().expect("8 bytes"));
+                }
+                ScriptValue::Vec(Vector::new(kind, &parts[..n]).ok_or("unknown vector kind")?)
+            }
+            8 => {
+                let (whose, id) = (self.u8()?, self.u64()?);
+                ScriptValue::Func(self.funcs.ok_or("a function isn't expected here")?(whose, id)?)
+            }
             t => return Err(format!("unknown value tag {t}")),
         })
     }
@@ -243,6 +294,8 @@ mod tests {
         let v = ScriptValue::Table(vec![
             (ScriptValue::Int(1), ScriptValue::str("a")),
             (ScriptValue::str("k"), ScriptValue::Num(1.5)),
+            (ScriptValue::str("v"), ScriptValue::Vec(Vector::V3([1.0, 2.5, -3.0]))),
+            (ScriptValue::str("q"), ScriptValue::Vec(Vector::Quat([0.0, 0.0, 0.0, 1.0]))),
             (ScriptValue::str("t"), ScriptValue::Table(vec![(ScriptValue::Bool(true), ScriptValue::Int(-7))])),
         ]);
         let mut o = Out::new(9);
@@ -265,6 +318,9 @@ mod tests {
         assert!(In::new(&[6, 255, 255, 255, 255]).value().is_err());
         assert!(In::new(&[5, 10, 0, 0, 0, 1]).value().is_err());
         assert!(In::new(&[42]).value().is_err());
+        assert!(In::new(&[7, 1, 0, 0, 0, 0, 0, 0, 0, 0]).value().is_err());
+        assert!(In::new(&[7, 9]).value().is_err());
+        assert!(In::new(&[8, 0, 1, 0, 0, 0, 0, 0, 0, 0]).value().is_err());
         assert!(In::new(&[6, 1, 0, 0, 0, 0, 2]).value().unwrap_err().contains("nil"));
         let mut r: &[u8] = &[0, 0, 0, 0];
         assert!(read_frame(&mut r).is_err());

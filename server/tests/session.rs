@@ -1360,6 +1360,8 @@ mod netevent;
 // SixM v0.4: client scripts sent to players and run there (protocol 6).
 #[path = "session/client_scripts.rs"]
 mod client_scripts;
+#[path = "session/fivem_scripts.rs"]
+mod fivem_scripts; // a shop, a garage and a job as written for FiveM, in every language
 #[path = "session/convars.rs"]
 mod convars; // SixM v0.4: replicated convars (protocol 28)
 

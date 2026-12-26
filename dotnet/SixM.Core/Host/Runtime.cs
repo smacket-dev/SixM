@@ -29,7 +29,7 @@ namespace CitizenFX.Core.Host
 
     internal static class Runtime
     {
-        public const uint Version = 3;
+        public const uint Version = 4;
 
         private static Stream _in = Stream.Null;
         private static Stream _out = Stream.Null;
@@ -144,6 +144,16 @@ namespace CitizenFX.Core.Host
                             if (v != null) results.Add(v);
                             break;
                         }
+                    case Kind.CallRef:
+                        {
+                            Now = (long)r.U64();
+                            ulong id = r.U64();
+                            var args = r.Values();
+                            r.End();
+                            var v = Functions.Run(id, args);
+                            if (v != null) results.Add(v);
+                            break;
+                        }
                     case Kind.Connecting:
                         {
                             Now = (long)r.U64();
@@ -161,6 +171,7 @@ namespace CitizenFX.Core.Host
                     case Kind.Tick:
                         {
                             Now = (long)r.U64();
+                            for (uint n = r.U32(); n > 0; n--) Functions.Forget(r.U64());
                             r.End();
                             RunTimers();
                             break;
@@ -192,15 +203,17 @@ namespace CitizenFX.Core.Host
             }
             // Work the code queued (await continuations, async void bodies) runs now, on the same budget.
             if (_depth == 0) Drain();
+            // Taken once: a function is let go once, even if the results can't be written and the frame is made again.
+            var collected = Functions.TakeCollected();
             var w = new FrameWriter(error == null ? Kind.Done : Kind.Fail);
-            Stats(w);
+            Stats(w, collected);
             if (error == null)
             {
                 try { w.Values(results); }
                 catch (ArgumentException e)
                 {
                     w = new FrameWriter(Kind.Fail);
-                    Stats(w);
+                    Stats(w, collected);
                     w.Text("its result: " + e.Message);
                 }
             }
@@ -245,7 +258,7 @@ namespace CitizenFX.Core.Host
             return Environment.TickCount64 < _liveUntil ? Math.Min(_live, held) : held;
         }
 
-        private static void Stats(FrameWriter w)
+        private static void Stats(FrameWriter w, List<ulong> collected)
         {
             w.U64((ulong)Math.Max(0, HeldMemory()));
             w.U32((uint)(Timers.Count + Ticks.Count + Posted.Count));
@@ -255,6 +268,8 @@ namespace CitizenFX.Core.Host
             w.I64(wake);
             w.U8((byte)(_outOfMemory ? 1 : 0));
             _outOfMemory = false;
+            w.U32((uint)collected.Count);
+            foreach (var id in collected) w.U64(id);
         }
 
         public static string Describe(Exception e)

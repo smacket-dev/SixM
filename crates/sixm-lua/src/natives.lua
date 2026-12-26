@@ -3,7 +3,7 @@
 -- (docs.fivem.net/natives, server/CFX); behaviour notes are in docs/sixm/scripting.md.
 local N = ...
 
-local tostring, tonumber, type, setmetatable, error, sqrt = tostring, tonumber, type, setmetatable, error, math.sqrt
+local tostring, tonumber, type, setmetatable, error, sqrt = tostring, tonumber, H.type, setmetatable, error, math.sqrt
 local fmt = string.format
 local VEHICLE, PED, OBJECT = 1, 2, 3
 -- vector3 comes from the shared engine prelude (sixm-lua-core).
@@ -80,7 +80,6 @@ end
 
 -- Writes. The alive, dead, ragdoll and clear-area flags have no SixM meaning yet.
 function SetEntityCoords(e, x, y, z, _alive, _deadFlag, _ragdollFlag, _clearArea)
-    if type(x) == 'table' or type(x) == 'vector3' then x, y, z = x.x, x.y, x.z end
     N.move(e, x, y, z, nil)
 end
 
@@ -93,7 +92,6 @@ end
 -- says why.
 function FreezeEntityPosition(ped, toggle) N.ped_order('FreezeEntityPosition', ped, toggle) end
 function SetEntityVelocity(ped, x, y, z)
-    if type(x) == 'table' or type(x) == 'vector3' then x, y, z = x.x, x.y, x.z end
     N.ped_order('SetEntityVelocity', ped, x, y, z)
 end
 function IsEntityPositionFrozen(ped)
@@ -144,7 +142,6 @@ function TaskStartScenarioInPlace(ped, name, _timeToLeave, playEnterAnim)
     N.anim('scenario', ped, name, nil, nil, nil, nil, playEnterAnim)
 end
 function TaskStartScenarioAtPosition(ped, name, x, y, z, heading, _duration, _sittingScenario, _teleport)
-    if type(x) == 'table' or type(x) == 'vector3' then x, y, z = x.x, x.y, x.z end
     N.anim('scenario', ped, name, x, y, z, heading)
 end
 function AttachEntityToEntity(entity1, entity2, boneIndex, x, y, z, xRot, yRot, zRot, _p9, useSoftPinning, collision, isPed, _vertexIndex, fixedRot)
@@ -524,3 +521,12 @@ function IsTrainCaboose(train)
     local s = veh(train)
     return s ~= nil and s.carriage ~= nil and s.carriage >= 0 and (s.behind or 0) == 0
 end
+
+-- A vector may stand for the coordinates these take.
+H.flatten(_G, [[
+    CreateVehicle CreateVehicleServerSetter CreatePed CreateObject SetEntityCoords SetEntityVelocity
+    TaskStartScenarioAtPosition AttachEntityToEntity SetRoutingBucketInteriorEntitySet
+    ClearRoutingBucketInteriorEntitySet IsRoutingBucketInteriorEntitySetActive CreatePickup CreatePickupRotate
+    CreateAmbientPickup AddExplosion AddOwnedExplosion StartScriptFire StopFireInRange
+]])
+H.flatten(SixM, 'AddExplosionInBucket StartScriptFireInBucket StopFireInRangeInBucket')

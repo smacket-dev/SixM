@@ -7,7 +7,8 @@
 //     "files": ["<sixm>/crates/sixm-js/types/server.d.ts", "server.ts"] }
 //
 // Values passed to events, exports, natives and state bags are copied: null, booleans, numbers,
-// strings, arrays and plain objects. Functions and promises can't cross.
+// strings, arrays and plain objects. Functions cross to exports and local events (emit), as references. Promises can't
+// cross, and neither can functions in network events, state bags and natives.
 
 /** A value that can cross between resources, languages and the network. */
 type SixMValue = null | undefined | boolean | number | string | SixMValue[] | { [key: string]: SixMValue };
@@ -15,10 +16,12 @@ type SixMValue = null | undefined | boolean | number | string | SixMValue[] | { 
 /** `[x, y, z]`, as natives return vectors. */
 type Vector3 = [number, number, number];
 
-/** A state bag: read and assign keys; `set(key, value, replicated)` controls replication. */
+/** A state bag: read and assign keys; `set(key, value, replicated)` controls replication. A read gives a copy: assign the
+ * key again after changing an object or array. */
 interface StateBag {
     [key: string]: any;
-    set(key: string, value: null | boolean | number | string, replicated: boolean): void;
+    /** null removes the key. An object or array takes 8 KiB at most, as sent. */
+    set(key: string, value: SixMValue, replicated: boolean): void;
 }
 
 /** FiveM's `CitizenExports`: extend it to type other resources' exports. */

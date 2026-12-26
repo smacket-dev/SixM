@@ -4,7 +4,12 @@ Implemented in `crates/revived-proto` (encoding) and `crates/revived-net` (acks,
 clock sync, interpolation). Any wire change bumps `PROTO` (`revived_proto::PROTO`) in the same commit
 as this file. Client and server refuse a different `PROTO`.
 
-**SixM protocol 31 (v0.4 player control):** `PROTO` is 31. Adds events 120 (PlayerOrder) and 121 (PlayerOrderRefused;
+**SixM protocol 32 (v0.4 script values):** `PROTO` is 32. Adds event 115 (StateChunk) and state value type 7 (packed: tables,
+vectors other than vec3 and strings past 512 bytes; below, "State bags"), and vectors in script events as MessagePack
+extension types 2 to 5 (below, "Network events"). Older builds (protocols 0-31) are refused with WrongVersion in their own
+version.
+
+**SixM protocol 31 (v0.4 player control):** `PROTO` was 31. Adds events 120 (PlayerOrder) and 121 (PlayerOrderRefused;
 below, "Player orders"): what server scripts have a player's own game do. State (message 5) ends with the newest order the
 game had behind it. Older builds (protocols 0-30) are refused with WrongVersion in their own version.
 
@@ -278,6 +283,7 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 112 | Pickup | pickup u32, model u32 (0 = no prop), pos f32×3, heading f32 (degrees, 0 to under 360). s→c: a pickup of the receiver's bucket can be collected; the same number again replaces it (protocol 26; below, "Pickups") |
 | 113 | PickupOut | pickup u32. s→c: it was collected or removed (protocol 26) |
 | 114 | Convars | count u8, then per part: name str ≤ 64 (letters, digits, `_ - . :`), total u16; unless total is 0xFFFF (clients may no longer read it), at u16, len u16, bytes. s→c: parts of convars' values, at most 480 bytes of parts (protocol 28; below, "Replicated convars") |
+| 115 | StateChunk | u16 len 1-480, bytes. Both ways: bytes ahead of the packed value in the next StateSet or StateWrite (below, "State bags"; protocol 32) |
 | 120 | PlayerOrder | rev u16, order (below, "Player orders"). s→c to the player itself: a server script has its game do this (protocol 31) |
 | 121 | PlayerOrderRefused | rev u16, why u8, text str ≤ 120. c→s: the game didn't carry that order out (protocol 31) |
 
@@ -324,9 +330,15 @@ replicated or not, `sv_stateBagStrictMode`), not its source.
   so a bag never outlives its entity into the next one in the slot.
 - **Key**: 1-64 bytes of UTF-8, no control characters. **Value**: type u8, then 0 none (the key is removed),
   1 bool (u8 0/1), 2 int (i64), 3 float (f64, finite), 4 string (u16 len ≤ 512 + UTF-8), 5 bytes (u16 len ≤ 512),
-  6 vec3 (f32×3, finite). Anything else is refused on decode. The largest event is under 700 bytes.
-- **Limits** (server): 128 keys and 16 KiB per bag, 2 MiB per world; a write past them is refused with 4. Client
-  writes: 30 a second per player on average, burst 60 (5 past that).
+  6 vec3 (f32×3, finite), 7 packed (u16 len 1-480 + bytes). Anything else is refused on decode. The largest event is
+  under 700 bytes.
+- **Packed values** (protocol 32) are one MessagePack array with one value in it, packed as script events' arguments are:
+  a table, another vector or a string past 512 bytes. At most 8 KiB. All but the last 480 bytes or fewer go ahead in
+  `StateChunk`s. Other events may come between them, but no other state event, and the connection joins them before
+  anything reads the event. A value whose pieces pass 8 KiB, or that doesn't unpack, is dropped with its event.
+- **Limits** (server): 128 keys and 64 KiB per bag, of which 16 KiB last written by clients, and 2 MiB per world; a write
+  past them is refused with 4. Client writes: 30 a second per player on average, burst 60, and 8 KiB a second, burst
+  32 KiB (5 past either).
 - **Who writes.** The server, any bag. A client: its own player bag and the bag of an entity it owns now (by the
   netid registry), never the global bag, and nothing when the server has `state_bag_strict = true`. A refused
   write gets `StateRefused` to the sender only; the client drops its own unconfirmed value. An accepted one goes to
@@ -359,7 +371,9 @@ replicated or not, `sv_stateBagStrictMode`), not its source.
 Behaviour follows FiveM's public documentation of network events (`TriggerClientEvent` to a player or `-1`,
 `TriggerServerEvent`, `RegisterNetEvent`, `source`), not its source.
 - **Payload.** An event is a name (1-128 bytes of UTF-8, no control characters) and its arguments packed as one
-  MessagePack array (nil, booleans, integers, floats, strings or bin, arrays, maps; no extension types, no nil or NaN
+  MessagePack array (nil, booleans, integers, floats, strings or bin, arrays, maps; vectors as `ext 8` of type 2, 3 or 4 for
+  that many components and 5 for a quaternion (x, y, z, w), big-endian f32s, or f64s where an f32 would lose something
+  (protocol 32); no other extension types, no nil or NaN
   map keys, at most 32 levels within an argument and 131,072 values in all). At most 16 KiB; senders refuse more (a Lua error in the caller).
 - **Chunks.** A payload goes as consecutive ScriptEvent chunks of up to 480 bytes: the first names the event and its
   total size, the rest carry bytes only. Script events are never urgent, so they keep their order among themselves;

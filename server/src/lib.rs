@@ -196,6 +196,7 @@ struct Player {
     pvp_known: BTreeMap<u8, (u8, u8)>,
     /// SixM v0.2: this player's state bag writes, rate-limited (statebag.rs).
     state_writes: combat::Bucket,
+    state_write_bytes: combat::Bucket,
     /// SixM v0.3: the public key it proved (its key for this server) and the challenge it answered (a resent
     /// proof after a lost Welcome is recognised by it).
     key: [u8; 32],
@@ -1326,11 +1327,27 @@ impl Server {
         Ok(a.rev)
     }
 
+    /// Puts back a bag that came from another world. The values are the same, so handlers don't hear of them, and what
+    /// clients wrote still counts as theirs.
+    fn bring_bag(&mut self, bag: BagId, entries: Vec<(String, statebag::Entry)>) {
+        let before = self.state.changes.len();
+        for (key, e) in entries {
+            if self.apply_state(bag, &key, Some(e.value), e.replicated, None, 0).is_ok() {
+                self.state.keep_writer(bag, &key, e.by_client);
+            }
+        }
+        self.state.changes.truncate(before);
+    }
+
     /// SixM v0.2: a client's `StateWrite`. Refused unless the bag is the sender's own player bag or the bag of an
     /// entity it owns, and never in strict mode; the sender hears why. An accepted write goes to everyone in the
     /// world, the sender included (that confirms its own copy).
     fn client_state_write(&mut self, id: u8, bag: BagId, key: String, value: Option<Value>, now_us: u64) {
-        let rate_ok = self.players.get_mut(&id).is_some_and(|p| p.state_writes.take(now_us, statebag::WRITE_RATE, statebag::WRITE_BURST));
+        let bytes = value.as_ref().map_or(key.len(), |v| statebag::cost(&key, v)) as f64;
+        let rate_ok = self.players.get_mut(&id).is_some_and(|p| {
+            p.state_writes.take(now_us, statebag::WRITE_RATE, statebag::WRITE_BURST)
+                && p.state_write_bytes.take_n(now_us, statebag::WRITE_BYTE_RATE, statebag::WRITE_BYTE_BURST, bytes)
+        });
         let allowed = if !rate_ok {
             Err(state_refuse::RATE)
         } else if self.cfg.state_bag_strict {
@@ -1801,7 +1818,7 @@ impl Server {
         backlog.extend(self.pickup_backlog()); // SixM v0.2 (protocol 26)
         self.broadcast(Event::Join { id, name: name.clone() }, None);
         self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), movement: Default::default(), ambient_budget: Default::default(), far_entities: Default::default(), refresh: (0, 0), // SixM: fresh scope
-            id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, game_host: game_host.clone(), pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), settling: Settling::Sending, latent_turn: false, bulk_broken: 0,
+            id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, game_host: game_host.clone(), pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), state_write_bytes: combat::Bucket::new(statebag::WRITE_BYTE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), settling: Settling::Sending, latent_turn: false, bulk_broken: 0,
             key, auth_nonce, identifiers: identifiers.clone(), placed: false, chat_muted: false,
             fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), stance: Default::default(), sounds: combat::Bucket::new(sound::SOUND_BURST), carried: Vec::new(), confiscated: Vec::new(), back: Vec::new(), loadout_reported: false, backs: combat::Bucket::new(carry::BACK_BURST), flying: None, controls: None, took_off_us: None, orders: Default::default() });
         self.by_addr.insert(from, id);

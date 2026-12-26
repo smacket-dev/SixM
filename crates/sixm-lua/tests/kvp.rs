@@ -186,7 +186,7 @@ fn find_walks_a_prefix_and_handles_are_per_resource() {
 #[test]
 fn limits_are_errors_scripts_can_catch() {
     let (res, kvp) = setup(&["lim"]);
-    let limits = Limits { kvp: KvpLimits { key: 8, value: 16, total: 40, entries: 3, finds: 4 }, ..Limits::default() };
+    let limits = Limits { kvp: KvpLimits { key: 8, value: 16, total: 40, entries: 3, finds: 4, ..KvpLimits::default() }, ..Limits::default() };
     let mut m = manager(&res, Some(&kvp), limits);
     let out = eval(
         &mut m,

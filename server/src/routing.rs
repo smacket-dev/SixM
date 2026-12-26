@@ -467,11 +467,7 @@ impl Server {
                 let _ = dst.net.set_vehicle(0, n, 0, netid::VehicleInfo { engine: NetId::NONE, ..v });
             }
         }
-        let before = dst.state.changes.len();
-        for (k, entry) in bag {
-            let _ = dst.apply_state(BagId::Entity(new), &k, Some(entry.value), entry.replicated, None, 0);
-        }
-        dst.state.changes.truncate(before); // the same values: not a change for handlers
+        dst.bring_bag(BagId::Entity(new), bag);
         self.world_mut(from).delete_entity(net, now_us);
         Ok(new)
     }
@@ -693,11 +689,7 @@ impl Server {
         self.effects_roster(id); // SixM v0.2 (protocol 18)
         self.stance_bring(id); // SixM v0.2 (protocol 24)
         self.wanted_joiner(id); // SixM v0.2 (protocol 17): this bucket's wanted rules; its level, capped here
-        let before = self.state.changes.len();
-        for (k, e) in bag {
-            let _ = self.apply_state(BagId::Player(id), &k, Some(e.value), e.replicated, None, 0);
-        }
-        self.state.changes.truncate(before); // the same values: not a change for handlers
+        self.bring_bag(BagId::Player(id), bag);
         let adopted = self.net.adopt_orphans(id);
         self.net_changes(&adopted);
         self.pvp.join(&name, now_us);

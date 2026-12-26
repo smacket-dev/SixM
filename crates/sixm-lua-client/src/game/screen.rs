@@ -333,6 +333,16 @@ pub(super) fn natives(cx: &Rc<Ctx>, lua: &Lua, n: &Table) -> mlua::Result<()> {
         Ok(())
     })?)?;
     let c = cx.clone();
+    n.set("control", lua.create_function(move |_, control: f64| {
+        let side = c.get()?;
+        let typing = side.boxes.borrow().is_open();
+        let state = side.controls.borrow_mut().read(control as i64, |k| !typing && side.host.borrow().key_down(k).unwrap_or(false));
+        if state.is_none() && side.keys_said.borrow_mut().insert(format!("control:{}", control as i64)) {
+            c.res.log(false, format!("control {} has no key in SixM, so it is never pressed (RegisterKeyMapping can bind any key)", control as i64));
+        }
+        Ok(state.unwrap_or_default())
+    })?)?;
+    let c = cx.clone();
     n.set("key_label", lua.create_function(move |_, hash: i64| Ok(c.get()?.keys.borrow().label_for_hash(hash as u32)))?)?;
     Ok(())
 }

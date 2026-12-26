@@ -312,7 +312,7 @@ fn the_sandbox_has_no_files_processes_or_bytecode() {
 }
 
 #[test]
-fn cross_resource_values_are_copied_and_functions_refused() {
+fn cross_resource_values_are_copied_and_functions_stay_with_their_owner() {
     let a = r#"
         AddEventHandler('cb', function(t, f) print('a got', t.inner.n, type(f)) end)
         exports('mutate', function(t) t.n = 99 return t end)
@@ -324,9 +324,9 @@ fn cross_resource_values_are_copied_and_functions_refused() {
             local t = { n = 1 }
             local r = exports.a:mutate(t)
             print('copied', t.n, r.n)
-            local ok, err = pcall(TriggerEvent, 'cb', { inner = { n = 2 } }, function() return 'fn' end)
-            print('function arg refused', ok, tostring(err):find('function') ~= nil)
-            TriggerEvent('cb', { inner = { n = 3 } })
+            local ok, err = pcall(TriggerEvent, 'cb', { inner = { n = 2 } }, coroutine.create(function() end))
+            print('thread arg refused', ok, tostring(err):find('thread') ~= nil)
+            TriggerEvent('cb', { inner = { n = 3 } }, function() return 'fn' end)
             local ok2, err2 = pcall(function() return exports.a:again(1000) end)
             print('deep recursion refused', ok2, tostring(err2):find('nest') ~= nil)
             print('missing export', pcall(function() return exports.nope:thing() end))
@@ -341,9 +341,9 @@ fn cross_resource_values_are_copied_and_functions_refused() {
     let l = log(&mut m);
     assert_eq!(l[0], "b: copied\t1\t99");
     // Nothing runs when an argument can't be copied for another resource's handler.
-    assert_eq!(l[1], "b: function arg refused\tfalse\ttrue");
-    assert_eq!(l[2], "a: a got\t3\tnil");
-    assert_eq!(l[3], "b: b got\t3\tnil");
+    assert_eq!(l[1], "b: thread arg refused\tfalse\ttrue");
+    assert_eq!(l[2], "a: a got\t3\tfunction");
+    assert_eq!(l[3], "b: b got\t3\tfn");
     assert_eq!(l[4], "b: deep recursion refused\tfalse\ttrue");
     assert!(l[5].starts_with("b: missing export\tfalse\t") && l[5].contains("No such export thing in resource nope"), "{l:?}");
 }
@@ -362,7 +362,7 @@ fn state_bags_players_and_change_handlers() {
         AddEventHandler('playerDropped', function(reason) print('dropped', source, reason) end)
         RegisterCommand('state', function(src)
             print('score', Player(3).state.score, pcall(function() Player(9).state.x = 1 end))
-            print('table refused', pcall(function() GlobalState.t = {} end))
+            print('function refused', pcall(function() GlobalState.t = { f = print } end))
         end, false)
     "#;
     let dir = folder(&[("bags", "", &[("main.lua", code)])]);
@@ -381,7 +381,7 @@ fn state_bags_players_and_change_handlers() {
     m.runtime_mut().run_command(3, "state", &[], "state").unwrap();
     let l = log(&mut m);
     assert!(l[0].starts_with("bags: score\t5\tfalse\t") && l[0].contains("no player 9"), "{l:?}");
-    assert!(l[1].starts_with("bags: table refused\tfalse\t"), "{l:?}");
+    assert!(l[1].starts_with("bags: function refused\tfalse\t"), "{l:?}");
     m.runtime_mut().player_dropped(3, "Exiting");
     assert_eq!(log(&mut m), ["bags: dropped\t3\tExiting"]);
 }

@@ -271,7 +271,10 @@ impl StateLog {
             return None;
         }
         let s = self.view.stats;
-        let value = after.map_or_else(|| "nil".to_owned(), |v| format!("{v:?}"));
+        let value = after.map_or_else(|| "nil".to_owned(), |v| match v {
+            Value::Packed(b) => format!("a packed value of {} bytes", b.len()),
+            v => format!("{v:?}"),
+        });
         Some(format!(
             "net: state {bag} {key} = {value} (rev {rev}; change {}, applied {}, stale {}, unknown bag {})",
             self.changes, s.applied, s.stale, s.unknown_bag
