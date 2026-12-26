@@ -130,6 +130,14 @@ pub(crate) fn natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Tab
 
     dui_natives(&ctx, lua, n)?;
 
+    let c = ctx.clone();
+    n.set("nui_loadscreen_ready", lua.create_function(move |_, ()| {
+        let (side, res) = c()?;
+        let state = side.nui.borrow().views().into_iter()
+            .find_map(|(id, ready)| (id.loadscreen && id.resource == res.name()).then_some(ready));
+        Ok(state)
+    })?)?;
+
     let c = ctx;
     n.set("nui_loadscreen_done", lua.create_function(move |_, ()| {
         let (side, _) = c()?;

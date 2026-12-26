@@ -647,6 +647,8 @@ function SetNuiFocusKeepInput(keepInput) N.nui_keep_input(keepInput == true) end
 function IsNuiFocused() return N.nui_focused() end
 function IsNuiFocusKeepingInput() return N.nui_keeping_input() end
 function SendLoadingScreenMessage(jsonString) return N.nui_send_raw('SendLoadingScreenMessage', tostring(jsonString)) end
+-- SixM extension. nil when this resource has no active loading page.
+function SixMIsLoadingScreenReady() return N.nui_loadscreen_ready() end
 function ShutdownLoadingScreenNui() N.nui_loadscreen_done() end
 -- In-world pages, as FiveM's DUI (crates/sixm-nui/src/dui.rs): a page of its own size that shows on a runtime
 -- texture. They close when the resource stops. 0 and '' stand for a page that couldn't open (it's in the log).

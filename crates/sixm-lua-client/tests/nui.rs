@@ -284,6 +284,31 @@ fn bad_json_and_disconnects() {
     assert!(b.open.is_empty());
 }
 
+#[test]
+fn loading_example_waits_for_a_slow_browser() {
+    let mut c = ClientScripts::new(Limits::default(), Box::new(MockHost::default()), None);
+    c.nui_snapshot(snap(&[("loading-example", true)]));
+    let _ = c.tick(0);
+    c.on_link_event(&LinkEvent::Joined { player_id: 4, players: vec![] });
+    c.set_assets_ready(true);
+    deliver(&mut c, "loading-example", "client.lua", include_str!("../../../resources/loading-example/client.lua"));
+    for t in [10, 110, 3000, 9000] {
+        let _ = c.tick(t);
+    }
+    let mut b = Browser::default();
+    b.pump(&mut c);
+    assert_eq!(b.open, vec![ViewId::loadscreen("loading-example")]);
+    assert!(b.messages.iter().any(|(_, m)| m["eventName"] == "scriptsStarted"));
+    for t in [9200, 10000, 11000] {
+        let _ = c.tick(t);
+        b.pump(&mut c);
+        assert_eq!(b.open.len(), 1);
+    }
+    let _ = c.tick(11500);
+    b.pump(&mut c);
+    assert!(b.open.is_empty(), "{:?}", c.take_log());
+}
+
 /// The example resources in resources/: their manifests are accepted, and the HUD's script works the page's
 /// way (ready, settings, close with focus given back).
 #[test]
