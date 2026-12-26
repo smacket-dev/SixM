@@ -30,6 +30,22 @@ pub static READY: AtomicBool = AtomicBool::new(false);
 /// SixM v0.5: download progress of the running sync, 0..1, for the loading screen.
 pub static PROGRESS: Mutex<Option<f64>> = Mutex::new(None);
 
+/// The player is back on the same server after it restarted: look at its files now, not at the next [`POLL`].
+static AGAIN: AtomicBool = AtomicBool::new(false);
+
+/// SixM: joined the server the thread runs for again; its files may have changed. Loading screens wait for the answer.
+pub fn check_again() {
+    AGAIN.store(true, Ordering::SeqCst); // first: see `ready`
+    READY.store(false, Ordering::SeqCst);
+}
+
+/// The first look is over. Not if [`check_again`] came while it ran: that one began before the server was back.
+fn ready() {
+    if !AGAIN.load(Ordering::Relaxed) {
+        READY.store(true, Ordering::Relaxed);
+    }
+}
+
 fn publish_ui(fetch: &HttpFetch, log: &impl Fn(String)) {
     let idx = match fetch.ui() {
         Ok(Some(i)) => i,
@@ -98,6 +114,9 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
         let mut quiet_until_change = false;
         let mut addons_known = false; // the server has said what it sends
         while !stop.load(Ordering::Relaxed) {
+            if AGAIN.swap(false, Ordering::Relaxed) {
+                quiet_until_change = false; // the outage's failures don't count: this answer sets READY again
+            }
             let mut last_note = Instant::now();
             let mut progress = |p: &sixm_assets::Progress| {
                 if p.total_bytes > 0 {
@@ -143,7 +162,7 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
                         addons_known = true;
                         publish(set);
                     }
-                    READY.store(true, Ordering::Relaxed);
+                    ready();
                 }
                 Ok(_) => {
                     if let (false, Some(set)) = (addons_known, cache.active(&slot)) {
@@ -151,17 +170,17 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
                     }
                     addons_known = true;
                     publish_ui(&fetch, &log);
-                    READY.store(true, Ordering::Relaxed);
+                    ready();
                 }
                 Err(SyncError::NoAssets) | Err(SyncError::Network(_)) if !quiet_until_change => {
-                    READY.store(true, Ordering::Relaxed);
+                    ready();
                     quiet_until_change = true;
                     log(format!("assets: none from {server} (an older server or assets off); trying again every {} s", POLL.as_secs()));
                 }
                 Err(SyncError::NoAssets) | Err(SyncError::Network(_)) => {}
                 Err(e) => {
                     quiet_until_change = false;
-                    READY.store(true, Ordering::Relaxed);
+                    ready();
                     log(format!("assets: sync failed, the files from before stay in use: {e}"));
                 }
             }
@@ -172,12 +191,63 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
                 }
             }
             let until = Instant::now() + POLL;
-            while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+            while Instant::now() < until && !stop.load(Ordering::Relaxed) && !AGAIN.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(250));
             }
         }
     });
     if let Err(e) = spawned {
         eprintln!("sixm assets: can't start the download thread: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Waits a quarter of [`POLL`] at most.
+    fn soon(what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < POLL / 4, "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Back on a server that restarted: its files are looked at now, and a loading screen isn't left waiting for them.
+    #[test]
+    fn a_return_looks_for_changed_files_at_once() {
+        let base = std::env::temp_dir().join(format!("sixm-assets-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, id) = (base.join("resources"), revived_net::Identity::from_seed([1; 32]));
+        std::fs::create_dir_all(root.join("t")).unwrap();
+        std::fs::write(root.join("t/fxmanifest.lua"), "fx_version 'cerulean'\ngame 'gta6'\nfile 'cfg.json'\n").unwrap();
+        let publish = |server: &sixm_assets::AssetServer, text: &str| {
+            std::fs::write(root.join("t/cfg.json"), text).unwrap();
+            let found = sixm_resources::discover(&root);
+            server.publish(sixm_assets::build(&root, &found.resources.iter().collect::<Vec<_>>(), &Default::default(), &mut Default::default()).0);
+        };
+        let sets = || ACTIVE.lock().unwrap().as_ref().map_or(0, |(n, _)| *n);
+        let ready = || READY.load(Ordering::Relaxed);
+
+        // Nobody serves files yet: tried once, then quiet until the next look.
+        let addr = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        start(addr, id.server_key(), base.join("cache"), stop.clone(), |_| {});
+        soon("first look", ready);
+        check_again();
+        assert!(!ready());
+        soon("a look at a server without files", ready);
+
+        let server = sixm_assets::serve(addr, Default::default()).unwrap();
+        server.sign_with(Box::new(move |nonce, digest| id.sign_assets(nonce, digest)));
+        publish(&server, "1");
+        check_again();
+        soon("the files", || sets() == 1 && ready());
+        publish(&server, "22");
+        check_again();
+        soon("the changed files", || sets() == 2 && ready());
+        stop.store(true, Ordering::Relaxed);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

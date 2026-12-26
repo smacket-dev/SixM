@@ -235,3 +235,30 @@ fn pages_follow_new_snapshots() {
     n.set_snapshot(snap(vec![]));
     assert_eq!(cmds(&mut n), vec![Command::Close { view: ViewId::page("hud") }]);
 }
+
+#[test]
+fn a_lost_session_leaves_no_loading_screen_until_the_player_is_back() {
+    for manual in [false, true] {
+        let mut n = Nui::new();
+        n.set_snapshot(snap(vec![entry("welcome", "index.html", true, manual)]));
+        n.set_loading(false);
+        if manual {
+            n.shutdown_loadscreen();
+        }
+        n.shutdown();
+        cmds(&mut n);
+        // Not joined any more: the runtime calls that loading.
+        n.set_loading(true);
+        assert!(opened(&cmds(&mut n)).is_empty(), "the player plays on while SixM tries to get back");
+        n.session_started();
+        n.set_loading(true);
+        assert_eq!(opened(&cmds(&mut n)), ["welcome (loading screen)"]);
+        n.set_loading(false);
+        // The first session's own start changes nothing.
+        n.shutdown_loadscreen();
+        n.session_started();
+        n.set_loading(true);
+        cmds(&mut n);
+        assert!(n.views().is_empty(), "closed for this session");
+    }
+}

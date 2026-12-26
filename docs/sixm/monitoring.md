@@ -3,7 +3,8 @@
 SixM v0.6 gives a server operator what txAdmin's monitor gives a FiveM server: a health
 endpoint, scheduled restarts with in-game warnings, automatic recovery from crashes and
 local crash reports. No protocol change was needed: warnings are server chat lines, and a
-stopping server sends the existing shutdown Bye.
+stopping server sends the existing shutdown Bye. Players then
+[come back by themselves](#players-come-back-by-themselves).
 
 Everything here is off until it is configured, and nothing leaves the machine.
 
@@ -190,6 +191,48 @@ python3 tools/sixm/Test-DirectTerm.py --server /absolute/path/to/revived-server 
 
 It sends SIGTERM only to its own temporary server process after its own bot has joined.
 
+## Players come back by themselves
+
+When a server restarts, crashes or stops answering for 10 s, each player's game joins it again without going back to the
+launcher. A panel at the top of the screen shows why the session ended and counts down. Holding Backspace, or View on a
+controller, for a second stops it. There is nothing to set on the server.
+
+| The session ended because | The game |
+| --- | --- |
+| the server shut down or restarted | joins again |
+| the server stopped answering for 10 s | joins again |
+| the player was kicked, banned or dropped by a script | stays out |
+| the player closed the game or stopped the countdown | stays out |
+
+**Waits.** The first try comes 2 to 10 s after the session ends, the second 4 to 12 s after the first failed, then 8 to 20,
+15 to 30, and 20 to 40 s for every later one. Each game picks its waits at random within those ranges, so 128 players don't
+return in the same instant. A try that gets no answer takes 3 s (6 s through a relay). The game gives up 10 minutes after
+it lost the server. A session or a place in the queue that lasted a minute starts the count over.
+
+**A server that refuses ends it.** Banned, not on the allowlist, wrong password, server full with no queue, another SixM
+version, refused by a script, or another server key: the game stops trying and shows the reason. Only a server
+that is silent is tried again. This includes refusals that ask to try later: paused joins, and, on a server that checks
+client mods, more than 8 players of one network joining at once.
+
+**The same checks as the first time.** A return is a new join: a new encrypted connection, the player's own key, the password,
+bans, the [queue and deferrals](joining.md). The server must prove the same [key](server-identity.md) as before, also when it
+was first seen in this game session. A returning player has no reserved place, so on a full server with a queue they wait
+in it. Scripts see `playerDropped` and `playerConnecting` as for any player, and get a new player id.
+
+**What is cleared first.** Other players, their vehicles and the server's entities leave the game, client scripts stop with
+their pages, drawings and voice settings, and state bags, replicated convars and what scripts chose for voice are forgotten. After the join, the resources the server
+runs now start fresh, and the game downloads the files that changed.
+
+**Kicks.** A kick is one UDP packet, and losing it would look like a silent server. For 15 s after removing a player the
+server therefore answers anything that game still sends with the goodbye again. The player can still join by hand, unless banned.
+
+Limits:
+
+- The address is looked up once, when the game starts. A server that moves to another address while it is down isn't found.
+- Objects the player broke in the old session stay broken in their game.
+- If every packet from the server is lost for 10 s right after a kick, the game can't know of the kick and comes back. Use a ban to
+  keep someone out.
+
 ## Supervisor
 
 ```
@@ -238,5 +281,14 @@ Players' game clients keep their own redacted reports and can send them to the s
   count reset; the real binary failing twice and giving up with two reports, and a planned
   restart coming back before `quit` stops it.
 - `server/src/crash.rs`: redaction and report retention.
+- `crates/revived-net/src/rejoin.rs`: which endings are tried again, the waits, how 128 players spread out, giving up. It
+  runs without the game.
+- `server/tests/session/rejoin.rs`: real server sessions over a simulated network: 64 players back after a restart, 24 players through three
+  restarts with 20% loss and reordering, a dropped connection, a server that hung, a server back after 8 minutes, giving up, and a lost
+  kick, a kick while returning and a full server.
+- `client/src/core/net.rs`: the client's own network thread against a real server over UDP: a restart and then a kick, a
+  changed password or key, and stopping while in the queue.
+- `client/src/core/session.rs` and `client/src/overlay/rejoin.rs`: the countdown, holding the key, and the panel's layout.
 
-Not verified in game: players seeing the warnings in GTA VI's chat.
+Not verified in game: players seeing the warnings in GTA VI's chat, and coming back after a restart. The panel's window was
+only drawn under Wine.

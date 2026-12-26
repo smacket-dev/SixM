@@ -10,6 +10,7 @@
 //!
 //! This file is the layout: plain math on [`Frame`], tested on any OS.
 
+pub mod rejoin; // SixM: the panel while the player is taken back to a lost server
 pub mod text_box; // SixM v0.5: the on-screen text box
 #[cfg(windows)]
 pub mod win;
@@ -26,6 +27,15 @@ pub struct Frame {
     pub ghosts: Vec<GhostView>,
     /// SixM v0.4: the game camera, for client scripts' 3D text and markers.
     pub camera: Option<crate::game::Camera>,
+    /// SixM: shown over everything, in the world or not.
+    pub rejoin: Option<rejoin::Panel>,
+}
+
+impl Frame {
+    /// Nothing to draw: the window hides.
+    pub fn is_blank(&self) -> bool {
+        !self.in_world && self.hud.is_empty() && self.rejoin.is_none()
+    }
 }
 
 /// A rectangle in window client pixels.
@@ -306,6 +316,7 @@ mod tests {
             in_world: true,
             hud: String::new(),
             camera: None,
+            rejoin: None,
             ghosts: vec![
                 ghost("on", Some([0.8, 0.54]), 0.8, 9.3),
                 ghost("left", Some([-0.5, 0.5]), 0.0, 17.0),
@@ -374,7 +385,7 @@ mod tests {
 
     #[test]
     fn nothing_outside_the_world() {
-        let frame = Frame { in_world: false, hud: "x".into(), ghosts: vec![ghost("a", Some([0.5, 0.5]), 0.5, 1.0)], camera: None };
+        let frame = Frame { in_world: false, hud: "x".into(), ghosts: vec![ghost("a", Some([0.5, 0.5]), 0.5, 1.0)], camera: None, rejoin: None };
         assert!(layout(&frame, 1920.0, 1080.0).is_empty());
         assert_eq!(dist_text(1234.0), "1.2 km");
     }

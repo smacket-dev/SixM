@@ -176,7 +176,7 @@ fn the_same_key_comes_back_as_the_same_player() {
     let before = w.server.identifiers(1).unwrap().to_vec();
     // A second game with ann's key while she plays: one identity plays once.
     let twin = w.add(ClientConfig { name: "ann2".into(), ..cfg("ann", "") });
-    w.run(5);
+    w.run(45); // refused once it is clear that the first one goes on playing
     assert!(matches!(w.clients[twin].link.state(), LinkState::Refused { reason: RefuseReason::Identity, .. }));
     // ann's game crashes and comes back from a new port (and a new name): it replaces her old self at once.
     w.clients[a].cut = true;
@@ -241,7 +241,7 @@ fn one_identity_plays_once_across_worlds() {
     w.run(5);
     assert_eq!(w.server.world_of(w.clients[ari].link.player_id().unwrap()), Some(1));
     let alt = w.add(ClientConfig { name: "Bo".into(), ..cfg("Ari", "") });
-    w.run(5);
+    w.run(45); // refused once it is clear that the first one goes on playing
     assert!(matches!(w.clients[alt].link.state(), LinkState::Refused { reason: RefuseReason::Identity, .. }));
     assert_eq!(w.server.player_count(), 1);
 }

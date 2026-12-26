@@ -49,7 +49,34 @@ pub enum FromNet {
     Entities { server_time_us: u64, writes: Vec<revived_net::proto::EntityWrite> },
     /// The session ended; `None` when the net thread could not open a socket at all.
     Closed(Option<revived_net::CloseReason>),
+    /// SixM: coming back to a server that restarted or went silent.
+    Rejoin(RejoinNews),
 }
+
+/// SixM: what the net thread does about a lost session (`revived_net::rejoin`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum RejoinNews {
+    /// Joining again at `at_us` (the shared client clock).
+    Waiting { attempt: u32, at_us: u64 },
+    Trying { attempt: u32 },
+    /// No more tries, and why.
+    Over(String),
+}
+
+/// SixM: the player is being taken back to the server: what the panel shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rejoining {
+    pub attempt: u32,
+    /// When the next try starts; `None` while one runs.
+    pub at_us: Option<u64>,
+    /// Since when the stop key is held.
+    held_since: Option<u64>,
+    /// It has been up since the panel came, so a key held from before doesn't count.
+    key_was_up: bool,
+}
+
+/// SixM: how long the stop key must be held, so a stray press doesn't end it.
+pub const STOP_HOLD_US: u64 = 1_000_000;
 
 /// Tick → net thread.
 #[derive(Clone, Debug, PartialEq)]
@@ -93,6 +120,8 @@ pub enum ToNet {
     WorldWeather { prev: u32, next: u32, blend: f32 },
     /// SixM v0.4: an event as it goes on the wire (client scripts: network events, state bag writes, downloads).
     Raw(Event),
+    /// SixM: the player doesn't want to go back to the server.
+    StopRejoin,
 }
 
 /// B99: how often the host reports its ambient entities, and the most per report.
@@ -132,6 +161,8 @@ pub enum Phase {
     Joined,
     Refused,
     Closed,
+    /// SixM: the session was lost; waiting to join again.
+    Rejoining,
 }
 
 impl Phase {
@@ -141,6 +172,7 @@ impl Phase {
             Phase::Joined => "joined",
             Phase::Refused => "refused",
             Phase::Closed => "closed",
+            Phase::Rejoining => "rejoining",
         }
     }
 }
@@ -200,6 +232,8 @@ pub struct Session {
     pub connecting: Option<String>,
     /// Why the session ended: shutdown, another Bye or a silent server (None while open).
     pub closed: Option<String>,
+    /// SixM: set from the first wait until we are back in or it is over.
+    pub rejoin: Option<Rejoining>,
     names: BTreeMap<u8, String>,
     pub join_alerts: Vec<String>,
     /// SixM v0.3 (protocol 22): the server's player limit (16 until a Welcome says), and how many of the next
@@ -255,6 +289,7 @@ impl Session {
             refused: None,
             connecting: None,
             closed: None,
+            rejoin: None,
             names: BTreeMap::new(),
             join_alerts: Vec::new(),
             max_players: 16,
@@ -306,6 +341,7 @@ impl Session {
             FromNet::Entities { .. } => None, // the script runtime took it above
             FromNet::Joined { player_id, players } => {
                 self.phase = Phase::Joined;
+                self.rejoin = None;
                 crate::game::reset_wanted(); // SixM v0.2 (protocol 17): this server sends its own rules next
                 self.refused = None;
                 self.closed = None;
@@ -371,6 +407,7 @@ impl Session {
                     self.join_alerts.clear();
                 }
                 self.phase = Phase::Refused;
+                self.rejoin = None;
                 self.connecting = None;
                 self.refused = Some(format!("{reason:?}: {text}"));
                 // SixM v0.3: the in-game alert says why (a script's deferral reason, a full queue, a ban).
@@ -640,9 +677,72 @@ impl Session {
                 self.join_alerts.push(format!("Disconnected  |  {why}"));
                 self.buffers.clear();
                 self.views.clear();
+                forget_server();
                 Some(format!("session closed: {why}"))
             }
+            FromNet::Rejoin(RejoinNews::Waiting { attempt, at_us }) => {
+                self.phase = Phase::Rejoining;
+                self.connecting = None;
+                let r = self.rejoin.get_or_insert(Rejoining { attempt, at_us: None, held_since: None, key_was_up: false });
+                (r.attempt, r.at_us) = (attempt, Some(at_us));
+                Some(format!("rejoining: try {attempt} in {} s", self.rejoin_in_s().unwrap_or(0)))
+            }
+            FromNet::Rejoin(RejoinNews::Trying { attempt }) => {
+                self.phase = Phase::Connecting;
+                if let Some(r) = &mut self.rejoin {
+                    (r.attempt, r.at_us) = (attempt, None);
+                }
+                Some(format!("rejoining: try {attempt}"))
+            }
+            FromNet::Rejoin(RejoinNews::Over(why)) => {
+                self.phase = Phase::Closed;
+                self.rejoin = None;
+                self.connecting = None;
+                push_join_alert(&mut self.join_alerts, format!("Not rejoining  |  {why}"));
+                let line = format!("not rejoining: {why}");
+                self.closed = Some(match self.closed.take() {
+                    Some(lost) => format!("{lost}; {line}"),
+                    None => line.clone(),
+                });
+                Some(line)
+            }
         }
+    }
+
+    /// Whole seconds until the next try, as of the last tick.
+    fn rejoin_in_s(&self) -> Option<u64> {
+        let at = self.rejoin.as_ref()?.at_us?;
+        Some(at.saturating_sub(self.last_tick_us.unwrap_or(0)).div_ceil(1_000_000))
+    }
+
+    /// SixM: what the rejoin panel says now (`overlay::rejoin`).
+    pub fn rejoin_panel(&self) -> Option<crate::overlay::rejoin::Panel> {
+        let r = self.rejoin.as_ref()?;
+        let why = self.closed.as_deref().unwrap_or("the connection was lost");
+        let mut title: String = why.chars().take(1).flat_map(char::to_uppercase).collect();
+        title.extend(why.chars().skip(1));
+        let line = match (self.rejoin_in_s(), &self.connecting) {
+            (Some(s), _) if r.attempt > 1 => format!("Rejoining in {s} s (try {})", r.attempt),
+            (Some(s), _) => format!("Rejoining in {s} s"),
+            (None, Some(progress)) => format!("Rejoining: {progress}"),
+            (None, None) => "Rejoining now...".to_string(),
+        };
+        let held = r.held_since.map_or(0, |t| self.last_tick_us.unwrap_or(t).saturating_sub(t));
+        Some(crate::overlay::rejoin::Panel { title, line, held: (held as f32 / STOP_HOLD_US as f32).min(1.0) })
+    }
+
+    fn stop_step(&mut self, down: bool, now_us: u64) -> Option<ToNet> {
+        self.hold_stop(down, now_us).then_some(ToNet::StopRejoin)
+    }
+
+    /// SixM: the stop key is up or down this tick. True once it was held long enough.
+    fn hold_stop(&mut self, down: bool, now_us: u64) -> bool {
+        let Some(r) = &mut self.rejoin else { return false };
+        if !down {
+            (r.held_since, r.key_was_up) = (None, true);
+            return false;
+        }
+        r.key_was_up && now_us.saturating_sub(*r.held_since.get_or_insert(now_us)) >= STOP_HOLD_US
     }
 
     /// The once-a-frame work. `now_us` is the shared client clock (the one the net thread uses).
@@ -784,6 +884,10 @@ impl Session {
         }
         let dt = self.last_tick_us.map_or(0.0, |t| now_us.saturating_sub(t) as f32 / 1e6);
         self.last_tick_us = Some(now_us);
+        // SixM: the player may stop being taken back.
+        if self.rejoin.is_some() {
+            out.extend(self.stop_step(crate::sixm::input::stop_rejoin_down(), now_us));
+        }
         // Players who left (or a closed session): hand their peds back.
         let gone: Vec<u8> = self.puppets.keys().filter(|id| !self.buffers.contains_key(id)).copied().collect();
         for id in gone {
@@ -965,6 +1069,9 @@ impl Session {
             (Phase::Refused, _, Some(r)) => {
                 let _ = write!(s, " | {r}");
             }
+            (Phase::Rejoining, ..) => {
+                let _ = write!(s, " | in {} s", self.rejoin_in_s().unwrap_or(0));
+            }
             _ => {}
         }
         s
@@ -1090,6 +1197,37 @@ impl Session {
         j.push('}');
         j
     }
+}
+
+/// SixM: what the game side holds of a session that ended: other players' things, and reports for that server which the
+/// next one must not get. What the game reports only on a change it says again after a join (`STANCE_JOINS`).
+fn forget_server() {
+    use crate::game as g;
+    fn empty<T: Default>(m: &std::sync::Mutex<T>) {
+        if let Ok(mut m) = m.lock() {
+            *m = T::default();
+        }
+    }
+    empty(&g::REMOTE_OUTFITS);
+    empty(&g::REMOTE_BACKS);
+    empty(&g::REMOTE_SHOTS);
+    empty(&g::REMOTE_HITS);
+    empty(&g::PVP_IN);
+    empty(&g::WANTED_IN);
+    empty(&g::OBJECTS_IN);
+    empty(&g::VEHICLE_LOOK_IN);
+    empty(&g::VEHICLE_STATUS_IN);
+    empty(&g::AMBIENT_COMBAT_IN);
+    empty(&g::AMBIENT_KILLS_IN);
+    empty(&g::STANCE_OUT);
+    empty(&g::CHAT_OUT);
+    empty(&g::OBJECTS_OUT);
+    empty(&g::VEHICLE_LOOK_OUT);
+    empty(&g::VEHICLE_STATUS_OUT);
+    empty(&g::AMBIENT_COMBAT_OUT);
+    empty(&g::AMBIENT_KILLS_OUT);
+    empty(&g::AMBIENT_OUTFITS_OUT);
+    g::forget_stance(None);
 }
 
 fn push_join_alert(alerts: &mut Vec<String>, line: String) {
@@ -1316,6 +1454,56 @@ mod tests {
         let mut s = Session::new();
         s.on_net(FromNet::Closed(Some(revived_net::CloseReason::Silent)));
         assert!(s.status_json("v", None).contains("\"closed\":\"the server stopped answering for 10 s\""));
+    }
+
+    /// What the last server's players did, and what was still to be told to it, doesn't reach the next session.
+    #[test]
+    fn a_closed_session_leaves_nothing_for_the_next() {
+        use crate::game as g;
+        let mut s = Session::new();
+        s.on_net(FromNet::Joined { player_id: 1, players: vec![] });
+        // Far ids, as other tests use these too.
+        g::REMOTE_OUTFITS.lock().unwrap().insert(201, vec![[1, 2]]);
+        g::VEHICLE_STATUS_IN.lock().unwrap().push((201, 0, [1; 6]));
+        g::WANTED_IN.lock().unwrap().push((201, 3));
+        g::CHAT_OUT.lock().unwrap().push("for the last server".into());
+        s.on_net(FromNet::Closed(Some(revived_net::CloseReason::Shutdown)));
+        assert!(!g::REMOTE_OUTFITS.lock().unwrap().contains_key(&201));
+        assert!(!g::VEHICLE_STATUS_IN.lock().unwrap().iter().any(|v| v.0 == 201));
+        assert!(!g::WANTED_IN.lock().unwrap().iter().any(|v| v.0 == 201));
+        assert!(!g::CHAT_OUT.lock().unwrap().iter().any(|l| l == "for the last server"));
+    }
+
+    #[test]
+    fn the_way_back_counts_down_and_stops_only_when_the_key_is_held() {
+        let mut s = Session::new();
+        let mut g = MockGame::new();
+        s.on_net(FromNet::Joined { player_id: 1, players: vec![] });
+        s.on_net(FromNet::Closed(Some(revived_net::CloseReason::Silent)));
+        s.on_net(FromNet::Rejoin(RejoinNews::Waiting { attempt: 1, at_us: 9_000_000 }));
+        // Held since before the panel: doesn't count until let go.
+        assert!(!s.hold_stop(true, 100_000) && !s.hold_stop(true, 1_400_000));
+        assert!(s.tick(&mut g, 1_500_000).is_empty());
+        assert_eq!(s.phase, Phase::Rejoining);
+        let p = s.rejoin_panel().unwrap();
+        assert_eq!((p.title.as_str(), p.line.as_str(), p.held), ("The server stopped answering for 10 s", "Rejoining in 8 s", 0.0));
+        assert!(s.hud("v").ends_with("in 8 s"), "{}", s.hud("v"));
+        assert!(s.status_json("v", None).contains("\"phase\":\"rejoining\""));
+        s.hold_stop(false, 5_000_000);
+        assert!(!s.hold_stop(true, 5_100_000));
+        s.tick(&mut g, 5_600_000); // the real key is up
+        assert!(!s.hold_stop(true, 5_700_000) && !s.hold_stop(true, 6_600_000));
+        assert!(matches!(s.stop_step(true, 6_700_000), Some(ToNet::StopRejoin)));
+        s.on_net(FromNet::Rejoin(RejoinNews::Trying { attempt: 1 }));
+        assert_eq!(s.rejoin_panel().unwrap().line, "Rejoining now...");
+        s.on_net(FromNet::Connecting { text: String::new(), position: 2, queued: 5 });
+        assert_eq!(s.rejoin_panel().unwrap().line, "Rejoining: in the queue: 2 of 5");
+        s.on_net(FromNet::Rejoin(RejoinNews::Waiting { attempt: 2, at_us: 20_000_000 }));
+        assert!(s.rejoin_panel().unwrap().line.ends_with("(try 2)"));
+        s.on_net(FromNet::Rejoin(RejoinNews::Over("you stopped rejoining".into())));
+        assert_eq!((s.phase, s.rejoin_panel()), (Phase::Closed, None));
+        assert!(s.hud("v").contains("stopped answering") && s.hud("v").contains("you stopped rejoining"));
+        assert!(!s.hold_stop(true, 30_000_000));
     }
 
     #[test]

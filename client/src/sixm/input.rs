@@ -176,6 +176,13 @@ pub fn key_down(k: &Key, pad: u32) -> Result<bool, String> {
     })
 }
 
+/// The key that stops SixM from taking the player back to a lost server: Backspace, or View on a controller. The panel
+/// names both (`overlay::rejoin::HINT`).
+pub fn stop_rejoin_down() -> bool {
+    let key = |mapper, name: &str| Key { mapper, name: name.to_string() };
+    key_down(&key(Mapper::Keyboard, "BACK"), 0) == Ok(true) || key_down(&key(Mapper::PadDigitalButton, "SELECT_INDEX"), pad_bits()) == Ok(true)
+}
+
 /// Everything that can be bound, held now (for capturing a new binding): keyboard and mouse, or pad.
 pub fn held(pad_device: bool) -> Vec<Key> {
     if !foreground() {

@@ -97,7 +97,7 @@ impl Settings {
         if st.input_device != self.input || st.output_device != self.output {
             st.devices_changed = true;
         }
-        st.active = self.enabled;
+        (st.active, st.enabled) = (self.enabled, self.enabled);
         st.input_mode = if self.push_to_talk { InputMode::PushToTalk } else { InputMode::VoiceActivity };
         st.input_device = self.input.clone();
         st.output_device = self.output.clone();

@@ -108,10 +108,9 @@ impl VoiceEngine {
         match ev {
             LinkEvent::Joined { player_id, .. } => {
                 let mut c = self.control.lock();
+                c.new_session();
                 c.me = Some(*player_id);
                 c.connected = true;
-                c.server_muted = false;
-                c.last_heard.clear();
                 drop(c);
                 // A new session: the server knows nothing of how we talk yet.
                 self.sent_setup = None;
@@ -249,6 +248,35 @@ mod tests {
         // A new session sends everything again.
         joined(&mut e, 4);
         assert_eq!(e.poll(0).events.len(), 1);
+    }
+
+    /// Back on a restarted server: ids are other players now, and its scripts set voice up again themselves.
+    #[test]
+    fn a_new_session_keeps_only_the_players_own_settings() {
+        let mut e = VoiceEngine::default();
+        joined(&mut e, 1);
+        {
+            let mut c = e.control.lock();
+            (c.input_gain, c.output_gain, c.input_mode) = (0.5, 1.5, InputMode::VoiceActivity);
+            (c.active, c.target, c.channel, c.output_distance) = (false, 1, 9, 5.0);
+            c.set_range(40.0);
+            c.listen.insert(8);
+            c.add_target_player(1, 3);
+            c.set_volume(3, 0.1);
+            c.muted.insert(3);
+        }
+        e.poll(0);
+        e.on_link_event(&LinkEvent::Closed(revived_net::CloseReason::Shutdown));
+        joined(&mut e, 2);
+        assert_eq!(e.poll(0).events, vec![Event::VoiceSetup { range: 15.0, channel: 0, listen: vec![] }]);
+        let c = e.control.lock();
+        assert_eq!((c.active, c.target, c.output_distance, c.gain_for(3)), (true, 0, 0.0, 1.5));
+        assert_eq!((c.input_gain, c.input_mode), (0.5, InputMode::VoiceActivity));
+        drop(c);
+        // One who turned voice off stays off.
+        e.control.lock().enabled = false;
+        joined(&mut e, 2);
+        assert!(!e.control.lock().active);
     }
 
     #[test]

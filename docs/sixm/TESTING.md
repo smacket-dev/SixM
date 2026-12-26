@@ -256,8 +256,14 @@ your position from the `me at` line in the printed client log so they walk where
    ending the process skips the goodbye). Pass when the screen shows
    `Disconnected  |  the server shut down`, the HUD ends with the same reason, and
    the printed client log has `session closed: the server shut down`. End the server process
-   instead to check `the server stopped answering for 10 s`. The client does not rejoin
-   by itself: restart the game to join the new server.
+   instead to check `the server stopped answering for 10 s`.
+3. Coming back ([monitoring.md](monitoring.md#players-come-back-by-themselves)). Start the same server again within 10 minutes
+   of step 2, with a resource that draws something and a server-made vehicle nearby. Pass when the panel counts down at the
+   top of the screen, the client log has `rejoining: try 1 in N s` and then a second `joined as`, the old vehicle and
+   drawings are gone before the new ones come, and nothing is there twice. Repeat with a changed file in a resource.
+4. Staying out. End the server again and hold Backspace (then once more with View on a controller): the panel's
+   bar fills and it goes away with `Not rejoining`. Then join again and use `clientkick <id>` in the
+   server window: no panel shows and the game doesn't return.
 
 Record the commit, VODKA version, results and screenshots in [progress](evidence/history.md).
 

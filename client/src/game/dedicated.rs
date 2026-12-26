@@ -851,6 +851,8 @@ struct World {
     /// copy, the fold we last worked towards, when, and how often.
     veh_look_sent: BTreeMap<u16, (u32, Instant)>,
     veh_look_want: BTreeMap<(u8, u16), Vec<u32>>,
+    /// The session (`STANCE_JOINS`) that `veh_status_want` and `veh_look_want` are of.
+    veh_want_joins: u64,
     veh_look_tried: BTreeMap<usize, (u32, Instant, u8)>,
     veh_preset_at: Option<Instant>,
     /// A118 (area hosting): the ambient host as of the last tick (`AMBIENT_HOST`'s value), and the copies of
@@ -4296,6 +4298,7 @@ impl World {
         }
 
         // (3) apply.
+        self.forget_last_sessions_cars();
         let incoming: Vec<(u8, u16, [u8; 6])> = super::VEHICLE_STATUS_IN.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         for (id, key, bits) in incoming {
             self.veh_status_want.insert((id, key), bits);
@@ -5289,6 +5292,17 @@ let full = ped_has_health(ped);
         self.forget_host_keys();
         if let Ok(mut note) = HANDOVER_NOTE.lock() {
             *note = format!("new_host dropped={n}");
+        }
+    }
+
+    /// SixM: vehicle damage and parts are kept by player id, which is someone else's in a new session, and an undamaged
+    /// car isn't reported.
+    fn forget_last_sessions_cars(&mut self) {
+        let joins = super::STANCE_JOINS.load(Relaxed);
+        if joins != self.veh_want_joins {
+            self.veh_want_joins = joins;
+            self.veh_status_want.clear();
+            self.veh_look_want.clear();
         }
     }
 
@@ -7895,6 +7909,7 @@ impl World {
         // The parts themselves: what the host (or the car's player) has fitted goes on our copy, and what our
         // copy has beyond that comes off, with the title's own add and remove calls; at most 40 calls per pass,
         // a copy is worked on at most 4 times, 2 s apart (parts can depend on one another).
+        self.forget_last_sessions_cars();
         if let Ok(mut q) = super::VEHICLE_LOOK_IN.lock() {
             for (id, key, mut items) in q.drain(..) {
                 items.sort_unstable();

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Players come back by themselves when a server restarts, crashes or stops answering
+  (docs/sixm/monitoring.md#players-come-back-by-themselves). No protocol change. A panel counts down, and holding Backspace or
+  View on a controller stops it. The waits grow and differ per player, and end after 10 minutes. A return passes the same
+  checks as any join and starts clean. A kick, ban, refusal, full server, other version or changed server key ends it.
+  Not verified in game.
+- Fixed: a kicked player whose game missed the goodbye packet saw a silent server instead of the kick.
 - A playable street race made only of scripts, `resources/street-race` (docs/sixm/race.md). Join at its marker or with
   `/race`, race in a server-made car through checkpoints the server decides, with positions and lap times on screen. Several
   races run at once without seeing each other. Routes are JSON files; `/racerecord` makes one by driving it. No protocol

@@ -43,6 +43,7 @@ Every SixM screen uses the colours above and the split six:
 | Launcher | `launcher/src/brand.rs` (`SIXM` theme, the default) |
 | F8 menu | `client/src/overlay/nametags/Main.hx` (`THEMES[0]`, the mark drawn in the header) and `client/src/game/menu.rs` (`sixm` theme, the default) |
 | Text box for scripts | `client/src/overlay/text_box.rs` (layout, mark) and `text_box_win.rs` (colours) |
+| Rejoin panel | `client/src/overlay/rejoin.rs` (layout) and `client/src/overlay/win.rs` (colours, mark) |
 | Web dashboard | `server/src/dashboard/web/` (mark and wordmark inline, trademark line in the footer) |
 | Admin menu | `resources/[sixm]/adminmenu/html/` |
 | Street race HUD | `resources/street-race/html/` |
