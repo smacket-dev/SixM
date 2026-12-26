@@ -46,7 +46,6 @@ declare function SixMCommitResourceKvpBatch(changes: readonly (readonly [key: st
 // Entities, routing buckets.
 declare function GetHashKey(name: string): number;
 declare function CreateVehicle(model: number | string, x: number, y: number, z: number, heading: number, isNetwork: boolean, netMissionEntity: boolean): number;
-declare function CreateVehicleServerSetter(model: number | string, type: string, x: number, y: number, z: number, heading: number): number;
 declare function CreatePed(pedType: number, model: number | string, x: number, y: number, z: number, heading: number, isNetwork: boolean, bScriptHostPed: boolean): number;
 declare function CreateObject(model: number | string, x: number, y: number, z: number, isNetwork: boolean, netMissionEntity: boolean, doorFlag: boolean): number;
 declare function CreateObjectNoOffset(model: number | string, x: number, y: number, z: number, isNetwork: boolean, netMissionEntity: boolean, doorFlag: boolean): number;

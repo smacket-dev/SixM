@@ -97,6 +97,7 @@ end
 local standings, save
 
 local function close(h, key)
+    if not heats[h.id] then return end
     -- Everyone left, some of them after they had finished.
     if h.state == 'racing' and next(h.racers) == nil and h.done[1] then save(h, standings(h)) end
     each(h, function(r)
@@ -535,6 +536,17 @@ local function askReset(src)
     tell(src, 'reset')
 end
 
+-- What players read, by language (locales.json). A player gets its own language, with English for what isn't translated.
+local texts = json.decode(LoadResourceFile(me, 'locales.json') or '{}')
+
+local function textsFor(language)
+    local words = {}
+    for _, from in ipairs({ texts.en or {}, texts[language] or {} }) do
+        for key, line in pairs(from) do words[key] = line end
+    end
+    return words
+end
+
 local function routeNews(player)
     local list = {}
     for i, id in ipairs(RouteOrder) do
@@ -544,8 +556,10 @@ local function routeNews(player)
     TriggerClientEvent('race:routes', player, list)
 end
 
-RegisterNetEvent('race:hello', function()
+RegisterNetEvent('race:hello', function(language)
     local src = source
+    language = type(language) == 'string' and texts[language] and language or 'en'
+    TriggerClientEvent('race:texts', src, textsFor(language), language)
     routeNews(src)
     -- A game that restarted in the middle of a race goes on from the last checkpoint.
     local h = racing[src]
