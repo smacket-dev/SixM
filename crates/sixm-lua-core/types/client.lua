@@ -912,6 +912,10 @@ function SendLoadingScreenMessage(jsonString) end
 ---Closes a `loadscreen_manual_shutdown 'yes'` loading screen.
 function ShutdownLoadingScreenNui() end
 
+---Whether this resource's loading screen has loaded: false while it loads, true when it's ready, nothing when there is none (any more).
+---@return boolean|nil
+function SixMIsLoadingScreenReady() end
+
 ---Opens a page: https://, http://, nui://<this resource>/file.html or https://cfx-nui-<this resource>/file.html, 1 to 2048 pixels a side. 0 if it can't (see the log).
 ---@param url string
 ---@param width number
