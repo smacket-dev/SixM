@@ -2,6 +2,11 @@
 
 ## Experimental 0.0.92-sixm.7
 
+- **LarpMoreBetter 0.8.1.** Turn off Clean Session to load SixM. A local session reached the world with
+  browser UI disabled. Two later tests with browser UI enabled stopped at player selection. The cause
+  is unknown. Remote bodies remained off because game validation failed at `LOCK_ENTER`.
+- **Browser UI.** The example loading screen and HUD worked in a temporary Windows host window.
+  Rendering, focus and input in the game still need verification. See the [test results](evidence/2026-12-26-lmb-startup.md).
 - **Players on larp.** VODKA and larp players can [share a server](hosts.md). This has been tested with bots only: SixM's
   current client hasn't run under larp, and the newest larp version checked is 1.1.6. Players' games report their
   own host, so `sixm_allowedHosts` is for compatibility and not protection. `Join-Vodka.cmd` is for VODKA only.

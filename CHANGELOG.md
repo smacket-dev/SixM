@@ -2,9 +2,9 @@
 
 ## 0.0.92-sixm.7 (experimental) · Launcher 3.0.9
 
-- Fixed: with VODKA 0.9.1 the game could stop while starting on any server that has browser pages, the admin menu
-  included. SixM's browser (WebView2) took address space the game reserves at its start. It now waits until the game runs, so
-  a loading screen appears a few seconds later than before.
+- SixM waits for game frames or a local player before starting WebView2. This addresses an early memory
+  allocation failure seen with VODKA 0.9.1. The loading page and HUD passed a Windows browser test.
+  In-game rendering and focus still need verification.
 - Vehicles, peds and props that server scripts create now appear in the players' games (docs/sixm/entity-sync.md). No
   protocol change. Each game shows those within 300 m, a few per frame, and follows their owner. A vehicle belongs to
   whoever drives it, and an entity far from its owner goes to a player near it. A script's move is repeated until it is seen.

@@ -76,7 +76,7 @@ jobs:
         with:
           path: files
           merge-multiple: true
-          pattern: SixM-{validation,linux}-*  # not the test bot
+          pattern: SixM-{validation,linux}-${{ github.sha }}
       - name: Check the archives and finish the notes
         id: files
         run: |
