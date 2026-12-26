@@ -1,7 +1,10 @@
 # SixM changelog
 
-## Unreleased
+## 0.0.92-sixm.7 (experimental) · Launcher 3.0.9
 
+- SixM waits for game frames or a local player before starting WebView2. This addresses an early memory
+  allocation failure seen with VODKA 0.9.1. The loading page and HUD passed a Windows browser test.
+  In-game rendering and focus still need verification.
 - Vehicles, peds and props that server scripts create now appear in the players' games (docs/sixm/entity-sync.md). No
   protocol change. Each game shows those within 300 m, a few per frame, and follows their owner. A vehicle belongs to
   whoever drives it, and an entity far from its owner goes to a player near it. A script's move is repeated until it is seen.

@@ -353,6 +353,7 @@ static TICKS: AtomicU64 = AtomicU64::new(0);
 
 unsafe extern "C" fn callback(_: *mut hook::Regs) {
     CALLS.fetch_add(1, Relaxed);
+    crate::sixm::nui::game_frame(); // SixM: the browser waits for this
     let tid = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
     // The game runs this per-frame function on whichever worker is free: pinned to the first thread, the
     // world ticked on ~1 frame in 5 (a87-01: 80% skip_thread). Now it ticks on every call (a87-02: 36/s, car
