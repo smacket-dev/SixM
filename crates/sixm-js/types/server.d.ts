@@ -51,8 +51,8 @@ declare function CreatePed(pedType: number, model: number | string, x: number, y
 declare function CreateObject(model: number | string, x: number, y: number, z: number, isNetwork: boolean, netMissionEntity: boolean, doorFlag: boolean): number;
 declare function CreateObjectNoOffset(model: number | string, x: number, y: number, z: number, isNetwork: boolean, netMissionEntity: boolean, doorFlag: boolean): number;
 declare function DeleteEntity(entity: number): void;
-/** Read-only SixM subset. Use a server creation handle, not a network ID or player ped. */
-declare function Entity(handle: number): { readonly state: Readonly<Record<string, boolean | number | string | undefined>> };
+/** The state bag of an entity a server script created. Use its handle, not a network ID or a player's ped. */
+declare function Entity(handle: number): { state: StateBag };
 /** SixM extension. True means queued, not accepted; null deletes an own live server-script entity key. */
 declare function SixMQueueOwnedEntityStateScalar(handle: number, key: string, value: boolean | number | string | null, replicated?: boolean): boolean;
 declare function GetEntityType(entity: number): number;

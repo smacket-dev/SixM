@@ -33,7 +33,7 @@
 use std::sync::mpsc;
 
 use revived_net::proto::netevent::unpack;
-use revived_net::proto::{BagId, Value};
+use revived_net::proto::BagId;
 use sixm_lua::{Bag, ConnectOutcome, ConsoleCall, ConvarKind, LuaRuntime, ScriptValue};
 
 use crate::console::{Console, Source};
@@ -54,35 +54,6 @@ const MAX_ROUNDS: usize = 8;
 /// SixM v0.4: the net event the stock `chat` resource registers to receive players' typed lines
 /// (FiveM's chat client sends the same name).
 pub const CHAT_ENTERED: &str = "_chat:messageEntered";
-
-/// A script value the state bag protocol can carry.
-pub fn to_wire(v: &ScriptValue) -> Option<Value> {
-    Some(match v {
-        ScriptValue::Bool(b) => Value::Bool(*b),
-        ScriptValue::Int(i) => Value::Int(*i),
-        ScriptValue::Num(n) => Value::Float(*n),
-        ScriptValue::Str(b) => match std::str::from_utf8(b) {
-            Ok(s) => Value::Str(s.to_string()),
-            Err(_) => Value::Bytes(b.clone()),
-        },
-        ScriptValue::Nil | ScriptValue::Table(_) => return None,
-    })
-}
-
-/// A state bag value as scripts see it. A vector becomes `{ x = .., y = .., z = .. }`.
-pub fn from_wire(v: &Value) -> ScriptValue {
-    match v {
-        Value::Bool(b) => ScriptValue::Bool(*b),
-        Value::Int(i) => ScriptValue::Int(*i),
-        Value::Float(f) => ScriptValue::Num(*f),
-        Value::Str(s) => ScriptValue::str(s),
-        Value::Bytes(b) => ScriptValue::Str(b.clone()),
-        Value::Vec3(p) => ScriptValue::Table(
-            ["x", "y", "z"].iter().zip(p).map(|(k, c)| (ScriptValue::str(k), ScriptValue::Num(f64::from(*c)))).collect(),
-        ),
-    }
-}
-
 
 /// The server's side of the script runtime.
 pub struct Scripting {
@@ -392,11 +363,11 @@ impl Scripting {
                         (bucket, BagId::Entity(id))
                     }
                 };
-                let value = w.value.as_ref().and_then(to_wire);
+                let value = w.value.as_ref().and_then(|v| v.to_state().ok());
                 if let Err(code) = server.set_state(bucket, bag, &w.key, value, w.replicated) {
                     out.push(format!("[{}] state bag write {}.{} refused (code {code})", w.resource, w.bag, w.key));
                     if !scoped {
-                        let now = server.state(bucket, bag, &w.key).map(|e| from_wire(&e.value));
+                        let now = server.state(bucket, bag, &w.key).map(|e| ScriptValue::from_state(&e.value));
                         rt.set_state_value(w.bag, &w.key, now);
                     }
                 }
@@ -424,7 +395,7 @@ impl Scripting {
                         Bag::Entity(handle)
                     }
                 };
-                rt.state_changed(bag, &c.key, c.value.as_ref().map(from_wire), c.replicated);
+                rt.state_changed(bag, &c.key, c.value.as_ref().map(ScriptValue::from_state), c.replicated);
             }
             // SixM v0.5: DropPlayer, applied by the caller with the console's kicks.
             for (id, reason) in rt.take_drops() {

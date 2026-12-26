@@ -13,9 +13,9 @@ A named native is a lead, not a feature. SixM scripts can call only the function
 
 | What | Count |
 | --- | --- |
-| Functions in SixM's client scripts | 449 |
+| Functions in SixM's client scripts | 460 |
 | Functions in SixM's server scripts | 212 |
-| Natives common FiveM resources call, in SixM's client scripts | 139 of 273 (11 of them do nothing in the game yet) |
+| Natives common FiveM resources call, in SixM's client scripts | 145 of 273 (11 of them do nothing in the game yet) |
 | FiveM's own functions, each counted once per side it runs on | 151 of 386 |
 | GTA VI natives with a name (build 1.0.2.1) | 2234 of 6829 |
 
@@ -91,7 +91,7 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `GetCurrentPedWeapon` | Yes | No | `0x465FE2ABC5781BB4` (fits the code layout) |
 | `GetDisabledControlNormal` | No | No | Not named |
 | `GetDisplayNameFromVehicleModel` | No | No | `0x18E48FD30685E9FA` (unchecked) |
-| `GetDistanceBetweenCoords` | No | No | Not named |
+| `GetDistanceBetweenCoords` | Yes | No | Not named |
 | `GetEntityBoneIndexByName` | No | No | `0x3893EDB145357016` (fits the code layout) |
 | `GetEntityCoords` | Yes | Yes | `0x6C660BB25792A0F9` (tested) |
 | `GetEntityForwardVector` | No | No | `0xA44F6468DBED263F` (fits the code layout) |
@@ -144,11 +144,11 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `HasPedGotWeapon` | Yes | No | `0x770BD74372134FD0` (fits the code layout) |
 | `HasStreamedTextureDictLoaded` | Yes | No | Not named |
 | `HideHudComponentThisFrame` | No | No | Not named |
-| `IsControlJustPressed` | No | No | `0xE224B6D0A7FBE8EF` (tested) |
-| `IsControlJustReleased` | No | No | `0x62C7BE19AF06BFDA` (fits the code layout) |
-| `IsControlPressed` | No | No | `0x6A8DA5B50C5DE432` (tested) |
-| `IsDisabledControlJustPressed` | No | No | Not named |
-| `IsDisabledControlPressed` | No | No | Not named |
+| `IsControlJustPressed` | Yes | No | `0xE224B6D0A7FBE8EF` (tested) |
+| `IsControlJustReleased` | Yes | No | `0x62C7BE19AF06BFDA` (fits the code layout) |
+| `IsControlPressed` | Yes | No | `0x6A8DA5B50C5DE432` (tested) |
+| `IsDisabledControlJustPressed` | Yes | No | Not named |
+| `IsDisabledControlPressed` | Yes | No | Not named |
 | `IsEntityAPed` | Yes | No | `0xD225B15A307E896E` (fits the code layout) |
 | `IsEntityAVehicle` | Yes | No | `0xA03313B33C26950B` (fits the code layout) |
 | `IsEntityDead` | Yes | No | `0x18AFB44582A4E077` (fits the code layout) |

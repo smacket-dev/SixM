@@ -4,15 +4,22 @@
 //! replicated or not, server-authoritative writes, `sv_stateBagStrictMode`), not its source. A bag is named by
 //! a [`BagId`]: the world's global bag, a player's bag (by player id) or a network entity's bag (by its full
 //! [`NetId`], so a bag never outlives its entity into the next occupant of the slot). Values are typed
-//! ([`Value`]) and bounded in size; there are no serialized script tables on the wire.
+//! ([`Value`]) and bounded in size. Tables, vectors and long strings travel as one packed value
+//! ([`Value::Packed`], protocol 32), in several events if it is large.
 
 use crate::codec::{Error, Reader, Result, Writer};
+use crate::netevent::{pack, unpack, Arg};
 use crate::NetId;
 
 /// Longest key, in bytes. Keys are non-empty UTF-8 without control characters.
 pub const MAX_STATE_KEY: usize = 64;
 /// Longest string or byte value, in bytes. A whole event stays well inside one packet.
 pub const MAX_STATE_VALUE: usize = 512;
+/// SixM v0.4 (protocol 32): longest [`Value::Packed`], in bytes.
+pub const MAX_STATE_PACKED: usize = 8 * 1024;
+/// Most bytes of a [`Value::Packed`] one event carries. The connection sends the ones before its last piece in
+/// `Event::StateChunk`s ahead of the event itself, and puts them back in front of it on arrival.
+pub const STATE_CHUNK: usize = crate::netevent::EVENT_CHUNK;
 
 /// Which bag a key belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -74,9 +81,60 @@ pub enum Value {
     Str(String),
     Bytes(Vec<u8>),
     Vec3([f32; 3]),
+    /// SixM v0.4 (protocol 32): one script value the others can't hold (a table, another vector, a longer string), as
+    /// [`Value::packed`] makes it.
+    Packed(Vec<u8>),
+}
+
+/// The entries of every map in order of their packed keys, so equal tables pack alike.
+fn sort_maps(a: &mut Arg) {
+    match a {
+        Arg::Array(v) => v.iter_mut().for_each(sort_maps),
+        Arg::Map(v) => {
+            v.iter_mut().for_each(|(k, x)| {
+                sort_maps(k);
+                sort_maps(x);
+            });
+            v.sort_by_cached_key(|(k, _)| pack(std::slice::from_ref(k)));
+        }
+        _ => {}
+    }
+}
+
+fn finite(a: &Arg) -> bool {
+    match a {
+        Arg::Float(f) => f.is_finite(),
+        Arg::Vec(v) => v.is_finite(),
+        Arg::Array(v) => v.iter().all(finite),
+        Arg::Map(v) => v.iter().all(|(k, x)| finite(k) && finite(x)),
+        Arg::Nil | Arg::Bool(_) | Arg::Int(_) | Arg::Str(_) => true,
+    }
 }
 
 impl Value {
+    /// `arg` as a [`Value::Packed`]: the MessagePack array [`pack`] makes of it alone. The error says why it can't
+    /// be a state value.
+    pub fn packed(mut arg: Arg) -> std::result::Result<Self, String> {
+        if !finite(&arg) {
+            return Err("state bag values can't hold infinite numbers or NaN".into());
+        }
+        sort_maps(&mut arg);
+        let bytes = pack(&[arg]);
+        if bytes.len() > MAX_STATE_PACKED {
+            return Err(format!("the value takes {} bytes; a state bag value may take {MAX_STATE_PACKED}", bytes.len()));
+        }
+        Ok(Value::Packed(bytes))
+    }
+
+    /// The value in [`Value::Packed`] bytes, or `None` if they aren't one.
+    pub fn unpack(bytes: &[u8]) -> Option<Arg> {
+        if bytes.len() > MAX_STATE_PACKED {
+            return None;
+        }
+        let mut args = unpack(bytes).ok()?;
+        (args.len() == 1).then(|| args.remove(0)).filter(finite)
+    }
+
     /// Bytes the value takes on the wire (type tag included).
     pub fn wire_len(&self) -> usize {
         1 + match self {
@@ -85,6 +143,7 @@ impl Value {
             Value::Str(s) => 2 + s.len(),
             Value::Bytes(b) => 2 + b.len(),
             Value::Vec3(_) => 12,
+            Value::Packed(b) => 2 + b.len(),
         }
     }
 
@@ -95,13 +154,14 @@ impl Value {
             Value::Vec3(v) => v.iter().all(|c| c.is_finite()),
             Value::Str(s) => s.len() <= MAX_STATE_VALUE,
             Value::Bytes(b) => b.len() <= MAX_STATE_VALUE,
+            Value::Packed(b) => Value::unpack(b).is_some(),
             Value::Bool(_) | Value::Int(_) => true,
         }
     }
 }
 
 /// Optional value on the wire: tag 0 = none (the key is removed), then 1 bool, 2 int, 3 float, 4 string,
-/// 5 bytes, 6 vec3.
+/// 5 bytes, 6 vec3, 7 packed (its last [`STATE_CHUNK`] bytes at most; the connection checks the whole value).
 pub(crate) fn encode_value(w: &mut Writer, v: &Option<Value>) {
     match v {
         None => w.u8(0),
@@ -137,6 +197,12 @@ pub(crate) fn encode_value(w: &mut Writer, v: &Option<Value>) {
             w.u8(6);
             w.f32s(v);
         }
+        Some(Value::Packed(b)) => {
+            w.u8(7);
+            let n = b.len().min(STATE_CHUNK);
+            w.u16(n as u16);
+            w.bytes(&b[..n]);
+        }
     }
 }
 
@@ -165,12 +231,21 @@ pub(crate) fn decode_value(r: &mut Reader) -> Result<Option<Value>> {
             Value::Bytes(r.take(n)?.to_vec())
         }
         6 => Value::Vec3(r.f32s()?),
+        7 => return Ok(Some(Value::Packed(decode_piece(r)?))),
         _ => return Err(Error::BadValue("state value type")),
     };
     if !v.is_valid() {
         return Err(Error::BadValue("state value not finite"));
     }
     Ok(Some(v))
+}
+
+pub(crate) fn decode_piece(r: &mut Reader) -> Result<Vec<u8>> {
+    let n = r.u16()? as usize;
+    if n == 0 || n > STATE_CHUNK {
+        return Err(Error::BadValue("state value piece size"));
+    }
+    Ok(r.take(n)?.to_vec())
 }
 
 /// A key a bag may hold: 1..=[`MAX_STATE_KEY`] bytes, no control characters.
@@ -232,6 +307,27 @@ mod tests {
                 assert_eq!(w.buf.len(), v.wire_len());
             }
         }
+    }
+
+    #[test]
+    fn equal_tables_pack_alike_and_bad_ones_are_refused() {
+        let s = |t: &str| Arg::Str(t.as_bytes().to_vec());
+        let a = Arg::Map(vec![(s("cash"), Arg::Int(5)), (s("at"), Arg::Array(vec![Arg::Bool(true), Arg::Map(vec![(Arg::Int(2), s("b")), (Arg::Int(9), s("a"))])]))]);
+        let b = Arg::Map(vec![(s("at"), Arg::Array(vec![Arg::Bool(true), Arg::Map(vec![(Arg::Int(9), s("a")), (Arg::Int(2), s("b"))])])), (s("cash"), Arg::Int(5))]);
+        let sorted = Arg::Map(vec![(s("at"), Arg::Array(vec![Arg::Bool(true), Arg::Map(vec![(Arg::Int(2), s("b")), (Arg::Int(9), s("a"))])])), (s("cash"), Arg::Int(5))]);
+        let (pa, pb) = (Value::packed(a).unwrap(), Value::packed(b).unwrap());
+        assert_eq!(pa, pb);
+        assert!(pa.is_valid());
+        assert_eq!(round(Some(pa.clone())), Some(pa.clone()));
+        let Value::Packed(bytes) = &pa else { panic!() };
+        assert_eq!(Value::unpack(bytes).unwrap(), sorted);
+        for bad in [Arg::Array(vec![Arg::Float(f64::NAN)]), s(&"x".repeat(MAX_STATE_PACKED)), Arg::Vec(crate::netevent::Vector::V2([1.0, f64::INFINITY]))] {
+            assert!(Value::packed(bad).is_err());
+        }
+        assert!(!Value::Packed(pack(&[Arg::Int(1), Arg::Int(2)])).is_valid(), "two values");
+        assert!(!Value::Packed(pack(&[Arg::Float(f64::INFINITY)])).is_valid());
+        assert!(!Value::Packed(vec![0x91]).is_valid());
+        assert!(decode_value(&mut Reader::new(&[7, 0, 0])).is_err(), "an empty piece");
     }
 
     #[test]

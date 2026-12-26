@@ -1,12 +1,15 @@
 //! Values that cross between resources, and between scripts and the host.
 //!
 //! Every resource has its own Lua state, so a value passed to another resource (an event
-//! argument, an export's arguments and results) is copied: nil, booleans, numbers, strings and
-//! tables of those. Functions passed to Lua exports become function references (lib.rs); coroutines and
-//! userdata cannot cross.
+//! argument, an export's arguments and results) is copied: nil, booleans, numbers, strings, vectors and
+//! tables of those. Functions become function references (refs.rs) where the receiver is on this side;
+//! coroutines and userdata cannot cross.
 
-use mlua::{Lua, Value};
-use revived_proto::netevent::Arg;
+use mlua::{Lua, Table, Value};
+use revived_proto::netevent::{Arg, Vector};
+use revived_proto::{Value as StateValue, MAX_STATE_VALUE};
+
+use crate::refs::FuncRef;
 
 /// Deepest table nesting that is copied.
 pub const MAX_DEPTH: usize = 32;
@@ -24,6 +27,46 @@ pub enum ScriptValue {
     Str(Vec<u8>),
     /// Key/value pairs. Keys are never nil.
     Table(Vec<(ScriptValue, ScriptValue)>),
+    /// A vector2, vector3, vector4 or quat.
+    Vec(Vector),
+    /// Another resource's function (or this one's, on its way back).
+    Func(FuncRef),
+}
+
+/// What a vector's metatable has under this key says what it is: [`Vector::kind`] (prelude.lua).
+const VECTOR_KEY: &str = "__sixm_vec";
+/// The Lua registry's name for the vector metatables, by [`Vector::kind`].
+pub(crate) const VECTOR_METAS: &str = "sixm.vector_metas";
+/// The names of [`Vector::parts`].
+pub const COMPONENTS: [&str; 4] = ["x", "y", "z", "w"];
+
+/// The vector `t` is, if it is one.
+fn vector_from_lua(t: &Table) -> Option<Vector> {
+    let kind: u8 = match t.metatable()?.raw_get(VECTOR_KEY) {
+        Ok(Value::Integer(k)) => k.try_into().ok()?,
+        _ => return None,
+    };
+    let n = usize::from(kind.min(4));
+    let mut parts = [0f64; 4];
+    for (name, c) in COMPONENTS.iter().zip(&mut parts[..n]) {
+        *c = match t.raw_get(*name).ok()? {
+            Value::Number(v) => v,
+            Value::Integer(v) => v as f64,
+            _ => return None,
+        };
+    }
+    Vector::new(kind, &parts[..n])
+}
+
+fn vector_to_lua(v: &Vector, lua: &Lua) -> mlua::Result<Value> {
+    let t = lua.create_table_with_capacity(0, v.parts().len())?;
+    for (name, c) in COMPONENTS.iter().zip(v.parts()) {
+        t.raw_set(*name, *c)?;
+    }
+    if let Ok(metas) = lua.named_registry_value::<Table>(VECTOR_METAS) {
+        t.set_metatable(Some(metas.raw_get::<Table>(v.kind())?))?;
+    }
+    Ok(Value::Table(t))
 }
 
 impl ScriptValue {
@@ -60,23 +103,8 @@ impl ScriptValue {
         copy_out(v, 0, budget, &mut |f| Err(format!("a {} can't be sent", Value::Function(f.clone()).type_name())))
     }
 
-    /// Makes the value in a Lua state; `special` may make a table itself (SixM: function references).
-    pub fn to_lua_with(&self, lua: &Lua, special: &dyn Fn(&ScriptValue) -> Option<mlua::Result<Value>>) -> mlua::Result<Value> {
-        if let ScriptValue::Table(items) = self {
-            if let Some(v) = special(self) {
-                return v;
-            }
-            let t = lua.create_table_with_capacity(0, items.len())?;
-            for (k, v) in items {
-                t.raw_set(k.to_lua_with(lua, special)?, v.to_lua_with(lua, special)?)?;
-            }
-            return Ok(Value::Table(t));
-        }
-        self.to_lua(lua)
-    }
-
-    /// Makes the value in a Lua state.
-    pub fn to_lua(&self, lua: &Lua) -> mlua::Result<Value> {
+    /// Makes the value in a Lua state, with `func` making its function references.
+    pub fn to_lua_with(&self, lua: &Lua, func: &dyn Fn(&FuncRef) -> mlua::Result<Value>) -> mlua::Result<Value> {
         Ok(match self {
             ScriptValue::Nil => Value::Nil,
             ScriptValue::Bool(b) => Value::Boolean(*b),
@@ -86,11 +114,54 @@ impl ScriptValue {
             ScriptValue::Table(items) => {
                 let t = lua.create_table_with_capacity(0, items.len())?;
                 for (k, v) in items {
-                    t.raw_set(k.to_lua(lua)?, v.to_lua(lua)?)?;
+                    t.raw_set(k.to_lua_with(lua, func)?, v.to_lua_with(lua, func)?)?;
                 }
                 Value::Table(t)
             }
+            ScriptValue::Vec(v) => vector_to_lua(v, lua)?,
+            ScriptValue::Func(f) => func(f)?,
         })
+    }
+
+    /// Makes the value in a Lua state. Function references can't go everywhere: here they are an error.
+    pub fn to_lua(&self, lua: &Lua) -> mlua::Result<Value> {
+        self.to_lua_with(lua, &|_| Err(mlua::Error::runtime("a function can't be passed here")))
+    }
+
+    /// The value as a state bag holds it, or why one can't.
+    pub fn to_state(&self) -> Result<StateValue, String> {
+        fn no_functions(v: &ScriptValue) -> bool {
+            match v {
+                ScriptValue::Func(_) => false,
+                ScriptValue::Table(items) => items.iter().all(|(k, v)| no_functions(k) && no_functions(v)),
+                _ => true,
+            }
+        }
+        Ok(match self {
+            ScriptValue::Nil => return Err("nil removes the key".into()),
+            ScriptValue::Bool(b) => StateValue::Bool(*b),
+            ScriptValue::Int(i) => StateValue::Int(*i),
+            ScriptValue::Num(n) if n.is_finite() => StateValue::Float(*n),
+            ScriptValue::Str(b) if b.len() <= MAX_STATE_VALUE => match std::str::from_utf8(b) {
+                Ok(s) => StateValue::Str(s.to_string()),
+                Err(_) => StateValue::Bytes(b.clone()),
+            },
+            v if no_functions(v) => StateValue::packed(v.to_arg())?,
+            _ => return Err("state bag values can't hold functions".into()),
+        })
+    }
+
+    /// A state bag's value as scripts see it.
+    pub fn from_state(v: &StateValue) -> Self {
+        match v {
+            StateValue::Bool(b) => ScriptValue::Bool(*b),
+            StateValue::Int(i) => ScriptValue::Int(*i),
+            StateValue::Float(f) => ScriptValue::Num(*f),
+            StateValue::Str(s) => ScriptValue::str(s),
+            StateValue::Bytes(b) => ScriptValue::Str(b.clone()),
+            StateValue::Vec3(p) => ScriptValue::Vec(Vector::V3(p.map(f64::from))),
+            StateValue::Packed(b) => StateValue::unpack(b).map_or(ScriptValue::Nil, |a| Self::from_arg(&a)),
+        }
     }
 }
 
@@ -130,6 +201,9 @@ fn copy_out(v: &Value, depth: usize, budget: &mut CopyBudget, func: &mut dyn FnM
             ScriptValue::Str(s.as_bytes().to_vec())
         }
         Value::Table(t) => {
+            if let Some(v) = vector_from_lua(t) {
+                return Ok(ScriptValue::Vec(v));
+            }
             if depth >= MAX_DEPTH {
                 return Err(format!("tables nest deeper than {MAX_DEPTH} levels (or refer to themselves)"));
             }
@@ -178,6 +252,9 @@ impl ScriptValue {
                     Arg::Map(items.iter().map(|(k, v)| (k.to_arg(), v.to_arg())).collect())
                 }
             }
+            ScriptValue::Vec(v) => Arg::Vec(*v),
+            // Whatever is sent is copied without functions first, so this is never one a script passed.
+            ScriptValue::Func(_) => Arg::Nil,
         }
     }
 
@@ -190,6 +267,7 @@ impl ScriptValue {
             Arg::Int(i) => ScriptValue::Int(*i),
             Arg::Float(f) => ScriptValue::Num(*f),
             Arg::Str(s) => ScriptValue::Str(s.clone()),
+            Arg::Vec(v) => ScriptValue::Vec(*v),
             Arg::Array(v) => ScriptValue::Table(
                 v.iter()
                     .enumerate()

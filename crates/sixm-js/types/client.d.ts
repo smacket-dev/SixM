@@ -231,6 +231,20 @@ declare function GetScreenCoordFromWorldCoord(worldX: number, worldY: number, wo
 declare function World3dToScreen2d(worldX: number, worldY: number, worldZ: number): [boolean, number, number];
 // Key mappings: players rebind them in F8 > Settings > Server key bindings. '+cmd' runs '-cmd' on release.
 declare function RegisterKeyMapping(commandString: string, description: string, defaultMapper: string, defaultParameter: string): void;
+// FiveM's numbered controls, by the key each has on a PC keyboard (38 is E). A number without a key is never pressed.
+declare function IsControlPressed(padIndex: number, control: number): boolean;
+declare function IsControlJustPressed(padIndex: number, control: number): boolean;
+declare function IsControlReleased(padIndex: number, control: number): boolean;
+declare function IsControlJustReleased(padIndex: number, control: number): boolean;
+/** SixM can't take controls away from the game, so these read the same as those above. */
+declare function IsDisabledControlPressed(padIndex: number, control: number): boolean;
+declare function IsDisabledControlJustPressed(padIndex: number, control: number): boolean;
+declare function IsDisabledControlReleased(padIndex: number, control: number): boolean;
+declare function IsDisabledControlJustReleased(padIndex: number, control: number): boolean;
+declare function GetDistanceBetweenCoords(x1: number, y1: number, z1: number, x2: number, y2: number, z2: number, useZ: boolean): number;
+declare function Vdist(x1: number, y1: number, z1: number, x2: number, y2: number, z2: number): number;
+/** The distance squared. */
+declare function Vdist2(x1: number, y1: number, z1: number, x2: number, y2: number, z2: number): number;
 // SixM v0.5: browser UI (FiveM's NUI). The resource's ui_page opens when it starts; messages arrive as
 // `message` events on its window; it calls back with fetch(`https://${GetParentResourceName()}/name`, ...).
 /** A JSON message to this resource's page. */

@@ -1190,6 +1190,7 @@ dependencies = [
  "sixm-config",
  "sixm-crash",
  "sixm-directory",
+ "sixm-dotnet",
  "sixm-http",
  "sixm-lua",
  "sixm-lua-client",

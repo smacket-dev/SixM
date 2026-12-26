@@ -30,7 +30,7 @@ pub mod api;
 pub mod wire;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -39,7 +39,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sixm_lua_core::{ConnectingAction, ConnectingScope, Foreign, Host, Limits, ScriptValue, Side, Source};
+use sixm_lua_core::{ConnectingAction, ConnectingScope, Foreign, FuncRef, Host, Limits, ScriptValue, Side, Source};
 use wire::{from, op, to, In, Out};
 
 /// The managed host the server starts for each C# resource.
@@ -112,7 +112,7 @@ impl Config {
     }
 }
 
-/// A frame from a process, decoded on its reader thread.
+/// A frame from a process.
 enum Msg {
     Done { stats: Stats, values: Vec<ScriptValue> },
     Fail { stats: Stats, message: String },
@@ -120,23 +120,26 @@ enum Msg {
     Log { error: bool, text: String },
 }
 
-#[derive(Clone, Copy)]
 struct Stats {
     memory: usize,
     timers: usize,
     next_wake: Option<u64>,
     /// The code ran out of memory since the last frame with statistics.
     out_of_memory: bool,
+    /// Other resources' functions it let go of, by the engine's ids; one that came twice is let go twice.
+    released: Vec<u64>,
 }
 
-fn decode(body: &[u8]) -> Result<Msg, String> {
-    let mut i = In::new(body);
+fn decode(body: &[u8], funcs: &dyn Fn(u8, u64) -> Result<FuncRef, String>) -> Result<Msg, String> {
+    let mut i = In::with_funcs(body, funcs);
     let kind = i.u8()?;
     let stats = |i: &mut In| -> Result<Stats, String> {
         let memory = i.u64()? as usize;
         let timers = i.u32()? as usize;
         let wake = i.i64()?;
-        Ok(Stats { memory, timers, next_wake: u64::try_from(wake).ok(), out_of_memory: i.u8()? != 0 })
+        let out_of_memory = i.u8()? != 0;
+        let released = (0..i.u32()?).map(|_| i.u64()).collect::<Result<_, _>>()?;
+        Ok(Stats { memory, timers, next_wake: u64::try_from(wake).ok(), out_of_memory, released })
     };
     let m = match kind {
         from::DONE => {
@@ -159,7 +162,7 @@ fn decode(body: &[u8]) -> Result<Msg, String> {
 struct Proc {
     stdin: RefCell<Option<ChildStdin>>,
     child: RefCell<Option<Child>>,
-    rx: Receiver<Result<Msg, String>>,
+    rx: Receiver<Result<Vec<u8>, String>>,
     stderr: Arc<Mutex<VecDeque<String>>>,
     /// Lines of standard error not yet logged.
     stderr_new: Arc<Mutex<Vec<String>>>,
@@ -174,6 +177,14 @@ struct Proc {
     overruns: Cell<u64>,
     connecting: RefCell<BTreeMap<u64, ConnectingScope>>,
     next_token: Cell<u64>,
+    /// Other resources' functions the process holds, by the engine's id, and how often it was given each.
+    held: RefCell<HashMap<u64, (FuncRef, u32)>>,
+    /// The process's functions others hold: the engine's id to the process's number.
+    given: RefCell<HashMap<u64, u64>>,
+    /// And back: the newest engine's id of each number.
+    given_as: RefCell<HashMap<u64, u64>>,
+    /// Numbers of those nobody holds any more, for the next tick.
+    forgotten: RefCell<Vec<u64>>,
 }
 
 impl Proc {
@@ -213,9 +224,7 @@ impl Proc {
             .spawn(move || loop {
                 match wire::read_frame(&mut stdout) {
                     Ok(Some(body)) => {
-                        let m = decode(&body);
-                        let bad = m.is_err();
-                        if tx.send(m).is_err() || bad {
+                        if tx.send(Ok(body)).is_err() {
                             return;
                         }
                     }
@@ -265,6 +274,10 @@ impl Proc {
             overruns: Cell::new(0),
             connecting: RefCell::default(),
             next_token: Cell::new(0),
+            held: RefCell::default(),
+            given: RefCell::default(),
+            given_as: RefCell::default(),
+            forgotten: RefCell::default(),
         })
     }
 
@@ -275,6 +288,19 @@ impl Proc {
     }
 
     fn stats(&self, s: Stats) {
+        let mut gone = Vec::new();
+        {
+            let mut held = self.held.borrow_mut();
+            for id in s.released {
+                if let Some((_, n)) = held.get_mut(&id) {
+                    *n -= 1;
+                    if *n == 0 {
+                        gone.extend(held.remove(&id));
+                    }
+                }
+            }
+        }
+        drop(gone);
         self.memory.set(s.memory);
         self.timers.set(s.timers);
         self.next_wake.set(s.next_wake);
@@ -297,6 +323,11 @@ impl Proc {
             });
         }
         self.connecting.borrow_mut().clear();
+        let held = self.held.take();
+        drop(held);
+        self.given.borrow_mut().clear();
+        self.given_as.borrow_mut().clear();
+        self.forgotten.borrow_mut().clear();
     }
 
     /// Asks the process to exit and reaps it, ending it if it doesn't go within a moment.
@@ -436,7 +467,7 @@ impl DnRes {
             } else {
                 p.rx.recv_timeout(left)
             };
-            match got {
+            let got = match got {
                 Err(RecvTimeoutError::Timeout) => {
                     p.overruns.set(p.overruns.get() + 1);
                     p.kill(BUDGET_ERROR.into());
@@ -451,11 +482,18 @@ impl DnRes {
                     p.kill(e.clone());
                     return Err(e);
                 }
-                Ok(Ok(Msg::Log { error, text })) => self.host.log(&self.name, error, text.trim_end_matches('\n')),
-                Ok(Ok(Msg::Request { op, args })) => {
+                Ok(Ok(body)) => body,
+            };
+            match decode(&got, &|whose, id| self.func(whose, id)) {
+                Err(e) => {
+                    p.kill(e.clone());
+                    return Err(e);
+                }
+                Ok(Msg::Log { error, text }) => self.host.log(&self.name, error, text.trim_end_matches('\n')),
+                Ok(Msg::Request { op, args }) => {
                     let mut reply = Out::new(to::REPLY);
                     match self.request(op, args) {
-                        Ok(vals) => reply.u8(1).values(&vals),
+                        Ok(vals) => self.put(reply.u8(1), &vals),
                         Err(e) => reply.u8(0).text(&e),
                     };
                     // A nested call may have ended the process.
@@ -468,22 +506,54 @@ impl DnRes {
                         return Err(format!("{e}: {why}"));
                     }
                 }
-                Ok(Ok(Msg::Done { stats, values })) => {
-                    p.stats(stats);
+                Ok(Msg::Done { stats, values }) => {
                     if stats.out_of_memory {
                         self.host.memory_refused(&self.name);
                     }
+                    p.stats(stats);
                     return Ok(values);
                 }
-                Ok(Ok(Msg::Fail { stats, message })) => {
-                    p.stats(stats);
+                Ok(Msg::Fail { stats, message }) => {
                     if stats.out_of_memory {
                         self.host.memory_refused(&self.name);
                     }
+                    p.stats(stats);
 
                     return Err(message);
                 }
             }
+        }
+    }
+
+    /// Writes values for the process, noting the functions it holds from now on.
+    fn put<'o>(&self, out: &'o mut Out, vals: &[ScriptValue]) -> &'o mut Out {
+        out.values_with(vals, &mut |f| {
+            if let Some(n) = self.host.own_ref(&self.name, f).and_then(|id| self.proc.given.borrow().get(&id).copied()) {
+                return Some((wire::func::PROCESS, n));
+            }
+            self.proc.held.borrow_mut().entry(f.id()).or_insert_with(|| (f.clone(), 0)).1 += 1;
+            Some((wire::func::HOST, f.id()))
+        })
+    }
+
+    /// The function the process named in a value.
+    fn func(&self, whose: u8, id: u64) -> Result<FuncRef, String> {
+        match whose {
+            wire::func::PROCESS => {
+                // A delegate keeps its number, and its reference while somebody holds it.
+                let known = self.proc.given_as.borrow().get(&id).copied();
+                if let Some(f) = known.and_then(|k| self.host.held_ref(&self.name, k)) {
+                    return Ok(f);
+                }
+                let f = self.host.new_ref(&self.name)?;
+                self.proc.given.borrow_mut().insert(f.id(), id);
+                self.proc.given_as.borrow_mut().insert(id, f.id());
+                // The process may not have heard yet that its last reference went.
+                self.proc.forgotten.borrow_mut().retain(|n| *n != id);
+                Ok(f)
+            }
+            wire::func::HOST => self.proc.held.borrow().get(&id).map(|(f, _)| f.clone()).ok_or_else(|| "a function it doesn't hold".into()),
+            _ => Err("unknown function kind".into()),
         }
     }
 
@@ -521,6 +591,11 @@ impl DnRes {
                 let rest: Vec<ScriptValue> = std::iter::from_fn(&mut next).collect();
                 h.call_export(&target, &name, rest)
             }
+            op::CALL_REF => {
+                let Some(ScriptValue::Func(f)) = next() else { return Err("expected a function".into()) };
+                let rest: Vec<ScriptValue> = std::iter::from_fn(&mut next).collect();
+                h.call_ref(&f, rest)
+            }
             op::REGISTER_COMMAND => {
                 let name = as_text(next().as_ref(), "the command name")?;
                 let restricted = matches!(next(), Some(ScriptValue::Bool(true)));
@@ -535,9 +610,6 @@ impl DnRes {
                 let bag = as_text(next().as_ref(), "the bag name")?;
                 let key = as_text(next().as_ref(), "the key")?;
                 let value = next().filter(|v| *v != ScriptValue::Nil);
-                if matches!(value, Some(ScriptValue::Table(_))) {
-                    return Err("state bag values are null, booleans, numbers or strings in SixM, not a table".into());
-                }
                 let replicated = !matches!(next(), Some(ScriptValue::Bool(false)));
                 h.state_set(me, &bag, &key, value, replicated).map(|_| vec![])
             }
@@ -683,7 +755,7 @@ impl Foreign for DotNetRuntime {
         let mut out = Out::new(to::CALL);
         out.u64(r.host.now()).u64(func);
         source_fields(&mut out, source);
-        out.values(&args);
+        r.put(&mut out, &args);
         if let Err(e) = r.exchange(out, self.inner.limits.call) {
             r.host.log(res, true, format!("{what}: {e}"));
         }
@@ -713,8 +785,30 @@ impl Foreign for DotNetRuntime {
         let mut out = Out::new(to::CALL);
         out.u64(r.host.now()).u64(func);
         source_fields(&mut out, Source::None);
-        out.values(&args);
+        r.put(&mut out, &args);
         r.exchange(out, self.inner.limits.call)
+    }
+
+    fn call_ref(&self, res: &str, func: u64, args: Vec<ScriptValue>) -> Result<Vec<ScriptValue>, String> {
+        let r = self.inner.get(res).ok_or("its resource stopped")?;
+        let n = r.proc.given.borrow().get(&func).copied().ok_or("it was let go")?;
+        let mut out = Out::new(to::CALL_REF);
+        out.u64(r.host.now()).u64(n);
+        r.put(&mut out, &args);
+        r.exchange(out, self.inner.limits.call)
+    }
+
+    fn forget_ref(&self, res: &str, func: u64) {
+        if let Some(r) = self.inner.get(res) {
+            if let Some(n) = r.proc.given.borrow_mut().remove(&func) {
+                // Unless the number has a newer reference.
+                let mut newest = r.proc.given_as.borrow_mut();
+                if newest.get(&n) == Some(&func) {
+                    newest.remove(&n);
+                    r.proc.forgotten.borrow_mut().push(n);
+                }
+            }
+        }
     }
 
     fn tick(&self, now: u64) {
@@ -723,13 +817,17 @@ impl Foreign for DotNetRuntime {
             if r.proc.dead.borrow().is_some() || self.inner.get(&r.name).is_none_or(|x| !Rc::ptr_eq(&x, &r)) {
                 continue;
             }
-            let due = r.proc.next_wake.get().is_some_and(|w| w <= now) || now.saturating_sub(r.proc.last_tick.get()) >= IDLE_TICK_MS;
+            let due = !r.proc.forgotten.borrow().is_empty() || r.proc.next_wake.get().is_some_and(|w| w <= now) || now.saturating_sub(r.proc.last_tick.get()) >= IDLE_TICK_MS;
             if !due {
                 continue;
             }
             r.proc.last_tick.set(now);
             let mut out = Out::new(to::TICK);
-            out.u64(now);
+            let forgotten = r.proc.forgotten.take();
+            out.u64(now).u32(forgotten.len() as u32);
+            for n in forgotten {
+                out.u64(n);
+            }
             if let Err(e) = r.exchange(out, self.inner.limits.call) {
                 r.host.log(&r.name, true, format!("tick: {e}"));
             }

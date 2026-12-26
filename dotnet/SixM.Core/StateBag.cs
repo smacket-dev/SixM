@@ -4,7 +4,8 @@ namespace CitizenFX.Core
 {
     /// <summary>A state bag: <c>GlobalState["key"]</c>, <c>player.State["key"]</c>. Reads see the value this side
     /// holds; writes replicate unless <c>Set(key, value, false)</c> says otherwise. Values are null, booleans,
-    /// numbers or strings.</summary>
+    /// numbers, strings, vectors, and lists, dictionaries and objects of those (up to 8 KiB each). A read gives a copy:
+    /// write the whole value again to change part of it.</summary>
     public sealed class StateBag
     {
         private readonly string _bag;

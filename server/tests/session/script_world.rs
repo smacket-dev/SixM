@@ -507,7 +507,7 @@ fn lua_entity_bags_follow_accepted_changes_across_moves_and_retire() {
 }
 
 #[test]
-fn js_reads_live_lua_entity_bags_without_write_access() {
+fn js_reads_and_writes_live_entity_bags() {
     const LUA: &str = r#"
         RegisterCommand('js-bag-spawn', function()
             local h = CreateVehicle(1, 1, 2, 3, 0)
@@ -532,11 +532,19 @@ fn js_reads_live_lua_entity_bags_without_write_access() {
             console.log('ids=' + ped + ',' + net + ' values=' +
                 [ped, net, 4000000000].map(id => String(Entity(id).state.fuel)).join(','));
         }, false);
-        RegisterCommand('js-bag-write', () => {
+        RegisterCommand('js-bag-write', (_, a) => {
+            held.fuel = held.fuel + 19;
+            held.set('cargo', { crates: ['a', 'b'], at: GetEntityCoords(a[0]) }, true);
+            held.set('note', 'mine', false);
+            console.log('fuel=' + held.fuel + ' cargo=' + held.cargo.crates.length + ' note=' + held.note);
+        }, false);
+        RegisterCommand('js-bag-write-invalid', (_, a) => {
             let refused = 0;
-            try { held.fuel = 99; } catch (e) { if (e instanceof TypeError) refused++; }
-            try { held.set('fuel', 99, true); } catch (e) { if (e instanceof TypeError) refused++; }
-            console.log('refused=' + refused + ' held=' + held.fuel);
+            for (const id of [GetPlayerPed(Number(a[0])), 4000000000]) {
+                try { Entity(id).state.fuel = 99; } catch (e) { refused++; }
+            }
+            try { held.f = () => 1; } catch (e) { refused++; }
+            console.log('refused=' + refused);
         }, false);
     "#;
     let (mut w, mut console, mut s) = setup_scripts("js-entity-bag", LUA, Some(JS));
@@ -567,8 +575,13 @@ fn js_reads_live_lua_entity_bags_without_write_access() {
     assert_eq!(cmd(&mut w, &mut console, &mut s, &format!("js-bag-read {h}")),
         ["[garage] fuel=41 held=41"]);
     assert!(cmd(&mut w, &mut console, &mut s, &format!("bag-set {h} 80")).is_empty());
-    assert_eq!(cmd(&mut w, &mut console, &mut s, "js-bag-write"), ["[garage] refused=2 held=80"]);
-    assert_eq!(w.server.state(bucket, BagId::Entity(net), "fuel").unwrap().value, Value::Int(80));
+    assert_eq!(cmd(&mut w, &mut console, &mut s, &format!("js-bag-write {h}")), ["[garage] fuel=99 cargo=2 note=mine"]);
+    let state = |key: &str| w.server.state(bucket, BagId::Entity(net), key).unwrap();
+    assert_eq!(state("fuel").value, Value::Int(99));
+    assert!(matches!(state("cargo").value, Value::Packed(_)) && state("cargo").replicated);
+    assert!(!state("note").replicated);
+    assert_eq!(cmd(&mut w, &mut console, &mut s, &format!("js-bag-write-invalid {player}")), ["[garage] refused=3"]);
+    assert_eq!(cmd(&mut w, &mut console, &mut s, &format!("js-bag-read {h}")), ["[garage] fuel=99 held=99"]);
 
     assert!(cmd(&mut w, &mut console, &mut s, &format!("del {h}")).is_empty());
     assert!(w.server.entity_in(bucket, net).is_none());
@@ -594,10 +607,8 @@ fn js_queues_scalar_state_only_for_its_own_live_script_entity() {
         }, false);
         RegisterCommand('own-write', () => {
             const bag = Entity(h).state;
-            let proxy = false;
-            try { bag.fuel = 100; } catch (e) { proxy = e instanceof TypeError; }
             const queued = queue(h, 'fuel', 24);
-            console.log('queued=' + queued + ' before=' + bag.fuel + ' proxy=' + proxy);
+            console.log('queued=' + queued + ' before=' + bag.fuel);
         }, false);
         RegisterCommand('own-order', () => {
             const first = queue(h, 'fuel', 31);
@@ -656,7 +667,7 @@ fn js_queues_scalar_state_only_for_its_own_live_script_entity() {
     let mut logs = console.run(Source::Console, "own-write");
     assert!(w.server.state(bucket, BagId::Entity(net), "fuel").is_none(), "queue is not acceptance");
     logs.extend(run(&mut w, &mut console, &mut s, 6));
-    assert_eq!(logs, ["[garage] queued=true before=undefined proxy=true",
+    assert_eq!(logs, ["[garage] queued=true before=undefined",
         &format!("[garage] bag\tentity:{h}\tfuel\t24\ttrue")]);
     assert_eq!(w.server.state(bucket, BagId::Entity(net), "fuel").unwrap().value, Value::Int(24));
     assert_eq!(cmd(&mut w, &mut console, &mut s, "own-read"), ["[garage] read=24"]);
@@ -684,10 +695,10 @@ fn js_queues_scalar_state_only_for_its_own_live_script_entity() {
     let mut discarded = console.run(Source::Console, "own-write");
     discarded.extend(console.run(Source::Console, &format!("del {h}")));
     discarded.extend(run(&mut w, &mut console, &mut s, 6));
-    assert!(discarded.iter().any(|l| l == "[garage] queued=true before=undefined proxy=true"));
+    assert!(discarded.iter().any(|l| l == "[garage] queued=true before=undefined"));
     assert!(!discarded.iter().any(|l| l.contains("\tfuel\t24\t")), "{discarded:?}");
     assert!(w.server.entity_in(moved, moved_net).is_none());
-    assert_eq!(cmd(&mut w, &mut console, &mut s, "own-write"), ["[garage] queued=false before=undefined proxy=true"]);
+    assert_eq!(cmd(&mut w, &mut console, &mut s, "own-write"), ["[garage] queued=false before=undefined"]);
 
     let older = handle(&cmd(&mut w, &mut console, &mut s, "own-make")).parse::<u32>().unwrap();
     let (old_bucket, old_net) = s.world.entity(older).unwrap();

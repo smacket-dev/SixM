@@ -23,7 +23,8 @@
 //!   reported to the host, which stops it ([`budget`]).
 //! - Script errors are logged with the resource's name and never reach other resources: a
 //!   failing event handler does not stop the other handlers of that event.
-//! - Values passed to another resource are copied ([`ScriptValue`]); functions cannot cross.
+//! - Values passed to another resource are copied ([`ScriptValue`]). A function stays where it is; the other
+//!   resource gets a reference to call it by ([`FuncRef`]).
 
 pub mod budget; // SixM: per-resource time and memory budgets
 mod convar; // SixM v0.4: convars as scripts see them
@@ -31,6 +32,7 @@ pub mod json; // SixM v0.5: shared by server and client scripts
 pub mod kvp;
 pub mod latent; // SixM v0.4: latent events' ids, progress and cancelling
 mod pattern;
+mod refs; // SixM: functions passed between resources
 mod value;
 
 use std::cell::{Cell, RefCell};
@@ -48,7 +50,13 @@ use sixm_resources::{Resource, Runtime, ScriptKind};
 pub use mlua;
 pub use convar::{ConsoleCall, ConvarKind, MAX_PENDING_WRITES};
 pub use kvp::{KvpLimits, KvpValue};
-pub use value::{CopyBudget, ScriptValue, MAX_DEPTH, MAX_ENTRIES};
+pub use refs::{FuncRef, MAX_REFS};
+
+/// Registry table (weak keys) from each function that calls a [`FuncRef`] to that reference.
+const REF_CALLERS: &str = "sixm.ref_callers";
+pub use revived_proto::netevent::Vector;
+pub use value::{CopyBudget, ScriptValue, COMPONENTS, MAX_DEPTH, MAX_ENTRIES};
+use refs::{RefTable, Released};
 
 const PRELUDE: &str = include_str!("prelude.lua");
 
@@ -135,7 +143,7 @@ pub struct StateWrite {
     pub resource: String,
     pub bag: Bag,
     pub key: String,
-    /// `None` removes the key. Values are nil, booleans, numbers or strings.
+    /// `None` removes the key. Anything else can be a state value ([`ScriptValue::to_state`]).
     pub value: Option<ScriptValue>,
     pub replicated: bool,
 }
@@ -367,39 +375,6 @@ struct Res {
     lua: Lua,
 }
 
-/// SixM: most function references one resource keeps for others; the oldest is let go past this.
-pub const MAX_REFS: usize = 1024;
-
-/// SixM: the functions a resource passed to other resources, newest last. The same function keeps one id.
-#[derive(Default)]
-struct RefTable {
-    by_fn: HashMap<usize, u64>,
-    order: std::collections::VecDeque<(u64, usize)>,
-}
-
-impl RefTable {
-    fn issue(&mut self, f: &Function, next: impl FnOnce() -> u64, mut drop_old: impl FnMut(u64)) -> u64 {
-        let key = f.to_pointer() as usize;
-        if let Some(id) = self.by_fn.get(&key) {
-            return *id;
-        }
-        let id = next();
-        self.by_fn.insert(key, id);
-        self.order.push_back((id, key));
-        while self.order.len() > MAX_REFS {
-            if let Some((old, k)) = self.order.pop_front() {
-                self.by_fn.remove(&k);
-                drop_old(old);
-            }
-        }
-        id
-    }
-
-    fn holds(&self, id: u64) -> bool {
-        self.order.iter().any(|(i, _)| *i == id)
-    }
-}
-
 impl Res {
     fn func(&self, id: u64) -> Option<Function> {
         self.funcs.borrow().get(&id).cloned()
@@ -543,14 +518,16 @@ struct Shared {
     /// Open key-value stores, by resource. Opened on first use, closed when the resource stops.
     kvp: RefCell<BTreeMap<String, kvp::KvpStore>>,
     last_kvp_flush: Cell<u64>,
+    /// What the files of stores that aren't open take, as of the last time one opened or closed.
+    kvp_closed_bytes: Cell<u64>,
     /// SixM v0.4: where each resource's files are, for `LoadResourceFile` and `SaveResourceFile`.
     files: RefCell<BTreeMap<String, FileSource>>,
     /// The runtimes for script files that aren't Lua (JavaScript, C#), by slot.
     foreign: RefCell<Vec<Rc<dyn Foreign>>>,
     /// SixM: this runtime, for function references made inside it.
     this: std::rc::Weak<Shared>,
-    /// SixM: marks function references, so a script or a player can't make one up.
-    ref_secret: i64,
+    /// SixM: function references nobody holds any more.
+    released: Released,
 }
 
 /// SixM v0.4: where a resource's files come from.
@@ -597,6 +574,15 @@ fn out_of_memory(e: &mlua::Error) -> bool {
         mlua::Error::MemoryError(_) => true,
         mlua::Error::CallbackError { cause, .. } => out_of_memory(cause),
         _ => false,
+    }
+}
+
+/// How long a thread that yielded `vals` waits.
+fn wait_ms(vals: &MultiValue) -> u64 {
+    match vals.front() {
+        Some(Value::Integer(i)) => (*i).max(0) as u64,
+        Some(Value::Number(n)) if n.is_finite() && *n > 0.0 => *n as u64,
+        _ => 0,
     }
 }
 
@@ -734,12 +720,7 @@ impl Shared {
                 self.say(&res.name, true, format!("{what}: {BUDGET_ERROR}"));
             }
             Ok(vals) if thread.status() == ThreadStatus::Resumable => {
-                let ms = match vals.front() {
-                    Some(Value::Integer(i)) => (*i).max(0) as u64,
-                    Some(Value::Number(n)) if n.is_finite() && *n > 0.0 => *n as u64,
-                    _ => 0,
-                };
-                if let Err(e) = self.schedule(res, thread, ms) {
+                if let Err(e) = self.schedule(res, thread, wait_ms(&vals)) {
                     self.say(&res.name, true, format!("{what}: {}", describe(&e)));
                 }
             }
@@ -800,10 +781,10 @@ impl Shared {
             .any(|(r, _, f)| matches!(f, Callee::Foreign(_)) || !matches!(&args, Args::Lua(c, _) if Rc::ptr_eq(c, r)));
         let copied: Vec<ScriptValue> = match &args {
             Args::Copied(v) => v.clone(),
-            Args::Lua(_, mv) if needs_copy => mv
+            Args::Lua(caller, mv) if needs_copy => mv
                 .iter()
                 .enumerate()
-                .map(|(i, v)| ScriptValue::from_lua(v).map_err(|e| format!("argument {}: {e}", i + 1)))
+                .map(|(i, v)| self.copy_with_refs(caller, v).map_err(|e| format!("argument {}: {e}", i + 1)))
                 .collect::<Result<_, _>>()?,
             Args::Lua(..) => Vec::new(),
         };
@@ -820,7 +801,7 @@ impl Shared {
             };
             let call_args = match &args {
                 Args::Lua(caller, mv) if Rc::ptr_eq(caller, &res) => mv.clone(),
-                _ => match copied.iter().map(|v| v.to_lua(&res.lua)).collect::<mlua::Result<Vec<_>>>() {
+                _ => match copied.iter().map(|v| self.to_lua_with_refs(&res, v)).collect::<mlua::Result<Vec<_>>>() {
                     Ok(v) => MultiValue::from_iter(v),
                     Err(e) => {
                         self.say(&res.name, true, format!("event {event}: {}", describe(&e)));
@@ -848,77 +829,137 @@ impl Shared {
             .map(|(i, v)| self.copy_with_refs(caller, v).map_err(|e| lua_err(format!("export {target}.{name}: argument {}: {e}", i + 1))))
             .collect::<mlua::Result<_>>()?;
         let results = self.call_export_copied(target, name, copied).map_err(lua_err)?;
-        Ok(MultiValue::from_iter(results.iter().map(|v| self.to_lua_with_refs(&caller.lua, v)).collect::<mlua::Result<Vec<_>>>()?))
+        Ok(MultiValue::from_iter(results.iter().map(|v| self.to_lua_with_refs(caller, v)).collect::<mlua::Result<Vec<_>>>()?))
     }
 
-    /// SixM: copies `v` out of `owner`'s state, turning each function into a reference other resources can call
-    /// while `owner` runs (FiveM's function references, for Lua exports such as `spawnPlayer(idx, cb)`).
+    /// SixM: copies `v` out of `owner`'s state, turning each function into a reference others can call while
+    /// `owner` runs (FiveM's function references: `exports.spawnmanager:spawnPlayer(idx, cb)`,
+    /// `TriggerEvent('shop:getObject', function(obj) .. end)`).
     fn copy_with_refs(&self, owner: &Rc<Res>, v: &Value) -> Result<ScriptValue, String> {
         ScriptValue::from_lua_with(v, &mut |f| {
-            let id = owner.refs.borrow_mut().issue(f, || self.next_id(), |old| { owner.funcs.borrow_mut().remove(&old); });
+            // Another resource's function goes on as that, not as one of this resource's that calls it.
+            if let Some(r) = Self::reference_behind(&owner.lua, f) {
+                return Ok(ScriptValue::Func(r));
+            }
+            let ptr = f.to_pointer() as usize;
+            if let Some(r) = owner.refs.borrow().of_function(ptr) {
+                return Ok(ScriptValue::Func(r));
+            }
+            let id = self.next_id();
             owner.funcs.borrow_mut().insert(id, f.clone());
-            Ok(ScriptValue::Table(vec![(ScriptValue::Num(f64::NAN), ScriptValue::Table(vec![
-                (ScriptValue::Int(1), ScriptValue::str(&owner.name)),
-                (ScriptValue::Int(2), ScriptValue::Int(id as i64)),
-                (ScriptValue::Int(3), ScriptValue::Int(owner.incarnation as i64)),
-                (ScriptValue::Int(4), ScriptValue::Int(self.ref_secret)),
-            ]))]))
+            Ok(ScriptValue::Func(self.give_ref(owner, id, Some(ptr))))
         })
     }
 
-    /// The function reference `v` stands for, as `(owner, id, incarnation)`. Only [`Shared::copy_with_refs`]
-    /// makes these: Lua tables can't have NaN keys and the secret never reaches a script.
-    fn as_ref_marker(&self, v: &ScriptValue) -> Option<(String, u64, u64)> {
-        let ScriptValue::Table(items) = v else { return None };
-        let [(ScriptValue::Num(k), ScriptValue::Table(inner))] = items.as_slice() else { return None };
-        if !k.is_nan() { return None }
-        let get = |i: i64| inner.iter().find(|(k, _)| *k == ScriptValue::Int(i)).map(|(_, v)| v);
-        match (get(1), get(2), get(3), get(4)) {
-            (Some(ScriptValue::Str(owner)), Some(ScriptValue::Int(id)), Some(ScriptValue::Int(inc)), Some(ScriptValue::Int(secret)))
-                if *secret == self.ref_secret && inner.len() == 4 =>
-                Some((String::from_utf8_lossy(owner).into_owned(), *id as u64, *inc as u64)),
-            _ => None,
+    /// The reference `f` calls, if [`Self::to_lua_with_refs`] made it.
+    fn reference_behind(lua: &Lua, f: &Function) -> Option<FuncRef> {
+        let made: Table = lua.named_registry_value(REF_CALLERS).ok()?;
+        let r: mlua::AnyUserData = made.raw_get(f).ok()?;
+        let r = r.borrow::<FuncRef>().ok()?.clone();
+        Some(r)
+    }
+
+    /// Notes that `f` calls `r`, for as long as `f` lives.
+    fn note_reference(lua: &Lua, f: &Function, r: &FuncRef) -> mlua::Result<()> {
+        let made: Table = match lua.named_registry_value::<Option<Table>>(REF_CALLERS)? {
+            Some(t) => t,
+            None => {
+                let (t, meta) = (lua.create_table()?, lua.create_table()?);
+                meta.raw_set("__mode", "k")?;
+                t.set_metatable(Some(meta))?;
+                lua.set_named_registry_value(REF_CALLERS, &t)?;
+                t
+            }
+        };
+        made.raw_set(f, lua.create_any_userdata(r.clone())?)
+    }
+
+    /// A reference to function `id` of `owner`, which is already registered.
+    fn give_ref(&self, owner: &Rc<Res>, id: u64, ptr: Option<usize>) -> FuncRef {
+        self.free_released();
+        let r = FuncRef::new(&owner.name, owner.incarnation, id, &self.released);
+        owner.refs.borrow_mut().insert(&r, ptr);
+        if owner.refs.borrow().len() > MAX_REFS + refs::REFS_SLACK {
+            // Holders in Lua let go only when Lua collects.
+            let all: Vec<Rc<Res>> = self.resources.borrow().values().cloned().collect();
+            for res in all {
+                let _ = res.lua.gc_collect();
+            }
+            self.free_released();
+            while owner.refs.borrow().len() > MAX_REFS {
+                let Some(old) = owner.refs.borrow().oldest() else { break };
+                self.forget_ref(owner, old);
+            }
+        }
+        r
+    }
+
+    /// Lets go of the functions whose references nobody holds any more.
+    fn free_released(&self) {
+        for (owner, id) in self.released.take() {
+            if let Some(res) = self.get(&owner) {
+                self.forget_ref(&res, id);
+            }
         }
     }
 
-    fn has_ref(&self, v: &ScriptValue) -> bool {
-        self.as_ref_marker(v).is_some()
-            || matches!(v, ScriptValue::Table(items) if items.iter().any(|(k, v)| self.has_ref(k) || self.has_ref(v)))
+    fn forget_ref(&self, owner: &Rc<Res>, id: u64) {
+        // Ids are never used twice, so one of an earlier run of the resource isn't here.
+        if !owner.refs.borrow_mut().remove(id) {
+            return;
+        }
+        let slot = owner.foreign_ids.borrow_mut().remove(&id);
+        let f = owner.funcs.borrow_mut().remove(&id);
+        drop(f);
+        if let Some(rt) = slot.and_then(|s| self.foreign(s)) {
+            rt.forget_ref(&owner.name, id);
+        }
     }
 
-    /// Makes `v` in `lua`, with each function reference as a function that calls its owner.
-    fn to_lua_with_refs(&self, lua: &Lua, v: &ScriptValue) -> mlua::Result<Value> {
-        v.to_lua_with(lua, &|t| {
-            let (owner, id, inc) = self.as_ref_marker(t)?;
-            let this = self.this.clone();
-            Some(lua.create_function(move |lua, args: MultiValue| {
+    /// Makes `v` in `res`'s Lua state, with each function reference as a function that calls its owner. The
+    /// owner's own function comes back as itself.
+    fn to_lua_with_refs(&self, res: &Rc<Res>, v: &ScriptValue) -> mlua::Result<Value> {
+        v.to_lua_with(&res.lua, &|r| {
+            if r.owner() == res.name && r.incarnation() == res.incarnation && res.refs.borrow().holds(r.id()) {
+                if let Some(f) = res.func(r.id()) {
+                    return Ok(Value::Function(f));
+                }
+            }
+            let (this, called, holder) = (self.this.clone(), r.clone(), Rc::downgrade(res));
+            let f = res.lua.create_function(move |_, args: MultiValue| {
                 let sh = this.upgrade().ok_or_else(|| lua_err("the script runtime has shut down"))?;
-                let caller = sh.stack.borrow().last().and_then(|n| sh.get(n));
-                let copied = args.iter().map(|v| match &caller {
-                    Some(c) => sh.copy_with_refs(c, v),
-                    None => ScriptValue::from_lua(v),
-                }).collect::<Result<Vec<_>, _>>().map_err(|e| lua_err(format!("function reference: {e}")))?;
-                let out = sh.call_ref_copied(&owner, id, inc, copied).map_err(lua_err)?;
-                Ok(MultiValue::from_iter(out.iter().map(|v| sh.to_lua_with_refs(lua, v)).collect::<mlua::Result<Vec<_>>>()?))
-            }).map(Value::Function))
+                let holder = holder.upgrade().ok_or_else(|| lua_err("this resource has stopped"))?;
+                let copied = args.iter().enumerate()
+                    .map(|(i, v)| sh.copy_with_refs(&holder, v).map_err(|e| lua_err(format!("function of {}: argument {}: {e}", called.owner(), i + 1))))
+                    .collect::<mlua::Result<Vec<_>>>()?;
+                let out = sh.call_ref_copied(&called, copied).map_err(lua_err)?;
+                Ok(MultiValue::from_iter(out.iter().map(|v| sh.to_lua_with_refs(&holder, v)).collect::<mlua::Result<Vec<_>>>()?))
+            })?;
+            Self::note_reference(&res.lua, &f, r)?;
+            Ok(Value::Function(f))
         })
     }
 
-    /// Calls function reference `id` of `owner` with copied arguments.
-    fn call_ref_copied(&self, owner: &str, id: u64, inc: u64, copied: Vec<ScriptValue>) -> Result<Vec<ScriptValue>, String> {
+    /// Calls a function reference with copied arguments, in whichever runtime its function is. One that waits
+    /// carries on by itself, and the caller gets nothing back.
+    fn call_ref_copied(&self, r: &FuncRef, copied: Vec<ScriptValue>) -> Result<Vec<ScriptValue>, String> {
+        let owner = r.owner();
         let gone = || format!("function reference into {owner}: that resource has stopped or restarted since");
-        let res = self.get(owner).filter(|r| r.incarnation == inc).ok_or_else(gone)?;
-        if !res.refs.borrow().holds(id) {
+        let res = self.get(owner).filter(|o| o.incarnation == r.incarnation()).ok_or_else(gone)?;
+        if !res.refs.borrow().holds(r.id()) {
             return Err(format!("function reference into {owner}: it was let go (a resource keeps its newest {MAX_REFS})"));
         }
-        let f = res.func(id).ok_or_else(gone)?;
-        self.run_copied(&res, f, &format!("function reference into {owner}"), copied)
+        match self.callee(&res, r.id()).ok_or_else(gone)? {
+            Callee::Lua(f) => self.run_copied(&res, f, &format!("function of {owner}"), copied, true),
+            Callee::Foreign(rt) => rt.call_ref(owner, r.id(), copied).map_err(|e| format!("function of {owner} failed: {e}")),
+        }
     }
 
-    /// Runs `f` of `res` as a thread with copied arguments and copies its results out.
-    fn run_copied(&self, res: &Rc<Res>, f: Function, label: &str, copied: Vec<ScriptValue>) -> Result<Vec<ScriptValue>, String> {
+    /// Runs `f` of `res` as a thread with copied arguments and copies its results out. If it waits, that is an
+    /// error, or with `may_wait` it goes on as any thread and returns nothing.
+    fn run_copied(&self, res: &Rc<Res>, f: Function, label: &str, copied: Vec<ScriptValue>, may_wait: bool) -> Result<Vec<ScriptValue>, String> {
         let _entered = self.enter(res, self.limits.call).map_err(|e| describe(&e))?;
-        let vals = copied.iter().map(|v| self.to_lua_with_refs(&res.lua, v)).collect::<mlua::Result<Vec<_>>>().map_err(|e| describe(&e))?;
+        let vals = copied.iter().map(|v| self.to_lua_with_refs(res, v)).collect::<mlua::Result<Vec<_>>>().map_err(|e| describe(&e))?;
         // A thread, so the time budget can end it even inside pcall.
         let thread = res.lua.create_thread(f).map_err(|e| describe(&e))?;
         let out: MultiValue = thread
@@ -930,11 +971,14 @@ impl Shared {
                 format!("{label} failed: {}", describe(&e))
             })?;
         if thread.status() == ThreadStatus::Resumable {
-            return Err(if res.tripped.get() > 0 {
-                format!("{label} failed: {BUDGET_ERROR}")
-            } else {
-                format!("{label} called Wait; it must return without waiting")
-            });
+            if res.tripped.get() > 0 {
+                return Err(format!("{label} failed: {BUDGET_ERROR}"));
+            }
+            if !may_wait {
+                return Err(format!("{label} called Wait; exports must return without waiting"));
+            }
+            self.schedule(res, thread, wait_ms(&out)).map_err(|e| format!("{label}: {}", describe(&e)))?;
+            return Ok(Vec::new());
         }
         out.iter()
             .map(|v| self.copy_with_refs(res, v).map_err(|e| format!("{label}: result: {e}")))
@@ -949,30 +993,15 @@ impl Shared {
         let f = match self.callee(&res, id).ok_or_else(missing)? {
             Callee::Lua(f) => f,
             Callee::Foreign(rt) => {
-                if copied.iter().any(|v| self.has_ref(v)) {
-                    return Err(format!("export {target}.{name}: functions can't be passed to a {} export", rt.language()));
-                }
                 return rt.call_export(&res.name, id, copied).map_err(|e| format!("export {target}.{name} failed: {e}"));
             }
         };
-        self.run_copied(&res, f, &format!("export {target}.{name}"), copied).map_err(|e| {
-            e.replace("called Wait; it must return without waiting", "called Wait; exports must return without waiting")
-        })
+        self.run_copied(&res, f, &format!("export {target}.{name}"), copied, false)
     }
 
     fn state_set(&self, res: &str, bag: &str, key: String, value: Value, replicated: bool) -> mlua::Result<()> {
-        let value = match value {
-            Value::Nil => None,
-            Value::Boolean(_) | Value::Integer(_) | Value::Number(_) | Value::String(_) => {
-                Some(ScriptValue::from_lua(&value).map_err(lua_err)?)
-            }
-            other => {
-                return Err(lua_err(format!(
-                    "state bag values are nil, booleans, numbers or strings in SixM, not a {}",
-                    other.type_name()
-                )))
-            }
-        };
+        let value = ScriptValue::from_lua_with(&value, &mut |_| Err("state bag values can't hold functions".into())).map_err(lua_err)?;
+        let value = Some(value);
         self.state_set_copied(res, bag, key, value, replicated).map_err(lua_err)
     }
 
@@ -984,8 +1013,8 @@ impl Shared {
             _ => self.ext.check_state_write(bag)?,
         }
         let value = value.filter(|v| *v != ScriptValue::Nil);
-        if matches!(value, Some(ScriptValue::Table(_))) {
-            return Err("state bag values are nil, booleans, numbers or strings in SixM, not a table".into());
+        if let Some(v) = &value {
+            v.to_state().map_err(|e| format!("state {key:?}: {e}"))?;
         }
         match &value {
             Some(v) => self.state.borrow_mut().insert((bag, key.clone()), v.clone()),
@@ -1023,8 +1052,25 @@ impl Shared {
                 ));
             }
             open.insert(res.to_string(), store);
+            self.count_closed_kvp(&dir, &open);
         }
         f(open.get_mut(res).expect("opened above"))
+    }
+
+    fn count_closed_kvp(&self, dir: &std::path::Path, open: &BTreeMap<String, kvp::KvpStore>) {
+        if self.limits.kvp.folder.is_some() {
+            self.kvp_closed_bytes.set(kvp::folder_bytes(dir, |f| open.values().any(|s| s.path().file_name() == Some(f))));
+        }
+    }
+
+    /// Whether `more` bytes still fit in what all resources' stores may take together.
+    fn kvp_room(&self, more: usize) -> mlua::Result<()> {
+        let Some(most) = self.limits.kvp.folder else { return Ok(()) };
+        let open: u64 = self.kvp.borrow().values().map(|s| s.log_len() + s.pending() as u64).sum();
+        if self.kvp_closed_bytes.get() + open + more as u64 > most {
+            return Err(lua_err(format!("this server's resources already keep all of the {} MiB they may on this {}", most >> 20, self.side.name())));
+        }
+        Ok(())
     }
 
     /// Writes every resource's buffered `_NO_SYNC` KVP changes to disk, logging failures.
@@ -1042,6 +1088,9 @@ impl Shared {
         if let Some(mut store) = store {
             if let Err(e) = store.flush() {
                 self.say(res, true, format!("KVP flush: {e}; changes made with a _NoSync write since the last flush are lost"));
+            }
+            if let Some(dir) = store.path().parent() {
+                self.count_closed_kvp(dir, &self.kvp.borrow());
             }
         }
     }
@@ -1412,6 +1461,9 @@ fn natives(sh: &Rc<Shared>, lua: &Lua, me: &str) -> mlua::Result<Table> {
                 return Err(lua_err(format!("{what}: the value must be a number, not a {}", value.type_name())));
             }
         };
+        sh.with_kvp(&res.name, |_| Ok(()))?;
+        // The record's own bytes, a new file's header and room for the other values.
+        sh.kvp_room(key.as_bytes().len() + v.len() + 20)?;
         sh.with_kvp(&res.name, |st| st.write(&key.as_bytes(), Some(v), sync).map_err(lua_err))
     })?)?;
 
@@ -1638,6 +1690,13 @@ pub trait Foreign {
     }
     /// Calls export `func` of `res` and returns its results.
     fn call_export(&self, res: &str, func: u64, args: Vec<ScriptValue>) -> Result<Vec<ScriptValue>, String>;
+    /// SixM: calls function `func` of `res`, which others hold a reference to ([`Host::new_ref`]). One that
+    /// doesn't finish at once carries on by itself and returns nothing.
+    fn call_ref(&self, res: &str, func: u64, args: Vec<ScriptValue>) -> Result<Vec<ScriptValue>, String> {
+        self.call_export(res, func, args)
+    }
+    /// SixM: nobody holds a reference to function `func` of `res` any more.
+    fn forget_ref(&self, _res: &str, _func: u64) {}
     /// Runs the timers due at `now` (the engine's clock, in milliseconds).
     fn tick(&self, now: u64);
     /// Drops `res`'s context and everything in it.
@@ -1879,6 +1938,33 @@ impl Host {
         self.sh()?.call_export_copied(target, name, args)
     }
 
+    /// SixM: a reference to a function of `res`, for another resource to call; the engine calls it through
+    /// [`Foreign::call_ref`] by [`FuncRef::id`] until [`Foreign::forget_ref`].
+    pub fn new_ref(&self, res: &str) -> Result<FuncRef, String> {
+        let (sh, r, id) = self.own(res)?;
+        Ok(sh.give_ref(&r, id, None))
+    }
+
+    /// SixM: the id of `res`'s own function behind `f`, if it is one of this runtime's.
+    pub fn own_ref(&self, res: &str, f: &FuncRef) -> Option<u64> {
+        let (_, r) = self.res(res).ok()?;
+        let mine = f.owner() == r.name && f.incarnation() == r.incarnation
+            && r.refs.borrow().holds(f.id()) && r.foreign_ids.borrow().get(&f.id()) == Some(&self.slot);
+        mine.then(|| f.id())
+    }
+
+    /// SixM: the reference with this owner and id, while somebody holds it.
+    pub fn held_ref(&self, owner: &str, id: u64) -> Option<FuncRef> {
+        let (_, r) = self.res(owner).ok()?;
+        let f = r.refs.borrow().get(id);
+        f
+    }
+
+    /// SixM: calls a function reference.
+    pub fn call_ref(&self, f: &FuncRef, args: Vec<ScriptValue>) -> Result<Vec<ScriptValue>, String> {
+        self.sh()?.call_ref_copied(f, args)
+    }
+
     /// `RegisterCommand` for `res`; the engine calls it through [`Foreign::call`] with
     /// `(source, args, raw)`.
     pub fn register_command(&self, res: &str, name: &str, restricted: bool) -> Result<u64, String> {
@@ -1922,9 +2008,6 @@ impl Host {
     /// A state bag write by `res` (`None` removes the key).
     pub fn state_set(&self, res: &str, bag: &str, key: &str, value: Option<ScriptValue>, replicated: bool) -> Result<(), String> {
         let (sh, _) = self.res(res)?;
-        if sh.side == Side::Server && matches!(Bag::parse(bag), Some(Bag::Entity(_))) {
-            return Err("entity state is available only to server Lua".into());
-        }
         sh.state_set_copied(res, bag, key.to_string(), value, replicated)
     }
 
@@ -1977,8 +2060,7 @@ impl Host {
         out
     }
 
-    /// Calls native `path` (from [`Host::natives`]) in `res`'s Lua state with copied values. Lua
-    /// vectors come back as tables keyed `x`, `y`, `z`, `w`.
+    /// Calls native `path` (from [`Host::natives`]) in `res`'s Lua state with copied values.
     pub fn call_native(&self, res: &str, path: &str, args: Vec<ScriptValue>) -> Result<Vec<ScriptValue>, String> {
         let (_, r) = self.res(res)?;
         let lua = &r.lua;
@@ -2107,12 +2189,7 @@ impl Engine {
         Self {
             sh: Rc::new_cyclic(|this| Shared {
                 this: this.clone(),
-                ref_secret: {
-                    use std::hash::{BuildHasher, Hasher};
-                    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-                    h.write_u64(std::process::id().into());
-                    h.finish() as i64
-                },
+                released: Released::default(),
                 root: root.to_path_buf(),
                 limits,
                 side,
@@ -2142,6 +2219,7 @@ impl Engine {
                 kvp_dir: RefCell::default(),
                 kvp: RefCell::default(),
                 last_kvp_flush: Cell::new(0),
+                kvp_closed_bytes: Cell::new(0),
                 files: RefCell::default(),
                 foreign: RefCell::default(),
             }),
@@ -2203,6 +2281,7 @@ impl Engine {
     /// `GetGameTimer` returns). Threads that become due while this runs wait for the next call.
     pub fn tick(&mut self, now_ms: u64) {
         self.sh.clock.set(now_ms.max(self.sh.clock.get()));
+        self.sh.free_released();
         let now = self.sh.now();
         let all: Vec<Rc<Res>> = self.sh.resources.borrow().values().cloned().collect();
         for res in &all {
@@ -2467,7 +2546,6 @@ impl Engine {
             let f = match self.sh.callee(&res, id) {
                 Some(Callee::Lua(f)) => f,
                 Some(Callee::Foreign(rt)) => {
-                    if self.sh.side == Side::Server && matches!(bag, Bag::Entity(_)) { continue }
                     let args = vec![
                         ScriptValue::str(&bag_name),
                         ScriptValue::str(key),
@@ -2666,6 +2744,7 @@ impl Engine {
         let setup = (|| -> mlua::Result<()> {
             let n = natives(&self.sh, &res.lua, name)?;
             let helpers: Table = res.lua.load(PRELUDE).set_name("=sixm-prelude").set_mode(ChunkMode::Text).call(n.clone())?;
+            res.lua.set_named_registry_value(value::VECTOR_METAS, helpers.raw_get::<Table>("vector_metas")?)?;
             let side = self.sh.ext.prelude();
             if !side.is_empty() {
                 res.lua
