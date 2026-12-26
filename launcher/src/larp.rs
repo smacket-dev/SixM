@@ -76,9 +76,19 @@ pub fn uses_launcher(root: &Path) -> bool {
     crate::vodka::is_vodka(root) || is_lmb(root)
 }
 
-fn lmb_game_dir(root: &Path) -> Option<PathBuf> {
+fn lmb_settings(root: &Path) -> Option<toml::Value> {
     let text = std::fs::read_to_string(root.join("lmb.toml")).ok()?;
-    let doc: toml::Value = toml::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    toml::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+pub fn lmb_clean_session(root: &Path) -> bool {
+    is_lmb(root) && lmb_settings(root).is_some_and(|doc| {
+        doc.get("mods").and_then(|m| m.get("clean_launch")).and_then(|v| v.as_bool()) == Some(true)
+    })
+}
+
+fn lmb_game_dir(root: &Path) -> Option<PathBuf> {
+    let doc = lmb_settings(root)?;
     let path = PathBuf::from(doc.get("meta")?.get("game_dir")?.as_str()?);
     path.is_absolute().then_some(path)
 }

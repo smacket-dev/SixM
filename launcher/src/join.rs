@@ -190,6 +190,8 @@ pub fn plan(req: &JoinRequest) -> Result<(Plan, Vec<Problem>), Vec<Problem>> {
         if let Some(path) = crate::vodka::mods_elsewhere(&req.larp_root) {
             block(format!("VODKA loads mods from {}. Reset its mods folder to the default before joining.", path.display()));
         }
+    } else if lmb && larp::lmb_clean_session(&req.larp_root) {
+        block(CLEAN_SESSION.into());
     } else if lmb && !check.game_ok {
         block("Set your game folder in LarpMoreBetter and close its launcher before joining.".into());
     } else if !lmb && !req.larp_root.join(req.console.script()).is_file() {
@@ -371,9 +373,14 @@ pub fn prepare(req: &JoinRequest, plan: &Plan, cache: &Path) -> io::Result<Vec<S
     prepare_with_state(req, plan, cache, larp::is_running())
 }
 
+const CLEAN_SESSION: &str = "LarpMoreBetter Clean Session skips SixM. Turn off Clean Session in LarpMoreBetter and close its launcher before joining.";
+
 fn prepare_with_state(req: &JoinRequest, plan: &Plan, cache: &Path, running: bool) -> io::Result<Vec<String>> {
     if running {
         return Err(io::Error::other("Close the game and its launcher first."));
+    }
+    if larp::lmb_clean_session(&req.larp_root) {
+        return Err(io::Error::other(CLEAN_SESSION));
     }
     let mut notes = Vec::new();
     if !req.addons_ready && crate::addons::in_place(&req.larp_root) { // SixM v0.5: another server's add-ons don't come along
@@ -497,6 +504,17 @@ mod tests {
         assert_eq!(larp::host_name(Some(&root)), "LarpMoreBetter");
         assert_eq!(larp::check(&root).game_dir, Some(game));
         let (p, _) = plan(&req).unwrap();
+        // The player can change this between the join preview and installation.
+        let clean = format!("\u{feff}{settings}[mods]\nclean_launch = true\n");
+        std::fs::write(root.join("lmb.toml"), &clean).unwrap();
+        assert!(plan(&req).unwrap_err().iter().any(|w| w.blocks && w.text == CLEAN_SESSION));
+        let err = prepare_with_state(&req, &p, &t.path().join("cache"), false).unwrap_err();
+        assert_eq!(err.to_string(), CLEAN_SESSION);
+        assert!(!root.join("mods").exists());
+        assert_eq!(std::fs::read_to_string(root.join("lmb.toml")).unwrap(), clean);
+        std::fs::write(root.join("lmb.toml"), clean.replace("true", "false")).unwrap();
+        assert!(plan(&req).is_ok());
+        std::fs::write(root.join("lmb.toml"), &settings).unwrap();
         let cmd = lmb_command(&root, &p.env);
         assert_eq!(cmd.get_program(), root.join("larp-launcher.exe"));
         assert_eq!(cmd.get_program(), p.script);
