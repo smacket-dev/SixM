@@ -43,8 +43,13 @@ For a private network copy the example to a separate configuration, set the bind
 address and password and pass that file with `--config`. Type `quit` to stop.
 Or start `sixm-server.exe --supervise --setup` in the `server` folder and set it up in the browser.
 
-**After a crash or a test:** double-click **`Send-Logs-Vodka.cmd`**. It puts your logs into one ZIP on your
-Desktop. Review the contents and remove local paths, names, addresses and any sensitive data before sharing.
+**After a crash or a test:** double-click **`Send-Logs-Vodka.cmd`**. It saves a diagnostic ZIP on your
+Desktop with timings, host and game versions, session counters and selected events.
+Review it before sharing. The launcher offers the same export under Settings > Game.
+
+For private troubleshooting, `.\Send-Logs-Vodka.ps1 -IncludeRaw` collects up to the last 8 MiB
+of each selected original log or status file. These files can contain names, addresses, chat and
+local paths. Keep this archive private. Neither option uploads anything.
 
 ## Good to know
 - **Frame rate:** one local test found no measurable difference. Results can vary with workload and hardware.
