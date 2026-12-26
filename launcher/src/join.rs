@@ -101,7 +101,8 @@ pub fn environment(req: &JoinRequest, host: &str, port: u16) -> Result<Vec<(Stri
         ("REVIVED_ENABLED".into(), "1".into()),
         ("REVIVED_PUPPETS".into(), "1".into()),
         ("REVIVED_DEDICATED".into(), "1".into()),
-        ("REVIVED_OVERLAY".into(), "0".into()),
+        // LMB 0.8.1 can exchange states even when dedicated body validation fails.
+        ("REVIVED_OVERLAY".into(), if larp::is_lmb(&req.larp_root) { "1" } else { "0" }.into()),
         ("REVIVED_GAME_THREAD".into(), "0".into()),
         // World sync: always on for a player; it only does anything when the host's server has it on.
         ("REVIVED_AMBIENT".into(), "1".into()),
@@ -179,16 +180,19 @@ pub fn plan(req: &JoinRequest) -> Result<(Plan, Vec<Problem>), Vec<Problem>> {
     let mut problems = Vec::new();
     let mut block = |t: String| problems.push(Problem { text: t, blocks: true });
     let vodka = crate::vodka::is_vodka(&req.larp_root); // SixM: no console scripts
+    let lmb = !vodka && larp::is_lmb(&req.larp_root);
     let check = larp::check(&req.larp_root);
     if req.larp_root.as_os_str().is_empty() {
-        block("Choose your VODKA or larp folder under Settings > Game.".into()); // SixM: host
+        block("Choose your VODKA, LarpMoreBetter or larp folder under Settings > Game.".into());
     } else if !check.is_larp() {
-        block("Choose the folder with vodka.exe and vodka-launcher.exe, or larp's folder with series-s.cmd, under Settings > Game.".into()); // SixM: host
+        block("Choose the folder containing vodka-launcher.exe, LarpMoreBetter's larp-launcher.exe or larp's series-s.cmd under Settings > Game.".into());
     } else if vodka {
         if let Some(path) = crate::vodka::mods_elsewhere(&req.larp_root) {
             block(format!("VODKA loads mods from {}. Reset its mods folder to the default before joining.", path.display()));
         }
-    } else if !req.larp_root.join(req.console.script()).is_file() {
+    } else if lmb && !check.game_ok {
+        block("Set your game folder in LarpMoreBetter and close its launcher before joining.".into());
+    } else if !lmb && !req.larp_root.join(req.console.script()).is_file() {
         block(format!("This larp folder has no {}. Choose the other console under Settings > Game.", req.console.script()));
     } else if !check.game_ok {
         block("larp doesn't know where your game is yet: choose your game folder under Settings > Game.".into());
@@ -214,6 +218,12 @@ pub fn plan(req: &JoinRequest) -> Result<(Plan, Vec<Problem>), Vec<Problem>> {
         }
     };
     let mut warnings = Vec::new();
+    if lmb {
+        warnings.push(Problem {
+            text: "LarpMoreBetter support is experimental. Other players may appear as markers without bodies.".into(),
+            blocks: false,
+        });
+    }
     if let Some(s) = &req.save {
         if !s.exists() {
             block(format!("The chosen save is gone: {}", s.display()));
@@ -229,7 +239,7 @@ pub fn plan(req: &JoinRequest) -> Result<(Plan, Vec<Problem>), Vec<Problem>> {
         }
         _ => None,
     };
-    if !vodka && req.console == Console::SeriesX { // SixM: profile selected in VODKA
+    if !vodka && !lmb && req.console == Console::SeriesX {
         warnings.push(Problem { text: "The Series X profile is more demanding. Try Series S if performance is poor.".into(), blocks: false }); // SixM: name
     }
     if problems.iter().any(|p| p.blocks) {
@@ -248,6 +258,8 @@ pub fn plan(req: &JoinRequest) -> Result<(Plan, Vec<Problem>), Vec<Problem>> {
     }
     if vodka { // SixM: player starts the game in VODKA
         steps.push(format!("Press Play in VODKA to join {host}:{port} as {}", req.name.trim()));
+    } else if lmb {
+        steps.push(format!("Start LarpMoreBetter to join {host}:{port} as {}", req.name.trim()));
     } else {
         steps.push(format!(
             "Start larp ({}) as \"{}\", connecting to {host}:{port}",
@@ -262,7 +274,7 @@ pub fn plan(req: &JoinRequest) -> Result<(Plan, Vec<Problem>), Vec<Problem>> {
             dll,
             save: req.save.clone(),
             env: env.unwrap_or_default(),
-            script: req.larp_root.join(if vodka { crate::vodka::LAUNCHER_EXE } else { req.console.script() }), // SixM: host
+            script: req.larp_root.join(if vodka { crate::vodka::LAUNCHER_EXE } else if lmb { larp::LMB_LAUNCHER } else { req.console.script() }),
             steps,
         },
         warnings,
@@ -337,15 +349,31 @@ pub fn launch(req: &JoinRequest, plan: &Plan, cache: &Path) -> io::Result<Vec<St
         notes.push("Press Play in VODKA to join the server.".into());
         return Ok(notes);
     }
+    if larp::is_lmb(&req.larp_root) {
+        lmb_command(&req.larp_root, &plan.env).spawn()?;
+        notes.push(format!("Started LarpMoreBetter for {}:{}", plan.host, plan.port));
+        return Ok(notes);
+    }
     start(&req.larp_root, &plan.script, &plan.env)?;
     notes.push(format!("Started larp as \"{}\" -> {}:{}", req.name.trim(), plan.host, plan.port));
     Ok(notes)
 }
 
+fn lmb_command(root: &Path, env: &[(String, String)]) -> std::process::Command {
+    let mut cmd = std::process::Command::new(root.join(larp::LMB_LAUNCHER));
+    cmd.current_dir(root).arg("--play")
+        .envs(env.iter().map(|(k, v)| (k.replacen("REVIVED_", "SIXM_", 1), v)));
+    cmd
+}
+
 /// Everything LAUNCH does before starting larp: the DLL into `mods\`, the chosen save into larp.
 pub fn prepare(req: &JoinRequest, plan: &Plan, cache: &Path) -> io::Result<Vec<String>> {
-    if larp::is_running() {
-        return Err(io::Error::other("Close the game and VODKA's launcher first."));
+    prepare_with_state(req, plan, cache, larp::is_running())
+}
+
+fn prepare_with_state(req: &JoinRequest, plan: &Plan, cache: &Path, running: bool) -> io::Result<Vec<String>> {
+    if running {
+        return Err(io::Error::other("Close the game and its launcher first."));
     }
     let mut notes = Vec::new();
     if !req.addons_ready && crate::addons::in_place(&req.larp_root) { // SixM v0.5: another server's add-ons don't come along
@@ -446,6 +474,45 @@ mod tests {
     }
 
     #[test]
+    fn lmb_uses_launcher_settings_without_console_scripts() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("LarpMoreBetter-0.8.1");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        for file in ["larp-launcher.exe", "bin/larp.exe", "bin/larp-znver5.exe"] {
+            std::fs::write(root.join(file), b"MZ").unwrap();
+            assert_eq!(larp::root_of(&root.join(file)), root);
+        }
+        let dll = t.path().join("sixm-0.0.92-sixm.7-lan.dll");
+        std::fs::write(&dll, b"dll").unwrap();
+        let req = JoinRequest {
+            larp_root: root.clone(), name: "Test".into(), host: "127.0.0.1".into(),
+            port: 7777, dll: Some(dll), ..Default::default()
+        };
+        assert!(plan(&req).is_err());
+        let game = t.path().join("Game Files");
+        std::fs::create_dir(&game).unwrap();
+        std::fs::write(game.join(larp::GAME_EXE), b"MZ").unwrap();
+        let settings = format!("[meta]\nconsole = 'series-s'\ngame_dir = {:?}\n", game);
+        std::fs::write(root.join("lmb.toml"), &settings).unwrap();
+        assert_eq!(larp::host_name(Some(&root)), "LarpMoreBetter");
+        assert_eq!(larp::check(&root).game_dir, Some(game));
+        let (p, _) = plan(&req).unwrap();
+        let cmd = lmb_command(&root, &p.env);
+        assert_eq!(cmd.get_program(), root.join("larp-launcher.exe"));
+        assert_eq!(cmd.get_program(), p.script);
+        assert_eq!(cmd.get_current_dir(), Some(root.as_path()));
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["--play"]);
+        assert!(cmd.get_envs().any(|(k, v)| k == "SIXM_SERVER" && v == Some("127.0.0.1:7777".as_ref())));
+        assert!(cmd.get_envs().any(|(k, v)| k == "SIXM_OVERLAY" && v == Some("1".as_ref())));
+        let req = JoinRequest { extra: "SIXM_OVERLAY=0".into(), ..req };
+        let (plan, warnings) = plan(&req).unwrap();
+        assert!(warnings.iter().any(|w| !w.blocks && w.text.contains("markers")));
+        assert!(plan.env.iter().any(|(k, v)| k == "REVIVED_OVERLAY" && v == "0"));
+        assert!(larp::direct_command(&root, &larp::Direct::default()).is_err());
+        assert_eq!(std::fs::read_to_string(root.join("lmb.toml")).unwrap(), settings);
+    }
+
+    #[test]
     fn plan_and_environment_match_join_larp() {
         let t = tempfile::tempdir().unwrap();
         let root = larp_folder(t.path());
@@ -498,7 +565,10 @@ mod tests {
         let mut req = JoinRequest { larp_root: root.clone(), name: "Lucia".into(), host: "25.1.2.3".into(), dll: Some(dll), ..Default::default() };
         let (p, _) = plan(&req).unwrap();
         assert!(p.steps.iter().any(|s| s.starts_with("Start larp (Xbox Series S)")), "{:?}", p.steps);
-        prepare(&req, &p, &t.path().join("cache")).unwrap();
+        let cache = t.path().join("cache");
+        assert!(prepare_with_state(&req, &p, &cache, true).is_err());
+        assert!(root.join("mods/larp_online.dll").is_file());
+        prepare_with_state(&req, &p, &cache, false).unwrap();
         assert_eq!(std::fs::read(root.join("mods/sixm-0.0.92-sixm.7-lan.dll")).unwrap(), b"client");
         assert!(root.join("mods-off/larp_online.dll").is_file() && !root.join("mods/larp_online.dll").exists());
         assert!(root.join("mods/loose/mine").is_dir());

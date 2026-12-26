@@ -23,10 +23,21 @@ pub struct Profile {
     mods: &'static [&'static str],
 }
 
+// Most LarpMoreBetter installations use larp.exe. Zen 5 uses a separate binary.
+const LMB: Profile = Profile {
+    name: "larp-more-better",
+    label: "LarpMoreBetter",
+    exe: "larp-znver5.exe",
+    image_prefix: "larp-image-",
+    frame_hook: false,
+    mods: &["mods", "../mods"],
+};
+
 pub const PROFILES: &[Profile] = &[
     Profile { name: "vodka", label: "VODKA", exe: "vodka.exe", image_prefix: "larp-image-", frame_hook: false, mods: &["mods"] },
     // larp's program is in `bin\`, and it loads `mods\` in both folders.
     Profile { name: "larp", label: "larp", exe: "larp.exe", image_prefix: "larp-image-", frame_hook: true, mods: &["mods", "../mods"] },
+    LMB,
 ];
 
 /// A program SixM doesn't know, such as a renamed one. It gets nothing that depends on the host.
@@ -35,6 +46,13 @@ pub const OTHER: Profile = Profile { name: "other", label: "an unknown program",
 /// The profile for the program at `exe`.
 pub fn profile(exe: &str) -> &'static Profile {
     let file = exe.rsplit(['\\', '/']).next().unwrap_or_default().to_ascii_lowercase();
+    if file == "larp.exe" {
+        if let Some(root) = Path::new(exe).parent().and_then(Path::parent) {
+            if root.join("larp-launcher.exe").is_file() && root.join("lmb.toml").is_file() {
+                return &LMB;
+            }
+        }
+    }
     PROFILES.iter().find(|p| p.exe == file).unwrap_or(&OTHER)
 }
 
@@ -147,6 +165,9 @@ mod tests {
     fn programs_have_their_profiles() {
         assert_eq!(profile(r"C:\Games\VODKA\Vodka.EXE").name, "vodka");
         assert_eq!(profile(r"C:\Larp\bin\larp.exe").name, "larp");
+        let lmb = profile("LARP-ZNVER5.EXE");
+        assert_eq!(lmb.name, "larp-more-better");
+        assert!(!lmb.frame_hook);
         assert_eq!(profile(r"C:\Larp\bin\larp2.exe"), &OTHER);
         assert_eq!(profile(""), &OTHER);
         assert!(!profile("vodka.exe").frame_hook && !OTHER.frame_hook, "VODKA hooks look_pull itself");

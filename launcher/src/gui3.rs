@@ -1277,7 +1277,7 @@ impl App {
             ui.label(text("Everyone plays from their own save (chosen on the Join page); world sync shares the people and cars.", 12.5, FAINT()));
         });
         ui.add_space(14.0);
-        if self.is_vodka() { return; } // SixM: direct split launches require larp
+        if self.uses_host_launcher() { return; } // SixM: direct split launches require larp
         panel(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {

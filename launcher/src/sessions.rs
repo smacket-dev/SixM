@@ -85,6 +85,8 @@ pub struct Stats {
     pub disconnect: Option<String>,
     /// None when the log contains no joined world-state sample.
     pub world_observed: Option<bool>,
+    /// A connected client can still be missing dedicated player bodies.
+    pub bodies_disabled: Option<String>,
     pub ping_min: Option<f64>,
     pub ping_max: Option<f64>,
     pub ping_avg: Option<f64>,
@@ -204,6 +206,9 @@ pub fn parse_log(text: &str) -> Stats {
                 st.connected_seconds += (t - start).max(0.0);
             }
             st.disconnect = Some(reason.chars().filter(|c| !c.is_control()).take(160).collect());
+            add_error(&mut st, msg);
+        } else if let Some(reason) = msg.strip_prefix("dedicated disabled: ") {
+            st.bodies_disabled = Some(reason.chars().filter(|c| !c.is_control()).take(160).collect());
             add_error(&mut st, msg);
         } else if msg.starts_with("dedicated: ") {
             let n = |k: &str| number_after(msg, k).unwrap_or(0.0) as u64;
@@ -403,6 +408,16 @@ mod tests {
             [15] joined as #2, in world true, sent 2, snapshots 10, rtt -\n[20] joined as #2, in world false, sent 2, snapshots 12, rtt -"));
         assert_eq!(s.joined_seconds(), Some(16.0));
         assert_eq!(s.world_observed, Some(true));
+    }
+
+    #[test]
+    fn body_validation_failure_is_independent_of_network_and_world_entry() {
+        let s = parse_log("[0.043] dedicated disabled: mapped title differs at LOCK_ENTER\n\
+            [1] joined as #1; already in: []\n[10] joined as #1, in world true, sent 5, snapshots 40, rtt 2 ms");
+        assert_eq!(s.world_observed, Some(true));
+        assert_eq!(s.bodies_disabled.as_deref(), Some("mapped title differs at LOCK_ENTER"));
+        assert_eq!(s.error_count, 1);
+        assert_eq!(s.disconnect, None);
     }
 
     #[test]

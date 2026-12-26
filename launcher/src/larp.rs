@@ -64,6 +64,25 @@ impl LarpCheck {
 
 pub const GAME_EXE: &str = "game_scarlett_master.exe";
 
+pub const LMB_LAUNCHER: &str = "larp-launcher.exe";
+
+/// The LMB launcher chooses the CPU-specific executable and owns the console profile.
+pub fn is_lmb(root: &Path) -> bool {
+    root.join(LMB_LAUNCHER).is_file() && root.join("bin/larp.exe").is_file()
+        && (root.join("lmb.toml").is_file() || root.join("bin/larp-znver5.exe").is_file())
+}
+
+pub fn uses_launcher(root: &Path) -> bool {
+    crate::vodka::is_vodka(root) || is_lmb(root)
+}
+
+fn lmb_game_dir(root: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(root.join("lmb.toml")).ok()?;
+    let doc: toml::Value = toml::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let path = PathBuf::from(doc.get("meta")?.get("game_dir")?.as_str()?);
+    path.is_absolute().then_some(path)
+}
+
 /// Checks a folder.
 pub fn check(root: &Path) -> LarpCheck {
     if let Some(c) = crate::vodka::larp_check(root) {
@@ -71,13 +90,14 @@ pub fn check(root: &Path) -> LarpCheck {
     }
     let exe = root.join("bin").join("larp.exe");
     let meta = std::fs::metadata(&exe).ok();
-    let game_dir = read_game_dir(root);
+    let lmb = is_lmb(root);
+    let game_dir = if lmb { lmb_game_dir(root) } else { read_game_dir(root) };
     let game_ok = game_dir.as_ref().is_some_and(|d| d.join(GAME_EXE).is_file());
     LarpCheck {
         root: root.to_path_buf(),
         has_exe: meta.as_ref().is_some_and(|m| m.is_file()),
-        has_series_s: root.join(Console::SeriesS.script()).is_file(),
-        has_series_x: root.join(Console::SeriesX.script()).is_file(),
+        has_series_s: lmb || root.join(Console::SeriesS.script()).is_file(),
+        has_series_x: lmb || root.join(Console::SeriesX.script()).is_file(),
         game_dir,
         game_ok,
         exe_size: meta.as_ref().map_or(0, |m| m.len()),
@@ -124,12 +144,41 @@ pub fn candidates() -> Vec<PathBuf> {
         v.push(home.join("Downloads").join("revived").join("Larp")); v.push(home.join("Downloads").join("sixm").join("Larp")); // SixM: name
         v.push(home.join("Downloads").join("Larp"));
         v.push(home.join("Desktop").join("Larp"));
+        for folder in ["Downloads", "Desktop", "Games"] {
+            scan_lmb(&home.join(folder), &mut v);
+        }
+    }
+    for base in [r"C:\Games", r"D:\Games", r"C:\GTAVI", r"D:\GTAVI"] {
+        scan_lmb(Path::new(base), &mut v);
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         v.push(PathBuf::from(local).join("CNF-Larp"));
     }
     v.push(PathBuf::from(r"C:\Larp"));
     v
+}
+
+fn scan_lmb(base: &Path, paths: &mut Vec<PathBuf>) {
+    let Ok(items) = std::fs::read_dir(base) else { return };
+    for entry in items.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if (name.starts_with("larpmorebetter") || name.starts_with("larp-more-better"))
+            && entry.file_type().is_ok_and(|t| t.is_dir())
+        {
+            paths.push(entry.path());
+        }
+    }
+}
+
+#[test]
+fn discovers_versioned_lmb_folders() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("LarpMoreBetter-0.8.1");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(tmp.path().join("larp-more-better.zip"), []).unwrap();
+    let mut paths = Vec::new();
+    scan_lmb(tmp.path(), &mut paths);
+    assert_eq!(paths, vec![root]);
 }
 
 /// The first VODKA folder in the usual places, else the first larp folder.
@@ -139,6 +188,7 @@ pub fn find() -> Option<PathBuf> {
 
 /// SixM: the name of the program in a folder, for texts. VODKA until a larp folder is chosen.
 pub fn host_name(root: Option<&Path>) -> &'static str {
+    if root.is_some_and(|r| !crate::vodka::is_vodka(r) && is_lmb(r)) { return "LarpMoreBetter"; }
     if root.is_some_and(|r| !crate::vodka::is_vodka(r) && check(r).is_larp()) { "larp" } else { "VODKA" }
 }
 
@@ -147,7 +197,8 @@ pub fn root_of(picked: &Path) -> PathBuf {
     if let Some(root) = crate::vodka::root_of(picked) { return root; } // SixM: both executables
     let name = picked.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
     match name.as_deref() {
-        Some("larp.exe") => picked.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default(),
+        Some(LMB_LAUNCHER) => picked.parent().map(Path::to_path_buf).unwrap_or_default(),
+        Some("larp.exe" | "larp-znver5.exe") => picked.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default(),
         Some(n) if n.ends_with(".cmd") => picked.parent().map(Path::to_path_buf).unwrap_or_default(),
         Some("bin") if picked.join("larp.exe").is_file() => picked.parent().map(Path::to_path_buf).unwrap_or_default(),
         _ => picked.to_path_buf(),
@@ -210,6 +261,7 @@ pub struct DirectCommand {
 }
 
 pub fn direct_command(root: &Path, d: &Direct) -> Result<DirectCommand, String> {
+    if is_lmb(root) { return Err("LarpMoreBetter requires its own launcher".into()); }
     let game = read_game_dir(root).ok_or("no game-dir.txt: set the game folder on the Larp page")?;
     let title = game.join(GAME_EXE);
     let opt = match std::fs::read_to_string(root.join("options.ini")) {
@@ -296,11 +348,14 @@ pub fn is_running() -> bool {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         if let Ok(out) = std::process::Command::new("tasklist")
-            .args(["/FI", "IMAGENAME eq larp.exe", "/NH", "/FO", "CSV"])
+            .args(["/FI", "IMAGENAME eq larp*", "/NH", "/FO", "CSV"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
         {
-            return String::from_utf8_lossy(&out.stdout).to_ascii_lowercase().contains("\"larp.exe\"");
+            let tasks = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+            return tasks.lines().any(|line| {
+                matches!(line.split('"').nth(1), Some("larp.exe" | "larp-znver5.exe" | LMB_LAUNCHER))
+            });
         }
         false
     }

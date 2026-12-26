@@ -11,6 +11,9 @@
   and was sent to others as a pedestrian of the game's own.
 - Launcher session history now shows the last disconnect reason and whether the client recorded entry into the
   game world. Time spent disconnected no longer counts toward time in the session.
+- Added experimental LarpMoreBetter support. Choose its folder in Settings > Game.
+  The 0.8.1 Windows test reached the world and exchanged states with two bots.
+  Remote bodies failed validation on that build. Session history shows the reason.
 - Server scripts can act on players (docs/sixm/player-control.md), **protocol 31** (events 120-121, and State names the newest
   order done; protocols 0-30 are refused). `SetEntityCoords`, `SetEntityHeading`, `FreezeEntityPosition`,
   `SetEntityVelocity`, `SetPlayerModel` and `TaskLeaveVehicle` work on a player's ped in Lua, JavaScript and C#, and
