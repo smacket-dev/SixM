@@ -1369,17 +1369,18 @@ impl Scripts {
     /// SixM v0.5: hands the browser what scripts asked for, and turns script key mappings off while a page
     /// has the keyboard.
     fn nui_after_tick(&mut self) {
-        let cmds = self.rt.nui_commands();
-        // SixM v0.5: a server without pages of its own may still have in-world ones.
-        self.nui_wanted |= cmds.iter().any(|c| matches!(c, sixm_lua_client::sixm_nui::Command::Open { .. }));
+        use sixm_lua_client::sixm_nui::Command;
+        let mut cmds = self.rt.nui_commands();
         if self.nui.is_none() && !self.nui_tried {
-            // Kept in order for the browser. The page's messages wait elsewhere, until it has loaded.
-            // Shutdown must win even if the first eligible game frame arrived
-            // between the last tick and disconnect. Never launch a browser to close it.
-            if cmds.contains(&sixm_lua_client::sixm_nui::Command::Shutdown) {
+            // A reconnect can deliver a new Open in the same tick as the old
+            // Shutdown. Keep only work belonging to the latest session.
+            if let Some(end) = cmds.iter().rposition(|c| matches!(c, Command::Shutdown)) {
                 self.nui_wanted = false;
                 self.nui_held.clear();
-            } else if self.nui_wanted {
+                cmds.drain(..=end);
+            }
+            self.nui_wanted |= cmds.iter().any(|c| matches!(c, Command::Open { .. }));
+            if self.nui_wanted {
                 // Bound the queue even if the host stays on its startup screen.
                 const MAX_HELD: usize = 1024;
                 if self.nui_held.len().saturating_add(cmds.len()) > MAX_HELD {
@@ -1484,6 +1485,18 @@ pub(crate) mod tests {
         s.host.0.borrow_mut().local = Some(PlayerState::default());
         s.close_ui();
         assert_eq!((s.nui_wanted, s.nui_held.len(), s.nui_tried), (false, 0, false));
+
+        // A busy game can receive both the disconnect and the next welcome in one tick.
+        let mut s = Scripts::new(None);
+        s.rt.nui_snapshot(page());
+        s.tick(None, None, 1_000);
+        assert_eq!(opens(&s), 1);
+        s.on_link_event(&LinkEvent::Closed(revived_net::CloseReason::Silent));
+        s.on_link_event(&LinkEvent::Joined { player_id: 2, players: vec![] });
+        s.tick(None, None, 2_000);
+        assert_eq!(opens(&s), 1, "the replacement loading page must survive the previous shutdown");
+        assert!(s.nui_wanted && !s.nui_tried);
+        assert!(!s.nui_held.contains(&sixm_lua_client::sixm_nui::Command::Shutdown));
 
         let mut s = Scripts::new(None);
         s.nui_wanted = true;
