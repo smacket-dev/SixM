@@ -267,6 +267,93 @@ pub enum Arg {
     Str(Vec<u8>),
     Array(Vec<Arg>),
     Map(Vec<(Arg, Arg)>),
+    /// SixM v0.4 (protocol 32): a script vector or quaternion.
+    Vec(Vector),
+}
+
+/// SixM v0.4 (protocol 32): a vector as scripts have it, which stays one on the way to another runtime. On the wire
+/// it is a MessagePack extension (`ext 8`) whose type is [`Vector::kind`] and whose data is the components,
+/// big-endian: single precision if that is exact, as for everything the game gives, else double.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Vector {
+    V2([f64; 2]),
+    V3([f64; 3]),
+    V4([f64; 4]),
+    /// x, y, z, w.
+    Quat([f64; 4]),
+}
+
+impl Vector {
+    /// 2, 3 and 4 for the vectors, 5 for a quaternion.
+    pub fn kind(&self) -> u8 {
+        match self {
+            Vector::V2(_) => 2,
+            Vector::V3(_) => 3,
+            Vector::V4(_) => 4,
+            Vector::Quat(_) => 5,
+        }
+    }
+
+    /// The components: x, y, z, w.
+    pub fn parts(&self) -> &[f64] {
+        match self {
+            Vector::V2(v) => v,
+            Vector::V3(v) => v,
+            Vector::V4(v) | Vector::Quat(v) => v,
+        }
+    }
+
+    /// The vector of `kind` with these components, if there are as many as it takes.
+    pub fn new(kind: u8, parts: &[f64]) -> Option<Self> {
+        Some(match kind {
+            2 => Vector::V2(parts.try_into().ok()?),
+            3 => Vector::V3(parts.try_into().ok()?),
+            4 => Vector::V4(parts.try_into().ok()?),
+            5 => Vector::Quat(parts.try_into().ok()?),
+            _ => return None,
+        })
+    }
+
+    pub fn is_finite(&self) -> bool {
+        self.parts().iter().all(|c| c.is_finite())
+    }
+
+    /// Whether single precision holds every component exactly.
+    pub(crate) fn is_single(&self) -> bool {
+        self.parts().iter().all(|&c| f64::from(c as f32).to_bits() == c.to_bits())
+    }
+
+    fn pack(&self, out: &mut Vec<u8>) {
+        let single = self.is_single();
+        let parts = self.parts();
+        out.extend([0xc7, (parts.len() * if single { 4 } else { 8 }) as u8, self.kind()]);
+        for &c in parts {
+            if single {
+                out.extend_from_slice(&(c as f32).to_be_bytes());
+            } else {
+                out.extend_from_slice(&c.to_be_bytes());
+            }
+        }
+    }
+
+    fn unpack(kind: u8, data: &[u8]) -> Option<Self> {
+        let n = match kind {
+            2 | 3 => usize::from(kind),
+            4 | 5 => 4,
+            _ => return None,
+        };
+        let mut parts = [0f64; 4];
+        for (i, c) in parts[..n].iter_mut().enumerate() {
+            *c = if data.len() == n * 4 {
+                f64::from(f32::from_be_bytes(data[i * 4..i * 4 + 4].try_into().ok()?))
+            } else if data.len() == n * 8 {
+                f64::from_be_bytes(data[i * 8..i * 8 + 8].try_into().ok()?)
+            } else {
+                return None;
+            };
+        }
+        Self::new(kind, &parts[..n])
+    }
 }
 
 /// SixM v0.2: the event the server sends an ambient host when server scripts canceled one of its new NPCs or cars
@@ -349,6 +436,7 @@ fn pack_one(out: &mut Vec<u8>, a: &Arg) {
                 pack_one(out, x);
             }
         }
+        Arg::Vec(v) => v.pack(out),
     }
 }
 
@@ -363,7 +451,7 @@ impl std::fmt::Display for UnpackError {
 }
 
 /// Unpacks a payload made by [`pack`] (or any MessagePack array of the types [`Arg`] holds). Refuses
-/// extension types, map keys that are nil or NaN, nesting past [`MAX_ARG_DEPTH`], more than
+/// other extension types than [`Vector`]'s, map keys that are nil or NaN, nesting past [`MAX_ARG_DEPTH`], more than
 /// [`MAX_ARG_VALUES`] values, and trailing bytes.
 pub fn unpack(buf: &[u8]) -> std::result::Result<Vec<Arg>, UnpackError> {
     let mut u = Unpacker { buf, at: 0, budget: MAX_ARG_VALUES };
@@ -454,6 +542,11 @@ impl Unpacker<'_> {
                 let n = self.be(4)? as usize;
                 self.map(n, depth)?
             }
+            0xc7 => {
+                let n = self.be(1)? as usize;
+                let kind = self.be(1)? as u8;
+                Arg::Vec(Vector::unpack(kind, self.take(n)?).ok_or(UnpackError("not a vector"))?)
+            }
             _ => return Err(UnpackError("unsupported MessagePack type")),
         })
     }
@@ -513,7 +606,31 @@ mod tests {
             Arg::Str(vec![0xff, 0xfe]),
             Arg::Array((0..20).map(Arg::Int).collect()),
             Arg::Map(vec![(Arg::Str(b"cash".to_vec()), Arg::Int(500)), (Arg::Int(1), Arg::Map(Vec::new()))]),
+            Arg::Vec(Vector::V2([1.5, -2.0])),
+            Arg::Vec(Vector::V3([0.1, 2.0, 3.0])),
+            Arg::Vec(Vector::V4([1.0, 2.0, 3.0, 90.0])),
+            Arg::Vec(Vector::Quat([0.0, 0.0, 0.1, 1.0])),
         ]
+    }
+
+    #[test]
+    fn game_coordinates_travel_as_singles() {
+        // Three single-precision numbers in a MessagePack extension of type 3; anything finer keeps its doubles.
+        let v = Arg::Vec(Vector::V3([f64::from(1234.56f32), -7.0, 30.25]));
+        let bytes = pack(std::slice::from_ref(&v));
+        assert_eq!((bytes.len(), &bytes[..4]), (1 + 3 + 12, &[0x91, 0xc7, 12, 3][..]));
+        assert_eq!(unpack(&bytes).unwrap(), [v]);
+        assert_eq!(pack(&[Arg::Vec(Vector::V3([0.1, 0.0, 0.0]))]).len(), 1 + 3 + 24);
+    }
+
+    #[test]
+    fn vectors_of_the_wrong_size_or_kind_are_refused() {
+        for bad in [vec![0x91, 0xc7, 12, 2], vec![0x91, 0xc7, 8, 3], vec![0x91, 0xc7, 12, 9], vec![0x91, 0xc7, 0, 3], vec![0x91, 0xc7, 16, 1]] {
+            let mut b = bad.clone();
+            b.extend(std::iter::repeat_n(0, bad[2] as usize));
+            assert!(unpack(&b).is_err(), "{bad:?}");
+        }
+        assert!(unpack(&[0x91, 0xc7, 12, 3, 0, 0]).is_err(), "cut short");
     }
 
     #[test]

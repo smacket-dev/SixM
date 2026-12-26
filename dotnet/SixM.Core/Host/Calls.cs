@@ -75,18 +75,24 @@ namespace CitizenFX.Core.Host
         };
 
         /// <summary>Exports: a finished Task gives its result; one still running is an error (callers can't wait).</summary>
-        public static Invoker Export(Invoker f, string name) => (args, source) =>
+        public static Invoker Export(Invoker f, string name) => (args, source)
+            => Result(f(args, source), $"export {name}", mayWait: false);
+
+        /// <summary>What a function another resource called gives back: a finished Task's result. One still running is
+        /// watched for failure, and is an error unless it may wait (then nothing goes back).</summary>
+        public static object? Result(object? r, string what, bool mayWait)
         {
-            var r = f(args, source);
-            if (r is Task t)
+            if (r is not Task t) return r;
+            if (!t.IsCompleted)
             {
-                if (!t.IsCompleted) { Runtime.Observe(t, $"export {name}"); throw new InvalidOperationException("it returned a Task that hasn't finished; exports called from other resources must return a value"); }
-                if (t.IsFaulted) throw t.Exception!.InnerExceptions.Count == 1 ? t.Exception.InnerExceptions[0] : t.Exception;
-                var resultProp = t.GetType().GetProperty("Result");
-                return resultProp != null && t.GetType().IsGenericType ? resultProp.GetValue(t) : null;
+                Runtime.Observe(t, what);
+                return mayWait ? null : throw new InvalidOperationException("it returned a Task that hasn't finished; exports called from other resources must return a value");
             }
-            return r;
-        };
+            if (t.IsFaulted) throw t.Exception!.InnerExceptions.Count == 1 ? t.Exception.InnerExceptions[0] : t.Exception;
+            // An async Task method's Task is a Task<VoidTaskResult> underneath.
+            var value = t.GetType().IsGenericType ? t.GetType().GetProperty("Result")?.GetValue(t) : null;
+            return value?.GetType().Name == "VoidTaskResult" ? null : value;
+        }
 
         private static object? FromSource(CallSource s, Type t)
         {
@@ -106,6 +112,19 @@ namespace CitizenFX.Core.Host
             if (v == null) return t.IsValueType && nullable == null ? Activator.CreateInstance(t) : null;
             if (nullable != null) t = nullable;
             if (t.IsInstanceOfType(v) && !(v is IList && t.IsArray)) return v;
+            if (v is Delegate fn) return typeof(Delegate).IsAssignableFrom(t) ? Functions.As(fn, t) : throw Bad(v, t);
+            if (Components(v) is { } parts && t != typeof(string))
+            {
+                // A vector for one of another size, or as a list or dictionary of its components.
+                if (typeof(IDictionary<string, object?>).IsAssignableFrom(t) || (t.IsGenericType && t.GetGenericTypeDefinition() is var gd && (gd == typeof(Dictionary<,>) || gd == typeof(IReadOnlyDictionary<,>))))
+                {
+                    IDictionary<string, object?> named = new ExpandoObject();
+                    for (int i = 0; i < parts.Count; i++) named["xyzw"[i].ToString()] = parts[i];
+                    v = named;
+                }
+                else v = parts;
+                if (t.IsInstanceOfType(v) && !t.IsArray) return v;
+            }
             if (t == typeof(string))
                 return v switch
                 {
@@ -156,7 +175,7 @@ namespace CitizenFX.Core.Host
                 }
                 throw Bad(v, t);
             }
-            if (t == typeof(Vector3) || t == typeof(Vector2) || t == typeof(Vector4))
+            if (t == typeof(Vector3) || t == typeof(Vector2) || t == typeof(Vector4) || t == typeof(Quaternion))
             {
                 float C(string k, int i)
                 {
@@ -167,10 +186,12 @@ namespace CitizenFX.Core.Host
                 if (v is not IDictionary<string, object?> && v is not IList) throw Bad(v, t);
                 if (t == typeof(Vector3)) return new Vector3(C("x", 0), C("y", 1), C("z", 2));
                 if (t == typeof(Vector2)) return new Vector2(C("x", 0), C("y", 1));
+                if (t == typeof(Quaternion)) return new Quaternion(C("x", 0), C("y", 1), C("z", 2), C("w", 3));
                 return new Vector4(C("x", 0), C("y", 1), C("z", 2), C("w", 3));
             }
             if (t == typeof(Player))
                 return new Player(System.Convert.ToString(v, CultureInfo.InvariantCulture) ?? "0");
+            if (t == typeof(Entity)) return Entity.FromHandle((int)To(v, typeof(int))!);
             if (t == typeof(byte[]) && v is string str) return System.Text.Encoding.UTF8.GetBytes(str);
             if (t.IsArray && v is IList list)
             {
@@ -206,6 +227,15 @@ namespace CitizenFX.Core.Host
             throw Bad(v, t);
         }
 
+        private static List<object?>? Components(object v) => v switch
+        {
+            Vector2 a => new() { a.X, a.Y },
+            Vector3 a => new() { a.X, a.Y, a.Z },
+            Vector4 a => new() { a.X, a.Y, a.Z, a.W },
+            Quaternion a => new() { a.X, a.Y, a.Z, a.W },
+            _ => null,
+        };
+
         private static bool IsNumber(Type t) => Type.GetTypeCode(t) is TypeCode.Int32 or TypeCode.UInt32 or TypeCode.Int64
             or TypeCode.UInt64 or TypeCode.Int16 or TypeCode.UInt16 or TypeCode.Byte or TypeCode.SByte or TypeCode.Single
             or TypeCode.Double or TypeCode.Decimal;
@@ -215,6 +245,7 @@ namespace CitizenFX.Core.Host
         private static string Describe(object v) => v switch
         {
             IList => "a list",
+            Delegate => "a function",
             IDictionary<string, object?> => "a table",
             _ => $"{v.GetType().Name} {v}",
         };

@@ -28,7 +28,7 @@ use std::sync::mpsc;
 use revived_net::latent::{LatentReceiver, LatentSender};
 use revived_net::proto::netevent::{pack, split, unpack, Arg, Reassembly, AMBIENT_REMOVE_EVENT, MAX_EVENT_PAYLOAD};
 use revived_net::proto::convar::ConvarView;
-use revived_net::proto::{BagId, EntityWrite, Event, NetId, Value as Wire};
+use revived_net::proto::{BagId, EntityWrite, Event, NetId, PlayerState};
 use revived_net::resources::{ClientResources, ResourceAction};
 use revived_net::statebag::{StateChange, StateView};
 use revived_net::LinkEvent;
@@ -50,6 +50,7 @@ mod nui; // SixM v0.5: browser UI natives
 mod textbox; // SixM v0.5: the on-screen text box and the player's language
 mod host;
 pub mod map; // SixM v0.2 (protocol 12): the server's map state for the player's routing bucket
+pub mod controls;
 pub mod keys;
 
 pub use entities::{RemoteVehicle, KEEP_M as NET_ENTITY_KEEP_M, MAKES_PER_FRAME, MAX_SHOWN as MAX_NET_ENTITIES_SHOWN, REMOVES_PER_FRAME, SHOW_M as NET_ENTITY_SHOW_M};
@@ -66,34 +67,6 @@ pub use host::{
 };
 pub use keys::{Device, KeyMapping, Rebind};
 pub use map::MapSync;
-
-/// A state bag value as scripts see it. A vector becomes `{ x = .., y = .., z = .. }`.
-pub fn from_wire(v: &Wire) -> ScriptValue {
-    match v {
-        Wire::Bool(b) => ScriptValue::Bool(*b),
-        Wire::Int(i) => ScriptValue::Int(*i),
-        Wire::Float(f) => ScriptValue::Num(*f),
-        Wire::Str(s) => ScriptValue::str(s),
-        Wire::Bytes(b) => ScriptValue::Str(b.clone()),
-        Wire::Vec3(p) => ScriptValue::Table(
-            ["x", "y", "z"].iter().zip(p).map(|(k, c)| (ScriptValue::str(k), ScriptValue::Num(f64::from(*c)))).collect(),
-        ),
-    }
-}
-
-/// A script value the state bag protocol can carry.
-pub fn to_wire(v: &ScriptValue) -> Option<Wire> {
-    Some(match v {
-        ScriptValue::Bool(b) => Wire::Bool(*b),
-        ScriptValue::Int(i) => Wire::Int(*i),
-        ScriptValue::Num(n) => Wire::Float(*n),
-        ScriptValue::Str(b) => match std::str::from_utf8(b) {
-            Ok(s) => Wire::Str(s.to_string()),
-            Err(_) => Wire::Bytes(b.clone()),
-        },
-        ScriptValue::Nil | ScriptValue::Table(_) => return None,
-    })
-}
 
 fn bag_id(b: Bag) -> Option<BagId> {
     match b {
@@ -121,6 +94,10 @@ pub(crate) struct ClientSide {
     models: RefCell<BTreeMap<String, BTreeSet<u64>>>,
     /// SixM v0.2 (protocol 25): resources that keep the player's long guns off its back.
     back_hidden: RefCell<BTreeSet<String>>,
+    /// SixM v0.4: resources that keep SixM's own name tags off other players (`SixM.ShowNameTags`).
+    tags_hidden: RefCell<BTreeSet<String>>,
+    /// SixM v0.4: the other players near enough to be in this game, as it shows them now.
+    remotes: RefCell<BTreeMap<u8, PlayerState>>,
     /// Blips scripts made: handle -> (resource, what it is now).
     blips: RefCell<BTreeMap<Blip, (String, BlipInfo)>>,
     next_blip: Cell<Blip>,
@@ -128,6 +105,8 @@ pub(crate) struct ClientSide {
     draws: RefCell<Vec<Draw>>,
     /// Key mappings and the player's bindings.
     keys: RefCell<keys::Keys>,
+    /// `IsControlJustPressed` and the like.
+    controls: RefCell<controls::Controls>,
     /// Keys whose "can't read" reason was logged.
     keys_said: RefCell<BTreeSet<String>>,
     /// SixM v0.3: voice controls, shared with the voice engine (voice.rs).
@@ -356,6 +335,9 @@ pub struct ClientScripts {
     /// SixM v0.6: screenshots and crash reports for the game client to send.
     uploads: Vec<captures::Upload>,
     crash: Option<CrashState>,
+    /// Where resources' key-value stores go, a folder for each server, and the key this server proved.
+    kvp: Option<PathBuf>,
+    server: Option<[u8; 32]>,
 }
 
 /// SixM v0.6: the player's crash reports and their choice about sending them.
@@ -369,6 +351,7 @@ struct CrashState {
 impl ClientScripts {
     /// `cache` keeps downloaded files between sessions (see [`ClientResources::with_cache`]).
     pub fn new(limits: Limits, host: Box<dyn GameHost>, cache: Option<PathBuf>) -> Self {
+        let limits = Limits { kvp: sixm_lua_core::KvpLimits::CLIENT, ..limits };
         let side = Rc::new(ClientSide {
             host: RefCell::new(host),
             me: Cell::new(None),
@@ -379,10 +362,13 @@ impl ClientScripts {
             owned: RefCell::default(),
             models: RefCell::default(),
             back_hidden: RefCell::default(),
+            tags_hidden: RefCell::default(),
+            remotes: RefCell::default(),
             blips: RefCell::default(),
             next_blip: Cell::new(FIRST_BLIP),
             draws: RefCell::default(),
             keys: RefCell::default(),
+            controls: RefCell::default(),
             keys_said: RefCell::default(),
             voice: RefCell::default(),
             nui: RefCell::new(sixm_nui::Nui::new()),
@@ -431,6 +417,8 @@ impl ClientScripts {
             stats: Default::default(),
             uploads: Vec::new(),
             crash: None,
+            kvp: None,
+            server: None,
         }
     }
 
@@ -791,6 +779,9 @@ impl ClientScripts {
         if matches!(ev, LinkEvent::Joined { .. } | LinkEvent::Closed(_)) {
             self.convars.clear();
             self.engine.clear_convars();
+            // Half the key is plenty to tell servers apart, and keeps the path short.
+            let dir = self.kvp.as_ref().zip(self.server.filter(|_| matches!(ev, LinkEvent::Joined { .. })));
+            self.engine.set_kvp_dir(dir.map(|(base, key)| base.join(&revived_net::proto::hex32(&key)[..32])));
         }
         self.outbox.extend(self.downloads.wants());
         self.flush();
@@ -867,6 +858,12 @@ impl ClientScripts {
     /// [`ClientScripts::tick`], so a network vehicle one of them drives isn't shown twice.
     pub fn set_remote_vehicles(&mut self, all: Vec<RemoteVehicle>) {
         entities::set_remote_vehicles(&self.side, all);
+    }
+
+    /// SixM v0.4: the other players this game has a state of, as it shows them now. What `GetEntityCoords`,
+    /// `GetEntityHealth` and the other readers answer for their peds. Tell it before every [`ClientScripts::tick`].
+    pub fn set_remote_players(&mut self, all: impl IntoIterator<Item = (u8, PlayerState)>) {
+        *self.side.remotes.borrow_mut() = all.into_iter().collect();
     }
 
     /// SixM v0.2: where the network entities this player owns are, for `ClientLink::send_entities` after every
@@ -973,6 +970,7 @@ impl ClientScripts {
             let host = self.side.host.borrow();
             let mut said = self.side.keys_said.borrow_mut();
             let typing = self.side.boxes.borrow().is_open(); // SixM v0.5: what is typed into the text box is no command
+            self.side.controls.borrow_mut().poll(|k| !typing && host.key_down(k).unwrap_or(false));
             self.side.keys.borrow_mut().poll(|k| if typing { Ok(false) } else { host.key_down(k).map_err(|e| e.to_string()) }, &mut said)
         };
         self.drain_log();
@@ -1000,6 +998,18 @@ impl ClientScripts {
         let r = self.side.keys.borrow_mut().rebind(resource, command, device, to);
         self.log.append(&mut self.side.keys.borrow_mut().log);
         r
+    }
+
+    /// Keeps resources' key-value stores (`SetResourceKvp` and friends) under `dir`, apart for each server and
+    /// resource. Without it, or with a server that proved no key ([`Self::set_server`]), those functions raise an error.
+    pub fn with_kvp(mut self, dir: PathBuf) -> Self {
+        self.kvp = Some(dir);
+        self
+    }
+
+    /// The key the server proved. Say it before that server's [`LinkEvent::Joined`], which is when it counts.
+    pub fn set_server(&mut self, key: Option<[u8; 32]>) {
+        self.server = key;
     }
 
     /// Loads the player's key bindings from `path` and saves changes there.
@@ -1132,7 +1142,7 @@ impl ClientScripts {
             let mut busy = false;
             for w in self.engine.take_state_writes() {
                 busy = true;
-                let value = w.value.as_ref().and_then(to_wire);
+                let value = w.value.as_ref().and_then(|v| v.to_state().ok());
                 let Some(bag) = bag_id(w.bag) else { continue };
                 if let Some(ev) = self.state.set(bag, &w.key, value, w.replicated) {
                     self.outbox.push(ev);
@@ -1145,7 +1155,7 @@ impl ClientScripts {
                     BagId::Player(id) => Bag::Player(id),
                     BagId::Entity(net) => Bag::Entity(net.to_script() as u32),
                 };
-                self.engine.state_changed(bag, &c.key, c.value.as_ref().map(from_wire), c.replicated);
+                self.engine.state_changed(bag, &c.key, c.value.as_ref().map(ScriptValue::from_state), c.replicated);
             }
             let sounds = self.side.sounds.borrow_mut().take_out();
             if !sounds.is_empty() {

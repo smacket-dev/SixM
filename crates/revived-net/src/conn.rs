@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use revived_proto::{Event, Header, Message, Packet, SnapshotEntry, SnapshotUpdate, MAX_PACKET, MAX_RELIABLE_IN_FLIGHT};
+use revived_proto::{Event, Header, Message, Packet, SnapshotEntry, SnapshotUpdate, Value, MAX_PACKET, MAX_RELIABLE_IN_FLIGHT, MAX_STATE_PACKED, STATE_CHUNK};
 
 use crate::baseline::SentStates;
 use crate::bulk::BulkLane;
@@ -77,6 +77,9 @@ pub struct Connection {
     queued: VecDeque<Event>,
     next_expected_rseq: u16,
     early: BTreeMap<u16, Event>,
+    /// SixM v0.4 (protocol 32): the pieces so far of a large state value, and whether they were too many for one.
+    state_pieces: Vec<u8>,
+    state_overflow: bool,
     /// SixM v0.2 (protocol 20): player states sent, for snapshot deltas. Here because it must live exactly as long
     /// as the sequence numbers it refers to.
     states: SentStates,
@@ -124,6 +127,8 @@ impl Connection {
             queued: VecDeque::new(),
             next_expected_rseq: 0,
             early: BTreeMap::new(),
+            state_pieces: Vec::new(),
+            state_overflow: false,
             states: SentStates::default(),
             bulk: BulkLane::default(),
             stats: Stats::default(),
@@ -153,9 +158,50 @@ impl Connection {
                 .map_or(0, |i| i + 1);
             self.queued.insert(at, ev);
         } else {
-            self.queued.push_back(ev);
+            self.queue(ev);
         }
         self.fill_in_flight();
+    }
+
+    /// SixM v0.4 (protocol 32): a state value too large for one event goes in pieces: `StateChunk`s, then the event
+    /// with the last one. Urgent events may land between them, other state events can't.
+    fn queue(&mut self, mut ev: Event) {
+        if let Event::StateSet { value: Some(Value::Packed(bytes)), .. } | Event::StateWrite { value: Some(Value::Packed(bytes)), .. } = &mut ev {
+            while bytes.len() > STATE_CHUNK {
+                let rest = bytes.split_off(STATE_CHUNK);
+                self.queued.push_back(Event::StateChunk { data: std::mem::replace(bytes, rest) });
+            }
+        }
+        self.queued.push_back(ev);
+    }
+
+    /// The event with a large state value's earlier pieces back in front, or `None` if it is a piece or broken.
+    fn join_pieces(&mut self, mut ev: Event) -> Option<Event> {
+        match &mut ev {
+            Event::StateChunk { data } => {
+                if self.state_pieces.len() + data.len() > MAX_STATE_PACKED {
+                    self.state_overflow = true;
+                    self.state_pieces = Vec::new();
+                } else if !self.state_overflow {
+                    self.state_pieces.append(data);
+                }
+                return None;
+            }
+            Event::StateSet { value, .. } | Event::StateWrite { value, .. } => {
+                let mut whole = std::mem::take(&mut self.state_pieces);
+                let overflow = std::mem::take(&mut self.state_overflow);
+                if let Some(Value::Packed(tail)) = value {
+                    whole.append(tail);
+                    let whole = Value::Packed(whole);
+                    if overflow || !whole.is_valid() {
+                        return None;
+                    }
+                    *value = Some(whole);
+                }
+            }
+            _ => {}
+        }
+        Some(ev)
     }
 
     /// True once any packet from the peer has been taken in.
@@ -379,7 +425,7 @@ impl Connection {
                 self.bulk.rx.broken += 1;
                 continue;
             }
-            events.push(ev);
+            events.extend(self.join_pieces(ev));
         }
         self.stats.events_delivered += events.len() as u64;
         Some(Received { msg: p.msg, events, newest })
@@ -411,9 +457,80 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use revived_proto::netevent::Arg;
+    use revived_proto::BagId;
 
     fn ping(c: &mut Connection) -> Packet {
         c.build(Message::Ping { t0: 0 })
+    }
+
+    fn state(key: &str, value: Value) -> Event {
+        Event::StateSet { bag: BagId::Global, key: key.into(), rev: 1, value: Some(value) }
+    }
+
+    fn table(n: usize) -> Value {
+        Value::packed(Arg::Array(vec![Arg::Str(vec![b'x'; n]), Arg::Int(n as i64)])).unwrap()
+    }
+
+    #[test]
+    fn large_state_values_arrive_whole_and_in_order_through_loss_and_other_events() {
+        let (mut a, mut b) = (Connection::new(1), Connection::new(1));
+        let sent: Vec<Event> = vec![
+            state("small", table(10)),
+            state("big", table(5000)),
+            Event::StateWrite { bag: BagId::Player(1), key: "exact".into(), value: Some(table(2 * STATE_CHUNK - 9)) },
+            state("plain", Value::Int(3)),
+            state("largest", table(8000)),
+        ];
+        let mut got = Vec::new();
+        for (i, ev) in sent.iter().enumerate() {
+            a.send_event(ev.clone());
+            if i == 1 {
+                a.send_event(Event::Chat { id: 1, text: "ahead".into() }); // jumps into the middle of the pieces
+            }
+        }
+        for i in 0..2000 {
+            let p = ping(&mut a);
+            for (_, ev) in &p.events {
+                assert!(ev.wire_len() <= STATE_CHUNK + 100);
+            }
+            if i % 5 != 0 {
+                got.extend(b.receive(p).unwrap().events);
+            }
+            let back = ping(&mut b);
+            if i % 3 != 0 {
+                a.receive(back);
+            }
+        }
+        assert_eq!(a.unacked_events(), 0);
+        let states: Vec<Event> = got.iter().filter(|e| !matches!(e, Event::Chat { .. })).cloned().collect();
+        assert_eq!(states, sent);
+        assert_eq!(got.len(), sent.len() + 1);
+    }
+
+    #[test]
+    fn broken_state_pieces_are_dropped() {
+        let piece = |n: usize| Event::StateChunk { data: vec![0x90; n] };
+        let deliver = |events: Vec<Event>| {
+            let (mut a, mut b) = (Connection::new(1), Connection::new(1));
+            let mut got = Vec::new();
+            for ev in events {
+                a.queued.push_back(ev);
+                a.fill_in_flight();
+                let p = ping(&mut a);
+                got.extend(b.receive(p).unwrap().events);
+                let back = ping(&mut b);
+                a.receive(back);
+            }
+            got
+        };
+        // Not MessagePack; more than a value may take; pieces without a packed value after them.
+        assert_eq!(deliver(vec![state("k", Value::Packed(vec![0xc1]))]), []);
+        let mut much: Vec<Event> = (0..40).map(|_| piece(STATE_CHUNK)).collect();
+        much.push(state("k", table(3)));
+        much.push(state("next", table(3)));
+        assert_eq!(deliver(much), [state("next", table(3))]);
+        assert_eq!(deliver(vec![piece(4), state("k", Value::Int(1)), state("t", table(3))]), [state("k", Value::Int(1)), state("t", table(3))]);
     }
 
     #[test]

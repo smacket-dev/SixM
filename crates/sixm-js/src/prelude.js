@@ -26,6 +26,29 @@
     // Results of natives and exports: none is undefined, one is the value, more are an array.
     const unwrap = (r) => (r.length === 0 ? undefined : r.length === 1 ? r[0] : r);
 
+    // Vectors and quaternions from natives, events, exports and state bags: arrays of their components, as in
+    // FiveM's JavaScript, with x, y, z and w to read and write them by. Passed on as they came, they stay vectors
+    // for Lua and C#. map, slice and the like give plain arrays. Private to SixM: scripts get them, not the class.
+    class Vector extends Array {
+        static get [Symbol.species]() { return Array; }
+        get x() { return this[0]; }
+        set x(v) { this[0] = v; }
+        get y() { return this[1]; }
+        set y(v) { this[1] = v; }
+        get z() { return this[2]; }
+        set z(v) { this[2] = v; }
+        get w() { return this[3]; }
+        set w(v) { this[3] = v; }
+    }
+    class Quaternion extends Vector {}
+    N.vector_protos(Vector.prototype, Quaternion.prototype);
+
+    // Which other resource's function each function the runtime made calls, so passing it on passes that one on, and
+    // under which id each of this resource's own was given out.
+    const callers = new WeakMap();
+    const noted = callers.set.bind(callers);
+    N.ref_callers((fn, id, owner) => { noted(fn, [id, owner]); }, callers.get.bind(callers));
+
     // Output goes to the host's log, prefixed with the resource name.
     g.console = {
         log: (...a) => N.log(line(a), false),
@@ -119,7 +142,8 @@
     };
 
     // Exports: `exports('name', fn)` offers a function to other resources, Lua or JavaScript;
-    // `exports.other.name(...)` (or `exports['other']['name'](...)`) calls one. Values are copied.
+    // `exports.other.name(...)` (or `exports['other']['name'](...)`) calls one. Values are copied; a function
+    // becomes one that calls the original (also in emit's arguments).
     const offer = function (name, fn) {
         needFn(fn, 'exports(name, fn)');
         N.export(String(name), fn);
@@ -152,7 +176,6 @@
     g.GlobalState = bag('global');
     g.Player = (id) => ({ state: bag(`player:${id}`) });
     if (side === 'server') {
-        const readOnly = () => { throw new TypeError('server JavaScript entity state is read-only'); };
         const isInteger = Number.isInteger;
         const isFinite = Number.isFinite;
         g.SixMQueueOwnedEntityStateScalar = (handle, key, value, replicated = true) => {
@@ -169,16 +192,7 @@
             if (!Number.isInteger(handle) || handle < 1 || handle > 0xffffffff) {
                 throw new TypeError('Entity: expected a server script handle');
             }
-            return { state: new Proxy(Object.create(null), {
-                get(_, key) {
-                    if (key === 'set') return readOnly;
-                    if (typeof key !== 'string') return undefined;
-                    return N.state_get(`entity:${handle}`, key);
-                },
-                set: readOnly,
-                defineProperty: readOnly,
-                deleteProperty: readOnly,
-            }) };
+            return { state: bag(`entity:${handle}`) };
         };
     }
     if (side === 'client') {

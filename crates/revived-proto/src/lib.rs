@@ -38,7 +38,7 @@ pub use delta::StateDelta;
 pub use entity::{in_world, net_kind, net_refuse, EntityWrite, NetId, ENTITY_WRITE_LEN, HEALTH_UNKNOWN, MAX_NET_ENTITIES, MAX_WRITES_PER_MSG};
 pub use order::PlayerOrder;
 pub use packet::*;
-pub use statebag::{state_refuse, valid_key, BagId, Value, MAX_STATE_KEY, MAX_STATE_VALUE};
+pub use statebag::{state_refuse, valid_key, BagId, Value, MAX_STATE_KEY, MAX_STATE_PACKED, MAX_STATE_VALUE, STATE_CHUNK};
 pub use sound::SoundAt;
 pub use state::{flags, MoveMode, PlayerState, VehicleState};
 pub use vehicle::{ext_bits, gear, light_bits, veh_class, VehicleExt, MAX_TRAIN_CARRIAGES, MAX_TRAIN_SPEED, ROTOR_HEALTH_UNKNOWN, VEHICLE_EXT_LEN};

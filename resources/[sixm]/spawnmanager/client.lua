@@ -206,6 +206,7 @@ exports('addSpawnPoint', addSpawnPoint)
 exports('removeSpawnPoint', removeSpawnPoint)
 exports('loadSpawns', loadSpawns)
 exports('setAutoSpawn', setAutoSpawn)
+exports('getAutoSpawn', function() return autoSpawn end) -- SixM's own
 exports('setAutoSpawnCallback', setAutoSpawnCallback)
 exports('forceRespawn', forceRespawn)
 

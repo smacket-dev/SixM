@@ -42,6 +42,10 @@ namespace CitizenFX.Core
         }
     }
 
+    /// <summary>A function another resource passed: call it with anything that can cross. It may wait there; then it
+    /// returns null at once.</summary>
+    public delegate object? CallbackDelegate(params object?[] args);
+
     /// <summary>The handlers of one event.</summary>
     public sealed class EventHandlerEntry
     {
@@ -96,7 +100,8 @@ namespace CitizenFX.Core
     }
 
     /// <summary><c>Exports.Add("name", new Func&lt;int, int&gt;(x =&gt; x * 2))</c> offers a function; <c>Exports["other"].name(1)</c>
-    /// calls another resource's export (Lua, JavaScript or C#). Values are copied.</summary>
+    /// calls another resource's export (Lua, JavaScript or C#). Values are copied; a function
+    /// passed or returned can be called while its resource runs, as a <see cref="CallbackDelegate"/>.</summary>
     public sealed class ExportDictionary
     {
         private readonly Dictionary<string, ulong> _mine = new();

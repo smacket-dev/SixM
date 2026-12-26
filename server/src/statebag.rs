@@ -14,7 +14,9 @@ use revived_net::proto::{state_refuse, valid_key, BagId, Value, MAX_STATE_KEY};
 /// Most keys in one bag.
 pub const MAX_KEYS_PER_BAG: usize = 128;
 /// Most bytes (keys plus values on the wire) in one bag.
-pub const MAX_BAG_BYTES: usize = 16 * 1024;
+pub const MAX_BAG_BYTES: usize = 64 * 1024;
+/// Most of those that players' own writes may hold.
+pub const MAX_CLIENT_BAG_BYTES: usize = 16 * 1024;
 /// Most bytes of state one world holds (every bag, replicated or not).
 pub const MAX_WORLD_BYTES: usize = 2 * 1024 * 1024;
 /// Most state events a joiner's backlog gets (the newest changes win past this).
@@ -22,15 +24,20 @@ pub const MAX_REPLAY: usize = 4096;
 /// Client writes: per player, on average per second and in a burst.
 pub const WRITE_RATE: f64 = 30.0;
 pub const WRITE_BURST: f64 = 60.0;
+/// And bytes of them (keys plus values), as every other player gets each one.
+pub const WRITE_BYTE_RATE: f64 = 8.0 * 1024.0;
+pub const WRITE_BYTE_BURST: f64 = 32.0 * 1024.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub value: Value,
     pub rev: u64,
     pub replicated: bool,
+    /// A player wrote it last.
+    pub by_client: bool,
 }
 
-fn cost(key: &str, v: &Value) -> usize {
+pub(crate) fn cost(key: &str, v: &Value) -> usize {
     key.len() + v.wire_len()
 }
 
@@ -102,6 +109,13 @@ impl StateBags {
         self.next_rev
     }
 
+    /// Says who wrote `key` last, for a value brought over from another world.
+    pub(crate) fn keep_writer(&mut self, bag: BagId, key: &str, by_client: bool) {
+        if let Some(e) = self.bags.get_mut(&bag).and_then(|b| b.get_mut(key)) {
+            e.by_client = by_client;
+        }
+    }
+
     /// Sets (or with `None` removes) `key` of `bag` at revision `rev` (from [`StateBags::next_rev`], or the root
     /// world's for the global bag). The caller checks that the bag exists and that `source` may write it. Errors
     /// with a [`state_refuse`] code.
@@ -127,7 +141,11 @@ impl StateBags {
         let keys = self.bags.get(&bag).map_or(0, |b| b.len());
         if new_cost > old_cost {
             let grow = new_cost - old_cost;
-            if bag_bytes + grow > MAX_BAG_BYTES || self.world_bytes + grow > MAX_WORLD_BYTES || (old.is_none() && keys >= MAX_KEYS_PER_BAG) {
+            let client_full = source != 0 && {
+                let others = self.keys(bag).filter(|(k, e)| e.by_client && *k != key).map(|(k, e)| cost(k, &e.value)).sum::<usize>();
+                others + new_cost > MAX_CLIENT_BAG_BYTES
+            };
+            if client_full || bag_bytes + grow > MAX_BAG_BYTES || self.world_bytes + grow > MAX_WORLD_BYTES || (old.is_none() && keys >= MAX_KEYS_PER_BAG) {
                 self.stats.refused += 1;
                 return Err(state_refuse::FULL);
             }
@@ -135,7 +153,7 @@ impl StateBags {
         let b = self.bags.entry(bag).or_default();
         match &value {
             Some(v) => {
-                b.insert(key.to_owned(), Entry { value: v.clone(), rev, replicated });
+                b.insert(key.to_owned(), Entry { value: v.clone(), rev, replicated, by_client: source != 0 });
             }
             None => {
                 b.remove(key);
@@ -238,6 +256,20 @@ mod tests {
             n += 1;
         }
         assert!(n * 500 <= MAX_BAG_BYTES && (n + 1) * 510 > MAX_BAG_BYTES, "{n}");
+        // Players may fill less of a bag, whatever the server keeps in it.
+        let pbag = BagId::Player(2);
+        for i in 0..60 {
+            set(&mut s, pbag, &format!("server{i}"), Some(Value::Bytes(vec![0; 500])), true).unwrap();
+        }
+        let mut client = |key: &str, len: usize| {
+            let rev = s.next_rev();
+            s.set_at(pbag, key, Some(Value::Bytes(vec![1; len])), true, rev, 2, 0, None)
+        };
+        let n = (0..100).take_while(|i| client(&format!("c{i}"), 500).is_ok()).count();
+        assert!(n * 500 <= MAX_CLIENT_BAG_BYTES && (n + 1) * 510 > MAX_CLIENT_BAG_BYTES, "{n}");
+        assert_eq!(client("server0", 512).unwrap_err(), state_refuse::FULL);
+        assert!(client("c0", 500).is_ok());
+        s.remove_bag(pbag);
         let total = s.world_bytes();
         s.remove_bag(ebag);
         assert!(s.world_bytes() < total);

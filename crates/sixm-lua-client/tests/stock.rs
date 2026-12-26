@@ -262,3 +262,140 @@ fn vehicle_controls_and_flip() {
     assert_eq!((upright(), said(&host)), (-1.0, vec!["Stand next to the vehicle you were in last.".to_string()]));
     quiet(&mut c);
 }
+
+fn other(pos: [f64; 3]) -> PlayerState {
+    PlayerState { pos, health: 200, model: 0xAB, ..Default::default() }
+}
+
+/// Joins #7 Bea with a state that this game shows.
+fn bea(c: &mut ClientScripts, state: PlayerState) {
+    c.on_link_event(&LinkEvent::Event(Event::Join { id: 7, name: "Bea".into() }));
+    c.set_remote_players([(7, state)]);
+}
+
+const BASE: &str = include_str!("../../../resources/[sixm]/baseevents/client.lua");
+const NAMES: &str = include_str!("../../../resources/[sixm]/playernames/client.lua");
+
+/// FiveM's death and vehicle events, for this game's scripts and for the server.
+#[test]
+fn baseevents_tell_of_deaths_and_vehicles() {
+    use revived_net::proto::VehicleState;
+    use sixm_lua_client::{EntityInfo, EntityKind};
+    const CAR: i64 = 500;
+    const EARS: &str = r#"
+        AddEventHandler('baseevents:onPlayerKilled', function(k, d)
+            print('killed', k, d.weaponHash, d.weaponhash, d.killerInVeh, d.killerVehSeat, d.killerVehName, d.deathCoords[1], d.killerpos[1])
+        end)
+        AddEventHandler('baseevents:onPlayerDied', function(kind, at) print('died', kind, at[1], at[3]) end)
+        AddEventHandler('baseevents:onPlayerWasted', function(at) print('wasted', at[2]) end)
+        AddEventHandler('baseevents:enteredVehicle', function(...) print('entered', ...) end)
+        AddEventHandler('baseevents:leftVehicle', function(...) print('left', ...) end)
+    "#;
+    let (mut c, host) = setup();
+    let mut t = 0;
+    deliver(&mut c, "ears", EARS);
+    deliver(&mut c, "baseevents", BASE);
+    let sent = |evs: &[Event]| evs.iter().filter(|e| matches!(e, Event::ScriptEvent { .. })).count();
+    assert_eq!(sent(&run(&mut c, &mut t, 300)), 0);
+    c.take_log();
+    server_event(&mut c, "sixm:baseevents:died", &[Arg::Int(0), Arg::Int(0)]);
+    assert_eq!(sent(&run(&mut c, &mut t, 100)), 2);
+    assert_eq!(c.take_log(), ["[ears] died\t-1\t1.0\t3.0", "[ears] wasted\t2.0"]);
+
+    let mut b = other([20.0, 0.0, 0.0]);
+    b.set_vehicle(Some(VehicleState { model: 0xBC79_92D1, seat: 1, pos: b.pos, ..Default::default() }));
+    bea(&mut c, b);
+    server_event(&mut c, "sixm:baseevents:died", &[Arg::Int(7), Arg::Int(99)]);
+    run(&mut c, &mut t, 100);
+    assert_eq!(c.take_log(), ["[ears] killed\t7\t99\t99\ttrue\t0\t0xBC7992D1\t1.0\t20.0", "[ears] wasted\t2.0"]);
+
+    {
+        let mut h = host.borrow_mut();
+        h.entities.insert(CAR, EntityInfo { kind: EntityKind::Vehicle, model: 0x2_0000_0011, pos: [1.0, 2.0, 3.0], heading: 0.0, health: 1000, max_health: 1000, armour: 0, vehicle: 0, weapon: 0, upright: 1.0 });
+        h.local_vehicle = CAR;
+    }
+    assert_eq!(sent(&run(&mut c, &mut t, 300)), 1, "once, not every time it looks");
+    host.borrow_mut().local_vehicle = 0;
+    run(&mut c, &mut t, 300);
+    assert_eq!(c.take_log(), ["[ears] entered\t500\t-1\t0x00000011\t0", "[ears] left\t500\t-1\t0x00000011\t0"]);
+}
+
+/// Names a script draws, instead of SixM's own tags until it stops.
+#[test]
+fn playernames_draws_who_is_near() {
+    use sixm_lua_client::Draw;
+    const STYLE: &str = r#"
+        RegisterCommand('style', function()
+            exports.playernames:setTemplate(7, '%1 [{{id}}] {{name}} {{what}}')
+            exports.playernames:setColour(7, 255, 134, 88)
+        end)
+        RegisterCommand('hide', function() exports.playernames:setVisible(7, false) end)
+    "#;
+    let (mut c, host) = setup();
+    let mut t = 0;
+    host.borrow_mut().camera = Some([0.0, -50.0, 0.0]);
+    deliver(&mut c, "playernames", NAMES);
+    deliver(&mut c, "style", STYLE);
+    let said = |h: &Rc<RefCell<MockHost>>| {
+        let texts = h.borrow().drawn.iter().filter_map(|d| if let Draw::Text { text, .. } = d { Some(text.clone()) } else { None }).collect::<Vec<_>>();
+        texts
+    };
+    bea(&mut c, other([11.0, 2.0, 3.0]));
+    run(&mut c, &mut t, 600);
+    quiet(&mut c);
+    assert!(host.borrow().tags_hidden);
+    assert_eq!(said(&host), ["Bea"]);
+    c.run_command("style");
+    run(&mut c, &mut t, 100);
+    assert_eq!(said(&host), ["%1 [7] Bea {{what}}"]);
+    server_event(&mut c, "sixm:playernames:left", &[Arg::Int(7)]);
+    run(&mut c, &mut t, 100);
+    assert_eq!(said(&host), ["Bea"]);
+    c.set_remote_players([(7, other([500.0, 2.0, 3.0]))]);
+    run(&mut c, &mut t, 100);
+    assert!(said(&host).is_empty(), "too far");
+    c.set_remote_players([(7, other([11.0, 2.0, 3.0]))]);
+    c.run_command("hide");
+    run(&mut c, &mut t, 600);
+    assert!(said(&host).is_empty());
+    c.on_link_event(&LinkEvent::Event(Event::ResourceStop { name: "playernames".into() }));
+    run(&mut c, &mut t, 100);
+    assert!(!host.borrow().tags_hidden, "SixM's own tags are back");
+}
+
+/// Other players' peds can be read, and only read.
+#[test]
+fn another_players_ped_can_be_read() {
+    let (mut c, _host) = setup();
+    let mut t = 0;
+    const LOOK: &str = r#"
+        RegisterCommand('look', function()
+            local ped = GetPlayerPed(GetPlayerFromServerId(7))
+            local p = GetEntityCoords(ped)
+            local s = SixM.GetPedSeat(ped)
+            print(DoesEntityExist(ped), p.x, GetEntityHealth(ped), IsEntityDead(ped), GetEntityModel(ped), IsPedInAnyVehicle(ped, false), s and s.seat)
+        end)
+        RegisterCommand('push', function()
+            local ped = GetPlayerPed(GetPlayerFromServerId(7))
+            SetEntityCoords(ped, 0.0, 0.0, 0.0)
+            print('at', GetEntityCoords(ped).x)
+        end)
+    "#;
+    deliver(&mut c, "look", LOOK);
+    let mut b = other([20.0, 0.0, 0.0]);
+    bea(&mut c, b);
+    run(&mut c, &mut t, 100);
+    c.take_log();
+    c.run_command("look");
+    assert_eq!(c.take_log(), ["[look] true\t20.0\t200\tfalse\t171\tfalse\tnil"]);
+    b.set(revived_net::proto::flags::DEAD, true);
+    b.set_vehicle(Some(revived_net::proto::VehicleState { model: 5, seat: 0, pos: b.pos, ..Default::default() }));
+    c.set_remote_players([(7, b)]);
+    c.run_command("look");
+    assert_eq!(c.take_log(), ["[look] true\t20.0\t0\ttrue\t171\ttrue\t-1"]);
+    c.run_command("push");
+    assert_eq!(c.take_log().last().unwrap(), "[look] at\t20.0");
+    c.set_remote_players([]);
+    c.run_command("look");
+    assert!(c.take_log()[0].starts_with("[look] false\t0.0\t0"));
+}

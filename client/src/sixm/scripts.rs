@@ -712,6 +712,9 @@ impl GameHost for TickHost {
     fn show_back_weapons(&mut self, on: bool) {
         crate::game::BACK_HIDDEN.store(!on, std::sync::atomic::Ordering::Relaxed);
     }
+    fn show_name_tags(&mut self, on: bool) {
+        crate::game::TAGS_HIDDEN.store(!on, std::sync::atomic::Ordering::Relaxed);
+    }
     // SixM v0.2 (protocol 17): the game side applies these once a second with the server's rules (wanted_rules_tick).
     fn wanted_level(&self) -> HostResult<u8> {
         self.0.borrow().on(Feature::Wanted)?;
@@ -1112,6 +1115,9 @@ pub struct Scripts {
 // Lua itself keeps no thread-local state, so a state may move between threads between calls.
 unsafe impl Send for Scripts {}
 
+/// The key the server proved before the session (core/entry.rs sets it, on the net thread).
+pub static SERVER_KEY: Mutex<Option<[u8; 32]>> = Mutex::new(None);
+
 impl Scripts {
     /// `cache` keeps downloaded files between sessions and games.
     pub fn new(cache: Option<PathBuf>) -> Self {
@@ -1169,9 +1175,16 @@ impl Scripts {
         self
     }
 
+    /// Where servers' resources keep their key-value stores.
+    pub fn with_kvp(mut self, dir: PathBuf) -> Self {
+        self.rt = self.rt.with_kvp(dir);
+        self
+    }
+
     /// One link event the net thread passed on.
     pub fn on_link_event(&mut self, ev: &LinkEvent) {
         match ev {
+            LinkEvent::Joined { .. } => self.rt.set_server(SERVER_KEY.lock().map_or(None, |k| *k)),
             LinkEvent::Event(Event::Health { .. } | Event::Explosion { .. } | Event::Fire { .. } | Event::FireClear { .. } | Event::Ptfx { .. } | Event::Pickup { .. } | Event::PlayerOrder { .. } | Event::NetSpawn { .. }) => self.fx_seen = true,
             LinkEvent::Closed(_) => {
                 self.fx_seen = false;
@@ -1205,6 +1218,11 @@ impl Scripts {
     /// SixM v0.2: the vehicles other players sit in, before every [`Scripts::tick`].
     pub fn set_remote_vehicles(&mut self, all: Vec<RemoteVehicle>) {
         self.rt.set_remote_vehicles(all);
+    }
+
+    /// SixM v0.4: the other players as this game shows them, before every [`Scripts::tick`].
+    pub fn set_remote_players(&mut self, all: impl IntoIterator<Item = (u8, PlayerState)>) {
+        self.rt.set_remote_players(all);
     }
 
     /// SixM v0.2: where the network entities this player owns are, after every [`Scripts::tick`].

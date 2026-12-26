@@ -76,7 +76,7 @@ fn game_natives_players_vectors_and_commands() {
     assert_eq!(log[1], "[demo] 1\tvector3(1.0, 2.0, 3.0)\tvector3(2.0, 3.0, 4.0)\t90\t150\ttrue\tfalse");
     assert_eq!(log[2], "[demo] 7\t7\t2\t-1\tBea");
     assert_eq!(log[3], "[demo] 2\t2\t7");
-    assert_eq!(log[4], "[demo] 6.0\t5.0\t3");
+    assert_eq!(log[4], "[demo] 6.0\t5.0\t3.7416573867739");
     // FiveM fails quietly on a missing entity; SixM logs it once per native.
     assert_eq!(log[5], "[demo] SetEntityCoords: no entity 42 (logged once)");
     assert_eq!(log[6], "[demo] true");

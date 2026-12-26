@@ -1064,6 +1064,9 @@ pub trait GameHost {
     /// (`SixM.ShowBackWeapons`).
     fn show_back_weapons(&mut self, _on: bool) {}
 
+    /// SixM v0.4: SixM's own name tags over other players (`SixM.ShowNameTags`).
+    fn show_name_tags(&mut self, _on: bool) {}
+
     /// SixM v0.2 (protocol 11): the class of a vehicle model (`IsThisModelAPlane` and the others).
     fn model_class(&self, _model: u64) -> HostResult<u8> {
         Err(HostError::unsupported("this game host doesn't know model classes"))
@@ -1421,6 +1424,8 @@ pub struct MockHost {
     pub vehicle_states: BTreeMap<Entity, (u8, revived_net::proto::VehicleExt)>,
     /// SixM v0.2 (protocol 25): long guns are kept off the back.
     pub back_hidden: bool,
+    /// SixM v0.4: SixM's name tags are off.
+    pub tags_hidden: bool,
     /// SixM v0.2 (protocol 15): sounds playing now (handle -> sound, frame it started), every sound played and
     /// stopped in order, variables set, and how many frames a sound lasts (0: until stopped).
     pub sounds: BTreeMap<SoundHandle, (SoundSpec, u64)>,
@@ -1531,6 +1536,7 @@ impl Default for MockHost {
             model_classes: BTreeMap::new(),
             vehicle_states: BTreeMap::new(),
             back_hidden: false,
+            tags_hidden: false,
             sounds: BTreeMap::new(),
             sounds_played: Vec::new(),
             sounds_stopped: Vec::new(),
@@ -2366,6 +2372,9 @@ impl GameHost for MockHost {
     fn show_back_weapons(&mut self, on: bool) {
         self.back_hidden = !on;
     }
+    fn show_name_tags(&mut self, on: bool) {
+        self.tags_hidden = !on;
+    }
     fn wanted_level(&self) -> HostResult<u8> {
         self.on(Feature::Wanted)?;
         Ok(self.wanted)
@@ -2604,6 +2613,7 @@ forward! {
     remove_ambient(&mut self, kind: u8, key: u16) -> HostResult<()>;
     control_vehicle(&mut self, veh: Entity, c: VehicleControl) -> HostResult<()>;
     show_back_weapons(&mut self, on: bool) -> ();
+    show_name_tags(&mut self, on: bool) -> ();
     play_sound(&mut self, id: SoundHandle, sound: &SoundSpec) -> HostResult<()>;
     stop_sound(&mut self, id: SoundHandle) -> ();
     set_sound_variable(&mut self, id: SoundHandle, name: &str, value: f32) -> HostResult<()>;

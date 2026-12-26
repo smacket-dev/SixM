@@ -27,14 +27,14 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::ptr::NonNull;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use rquickjs::allocator::{Allocator, RustAllocator};
 use rquickjs::context::EvalOptions;
 use rquickjs::function::{Opt, Rest};
 use rquickjs::{qjs, Array, Context, Ctx, Function, Object, Persistent, Runtime, Value};
-use sixm_lua_core::{ConnectingAction, ConnectingScope, Foreign, Host, Limits, ScriptValue, Side, Source, MAX_DEPTH, MAX_ENTRIES};
+use sixm_lua_core::{ConnectingAction, ConnectingScope, Foreign, FuncRef, Host, Limits, ScriptValue, Side, Source, Vector, MAX_DEPTH, MAX_ENTRIES};
 
 const PRELUDE: &str = include_str!("prelude.js");
 const BUDGET_ERROR: &str = "script ran past its time budget and was stopped (await Wait in long loops)";
@@ -130,8 +130,17 @@ struct Timer {
     every: Option<u64>,
 }
 
+/// The prototypes of vectors and of quaternions (prelude.js).
+#[derive(Clone)]
+struct VectorProtos {
+    vector: Persistent<Object<'static>>,
+    quat: Persistent<Object<'static>>,
+}
+
 /// One running resource's JavaScript.
 struct JsRes {
+    /// Itself, for the functions it hands to scripts.
+    me: Weak<JsRes>,
     name: String,
     host: Host,
     limits: Limits,
@@ -139,6 +148,10 @@ struct JsRes {
     funcs: RefCell<HashMap<u64, Persistent<Function<'static>>>>,
     /// Timer callbacks, by timer id.
     timer_funcs: RefCell<HashMap<u64, Persistent<Function<'static>>>>,
+    /// What the prelude's vectors and quaternions inherit from.
+    vectors: RefCell<Option<VectorProtos>>,
+    /// The prelude's notes of which reference each function made by [`JsRes::function`] calls: (note, find).
+    ref_callers: RefCell<Option<(Persistent<Function<'static>>, Persistent<Function<'static>>)>>,
     timers: RefCell<BTreeMap<u64, Timer>>,
     next_timer: Cell<u64>,
     deadline: Rc<Cell<Option<Instant>>>,
@@ -280,11 +293,12 @@ impl JsRes {
         Some(f)
     }
 
-    /// Calls a stored function with copied arguments; `source` is set for the call.
-    fn call(&self, id: u64, args: Vec<ScriptValue>, source: Source, budget: Duration) -> Result<Vec<ScriptValue>, String> {
+    /// Calls a stored function with copied arguments; `source` is set for the call. An async one is an error, or
+    /// with `may_wait` it goes on by itself and returns nothing.
+    fn call(&self, id: u64, args: Vec<ScriptValue>, source: Source, budget: Duration, may_wait: bool) -> Result<Vec<ScriptValue>, String> {
         self.run(budget, |ctx| {
             let f = Self::func(&self.funcs, ctx, id).ok_or("it was removed")?;
-            let vals = args.iter().map(|a| to_js(ctx, a)).collect::<rquickjs::Result<Vec<_>>>().map_err(|e| self.describe(ctx, e))?;
+            let vals = args.iter().map(|a| self.to_js(ctx, a)).collect::<rquickjs::Result<Vec<_>>>().map_err(|e| self.describe(ctx, e))?;
             let g = ctx.globals();
             let before: Option<Value> = match source {
                 Source::None => None,
@@ -305,13 +319,16 @@ impl JsRes {
                 let _ = g.set("source", b);
             }
             let v = r.map_err(|e| self.describe(ctx, e))?;
+            if v.is_promise() && may_wait {
+                return Ok(Vec::new());
+            }
             if v.is_promise() {
                 return Err("it returned a Promise; exports and handlers called from other resources must return a value".into());
             }
             if v.is_undefined() {
                 return Ok(Vec::new());
             }
-            Ok(vec![from_js(&v)?])
+            Ok(vec![self.copy_out(&v, true)?])
         })?
     }
 }
@@ -329,6 +346,8 @@ impl Drop for JsRes {
         // Free every stored function before the context and runtime go.
         let funcs = std::mem::take(&mut *self.funcs.borrow_mut());
         let timers = std::mem::take(&mut *self.timer_funcs.borrow_mut());
+        drop(self.vectors.take());
+        drop(self.ref_callers.take());
         drop(funcs);
         drop(timers);
         self.runtime.run_gc();
@@ -385,164 +404,221 @@ fn err_js(ctx: &Ctx, msg: impl AsRef<str>) -> rquickjs::Error {
     rquickjs::Exception::throw_message(ctx, msg.as_ref())
 }
 
-/// Makes a copied value in a JavaScript context. Tables keyed exactly 1..n (and empty tables) become
-/// arrays; other tables become objects with string keys. nil is `null`.
-fn to_js<'js>(ctx: &Ctx<'js>, v: &ScriptValue) -> rquickjs::Result<Value<'js>> {
-    to_js_with(ctx, v, false)
-}
-
-/// Like [`to_js`]; with `vectors`, a table holding only numbers `x`, `y` (and `z`, `w`) becomes an
-/// array, as FiveM's JavaScript natives return vectors.
-fn to_js_with<'js>(ctx: &Ctx<'js>, v: &ScriptValue, vectors: bool) -> rquickjs::Result<Value<'js>> {
-    Ok(match v {
-        ScriptValue::Nil => Value::new_null(ctx.clone()),
-        ScriptValue::Bool(b) => Value::new_bool(ctx.clone(), *b),
-        ScriptValue::Int(i) => match i32::try_from(*i) {
-            Ok(i) => Value::new_int(ctx.clone(), i),
-            Err(_) => Value::new_float(ctx.clone(), *i as f64),
-        },
-        ScriptValue::Num(n) => Value::new_float(ctx.clone(), *n),
-        ScriptValue::Str(s) => rquickjs::String::from_str(ctx.clone(), &String::from_utf8_lossy(s))?.into_value(),
-        ScriptValue::Table(items) => {
-            if vectors {
-                if let Some(v) = vector(items) {
-                    let a = Array::new(ctx.clone())?;
-                    for (i, c) in v.into_iter().enumerate() {
-                        a.set(i, c)?;
-                    }
-                    return Ok(a.into_value());
-                }
-            }
-            let n = items.len();
-            let mut slots: Vec<Option<&ScriptValue>> = vec![None; n];
-            let is_array = items.iter().all(|(k, val)| match k {
-                ScriptValue::Int(i) if *i >= 1 && (*i as usize) <= n && slots[*i as usize - 1].is_none() => {
-                    slots[*i as usize - 1] = Some(val);
-                    true
-                }
-                _ => false,
-            });
-            if is_array {
+impl JsRes {
+    /// Makes a copied value in this resource's context. Tables keyed exactly 1..n (and empty tables) become
+    /// arrays; other tables become objects with string keys. Vectors are arrays too, as FiveM's JavaScript has
+    /// them, that also have x, y, z and w (prelude.js). nil is `null`.
+    fn to_js<'js>(&self, ctx: &Ctx<'js>, v: &ScriptValue) -> rquickjs::Result<Value<'js>> {
+        Ok(match v {
+            ScriptValue::Nil => Value::new_null(ctx.clone()),
+            ScriptValue::Bool(b) => Value::new_bool(ctx.clone(), *b),
+            ScriptValue::Int(i) => match i32::try_from(*i) {
+                Ok(i) => Value::new_int(ctx.clone(), i),
+                Err(_) => Value::new_float(ctx.clone(), *i as f64),
+            },
+            ScriptValue::Num(n) => Value::new_float(ctx.clone(), *n),
+            ScriptValue::Str(s) => rquickjs::String::from_str(ctx.clone(), &String::from_utf8_lossy(s))?.into_value(),
+            ScriptValue::Vec(v) => {
                 let a = Array::new(ctx.clone())?;
-                for (i, s) in slots.into_iter().enumerate() {
-                    a.set(i, to_js_with(ctx, s.expect("every slot filled"), vectors)?)?;
+                for (i, c) in v.parts().iter().enumerate() {
+                    a.set(i, *c)?;
+                }
+                let protos = self.vectors.borrow().clone();
+                if let Some(p) = protos {
+                    let p = if matches!(v, Vector::Quat(_)) { p.quat } else { p.vector };
+                    a.as_object().set_prototype(Some(&p.restore(ctx)?))?;
                 }
                 a.into_value()
-            } else {
-                let o = Object::new(ctx.clone())?;
-                for (k, val) in items {
-                    let key = match k {
-                        ScriptValue::Str(s) => String::from_utf8_lossy(s).into_owned(),
-                        ScriptValue::Int(i) => i.to_string(),
-                        ScriptValue::Num(f) => f.to_string(),
-                        ScriptValue::Bool(b) => b.to_string(),
-                        ScriptValue::Nil | ScriptValue::Table(_) => continue,
-                    };
-                    o.set(key, to_js_with(ctx, val, vectors)?)?;
-                }
-                o.into_value()
             }
+            ScriptValue::Func(f) => self.function(ctx, f)?.into_value(),
+            ScriptValue::Table(items) => {
+                let n = items.len();
+                let mut slots: Vec<Option<&ScriptValue>> = vec![None; n];
+                let is_array = items.iter().all(|(k, val)| match k {
+                    ScriptValue::Int(i) if *i >= 1 && (*i as usize) <= n && slots[*i as usize - 1].is_none() => {
+                        slots[*i as usize - 1] = Some(val);
+                        true
+                    }
+                    _ => false,
+                });
+                if is_array {
+                    let a = Array::new(ctx.clone())?;
+                    for (i, s) in slots.into_iter().enumerate() {
+                        a.set(i, self.to_js(ctx, s.expect("every slot filled"))?)?;
+                    }
+                    a.into_value()
+                } else {
+                    let o = Object::new(ctx.clone())?;
+                    for (k, val) in items {
+                        let key = match k {
+                            ScriptValue::Str(s) => String::from_utf8_lossy(s).into_owned(),
+                            ScriptValue::Int(i) => i.to_string(),
+                            ScriptValue::Num(f) => f.to_string(),
+                            ScriptValue::Bool(b) => b.to_string(),
+                            ScriptValue::Nil | ScriptValue::Table(_) | ScriptValue::Vec(_) | ScriptValue::Func(_) => continue,
+                        };
+                        o.set(key, self.to_js(ctx, val)?)?;
+                    }
+                    o.into_value()
+                }
+            }
+        })
+    }
+
+    /// Another resource's function, as one that calls it with copied values. This resource's own function comes
+    /// back as itself.
+    fn function<'js>(&self, ctx: &Ctx<'js>, f: &FuncRef) -> rquickjs::Result<Function<'js>> {
+        if let Some(own) = self.host.own_ref(&self.name, f).and_then(|id| Self::func(&self.funcs, ctx, id)) {
+            return Ok(own);
         }
-    })
-}
-
-/// The components of a Lua vector copied as a table: only number keys `x`, `y`, optionally `z`, `w`.
-fn vector(items: &[(ScriptValue, ScriptValue)]) -> Option<Vec<f64>> {
-    const NAMES: [&str; 4] = ["x", "y", "z", "w"];
-    let n = items.len();
-    if !(2..=4).contains(&n) {
-        return None;
-    }
-    let mut out = vec![None; n];
-    for (k, v) in items {
-        let i = NAMES[..n].iter().position(|name| k.as_str() == Some(name))?;
-        out[i] = Some(match v {
-            ScriptValue::Num(f) => *f,
-            ScriptValue::Int(i) => *i as f64,
-            _ => return None,
-        });
-    }
-    out.into_iter().collect()
-}
-
-/// Copies a JavaScript value out. `undefined` and `null` are nil; whole numbers that fit exactly are
-/// integers; arrays become tables keyed 1..n (holes left by null and undefined); plain objects become
-/// tables with string keys. Functions, promises and symbols can't cross.
-fn from_js(v: &Value) -> Result<ScriptValue, String> {
-    let mut budget = MAX_ENTRIES;
-    copy_out(v, 0, &mut budget)
-}
-
-fn copy_out(v: &Value, depth: usize, budget: &mut usize) -> Result<ScriptValue, String> {
-    if v.is_undefined() || v.is_null() {
-        return Ok(ScriptValue::Nil);
-    }
-    if let Some(b) = v.as_bool() {
-        return Ok(ScriptValue::Bool(b));
-    }
-    if let Some(i) = v.as_int() {
-        return Ok(ScriptValue::Int(i64::from(i)));
-    }
-    if let Some(f) = v.as_float() {
-        // 2^53: past it, not every whole number is exact.
-        return Ok(if f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0 { ScriptValue::Int(f as i64) } else { ScriptValue::Num(f) });
-    }
-    if let Some(s) = v.as_string() {
-        return Ok(ScriptValue::Str(s.to_string().map_err(|e| e.to_string())?.into_bytes()));
-    }
-    if v.is_function() || v.is_promise() || v.is_symbol() || v.is_big_int() {
-        let what = if v.is_promise() { "a Promise (await it first)" } else { v.type_name() };
-        return Err(format!(
-            "{what} can't be passed to another resource (only null, booleans, numbers, strings, arrays and objects can)"
-        ));
-    }
-    if depth >= MAX_DEPTH {
-        return Err(format!("values nest deeper than {MAX_DEPTH} levels (or refer to themselves)"));
-    }
-    fn take(budget: &mut usize) -> Result<(), String> {
-        if *budget == 0 {
-            return Err(format!("values hold more than {MAX_ENTRIES} entries in all"));
+        let note = (f.id() as f64, f.owner().to_string());
+        let (me, f) = (self.me.clone(), f.clone());
+        let caller = Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Rest<Value<'js>>| -> rquickjs::Result<Value<'js>> {
+            let r = me.upgrade().ok_or_else(|| err_js(&ctx, "this resource has stopped"))?;
+            let copied = r.copy_args(&args.0, true).map_err(|e| err_js(&ctx, format!("function of {}: {e}", f.owner())))?;
+            let out = r.host.call_ref(&f, copied).map_err(|e| err_js(&ctx, e))?;
+            // As the prelude's `unwrap`: none is undefined, one is the value, more are an array.
+            match out.as_slice() {
+                [] => Ok(Value::new_undefined(ctx.clone())),
+                [v] => r.to_js(&ctx, v),
+                _ => Ok(r.results(&ctx, &out)?.into_value()),
+            }
+        })?;
+        let callers = self.ref_callers.borrow().clone();
+        if let Some((set, _)) = callers {
+            set.restore(ctx)?.call::<_, ()>((caller.clone(), note.0, note.1))?;
         }
-        *budget -= 1;
+        Ok(caller)
+    }
+
+    /// The reference `f` calls, if [`Self::function`] made it, or the one it was given out as.
+    fn reference_behind<'js>(&self, f: &Function<'js>) -> Option<FuncRef> {
+        let (_, find) = self.ref_callers.borrow().clone()?;
+        let noted: Array = find.restore(f.ctx()).ok()?.call::<_, Option<Array>>((f.clone(),)).ok()??;
+        self.host.held_ref(&noted.get::<String>(1).ok()?, noted.get::<f64>(0).ok()? as u64)
+    }
+
+    /// Copies a JavaScript value out. `undefined` and `null` are nil; whole numbers that fit exactly are
+    /// integers; vectors stay vectors; arrays become tables keyed 1..n (holes left by null and undefined); plain
+    /// objects become tables with string keys. With `functions`, a function becomes a reference to it; without, it
+    /// can't cross. Promises and symbols never can.
+    fn copy_out(&self, v: &Value, functions: bool) -> Result<ScriptValue, String> {
+        let protos = match self.vectors.borrow().clone() {
+            Some(p) => Some((p.vector.restore(v.ctx()).map_err(|e| e.to_string())?, p.quat.restore(v.ctx()).map_err(|e| e.to_string())?)),
+            None => None,
+        };
+        self.copy_value(v, 0, &mut Copying { budget: MAX_ENTRIES, functions, protos })
+    }
+
+    fn copy_value<'js>(&self, v: &Value<'js>, depth: usize, c: &mut Copying<'js>) -> Result<ScriptValue, String> {
+        if v.is_undefined() || v.is_null() {
+            return Ok(ScriptValue::Nil);
+        }
+        if let Some(b) = v.as_bool() {
+            return Ok(ScriptValue::Bool(b));
+        }
+        if let Some(i) = v.as_int() {
+            return Ok(ScriptValue::Int(i64::from(i)));
+        }
+        if let Some(f) = v.as_float() {
+            // 2^53: past it, not every whole number is exact.
+            return Ok(if f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0 { ScriptValue::Int(f as i64) } else { ScriptValue::Num(f) });
+        }
+        if let Some(s) = v.as_string() {
+            return Ok(ScriptValue::Str(s.to_string().map_err(|e| e.to_string())?.into_bytes()));
+        }
+        if let Some(f) = v.as_function().filter(|_| c.functions) {
+            // Another resource's function goes on as that, not as one of this resource's that calls it. One of this
+            // resource's that somebody still holds keeps its reference.
+            if let Some(r) = self.reference_behind(f) {
+                return Ok(ScriptValue::Func(r));
+            }
+            let r = self.host.new_ref(&self.name)?;
+            self.funcs.borrow_mut().insert(r.id(), Persistent::save(v.ctx(), f.clone()));
+            let callers = self.ref_callers.borrow().clone();
+            if let Some((set, _)) = callers {
+                let noted = set.restore(v.ctx()).and_then(|set| set.call::<_, ()>((f.clone(), r.id() as f64, self.name.as_str())));
+                noted.map_err(|e| e.to_string())?;
+            }
+            return Ok(ScriptValue::Func(r));
+        }
+        if v.is_function() || v.is_promise() || v.is_symbol() || v.is_big_int() {
+            let what = if v.is_promise() { "a Promise (await it first)" } else { v.type_name() };
+            return Err(format!(
+                "{what} can't be passed to another resource (only null, booleans, numbers, strings, arrays and objects can)"
+            ));
+        }
+        if depth >= MAX_DEPTH {
+            return Err(format!("values nest deeper than {MAX_DEPTH} levels (or refer to themselves)"));
+        }
+        if let Some(a) = v.as_array() {
+            if let Some(v) = c.vector(a) {
+                return Ok(ScriptValue::Vec(v));
+            }
+            let mut items = Vec::new();
+            for (i, x) in a.iter::<Value>().enumerate() {
+                let x = x.map_err(|e| e.to_string())?;
+                c.take()?;
+                let x = self.copy_value(&x, depth + 1, c)?;
+                if x != ScriptValue::Nil {
+                    items.push((ScriptValue::Int(i as i64 + 1), x));
+                }
+            }
+            return Ok(ScriptValue::Table(items));
+        }
+        if let Some(o) = v.as_object() {
+            let mut items = Vec::new();
+            for pair in o.props::<String, Value>() {
+                let (k, x) = pair.map_err(|e| e.to_string())?;
+                c.take()?;
+                let x = self.copy_value(&x, depth + 1, c)?;
+                if x != ScriptValue::Nil {
+                    items.push((ScriptValue::str(&k), x));
+                }
+            }
+            return Ok(ScriptValue::Table(items));
+        }
+        Err(format!("a {} can't be passed to another resource", v.type_name()))
+    }
+
+    fn copy_args(&self, args: &[Value], functions: bool) -> Result<Vec<ScriptValue>, String> {
+        args.iter().enumerate().map(|(i, v)| self.copy_out(v, functions).map_err(|e| format!("argument {}: {e}", i + 1))).collect()
+    }
+
+    fn results<'js>(&self, ctx: &Ctx<'js>, vals: &[ScriptValue]) -> rquickjs::Result<Array<'js>> {
+        let a = Array::new(ctx.clone())?;
+        for (i, v) in vals.iter().enumerate() {
+            a.set(i, self.to_js(ctx, v)?)?;
+        }
+        Ok(a)
+    }
+}
+
+/// What copying one value out may still take, and what it recognizes.
+struct Copying<'js> {
+    budget: usize,
+    functions: bool,
+    protos: Option<(Object<'js>, Object<'js>)>,
+}
+
+impl<'js> Copying<'js> {
+    fn take(&mut self) -> Result<(), String> {
+        self.budget = self.budget.checked_sub(1).ok_or_else(|| format!("values hold more than {MAX_ENTRIES} entries in all"))?;
         Ok(())
     }
-    if let Some(a) = v.as_array() {
-        let mut items = Vec::new();
-        for (i, x) in a.iter::<Value>().enumerate() {
-            let x = x.map_err(|e| e.to_string())?;
-            take(budget)?;
-            let c = copy_out(&x, depth + 1, budget)?;
-            if c != ScriptValue::Nil {
-                items.push((ScriptValue::Int(i as i64 + 1), c));
-            }
-        }
-        return Ok(ScriptValue::Table(items));
-    }
-    if let Some(o) = v.as_object() {
-        let mut items = Vec::new();
-        for pair in o.props::<String, Value>() {
-            let (k, x) = pair.map_err(|e| e.to_string())?;
-            take(budget)?;
-            let c = copy_out(&x, depth + 1, budget)?;
-            if c != ScriptValue::Nil {
-                items.push((ScriptValue::str(&k), c));
-            }
-        }
-        return Ok(ScriptValue::Table(items));
-    }
-    Err(format!("a {} can't be passed to another resource", v.type_name()))
-}
 
-fn copy_args(args: &[Value]) -> Result<Vec<ScriptValue>, String> {
-    args.iter().enumerate().map(|(i, v)| from_js(v).map_err(|e| format!("argument {}: {e}", i + 1))).collect()
-}
-
-fn results<'js>(ctx: &Ctx<'js>, vals: Vec<ScriptValue>, vectors: bool) -> rquickjs::Result<Array<'js>> {
-    let a = Array::new(ctx.clone())?;
-    for (i, v) in vals.iter().enumerate() {
-        a.set(i, to_js_with(ctx, v, vectors)?)?;
+    /// The vector `a` is: one that came from the game or another script and still has its number of numbers.
+    fn vector(&self, a: &Array<'js>) -> Option<Vector> {
+        let (vector, quat) = self.protos.as_ref()?;
+        let proto = a.as_object().get_prototype()?;
+        let kind = match a.len() {
+            n @ 2..=4 if proto == *vector => n as u8,
+            4 if proto == *quat => 5,
+            _ => return None,
+        };
+        let parts: Vec<f64> = (0..a.len()).map(|i| a.get::<Value>(i).ok().and_then(|v| v.as_number())).collect::<Option<_>>()?;
+        Vector::new(kind, &parts)
     }
-    Ok(a)
 }
 
 /// The prelude's native functions for one resource. They hold the resource weakly: a function kept past
@@ -589,6 +665,20 @@ fn natives<'js>(ctx: &Ctx<'js>, me: &Rc<JsRes>, side: Side) -> rquickjs::Result<
         Ok(())
     })?)?;
 
+    let g = get.clone();
+    n.set("vector_protos", Function::new(ctx.clone(), move |ctx: Ctx<'js>, vector: Object<'js>, quat: Object<'js>| -> rquickjs::Result<()> {
+        let r = g(&ctx)?;
+        *r.vectors.borrow_mut() = Some(VectorProtos { vector: Persistent::save(&ctx, vector), quat: Persistent::save(&ctx, quat) });
+        Ok(())
+    })?)?;
+
+    let g = get.clone();
+    n.set("ref_callers", Function::new(ctx.clone(), move |ctx: Ctx<'js>, note: Function<'js>, find: Function<'js>| -> rquickjs::Result<()> {
+        let r = g(&ctx)?;
+        *r.ref_callers.borrow_mut() = Some((Persistent::save(&ctx, note), Persistent::save(&ctx, find)));
+        Ok(())
+    })?)?;
+
     // Stores `f` under a new engine id from `register`.
     fn keep<'js>(ctx: &Ctx<'js>, r: &JsRes, f: Function<'js>, id: Result<u64, String>) -> rquickjs::Result<u64> {
         let id = id.map_err(|e| err_js(ctx, e))?;
@@ -629,7 +719,7 @@ fn natives<'js>(ctx: &Ctx<'js>, me: &Rc<JsRes>, side: Side) -> rquickjs::Result<
     let g = get.clone();
     n.set("emit", Function::new(ctx.clone(), move |ctx: Ctx<'js>, event: String, args: Rest<Value<'js>>| -> rquickjs::Result<()> {
         let r = g(&ctx)?;
-        let copied = copy_args(&args.0).map_err(|e| fail(&ctx, format!("emit {event}: {e}")))?;
+        let copied = r.copy_args(&args.0, true).map_err(|e| fail(&ctx, format!("emit {event}: {e}")))?;
         r.host.trigger(&event, copied).map_err(|e| fail(&ctx, format!("emit {event}: {e}")))
     })?)?;
 
@@ -642,9 +732,9 @@ fn natives<'js>(ctx: &Ctx<'js>, me: &Rc<JsRes>, side: Side) -> rquickjs::Result<
     let g = get.clone();
     n.set("call_export", Function::new(ctx.clone(), move |ctx: Ctx<'js>, target: String, name: String, args: Rest<Value<'js>>| -> rquickjs::Result<Array<'js>> {
         let r = g(&ctx)?;
-        let copied = copy_args(&args.0).map_err(|e| fail(&ctx, format!("export {target}.{name}: {e}")))?;
+        let copied = r.copy_args(&args.0, true).map_err(|e| fail(&ctx, format!("export {target}.{name}: {e}")))?;
         let out = r.host.call_export(&target, &name, copied).map_err(|e| fail(&ctx, e))?;
-        results(&ctx, out, false)
+        r.results(&ctx, &out)
     })?)?;
 
     let g = get.clone();
@@ -657,7 +747,7 @@ fn natives<'js>(ctx: &Ctx<'js>, me: &Rc<JsRes>, side: Side) -> rquickjs::Result<
     n.set("state_get", Function::new(ctx.clone(), move |ctx: Ctx<'js>, bag: String, key: String| -> rquickjs::Result<Value<'js>> {
         let r = g(&ctx)?;
         match r.host.state_get(&bag, &key) {
-            Some(v) => to_js(&ctx, &v),
+            Some(v) => r.to_js(&ctx, &v),
             None => Ok(Value::new_undefined(ctx.clone())),
         }
     })?)?;
@@ -665,10 +755,7 @@ fn natives<'js>(ctx: &Ctx<'js>, me: &Rc<JsRes>, side: Side) -> rquickjs::Result<
     let g = get.clone();
     n.set("state_set", Function::new(ctx.clone(), move |ctx: Ctx<'js>, bag: String, key: String, value: Value<'js>, replicated: bool| -> rquickjs::Result<()> {
         let r = g(&ctx)?;
-        if value.is_object() || value.is_function() {
-            return Err(fail(&ctx, format!("state bag values are null, booleans, numbers or strings in SixM, not a {}", value.type_name())));
-        }
-        let v = from_js(&value).map_err(|e| fail(&ctx, e))?;
+        let v = r.copy_out(&value, false).map_err(|e| fail(&ctx, format!("state {key}: {e}")))?;
         let v = (v != ScriptValue::Nil).then_some(v);
         r.host.state_set(&r.name, &bag, &key, v, replicated).map_err(|e| fail(&ctx, e))
     })?)?;
@@ -720,9 +807,9 @@ fn natives<'js>(ctx: &Ctx<'js>, me: &Rc<JsRes>, side: Side) -> rquickjs::Result<
     let g = get;
     n.set("native", Function::new(ctx.clone(), move |ctx: Ctx<'js>, path: String, args: Rest<Value<'js>>| -> rquickjs::Result<Array<'js>> {
         let r = g(&ctx)?;
-        let copied = copy_args(&args.0).map_err(|e| fail(&ctx, format!("{path}: {e}")))?;
+        let copied = r.copy_args(&args.0, false).map_err(|e| fail(&ctx, format!("{path}: {e}")))?;
         let out = r.host.call_native(&r.name, &path, copied).map_err(|e| fail(&ctx, e))?;
-        results(&ctx, out, true)
+        r.results(&ctx, &out)
     })?)?;
 
     Ok(n)
@@ -771,7 +858,10 @@ impl Foreign for JsRuntime {
             })));
         }
         let context = Context::full(&runtime).map_err(|e| e.to_string())?;
-        let r = Rc::new(JsRes {
+        let r = Rc::new_cyclic(|me| JsRes {
+            me: me.clone(),
+            vectors: RefCell::default(),
+            ref_callers: RefCell::default(),
             name: res.to_string(),
             host,
             limits,
@@ -825,7 +915,7 @@ impl Foreign for JsRuntime {
 
     fn call(&self, res: &str, func: u64, args: Vec<ScriptValue>, source: Source, what: &str) {
         let Some(r) = self.inner.get(res) else { return };
-        if let Err(e) = r.call(func, args, source, self.inner.limits.call) {
+        if let Err(e) = r.call(func, args, source, self.inner.limits.call, false) {
             // A handler that returns a promise is fine; only callers that need a value care.
             if !e.starts_with("it returned a Promise") {
                 r.host.log(res, true, format!("{what}: {e}"));
@@ -859,8 +949,9 @@ impl Foreign for JsRuntime {
                     .map_err(|e| r.describe(ctx, e))?;
                 deferrals.set("done", done).map_err(|e| r.describe(ctx, e))?;
                 let apply = act.clone();
+                let me = r.clone();
                 let handover = Function::new(ctx.clone(), move |ctx: Ctx, data: Value| {
-                    let copied = from_js(&data).map_err(|e| err_js(&ctx, format!("deferrals.handover: {e}")))?;
+                    let copied = me.copy_out(&data, false).map_err(|e| err_js(&ctx, format!("deferrals.handover: {e}")))?;
                     let ScriptValue::Table(pairs) = copied else {
                         return Err(err_js(&ctx, "deferrals.handover needs an object or array"));
                     };
@@ -889,7 +980,19 @@ impl Foreign for JsRuntime {
 
     fn call_export(&self, res: &str, func: u64, args: Vec<ScriptValue>) -> Result<Vec<ScriptValue>, String> {
         let r = self.inner.get(res).ok_or("its resource stopped")?;
-        r.call(func, args, Source::None, self.inner.limits.call)
+        r.call(func, args, Source::None, self.inner.limits.call, false)
+    }
+
+    fn call_ref(&self, res: &str, func: u64, args: Vec<ScriptValue>) -> Result<Vec<ScriptValue>, String> {
+        let r = self.inner.get(res).ok_or("its resource stopped")?;
+        r.call(func, args, Source::None, self.inner.limits.call, true)
+    }
+
+    fn forget_ref(&self, res: &str, func: u64) {
+        if let Some(r) = self.inner.get(res) {
+            let f = r.funcs.borrow_mut().remove(&func);
+            drop(f);
+        }
     }
 
     fn tick(&self, now: u64) {

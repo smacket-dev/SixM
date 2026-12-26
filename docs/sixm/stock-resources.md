@@ -20,12 +20,15 @@ ensure mapmanager
 ensure adminmenu
 # Engine, lights, indicators, siren and /flip:
 ensure vehiclecontrols
+# FiveM's events about deaths and vehicles:
+ensure baseevents
 # Your game type and your map:
 ensure race
 ensure city-track
 ```
 
-`interiors` (loads interiors from your own lists) and `hardcap` are there too. A comment needs a line of its own.
+`interiors` (loads interiors from your own lists), `playernames` (restyles the names over players) and `hardcap` are
+there too. A comment needs a line of its own.
 The dashboard's [Setup page](dashboard.md#setup) adds these resources for you.
 
 Start mapmanager before your game type and map, and spawnmanager before mapmanager, as in FiveM.
@@ -63,7 +66,7 @@ How it differs, and why:
 
 Client exports: `spawnPlayer(spawnIdx or spawn, cb)`, `addSpawnPoint(spawn)` (returns its index),
 `removeSpawnPoint(idx)`, `loadSpawns(json)` (`{"spawns": [...]}` or a bare array), `setAutoSpawn(on)`,
-`setAutoSpawnCallback(fn)`, `forceRespawn()`. Client event: `playerSpawned(spawnInfo)` with `x`, `y`,
+`getAutoSpawn()` (SixM's own), `setAutoSpawnCallback(fn)`, `forceRespawn()`. Client event: `playerSpawned(spawnInfo)` with `x`, `y`,
 `z`, `heading`, `idx`, `model` and `skipFade`. A spawn is `{ x, y, z, heading, model, skipFade }`.
 
 With auto-spawn on, the player is spawned once they are in the world, and again 2 seconds after each
@@ -210,6 +213,43 @@ Server key bindings. Other players see the change when this player drives. See [
 and stand still, and it works once every 5 seconds. Stop the resource, or leave it out, if your game type shouldn't have
 these.
 
+## baseevents
+
+FiveM's events about deaths and vehicles. Each one fires on the player's own game, and on the server with `source` the
+player. As every event from a game, they reach the server scripts that call `RegisterNetEvent('baseevents:...')`.
+
+| Event | Arguments |
+| --- | --- |
+| `baseevents:onPlayerKilled` | `killerId` (server ID), `{ killerType, weaponHash, killerInVeh, killerVehSeat, killerVehName, deathCoords, killerpos }` |
+| `baseevents:onPlayerDied` | `killerType`, `deathCoords`: nobody else did it |
+| `baseevents:onPlayerWasted` | `deathCoords`, after each of the two above |
+| `baseevents:enteredVehicle`, `baseevents:leftVehicle` | `vehicle`, `seat` (-1 is the driver), `displayName`, `netId` |
+
+- **Who killed whom comes from the server** (`sixm:playerDied`). The rest is what the player's game says, and a changed
+  game can make these events up. Scripts that pay or score kills should use `sixm:playerDied(killer, weapon)`
+  ([weapons.md](weapons.md)).
+- Places are lists `{ x, y, z }`. The fields of `onPlayerKilled` are there in lower case as well (`killertype`,
+  `weaponhash`, `killerinveh`...), since scripts use both.
+- `killerType` is 2 for a player and -1 for no killer: SixM can't read ped types.
+- `displayName` and `killerVehName` are the model's hash, such as `0xBC7992D1`: SixM has no list of model names.
+- `vehicle` is a handle of the player's own game, 0 for a car scripts have no handle for. Server scripts use `netId`.
+- `baseevents:enteringVehicle` and `enteringAborted` don't fire: SixM can't tell that a player is on the way to a car.
+
+## playernames
+
+Draws names over the other players within 60 m, and turns SixM's own name tags off while it runs. Without it players see
+SixM's tags. It is a small script to copy and change.
+
+| Setting or export | What it does |
+| --- | --- |
+| `setr playernames_template "[{{id}}] {{name}}"` | What a tag says. Default `{{name}}`. |
+| `setr playernames_distance 60` | How far away names show, 5 to 300 m |
+| `exports.playernames:setTemplate(id, text)` | One player's own text; `nil` goes back |
+| `exports.playernames:setColour(id, r, g, b)` | One player's colour; none goes back to white |
+| `exports.playernames:setVisible(id, false)` | Hides one player's name |
+
+The exports are client side and take server IDs. They aren't FiveM's own `playernames` exports.
+
 ## Callbacks between resources
 
 Exports that take functions (`spawnPlayer(idx, cb)`, `setAutoSpawnCallback`, `registerMessageHook`,
@@ -224,7 +264,8 @@ the resource that passed it.
   player cap, and interior lists, loading per bucket, shared IPLs and full buckets (made-up names), through
   the real resource manager.
 - `cargo test -p sixm-lua-client --test stock`: chat rendering, templates and `/help`, spawn points,
-  `loadSpawns`, auto-spawn after death with a callback, and map spawn points, against the mock game.
+  `loadSpawns`, auto-spawn after death with a callback, map spawn points, `baseevents` and `playernames`, against the
+  mock game.
 - `cargo test -p revived-server --test session stock_chat`: typed lines over the encoded wire reach the
   chat resource and come back to both players; without it the server relays them.
 - A live run (server plus two bots on one PC, one with `--client-scripts on`): the map's spawn point was

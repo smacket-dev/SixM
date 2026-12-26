@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Street race</title>
+<link rel="stylesheet" href="race.css">
+</head>
+<body>
+  <section id="lobby" class="card lobby" hidden>
+    <header><svg class="mark" viewBox="0 0 100 100" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M48 3H71L56 28L25 42ZM19 52L71 29L92 95H9L5 84ZM32 78H68L61 58L39 68Z"/></svg><h1 id="lobby-label"></h1></header>
+    <div class="starting"><span id="lobby-state"></span><b id="lobby-left"></b></div>
+    <div class="caption"><span data-word="racers"></span><span id="lobby-count"></span></div>
+    <ol id="lobby-names"></ol>
+  </section>
+
+  <section id="race" class="card race" hidden>
+    <header><svg class="mark" viewBox="0 0 100 100" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M48 3H71L56 28L25 42ZM19 52L71 29L92 95H9L5 84ZM32 78H68L61 58L39 68Z"/></svg><h1 id="label"></h1></header>
+    <div class="clock" id="clock">0:00.0</div>
+    <div class="facts">
+      <div><span data-word="position"></span><b id="position">-</b></div>
+      <div><span data-word="lap"></span><b id="lap">-</b></div>
+      <div><span data-word="checkpoint"></span><b id="checkpoint">-</b></div>
+    </div>
+    <div class="track"><div class="fill" id="progress"></div></div>
+    <div class="laps" id="laps" hidden>
+      <div><span data-word="last"></span><b id="last">-</b></div>
+      <div><span data-word="best"></span><b id="best">-</b></div>
+    </div>
+    <ol id="standings"></ol>
+  </section>
+
+  <div id="count" class="count" hidden></div>
+
+  <section id="results" class="card results" hidden>
+    <header><svg class="mark" viewBox="0 0 100 100" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M48 3H71L56 28L25 42ZM19 52L71 29L92 95H9L5 84ZM32 78H68L61 58L39 68Z"/></svg><h1><span data-word="results"></span></h1><span id="results-label" class="where"></span></header>
+    <table>
+      <thead><tr><th></th><th data-word="driver"></th><th data-word="time"></th><th data-word="best"></th></tr></thead>
+      <tbody id="results-rows"></tbody>
+    </table>
+    <footer><span id="record"></span><span data-word="returning"></span></footer>
+  </section>
+<script src="race.js"></script>
+</body>
+</html>

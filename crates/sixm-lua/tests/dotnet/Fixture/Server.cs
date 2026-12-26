@@ -156,6 +156,72 @@ namespace Fixture
             Debug.WriteLine($"jail {API.IsEntityPositionFrozen(ped)} {API.GetVehiclePedIsIn(ped, false)} {API.GetEntityModel(ped)}");
         }
 
+        public delegate double Pricing(string item, int count);
+
+        [Command("values")]
+        private void Values()
+        {
+            dynamic r = Exports["user_lua"].spot();
+            Vector3 at = r.at;
+            Debug.WriteLine($"vector {at} {at == new Vector3(1.5f, 2, 3)} {r.turn is Quaternion} {r.turn.W} {r.list[0] is Vector2}");
+            Debug.WriteLine($"lua sees {Exports["user_lua"].kind(at)} {Exports["user_lua"].kind(new Vector4(1, 2, 3, 4))} {Exports["user_lua"].kind(new Quaternion(0, 0, 0, 1))}");
+            GlobalState["shop"] = new { name = "Ammo", at, items = new[] { "a", "b" } };
+            var shop = GlobalState["shop"];
+            Debug.WriteLine($"state {shop.name} {shop.at.X} {shop.items.Count}");
+            try { GlobalState["bad"] = new { f = new Action(() => { }) }; } catch (SixMException e) { Debug.WriteLine(e.Message.Split('\n')[0]); }
+            try { API.TriggerClientEvent("x", 1, new Action(() => { })); } catch (SixMException e) { Debug.WriteLine(e.Message.Split('\n')[0]); }
+        }
+
+        [Command("callbacks")]
+        private void Callbacks()
+        {
+            dynamic? core = null;
+            TriggerEvent("core:getObject", new Action<dynamic>(o => core = o));
+            Debug.WriteLine($"core {core!.money} {core.add(5)} {Exports["user_lua"].getObject().add(1)}");
+            Func<int, int> twice = x => x * 2;
+            Debug.WriteLine($"same {ReferenceEquals(Exports["user_lua"].same(twice), twice)}");
+            Exports["user_lua"].later(new Action<string, Vector2>((what, v) => Debug.WriteLine($"later {what} {v.Y}")));
+            var add = Exports["user_lua"].same(core.add);
+            Debug.WriteLine($"passed on {Exports["user_lua"].isAdd(add)}");
+            Debug.WriteLine($"waits {Exports["user_lua"].call(new Func<int, Task<int>>(async n => { await Delay(20); Debug.WriteLine($"waited {n}"); return n; })) == null}");
+        }
+
+        [Export("price")]
+        private double Price(Pricing p, Func<int, int> twice, CallbackDelegate any) => p("ammo", twice(3)) + (int)any(1, "x")!;
+
+        [Export("maker")]
+        private Func<int, int> Maker(int n) => m => n * m;
+
+        private static CallbackDelegate? _kept;
+
+        [Export("keep")]
+        private void Keep(CallbackDelegate cb) => _kept = cb;
+
+        [Export("use")]
+        private object? Use(CallbackDelegate cb) => cb();
+
+        [Command("many")]
+        private void Many()
+        {
+            for (int i = 0; i < 1000; i++)
+            {
+                int n = i;
+                if ((int)Exports["user_lua"].call(new Func<int, int>(_ => n)) != n) throw new Exception("wrong function");
+            }
+        }
+
+        private string StillHere() => "still here";
+
+        [Command("again")]
+        private void Again()
+        {
+            for (int i = 0; i < 5000; i++) Exports["user_lua"].stash(new Func<string>(StillHere));
+            Debug.WriteLine($"again {Exports["user_lua"].stashed()}");
+        }
+
+        [Command("kept")]
+        private void Kept() => Debug.WriteLine($"kept {_kept!()}");
+
         [Command("latent")]
         private void Latent()
         {

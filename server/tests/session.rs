@@ -1360,12 +1360,16 @@ mod netevent;
 // SixM v0.4: client scripts sent to players and run there (protocol 6).
 #[path = "session/client_scripts.rs"]
 mod client_scripts;
+#[path = "session/fivem_scripts.rs"]
+mod fivem_scripts; // a shop, a garage and a job as written for FiveM, in every language
 #[path = "session/convars.rs"]
 mod convars; // SixM v0.4: replicated convars (protocol 28)
 
 // SixM v0.4: server scripts' entities, players and routing buckets (FiveM's server natives).
 #[path = "session/script_world.rs"]
 mod script_world;
+#[path = "session/race.rs"]
+mod race; // SixM v0.4/v0.5: resources/street-race, whole races
 #[path = "session/stock_session.rs"]
 mod stock_session;
 // SixM v0.4: the stock chat resource takes players' typed lines.

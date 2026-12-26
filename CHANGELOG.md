@@ -5,6 +5,26 @@
 - SixM waits for game frames or a local player before starting WebView2. This addresses an early memory
   allocation failure seen with VODKA 0.9.1. The loading page and HUD passed a Windows browser test.
   In-game rendering and focus still need verification.
+- Common FiveM scripts run with fewer changes (docs/sixm/scripting.md), **protocol 32** (event 115, packed state values and
+  vectors in script events; protocols 0-31 are refused). Not verified in game.
+  - `#(a - b)` between vectors is the distance, as on FiveM. It was the number of components. `quat`, `dot`, `cross`,
+    `norm`, swizzles such as `.xy`, and vectors in place of coordinates in more functions. `vector_length` still works.
+  - Vectors stay vectors through events, exports and state bags. C# handlers with `dynamic` now get a `Vector3` with `X`,
+    `Y` and `Z` where they got an object with `x`, `y` and `z`.
+  - Tables in state bags, up to 8 KiB a value, and `Entity(handle).state` writes from server JavaScript and C#.
+  - Functions passed in exports and local events work between Lua, JavaScript and C#.
+  - Client scripts keep KVP on the player's PC, per server and resource.
+  - `IsControlJustPressed(0, 38)` and its relatives read the key a FiveM control number stands for, and client scripts get
+    `GetDistanceBetweenCoords` and `Vdist`.
+- A playable street race made only of scripts, `resources/street-race` (docs/sixm/race.md). Join at its marker or with
+  `/race`, race in a server-made car through checkpoints the server decides, with positions and lap times on screen. Several
+  races run at once without seeing each other. Routes are JSON files; `/racerecord` makes one by driving it. No protocol
+  change. Not verified in game.
+- New stock resources: `baseevents`, FiveM's events about deaths, kills and vehicles, and `playernames`, names over players that
+  a server can restyle (docs/sixm/stock-resources.md). Not verified in game.
+- Client scripts can read the peds of other players the game shows (`GetPlayerPed(player)`), and get `SixM.GetPedSeat`
+  and `SixM.ShowNameTags`. `IsPedInAnyVehicle` is now true in the game's own cars too. All scripts get `GetNumResources` and
+  `GetResourceByFindIndex`.
 - Vehicles, peds and props that server scripts create now appear in the players' games (docs/sixm/entity-sync.md). No
   protocol change. Each game shows those within 300 m, a few per frame, and follows their owner. A vehicle belongs to
   whoever drives it, and an entity far from its owner goes to a player near it. A script's move is repeated until it is seen.

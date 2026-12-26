@@ -45,6 +45,7 @@ Every SixM screen uses the colours above and the split six:
 | Text box for scripts | `client/src/overlay/text_box.rs` (layout, mark) and `text_box_win.rs` (colours) |
 | Web dashboard | `server/src/dashboard/web/` (mark and wordmark inline, trademark line in the footer) |
 | Admin menu | `resources/[sixm]/adminmenu/html/` |
+| Street race HUD | `resources/street-race/html/` |
 | Example HUD and loading screen | `resources/hud-example/html/`, `resources/loading-example/html/`. Server owners replace these with their own look. |
 
 Rebuild `tags.gfx` with `client/src/overlay/nametags/build.py` after changing Main.hx.

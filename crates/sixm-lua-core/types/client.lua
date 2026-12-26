@@ -875,6 +875,76 @@ function World3dToScreen2d(worldX, worldY, worldZ) end
 ---@param defaultParameter string
 function RegisterKeyMapping(commandString, description, defaultMapper, defaultParameter) end
 
+---@param padIndex number
+---@param control number
+---@return boolean
+function IsControlPressed(padIndex, control) end
+
+---@param padIndex number
+---@param control number
+---@return boolean
+function IsControlJustPressed(padIndex, control) end
+
+---@param padIndex number
+---@param control number
+---@return boolean
+function IsControlReleased(padIndex, control) end
+
+---@param padIndex number
+---@param control number
+---@return boolean
+function IsControlJustReleased(padIndex, control) end
+
+---SixM can't take controls away from the game, so these read the same as those above.
+---@param padIndex number
+---@param control number
+---@return boolean
+function IsDisabledControlPressed(padIndex, control) end
+
+---@param padIndex number
+---@param control number
+---@return boolean
+function IsDisabledControlJustPressed(padIndex, control) end
+
+---@param padIndex number
+---@param control number
+---@return boolean
+function IsDisabledControlReleased(padIndex, control) end
+
+---@param padIndex number
+---@param control number
+---@return boolean
+function IsDisabledControlJustReleased(padIndex, control) end
+
+---@param x1 number
+---@param y1 number
+---@param z1 number
+---@param x2 number
+---@param y2 number
+---@param z2 number
+---@param useZ boolean
+---@return number
+function GetDistanceBetweenCoords(x1, y1, z1, x2, y2, z2, useZ) end
+
+---@param x1 number
+---@param y1 number
+---@param z1 number
+---@param x2 number
+---@param y2 number
+---@param z2 number
+---@return number
+function Vdist(x1, y1, z1, x2, y2, z2) end
+
+---The distance squared.
+---@param x1 number
+---@param y1 number
+---@param z1 number
+---@param x2 number
+---@param y2 number
+---@param z2 number
+---@return number
+function Vdist2(x1, y1, z1, x2, y2, z2) end
+
 ---A JSON message to this resource's page.
 ---@param message any
 ---@return boolean
@@ -1098,6 +1168,15 @@ function SixM.StopSpectating() end
 ---SixM v0.2 (protocol 25): long guns carried on this player's back, for everyone (on unless a resource hides them).
 ---@param toggle boolean
 function SixM.ShowBackWeapons(toggle) end
+
+---SixM v0.4: what a player's ped sits in, null on foot. `vehicle` is 0 for a car scripts have no handle for; `seat` is -1 for the driver.
+---@param ped number
+---@return { vehicle: number, seat?: number, model: number }|nil
+function SixM.GetPedSeat(ped) end
+
+---SixM v0.4: SixM's own name tags over other players (on unless a resource hides them).
+---@param toggle boolean
+function SixM.ShowNameTags(toggle) end
 
 ---The server ID being watched, 0 for none.
 ---@return number

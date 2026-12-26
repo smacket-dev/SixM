@@ -300,6 +300,10 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
     // player didn't accept must not get to show pages in the game.
     let (alog, astop, adir) = (log.clone(), stop.clone(), dir.clone());
     let proven = move |key: [u8; 32]| {
+        // SixM v0.4: resources' key-value stores are kept per server.
+        if let Ok(mut k) = crate::sixm::scripts::SERVER_KEY.lock() {
+            *k = Some(key);
+        }
         // SixM v0.6: screenshots and crash reports (client/src/sixm/uploads.rs).
         if let Ok(mut s) = crate::sixm::uploads::SERVER.lock() {
             *s = Some(server);
@@ -347,7 +351,7 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
         let mut scripts = crate::sixm::scripts::Scripts::new(Some(cache)).with_overlay(cfg.overlay);
         // Key bindings for script key mappings are the player's, kept beside the menu's settings.
         if let Some(dir) = crate::sixm::names::appdata_dir() {
-            scripts = scripts.with_key_bindings(dir.join("key-bindings.tsv"));
+            scripts = scripts.with_key_bindings(dir.join("key-bindings.tsv")).with_kvp(dir.join("kvp"));
         }
         // SixM v0.6: crash reports are offered on join only as the player chose (crash_reports in sixm.toml).
         if let Some(r) = crate::sixm::crash::reports() {

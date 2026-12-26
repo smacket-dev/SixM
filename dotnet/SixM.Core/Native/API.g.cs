@@ -32,6 +32,12 @@ namespace CitizenFX.Core.Native
         public static string? GetInvokingResource() => Native.Invoke<string?>("GetInvokingResource", System.Array.Empty<object?>());
         /// <remarks>From shared.d.ts: <c>GetResourceState(resourceName: string): 'started' | 'starting' | 'stopping' | 'stopped'</c></remarks>
         public static string GetResourceState(string resourceName) => Native.Invoke<string>("GetResourceState", new object?[] { resourceName });
+        /// <summary>How many resources run on this side.</summary>
+        /// <remarks>From shared.d.ts: <c>GetNumResources(): number</c></remarks>
+        public static int GetNumResources() => Native.Invoke<int>("GetNumResources", System.Array.Empty<object?>());
+        /// <summary>The name of running resource `index`, counted from 0 in the order of names.</summary>
+        /// <remarks>From shared.d.ts: <c>GetResourceByFindIndex(index: number): string | null</c></remarks>
+        public static string? GetResourceByFindIndex(object index) => Native.Invoke<string?>("GetResourceByFindIndex", new object?[] { index });
         /// <remarks>From shared.d.ts: <c>GetGameTimer(): number</c></remarks>
         public static int GetGameTimer() => Native.Invoke<int>("GetGameTimer", System.Array.Empty<object?>());
         /// <remarks>From shared.d.ts: <c>LoadResourceFile(resourceName: string, fileName: string): string | null</c></remarks>

@@ -1,0 +1,52 @@
+/* Street race HUD. The page is transparent: only what's drawn here covers the game. */
+/* SixM colours: docs/sixm/branding/BRANDING.md. Replace them with your server's own look. */
+:root { --ink: #ffffff; --muted: #bdc1d1; --dim: linear-gradient(110deg, #532539a8, transparent 70%), rgba(17, 19, 30, .82); --card: rgba(25, 29, 44, .96); --line: rgba(255, 255, 255, .08); --accent: #ff8658; --good: #6fe3c1; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; font: 15px/1.35 "Segoe UI", system-ui, sans-serif; color: var(--ink); user-select: none; }
+b, .clock, td, li { font-variant-numeric: tabular-nums; }
+ol { list-style: none; margin: 0; padding: 0; }
+
+.card { position: absolute; padding: 14px 16px; border-radius: 10px; background: var(--dim); border: 1px solid var(--line); }
+.lobby, .race { top: 28px; right: 28px; width: 290px; }
+header { display: flex; align-items: center; gap: 9px; }
+.mark { width: 18px; height: 18px; flex: none; }
+h1 { margin: 0; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.starting { display: flex; justify-content: space-between; align-items: baseline; margin: 12px 0; }
+.starting b { font-size: 26px; font-weight: 650; }
+.caption { display: flex; justify-content: space-between; color: var(--muted); font-size: 13px; padding-top: 10px; border-top: 1px solid var(--line); }
+#lobby-names li { padding-top: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.clock { margin: 8px 0 10px; font-size: 38px; line-height: 1; font-weight: 650; }
+.facts, .laps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.laps { grid-template-columns: repeat(2, 1fr); margin-top: 10px; }
+.facts span, .laps span { display: block; font-size: 12px; color: var(--muted); }
+.facts b { font-size: 19px; font-weight: 600; }
+.laps b { font-weight: 600; }
+.track { height: 5px; margin-top: 10px; border-radius: 3px; background: rgba(255, 255, 255, .14); overflow: hidden; }
+.fill { height: 100%; width: 0; background: var(--accent); transition: width .25s ease-out; }
+#standings { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--line); }
+#standings li { display: grid; grid-template-columns: 22px 1fr auto; gap: 6px; padding: 3px 0; color: var(--muted); }
+#standings .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#standings .me { color: var(--ink); font-weight: 650; }
+#standings .me .place { color: var(--accent); }
+.done { color: var(--good); }
+
+.count { position: absolute; top: 24%; left: 0; right: 0; text-align: center; font-size: 132px; line-height: 1; font-weight: 750; text-shadow: 0 3px 22px rgba(0, 0, 0, .55); }
+.count.words { font-size: 54px; }
+.count.go { color: var(--accent); }
+
+.results { top: 50%; left: 50%; transform: translate(-50%, -50%); width: 560px; padding: 20px 22px; background: var(--card); }
+.results .mark { width: 22px; height: 22px; }
+.results h1 { font-size: 20px; }
+.results .where { margin-left: auto; color: var(--muted); }
+table { width: 100%; margin: 14px 0; border-collapse: collapse; }
+th { text-align: left; font-size: 12px; font-weight: 500; color: var(--muted); padding: 0 8px 6px; }
+td { padding: 7px 8px; border-top: 1px solid var(--line); }
+td:first-child, th:first-child { width: 34px; }
+td.name { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+tr.me td { background: rgba(255, 134, 88, .14); font-weight: 650; }
+tr.me td:first-child { color: var(--accent); }
+td.dnf { color: var(--muted); }
+footer { display: flex; justify-content: space-between; gap: 16px; font-size: 13px; color: var(--muted); }

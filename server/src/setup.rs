@@ -51,6 +51,8 @@ stock! {
     "mapmanager", true, "Game types, maps and rounds": ["fxmanifest.lua", "client.lua", "server.lua"];
     "adminmenu", true, "The in-game admin menu (F2)": ["fxmanifest.lua", "client.lua", "server.lua", "html/index.html", "html/menu.css", "html/menu.js"];
     "vehiclecontrols", true, "Engine, lights, indicators, siren and /flip": ["fxmanifest.lua", "client.lua"];
+    "baseevents", true, "Tells scripts about deaths and vehicles, as FiveM's baseevents": ["fxmanifest.lua", "client.lua", "server.lua"];
+    "playernames", false, "Names over players drawn by a script, so you can restyle them": ["fxmanifest.lua", "client.lua", "server.lua"];
     "interiors", false, "Loads interiors from your own lists (brings no map data)": ["fxmanifest.lua", "server.lua"];
     "hardcap", false, "Refuses players when the server is full instead of queueing them": ["fxmanifest.lua", "server.lua"];
 }
