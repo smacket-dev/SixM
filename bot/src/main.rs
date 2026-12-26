@@ -1010,7 +1010,12 @@ fn main() -> ExitCode {
     let mut voice_heard: std::collections::BTreeMap<u8, u64> = Default::default();
     let (mut voice_level, mut voice_level_n, mut next_voice_log) = (0f32, 0u32, 0u64);
     let mut client_scripts = args.client_scripts.clone().map(|cache| {
-        sixm_lua_client::ClientScripts::new(sixm_lua_client::Limits::default(), Box::new(bot_game.clone()), cache)
+        let kvp = cache.as_ref().map(|dir| dir.join("kvp"));
+        let scripts = sixm_lua_client::ClientScripts::new(sixm_lua_client::Limits::default(), Box::new(bot_game.clone()), cache);
+        match kvp {
+            Some(dir) => scripts.with_kvp(dir),
+            None => scripts,
+        }
     });
     let (mut next_state, mut counter) = (0u64, 0i64);
     let mut snaps = 0u64;
@@ -1130,6 +1135,9 @@ fn main() -> ExitCode {
         match sock.dial_poll(to) {
             Some(Dialed::Ready { key, from }) => {
                 route.borrow_mut().answered(from);
+                if let Some(s) = client_scripts.as_mut() {
+                    s.set_server(Some(key));
+                }
                 log(format!("server key {} ({})", revived_net::proto::fingerprint(&key), revived_net::proto::hex32(&key)));
             }
             Some(Dialed::Changed { expected, key }) => {

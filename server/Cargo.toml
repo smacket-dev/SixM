@@ -34,6 +34,7 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_
 libc = "0.2"
 
 [dev-dependencies]
+sixm-dotnet = { path = "../crates/sixm-dotnet" }
 sixm-lua-client = { path = "../crates/sixm-lua-client" }
 sixm-relay = { path = "../crates/sixm-relay" }
 serde_json = "1" # reads what pages are sent

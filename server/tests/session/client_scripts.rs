@@ -53,24 +53,28 @@ pub(super) struct Setup {
     pub(super) console: Console<LuaRuntime>,
     s: Scripting,
     res: std::path::PathBuf,
+    /// Where the players stand.
+    pub(super) at: PlayerState,
 }
 
 fn setup() -> Setup {
     setup_with(&[("fxmanifest.lua", MANIFEST), ("shared.lua", SHARED), ("server.lua", SERVER), ("client.lua", CLIENT)])
 }
 
-pub(super) fn setup_with(files: &[(&str, &str)]) -> Setup {
+pub(super) fn setup_with<T: AsRef<[u8]>>(files: &[(&str, T)]) -> Setup {
     setup_as(files, Config::default())
 }
 
-pub(super) fn setup_as(files: &[(&str, &str)], config: Config) -> Setup {
+pub(super) fn setup_as<T: AsRef<[u8]>>(files: &[(&str, T)], config: Config) -> Setup {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!("sixm-clientscripts-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&dir);
     let res = dir.join("resources/demo");
     std::fs::create_dir_all(&res).unwrap();
     for (f, t) in files {
-        std::fs::write(res.join(f), t).unwrap();
+        let to = res.join(f);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, t).unwrap();
     }
     // A server-only resource is never sent.
     let only = dir.join("resources/serveronly");
@@ -84,7 +88,7 @@ pub(super) fn setup_as(files: &[(&str, &str)], config: Config) -> Setup {
     assert_eq!(console.run(Source::Console, "ensure serveronly"), ["started serveronly"]);
     let mut w = World::new(config);
     let s = Scripting::attach(&mut w.server);
-    Setup { w, console, s, res }
+    Setup { w, console, s, res, at: here() }
 }
 
 impl Setup {
@@ -106,7 +110,8 @@ pub(super) fn run(st: &mut Setup, clients: &mut [(usize, usize, ClientScripts)],
     let mut server_log = Vec::new();
     let mut client_logs = vec![Vec::new(); clients.len()];
     for _ in 0..steps {
-        st.w.step(|_, _| Some(here()));
+        let at = st.at;
+        st.w.step(|_, _| Some(at));
         for l in std::mem::take(&mut st.w.server.log) {
             st.s.player_event(&mut st.console, &l);
         }

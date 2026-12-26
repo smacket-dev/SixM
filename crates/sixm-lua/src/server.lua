@@ -1,7 +1,7 @@
 -- SixM server-side Lua prelude: what only server scripts have. Runs after the shared prelude
 -- (crates/sixm-lua-core/src/prelude.lua). Written from FiveM's public documentation only.
 local N, H = ...
-local tostring, tonumber = tostring, tonumber
+local tostring, tonumber, type = tostring, tonumber, H.type
 
 RegisterServerEvent = RegisterNetEvent
 

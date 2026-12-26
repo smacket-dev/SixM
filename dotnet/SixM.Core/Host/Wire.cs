@@ -13,7 +13,7 @@ namespace CitizenFX.Core.Host
 {
     internal static class Kind
     {
-        public const byte Init = 1, Load = 2, Call = 3, Tick = 4, Reply = 5, Connecting = 6, Stop = 7, Collect = 8;
+        public const byte Init = 1, Load = 2, Call = 3, Tick = 4, Reply = 5, Connecting = 6, Stop = 7, Collect = 8, CallRef = 9;
         public const byte Done = 20, Fail = 21, Request = 22, Log = 23;
     }
 
@@ -21,7 +21,7 @@ namespace CitizenFX.Core.Host
     {
         public const byte On = 1, Off = 2, RegisterNet = 3, Emit = 4, Export = 5, CallExport = 6, RegisterCommand = 7,
             StateGet = 8, StateSet = 9, AddStateHandler = 10, Natives = 11, Native = 12, OnConnecting = 13,
-            ConnectingAction = 14, LoadFile = 15, AddConvarHandler = 16;
+            ConnectingAction = 14, LoadFile = 15, AddConvarHandler = 16, CallRef = 17;
     }
 
     /// <summary>Writes one frame body.</summary>
@@ -31,6 +31,7 @@ namespace CitizenFX.Core.Host
         public const int MaxEntries = 65536;
         private readonly MemoryStream _b = new MemoryStream();
         private int _entries = MaxEntries;
+        private readonly List<ulong> _given = new();
 
         public FrameWriter(byte kind) => _b.WriteByte(kind);
 
@@ -47,10 +48,18 @@ namespace CitizenFX.Core.Host
             for (int i = 0; i < vs.Count; i++)
             {
                 try { Value(vs[i], 0); }
-                catch (ArgumentException e) { throw new ArgumentException($"argument {i + 1}: {e.Message}", e); }
+                catch (Exception e)
+                {
+                    // The frame isn't sent, so nobody will hold its functions.
+                    foreach (var id in _given) Functions.Forget(id);
+                    if (e is ArgumentException) throw new ArgumentException($"argument {i + 1}: {e.Message}", e);
+                    throw;
+                }
             }
             return this;
         }
+
+        private FrameWriter F32(float v) { Span<byte> s = stackalloc byte[8]; System.Buffers.Binary.BinaryPrimitives.WriteDoubleLittleEndian(s, v); _b.Write(s); return this; }
 
         private void Take()
         {
@@ -58,7 +67,8 @@ namespace CitizenFX.Core.Host
         }
 
         /// <summary>Copies a C# value: null, booleans, numbers, strings, byte arrays, vectors, players,
-        /// dictionaries, lists and plain objects (their public properties). Delegates and tasks can't cross.</summary>
+        /// delegates (called back here), dictionaries, lists and plain objects (their public properties). Tasks
+        /// can't cross.</summary>
         public void Value(object? v, int depth)
         {
             switch (v)
@@ -80,11 +90,20 @@ namespace CitizenFX.Core.Host
                 case char c: U8(5); Text(c.ToString()); return;
                 case byte[] bytes: U8(5); Blob(bytes); return;
                 case Enum e: U8(3); I64(System.Convert.ToInt64(e)); return;
-                case Vector3 v3: Pairs(new object?[] { "x", v3.X, "y", v3.Y, "z", v3.Z }, depth); return;
-                case Vector2 v2: Pairs(new object?[] { "x", v2.X, "y", v2.Y }, depth); return;
-                case Vector4 v4: Pairs(new object?[] { "x", v4.X, "y", v4.Y, "z", v4.Z, "w", v4.W }, depth); return;
+                case Vector2 v2: U8(7).U8(2).F32(v2.X).F32(v2.Y); return;
+                case Vector3 v3: U8(7).U8(3).F32(v3.X).F32(v3.Y).F32(v3.Z); return;
+                case Vector4 v4: U8(7).U8(4).F32(v4.X).F32(v4.Y).F32(v4.Z).F32(v4.W); return;
+                case Quaternion q: U8(7).U8(5).F32(q.X).F32(q.Y).F32(q.Z).F32(q.W); return;
+                case Entity en: U8(3); I64(en.Handle); return;
                 case Player p: U8(3); I64(long.TryParse(p.Handle, out var h) ? h : 0); return;
-                case Delegate: throw new ArgumentException("a function can't be passed to another resource (only null, booleans, numbers, strings, lists, dictionaries and objects can)");
+                case Delegate d when Functions.HostId(d) is ulong host: U8(8).U8(1).U64(host); return;
+                case Delegate d:
+                    {
+                        var (id, isNew) = Functions.Give(d);
+                        if (isNew) _given.Add(id);
+                        U8(8).U8(0).U64(id);
+                        return;
+                    }
                 case Task: throw new ArgumentException("a Task can't be passed to another resource (await it first)");
             }
             if (depth >= MaxDepth) throw new ArgumentException($"values nest deeper than {MaxDepth} levels (or refer to themselves)");
@@ -95,10 +114,10 @@ namespace CitizenFX.Core.Host
                 Pairs(items, depth);
                 return;
             }
-            if (v is IDictionary d)
+            if (v is IDictionary map)
             {
                 var items = new List<object?>();
-                foreach (DictionaryEntry kv in d) { items.Add(kv.Key); items.Add(kv.Value); }
+                foreach (DictionaryEntry kv in map) { items.Add(kv.Key); items.Add(kv.Value); }
                 Pairs(items, depth);
                 return;
             }
@@ -200,6 +219,7 @@ namespace CitizenFX.Core.Host
         public long I64() => System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(Take(8));
         public byte[] Blob() => Take((int)U32()).ToArray();
         public string Text() => Encoding.UTF8.GetString(Blob());
+        private float F() => (float)System.Buffers.Binary.BinaryPrimitives.ReadDoubleLittleEndian(Take(8));
 
         public List<object?> Values(bool rawStrings = false)
         {
@@ -214,7 +234,8 @@ namespace CitizenFX.Core.Host
         /// <summary>Strings are <c>string</c> (or <c>byte[]</c> if not UTF-8), whole numbers <c>int</c> when
         /// they fit (else <c>long</c>), other numbers <c>double</c>. Tables keyed exactly 1..n (and empty
         /// ones) are <c>List&lt;object&gt;</c>; others are <c>ExpandoObject</c>s with string keys, so
-        /// <c>dynamic</c> reads their fields.</summary>
+        /// <c>dynamic</c> reads their fields. Vectors are <c>Vector2</c>, <c>Vector3</c>, <c>Vector4</c> or
+        /// <c>Quaternion</c>, functions <c>CallbackDelegate</c> (this resource's own come back as they were).</summary>
         public object? Value(bool rawStrings = false)
         {
             switch (U8())
@@ -266,6 +287,20 @@ namespace CitizenFX.Core.Host
                         }
                         return o;
                     }
+                case 7:
+                    {
+                        byte kind = U8();
+                        float x = F(), y = F();
+                        switch (kind)
+                        {
+                            case 2: return new Vector2(x, y);
+                            case 3: return new Vector3(x, y, F());
+                            case 4: return new Vector4(x, y, F(), F());
+                            case 5: return new Quaternion(x, y, F(), F());
+                            default: throw new InvalidDataException("unknown vector kind");
+                        }
+                    }
+                case 8: return U8() == 0 ? Functions.Own(U64()) : Functions.Hold(U64());
                 default: throw new InvalidDataException("unknown value tag");
             }
         }

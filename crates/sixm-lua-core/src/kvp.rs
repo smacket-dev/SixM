@@ -48,7 +48,8 @@ const BATCH_IMAGE_BYTES: usize = 256 * 1024;
 
 /// Buffered `_NO_SYNC` bytes that force a flush.
 const PENDING_FLUSH: usize = 1024 * 1024;
-/// The log is compacted once it is this much bigger than twice the live records.
+/// The log is compacted once it is this much bigger than twice the live records (less for small stores). That waits for
+/// the disk, so stores whose writes don't wait do it less often.
 const COMPACT_SLACK: u64 = 1024 * 1024;
 
 /// How much one resource may store.
@@ -64,11 +65,29 @@ pub struct KvpLimits {
     pub entries: usize,
     /// Most find handles one resource may have open.
     pub finds: usize,
+    /// Most bytes all resources' files in one folder may take together (`None`: no such limit).
+    pub folder: Option<u64>,
+    /// Plain writes wait for the disk. Without it they wait only for the operating system: they outlive a crash of
+    /// this process, but the newest may be lost with the power.
+    pub wait_for_disk: bool,
+}
+
+impl KvpLimits {
+    /// For the player's PC: the server decides what is stored there, and the game's thread stores it.
+    pub const CLIENT: Self = Self {
+        key: 1024,
+        value: 256 * 1024,
+        total: 1024 * 1024,
+        entries: 10_000,
+        finds: 64,
+        folder: Some(16 * 1024 * 1024),
+        wait_for_disk: false,
+    };
 }
 
 impl Default for KvpLimits {
     fn default() -> Self {
-        Self { key: 1024, value: 1024 * 1024, total: 16 * 1024 * 1024, entries: 100_000, finds: 64 }
+        Self { key: 1024, value: 1024 * 1024, total: 16 * 1024 * 1024, entries: 100_000, finds: 64, folder: None, wait_for_disk: true }
     }
 }
 
@@ -81,7 +100,7 @@ pub enum KvpValue {
 }
 
 impl KvpValue {
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         match self {
             KvpValue::Str(s) => s.len(),
             KvpValue::Int(_) | KvpValue::Float(_) => 4,
@@ -632,8 +651,10 @@ impl KvpStore {
             let dir = self.path.parent().unwrap_or(Path::new("."));
             std::fs::create_dir_all(dir).map_err(what)?;
             let mut f = OpenOptions::new().read(true).write(true).create_new(true).open(&self.path).map_err(what)?;
-            f.write_all(MAGIC).and_then(|()| f.sync_all()).map_err(what)?;
-            sync_dir(dir);
+            f.write_all(MAGIC).and_then(|()| if self.limits.wait_for_disk { f.sync_all() } else { Ok(()) }).map_err(what)?;
+            if self.limits.wait_for_disk {
+                sync_dir(dir);
+            }
             self.file = Some(f);
             self.log_len = HEADER;
         }
@@ -641,7 +662,7 @@ impl KvpStore {
         let r = (|| {
             io::Seek::seek(f, io::SeekFrom::Start(self.log_len))?;
             f.write_all(bytes)?;
-            f.sync_data()
+            if self.limits.wait_for_disk { f.sync_data() } else { Ok(()) }
         })();
         match r {
             Ok(()) => {
@@ -660,7 +681,7 @@ impl KvpStore {
 
     fn needs_compaction(&self) -> bool {
         let live: u64 = self.map.iter().map(|(k, v)| 8 + 4 + k.len() as u64 + v.len() as u64).sum::<u64>() + HEADER;
-        self.file.is_some() && self.log_len > 2 * live + COMPACT_SLACK
+        self.file.is_some() && self.log_len > 2 * live + COMPACT_SLACK.min(self.limits.total as u64 / if self.limits.wait_for_disk { 16 } else { 4 })
     }
 
     /// Rewrites the log with only the live keys: to a temporary file, synced, then renamed over.
@@ -705,6 +726,11 @@ impl KvpStore {
             }
         }
     }
+}
+
+/// Bytes the stores in `dir` take on disk, without those `skip` names (by resource).
+pub(crate) fn folder_bytes(dir: &Path, skip: impl Fn(&std::ffi::OsStr) -> bool) -> u64 {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| !skip(&f.file_name())).filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum()
 }
 
 fn tmp_path(path: &Path) -> PathBuf {
@@ -843,7 +869,7 @@ mod tests {
     #[test]
     fn limits_refuse_writes_and_change_nothing() {
         let d = dir("limits");
-        let limits = KvpLimits { key: 4, value: 8, total: 20, entries: 2, finds: 1 };
+        let limits = KvpLimits { key: 4, value: 8, total: 20, entries: 2, finds: 1, ..Default::default() };
         let (mut st, _) = KvpStore::open(&d, "a", limits).unwrap();
         assert!(st.write(b"", s("x"), true).is_err());
         assert!(st.write(b"toolong", s("x"), true).is_err());

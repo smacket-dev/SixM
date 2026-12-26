@@ -2,7 +2,7 @@
 
 use crate::codec::{Error, Reader, Result, Writer};
 use crate::netevent::{decode_chunk, decode_latent, encode_chunk, encode_latent, ChunkHead, LatentPart};
-use crate::statebag::{decode_key, decode_value, encode_value};
+use crate::statebag::{decode_key, decode_piece, decode_value, encode_value};
 use crate::effects::{valid_clear_radius, valid_ptfx_scale, MAX_FIRE_CHILDREN};
 use crate::anim::{self, EntityRef};
 use crate::mods::{ModEntry, MAX_MODS_PER_MSG};
@@ -52,10 +52,12 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"RVV0");
 /// [`AmbientEntity`] (38 bytes; 60 before).
 /// 31 (SixM v0.4): server scripts act on a player's own game ([`crate::order`]: `PlayerOrder`, `PlayerOrderRefused`;
 /// events 120-121). `State` carries the newest order behind it.
+/// 32 (SixM v0.4): script vectors stay vectors in events ([`crate::netevent::Vector`]) and state bags, and state bags hold
+/// tables and longer strings (`Value::Packed`, in several pieces past [`crate::STATE_CHUNK`] bytes: `StateChunk`; event 115).
 /// The header, Hello (kind 1) and Refuse (kind 4) keep their v0 layout in every version, so a
 /// server can read a Hello of any version and answer it with a Refuse the sender can read
 /// ([`Packet::decode_mismatched`], [`Packet::encode_as`]).
-pub const PROTO: u16 = 31;
+pub const PROTO: u16 = 32;
 /// Largest UDP payload we send or accept.
 pub const MAX_PACKET: usize = 1200;
 /// Header bytes before the reliable part and the body.
@@ -638,6 +640,9 @@ pub enum Event {
     /// SixM v0.2 (protocol 2), s→c: the sender's `StateWrite` for `key` of `bag` was refused (`why`: one of
     /// [`crate::state_refuse`]). The receiver drops its own unconfirmed value for that key.
     StateRefused { bag: BagId, key: String, why: u8 },
+    /// SixM v0.4 (protocol 32), both ways: the next bytes of a large [`Value::Packed`], whose last ones come in the
+    /// `StateSet` or `StateWrite` after it. Only `revived_net::Connection` makes and takes these.
+    StateChunk { data: Vec<u8> },
     /// SixM v0.2 (protocol 4), s→c: player `id` entered the receiver's interest radius. Full-rate snapshots
     /// of it follow. A player is streamed in from its `Join` (or the Welcome roster) until a `StreamOut`.
     StreamIn { id: u8 },
@@ -958,6 +963,7 @@ impl Event {
             Event::StateSet { .. } => 27,
             Event::StateWrite { .. } => 28,
             Event::StateRefused { .. } => 29,
+            Event::StateChunk { .. } => 115,
             Event::StreamIn { .. } => 30,
             Event::StreamOut { .. } => 31,
             Event::StreamPolicy { .. } => 32,
@@ -1373,6 +1379,11 @@ impl Event {
                 w.str(key, crate::MAX_STATE_KEY);
                 encode_value(w, value);
             }
+            Event::StateChunk { data } => {
+                let n = data.len().min(crate::STATE_CHUNK);
+                w.u16(n as u16);
+                w.bytes(&data[..n]);
+            }
             Event::StateRefused { bag, key, why } => {
                 bag.encode(w);
                 w.str(key, crate::MAX_STATE_KEY);
@@ -1446,6 +1457,7 @@ impl Event {
             26 => Event::NetRefused { req: r.u16()?, why: r.u8()? },
             27 => Event::StateSet { bag: BagId::decode(r)?, key: decode_key(r)?, rev: r.u64()?, value: decode_value(r)? },
             28 => Event::StateWrite { bag: BagId::decode(r)?, key: decode_key(r)?, value: decode_value(r)? },
+            115 => Event::StateChunk { data: decode_piece(r)? },
             29 => Event::StateRefused { bag: BagId::decode(r)?, key: decode_key(r)?, why: r.u8()? },
             30 => Event::StreamIn { id: r.u8()? },
             31 => Event::StreamOut { id: r.u8()? },
@@ -2098,6 +2110,7 @@ mod tests {
             Event::StateSet { bag: BagId::Player(3), key: "job".into(), rev: 9, value: None },
             Event::StateWrite { bag: BagId::Entity(NetId { index: 12, gen: 4 }), key: "fuel".into(), value: Some(Value::Float(0.5)) },
             Event::StateRefused { bag: BagId::Global, key: "x".into(), why: crate::state_refuse::READ_ONLY },
+            Event::StateChunk { data: vec![7; crate::STATE_CHUNK] },
             Event::Latent { id: 7, part: LatentPart::First { name: "shop:stock".into(), total: 90_000 }, data: vec![3; 480] },
             Event::Latent { id: u32::MAX, part: LatentPart::More, data: vec![1] },
             Event::Latent { id: 7, part: LatentPart::Cancel, data: vec![] },

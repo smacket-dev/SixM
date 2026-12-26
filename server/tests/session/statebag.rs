@@ -3,6 +3,7 @@
 //! never reaching the slot's next entity, loss and reordering, and builds of the previous protocols refused.
 
 use super::*;
+use revived_net::proto::netevent::{Arg, Vector};
 use revived_net::proto::{net_kind, state_refuse, BagId, Message, NetId, Value, PROTO};
 use revived_net::statebag::{BagFilter, StateView};
 use revived_server::netid::REUSE_DELAY_US;
@@ -328,6 +329,95 @@ fn state_converges_under_loss_and_reordering() {
     assert_eq!(on_server(&w, 0, BagId::Entity(cars[3]), "speed"), None);
 }
 
+/// A table with a vector in it, `bytes` or a little more on the wire.
+fn table(n: i64, bytes: usize) -> Option<Value> {
+    let rows = (0..bytes as i64 / 100).map(|i| (Arg::Int(i + 1), Arg::Str(vec![b'a' + ((n + i) % 26) as u8; 98]))).collect();
+    let v = Value::packed(Arg::Map(vec![
+        (Arg::Str(b"n".to_vec()), Arg::Int(n)),
+        (Arg::Str(b"pos".to_vec()), Arg::Vec(Vector::V3([n as f64, 2.5, -1.0]))),
+        (Arg::Str(b"rows".to_vec()), Arg::Map(rows)),
+    ]));
+    Some(v.unwrap())
+}
+
+/// Tables larger than a packet, from the server and from a player, arrive whole and in order beside small values,
+/// also for someone who joins in the middle.
+#[test]
+fn tables_converge_under_loss_and_reordering() {
+    let mut w = World::new(Config::default());
+    w.loss = 0.2;
+    w.reorder = true;
+    let (a, b) = (w.add(cfg("alice", "")), w.add(cfg("bob", "")));
+    w.run(60);
+    let alice = BagId::Player(id(&w, a));
+    let car = w.server.create_entity(net_kind::VEHICLE, 7, [0.0; 3], w.now).unwrap();
+    let mut late = None;
+    for round in 0..90i64 {
+        // Small and large values of one key take turns: a late piece must never undo a newer value.
+        let shop = if round % 3 == 0 { int(round) } else { table(round, 6000) };
+        w.server.set_state(0, BagId::Global, "shop", shop, true).unwrap();
+        w.server.set_state(0, BagId::Entity(car), "cargo", table(round, 900), true).unwrap();
+        if round % 10 == 0 {
+            write(&mut w, a, alice, "inventory", table(round, 3000));
+        }
+        if round == 40 {
+            late = Some(w.add(cfg("late", "")));
+        }
+        w.run(6);
+    }
+    w.loss = 0.0;
+    w.run(300);
+    assert_eq!(on_server(&w, 0, alice, "inventory"), table(80, 3000));
+    for ci in [a, b, late.unwrap()] {
+        assert_eq!(seen(&w, ci, BagId::Global, "shop"), table(89, 6000), "client {ci}");
+        assert_eq!(seen(&w, ci, BagId::Entity(car), "cargo"), table(89, 900), "client {ci}");
+        assert_eq!(seen(&w, ci, alice, "inventory"), table(80, 3000), "client {ci}");
+    }
+}
+
+/// Everyone gets a copy of what a player writes, so large values have a budget of their own.
+#[test]
+fn large_client_writes_have_a_byte_budget() {
+    let mut w = World::new(Config::default());
+    let a = w.add(cfg("alice", ""));
+    w.run(60);
+    let alice = BagId::Player(id(&w, a));
+    for i in 0..60 {
+        write(&mut w, a, alice, "t", table(i, 7000));
+        w.run(1);
+    }
+    w.run(700);
+    let refused = refusals(&w.clients[a]);
+    assert!((5..=50).contains(&refused.len()) && refused.iter().all(|r| r.2 == state_refuse::RATE), "{refused:?}");
+    // The writer's own copy falls back to what the server holds, and it can write again later.
+    assert_eq!(seen(&w, a, alice, "t"), on_server(&w, 0, alice, "t"));
+    write(&mut w, a, alice, "t", table(99, 7000));
+    w.run(100);
+    assert_eq!(on_server(&w, 0, alice, "t"), table(99, 7000));
+}
+
+/// What a player's own game wrote stays counted against it when it changes routing bucket.
+#[test]
+fn a_bucket_move_does_not_refill_a_players_share_of_its_bag() {
+    let mut w = World::new(Config::default());
+    let a = w.add(cfg("alice", ""));
+    w.run(60);
+    for bucket in 1..=4u8 {
+        let alice = BagId::Player(id(&w, a));
+        for i in 0..3 {
+            write(&mut w, a, alice, &format!("k{bucket}{i}"), table(i, 7000));
+            w.run(120);
+        }
+        let alice = id(&w, a);
+        assert!(w.server.set_player_bucket(alice, bucket, w.now));
+        w.run(120);
+    }
+    let alice = BagId::Player(id(&w, a));
+    let held = (1..=4).flat_map(|b| (0..3).map(move |i| format!("k{b}{i}"))).filter(|k| on_server(&w, 4, alice, k).is_some()).count();
+    assert_eq!(held, 2, "16 KiB of 7 KiB values");
+    w.server.set_state(4, alice, "job", table(1, 7000), true).unwrap();
+}
+
 /// A build of an older protocol (2: state bags without identity proofs; 1: network ids without state bags; 0: SixM
 /// 0.0.91) is refused in its own version with a reason it can show, and never admitted.
 #[test]
@@ -357,6 +447,6 @@ fn older_protocol_builds_are_refused_cleanly() {
     // 19: client mod reports; 20: snapshot deltas; 21: latent events; 22: a Welcome for up to 48 players;
     // 23: the bulk lane; 24: cover, seats and weapon attachments; 25: vehicle lights and guns on the back; 26: pickups;
     // 27: encrypted sessions; 28: replicated convars; 29: the player's game host; 30: up to 128 players, 32 reliable
-    // events in flight).
-    assert_eq!(PROTO, 31);
+    // events in flight; 31: server scripts control players; 32: vectors in events, tables in state bags).
+    assert_eq!(PROTO, 32);
 }

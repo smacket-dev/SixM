@@ -4,7 +4,7 @@
 -- Players are named by their server ID: SixM's PlayerId() and GetPlayerServerId(PlayerId()) are the
 -- same number.
 local N, H = ...
-local tostring, error = tostring, error
+local tostring, error, type = tostring, error, H.type
 
 -- Network events to the server (protocol 5).
 function TriggerServerEvent(name, ...)
@@ -46,11 +46,9 @@ function GetEntityCoords(entity, _alive)
     return vector3(N.coords(entity))
 end
 function SetEntityCoords(entity, x, y, z, _xAxis, _yAxis, _zAxis, _clearArea)
-    if type(x) == 'table' then x, y, z = x.x, x.y, x.z end
     N.set_coords('SetEntityCoords', entity, x, y, z)
 end
 function SetEntityCoordsNoOffset(entity, x, y, z, _xAxis, _yAxis, _zAxis)
-    if type(x) == 'table' then x, y, z = x.x, x.y, x.z end
     N.set_coords('SetEntityCoordsNoOffset', entity, x, y, z)
 end
 GetEntityHeading = N.heading
@@ -205,17 +203,14 @@ function SetModelAsNoLongerNeeded(model) N.release_model(model) end
 -- Spawning. The handle is valid at once; DoesEntityExist turns true once the game has made it (a frame or
 -- two). Entities a resource made are deleted when it stops.
 function CreateVehicle(model, x, y, z, heading, _isNetwork, _netMissionEntity)
-    if type(x) == 'table' then x, y, z, heading = x.x, x.y, x.z, y end
     return N.create(VEHICLE, model, x, y, z, heading)
 end
 function CreatePed(_pedType, model, x, y, z, heading, _isNetwork, _bScriptHostPed)
-    if type(x) == 'table' then x, y, z, heading = x.x, x.y, x.z, y end
     return N.create(PED, model, x, y, z, heading)
 end
 -- SixM v0.2: props. One attached to the player's ped (or to another prop on it, or to another player's ped)
 -- appears on every other player's screen while it hangs there.
 function CreateObject(model, x, y, z, _isNetwork, _netMissionEntity, _doorFlag)
-    if type(x) == 'table' then x, y, z = x.x, x.y, x.z end
     return N.create(OBJECT, model, x, y, z, 0.0)
 end
 CreateObjectNoOffset = CreateObject
@@ -425,9 +420,6 @@ function PlaySoundFrontend(soundId, audioName, audioRef, _p3)
     N.sound_play('PlaySoundFrontend', soundId, audioName, audioRef, 'frontend', nil, nil, nil, false, 0)
 end
 function PlaySoundFromCoord(soundId, audioName, x, y, z, audioRef, isNetwork, range, _p8)
-    if type(x) == 'table' then
-        x, y, z, audioRef, isNetwork, range = x.x, x.y, x.z, y, z, audioRef
-    end
     N.sound_play('PlaySoundFromCoord', soundId, audioName, audioRef, 'coord', x, y, z, isNetwork, range or 0)
 end
 function PlaySoundFromEntity(soundId, audioName, entity, audioRef, isNetwork, _p5)
@@ -437,11 +429,9 @@ end
 -- Map blips (crates/sixm-lua-client/src/game/screen.rs). Handles are numbers from 65536 up. Sprites and
 -- colours are FiveM's numbers; GTA VI draws them with its own blip types and colour styles (see
 -- docs/sixm/scripting.md). Blips a resource made go when it stops.
-local function xyz(x, y, z) if type(x) == 'table' then return x.x, x.y, x.z end return x, y, z end
-function AddBlipForCoord(x, y, z) x, y, z = xyz(x, y, z) return N.blip_add('AddBlipForCoord', 'coord', x, y, z) end
+function AddBlipForCoord(x, y, z) return N.blip_add('AddBlipForCoord', 'coord', x, y, z) end
 function AddBlipForEntity(entity) return N.blip_add('AddBlipForEntity', 'entity', entity) end
 function AddBlipForRadius(x, y, z, radius)
-    if type(x) == 'table' then x, y, z, radius = x.x, x.y, x.z, y end
     return N.blip_add('AddBlipForRadius', 'radius', x, y, z, radius)
 end
 RemoveBlip = N.blip_remove
@@ -451,7 +441,7 @@ RemoveBlip = N.blip_remove
 function RequestIpl(iplName) N.ipl_set('RequestIpl', iplName, true) end
 function RemoveIpl(iplName) N.ipl_set('RemoveIpl', iplName, false) end
 function IsIplActive(iplName) return N.ipl_active(iplName) end
-function GetInteriorAtCoords(x, y, z) x, y, z = xyz(x, y, z) return N.interior_at(x, y, z) end
+function GetInteriorAtCoords(x, y, z) return N.interior_at(x, y, z) end
 function ActivateInteriorEntitySet(interior, entitySetName) N.entity_set('ActivateInteriorEntitySet', interior, entitySetName, true) end
 function DeactivateInteriorEntitySet(interior, entitySetName) N.entity_set('DeactivateInteriorEntitySet', interior, entitySetName, false) end
 function IsInteriorEntitySetActive(interior, entitySetName) return N.entity_set_active(interior, entitySetName) end
@@ -480,7 +470,7 @@ function SetBlipFlashes(blip, toggle) N.blip_set('SetBlipFlashes', blip, 'flashe
 function IsBlipFlashing(blip) return N.blip_get(blip, 'flashes') end
 function SetBlipDisplay(blip, displayId) N.blip_set('SetBlipDisplay', blip, 'display', displayId) end
 function IsBlipShortRange(blip) return N.blip_get(blip, 'short_range') end
-function SetBlipCoords(blip, x, y, z) x, y, z = xyz(x, y, z) N.blip_set('SetBlipCoords', blip, 'coords', x, y, z) end
+function SetBlipCoords(blip, x, y, z) N.blip_set('SetBlipCoords', blip, 'coords', x, y, z) end
 function GetBlipCoords(blip) return vector3(N.blip_get(blip, 'coords')) end
 GetBlipInfoIdCoord = GetBlipCoords
 function EndTextCommandSetBlipName(blip) N.blip_set('EndTextCommandSetBlipName', blip, 'name', render()) end
@@ -514,7 +504,7 @@ function EndTextCommandDisplayText(x, y, _p2)
     reset_style()
 end
 DrawText = EndTextCommandDisplayText
-function SetDrawOrigin(x, y, z, _p3) x, y, z = xyz(x, y, z) draw_origin = { x = x, y = y, z = z } end
+function SetDrawOrigin(x, y, z, _p3) draw_origin = { x = x, y = y, z = z } end
 function ClearDrawOrigin() draw_origin = nil end
 function DrawRect(x, y, width, height, r, g, b, a) N.draw_rect(x, y, width, height, r, g, b, a, draw_origin) end
 function DrawMarker(markerType, posX, posY, posZ, dirX, dirY, dirZ, rotX, rotY, rotZ, scaleX, scaleY, scaleZ, red, green, blue, alpha, bobUpAndDown, faceCamera, p19, rotate, _textureDict, _textureName, _drawOnEnts)
@@ -528,6 +518,21 @@ function World3dToScreen2d(x, y, z) return N.world_to_screen('World3dToScreen2d'
 function RegisterKeyMapping(commandString, description, defaultMapper, defaultParameter)
     N.key_mapping(tostring(commandString), description, tostring(defaultMapper), defaultParameter)
 end
+
+-- FiveM's numbered controls, by the key each has on a PC keyboard (crates/sixm-lua-client/src/controls.rs). SixM can't
+-- take controls away from the game, so the "disabled" ones read the same.
+function IsControlPressed(_, control) return (N.control(control)) end
+function IsControlJustPressed(_, control)
+    local now, before = N.control(control)
+    return now and not before
+end
+function IsControlReleased(_, control) return not N.control(control) end
+function IsControlJustReleased(_, control)
+    local now, before = N.control(control)
+    return before and not now
+end
+IsDisabledControlPressed, IsDisabledControlJustPressed = IsControlPressed, IsControlJustPressed
+IsDisabledControlReleased, IsDisabledControlJustReleased = IsControlReleased, IsControlJustReleased
 
 -- SixM: a line in the game's chat box, seen by this player only.
 SixM = SixM or {}
@@ -696,21 +701,7 @@ function SixMNuiReplyJson(request, jsonText) return N.nui_reply_raw(request, tos
 -- The game shows them at once; the server checks them, runs explosionEvent, fireEvent and ptFxEvent, and relays
 -- them. Explosion types are GTA VI's own numbers; asset and effect names are hashed like GetHashKey. As in FiveM,
 -- a vector3 may stand for three coordinates.
-local select, unpack = select, table.unpack
-local function flat(...)
-    local out, n = {}, 0
-    for i = 1, select('#', ...) do
-        local v = select(i, ...)
-        if type(v) == 'table' and v.x ~= nil and v.y ~= nil and v.z ~= nil then
-            out[n + 1], out[n + 2], out[n + 3] = v.x, v.y, v.z
-            n = n + 3
-        else
-            n = n + 1
-            out[n] = v
-        end
-    end
-    return unpack(out, 1, n)
-end
+local flat = H.flat
 function AddExplosion(...)
     local x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake, noDamage = flat(...)
     N.fx_explode(x, y, z, explosionType, damageScale, isAudible, isInvisible, cameraShake, noDamage)
@@ -791,7 +782,6 @@ function TaskStartScenarioInPlace(ped, name, _timeToLeave, playEnterAnim)
     N.scenario(ped, name, nil, nil, nil, nil, playEnterAnim)
 end
 function TaskStartScenarioAtPosition(ped, name, x, y, z, heading, _duration, _sittingScenario, _teleport)
-    if type(x) == 'table' then x, y, z = x.x, x.y, x.z end
     N.scenario(ped, name, x, y, z, heading, false)
 end
 function IsPedUsingScenario(ped, name) return N.using_scenario(ped, name) end
@@ -804,3 +794,18 @@ function DetachEntity(entity, dynamic, collision) N.detach(entity, dynamic, coll
 function GetEntityAttachedTo(entity) return N.attached_to(entity) end
 function IsEntityAttached(entity) return N.attached_to(entity) ~= 0 end
 function IsEntityAttachedToEntity(from, to) return to ~= 0 and N.attached_to(from) == to end
+
+-- A vector may stand for the coordinates these take (the effects above do it themselves).
+function Vdist2(x1, y1, z1, x2, y2, z2) return (x1 - x2) ^ 2 + (y1 - y2) ^ 2 + (z1 - z2) ^ 2 end
+function Vdist(...) return Vdist2(...) ^ 0.5 end
+function GetDistanceBetweenCoords(x1, y1, z1, x2, y2, z2, useZ)
+    return Vdist2(x1, y1, useZ and z1 or 0.0, x2, y2, useZ and z2 or 0.0) ^ 0.5
+end
+
+H.flatten(_G, [[
+    GetDistanceBetweenCoords Vdist Vdist2
+    SetEntityCoords SetEntityCoordsNoOffset CreateVehicle CreatePed CreateObject CreateObjectNoOffset
+    ClearArea ClearAreaOfEverything ClearAreaOfPeds ClearAreaOfVehicles PlaySoundFromCoord AddBlipForCoord
+    AddBlipForRadius SetBlipCoords GetInteriorAtCoords AddDoorToSystem SetDrawOrigin DrawMarker
+    GetScreenCoordFromWorldCoord World3dToScreen2d TaskStartScenarioAtPosition AttachEntityToEntity DrawSpritePoly DrawTexturedPoly
+]])

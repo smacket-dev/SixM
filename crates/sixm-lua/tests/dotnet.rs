@@ -5,7 +5,6 @@
 //! `SIXM_REQUIRE_DOTNET=1` makes a missing SDK a failure.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -17,39 +16,13 @@ fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+#[path = "dotnet/build.rs"]
+mod build;
+
 /// Builds the host and the fixture once: `(host dll, Fixture.net.dll)`, or `None` without the SDK.
 fn built() -> Option<&'static (PathBuf, PathBuf)> {
     static BUILT: OnceLock<Option<(PathBuf, PathBuf)>> = OnceLock::new();
-    BUILT
-        .get_or_init(|| {
-            let dotnet = std::env::var_os("SIXM_DOTNET").map(PathBuf::from).unwrap_or_else(|| "dotnet".into());
-            let have = Command::new(&dotnet).arg("--list-sdks").output().ok().filter(|o| o.status.success());
-            if have.as_ref().is_none_or(|o| !String::from_utf8_lossy(&o.stdout).lines().any(|l| l.starts_with("10."))) {
-                assert!(std::env::var_os("SIXM_REQUIRE_DOTNET").is_none(), "SIXM_REQUIRE_DOTNET is set but no .NET 10 SDK was found");
-                eprintln!("skipping C# tests: no .NET 10 SDK (dotnet --list-sdks)");
-                return None;
-            }
-            let out = repo().join("target/sixm-dotnet-tests");
-            let build = |project: &str, to: &str| {
-                let o = Command::new(&dotnet)
-                    .args(["build", "-c", "Release", "--nologo", "-v", "q", "-o"])
-                    .arg(out.join(to))
-                    .arg(repo().join(project))
-                    .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
-                    .env("DOTNET_NOLOGO", "1")
-                    .output()
-                    .expect("dotnet build");
-                assert!(o.status.success(), "dotnet build {project}:\n{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-            };
-            build("dotnet/SixM.DotNetHost", "host");
-            build("crates/sixm-lua/tests/dotnet/Fixture", "fixture");
-            let host = out.join("host").join(sixm_dotnet::HOST_DLL);
-            // The runtime finds its host and the dotnet executable through these.
-            std::env::set_var("SIXM_DOTNET_HOST", &host);
-            std::env::set_var("SIXM_DOTNET", &dotnet);
-            Some((host, out.join("fixture/Fixture.net.dll")))
-        })
-        .as_ref()
+    BUILT.get_or_init(|| build::build(&repo(), "crates/sixm-lua/tests/dotnet/Fixture", "sixm-dotnet-tests").map(|(host, out)| (host, out.join("Fixture.net.dll")))).as_ref()
 }
 
 /// (name, extra manifest lines, [(file, text)]); every file is a server script, in order. `@fixture`
@@ -207,7 +180,7 @@ fn csharp_runs_handlers_exports_commands_ticks_and_natives_beside_lua() {
     assert_eq!(log(&mut m), ["race: join from 3 elegy", "race: local only ''"]);
 
     let s = m.runtime().stats("race").unwrap();
-    assert!(s.handlers >= 5 && s.exports == 3, "{s:?}");
+    assert!(s.handlers >= 5 && s.exports == 7, "{s:?}");
 
     // Stopping ends the process with its handlers.
     m.run_line("stop user_lua").unwrap();
@@ -400,4 +373,82 @@ fn judging_a_large_csharp_heap_does_not_end_its_process() {
     let s = m.runtime().stats("big").unwrap();
     assert!(s.overruns == 0 && s.memory > 192 << 20, "{s:?} {:?}", log(&mut m));
     assert!(n.len() == 1 && !n[0].stop, "{n:?}");
+}
+
+const CORE_LUA: &str = r#"
+local Core = { money = 10 }
+function Core.add(n) Core.money = Core.money + n return Core.money end
+AddEventHandler('core:getObject', function(cb) cb(Core) end)
+exports('getObject', function() return Core end)
+exports('isAdd', function(f) return f == Core.add end)
+exports('same', function(f) return f end)
+exports('call', function(f) return f(1) end)
+exports('later', function(cb) SetTimeout(100, function() cb('done', vector2(1, 2)) end) end)
+exports('spot', function() return { at = vector3(1.5, 2, 3), turn = quat(1, 0, 0, 0), list = { vector2(1, 2) } } end)
+exports('kind', function(v) return tostring(v) end)
+local stash = {}
+exports('stash', function(f) stash[#stash + 1] = f end)
+exports('stashed', function() local r = stash[1]() stash = {} return r end)
+RegisterCommand('lua', function()
+    print('price', exports.race:price(function(item, n) return #item * n end, function(x) return x * 2 end, function(a, b) return a + #b end))
+    print('maker', exports.race:maker(6)(7))
+    local v = exports.race:echo(vector3(1, 2, 3))
+    print('echo', type(v), #(v - vector3(1, 2, 0)), type(exports.race:echo({ q = quat(1, 0, 0, 0) }).q))
+    local function mine() end
+    print('same', exports.race:echo(mine) == mine)
+    exports.race:keep(function() return 'still here' end)
+end, false)
+RegisterCommand('manylua', function()
+    for i = 1, 1000 do assert(exports.race:use(function() return i end) == i) end
+end, false)
+"#;
+
+#[test]
+fn csharp_keeps_vectors_and_passes_functions_both_ways() {
+    let Some((_, fixture)) = built() else { return };
+    let dir = folder(fixture, &[("race", "", &[("Fixture.net.dll", "@fixture")]), ("user_lua", "dependency 'race'", &[("main.lua", CORE_LUA)])]);
+    let mut m = manager(&dir, limits());
+    m.runtime_mut().tick(1000);
+    ensure(&mut m, "user_lua");
+    log(&mut m);
+    let run = |m: &mut Manager<LuaRuntime>, command: &str| {
+        m.runtime_mut().run_command(0, command, &[], command).unwrap();
+        log(m)
+    };
+    let l = run(&mut m, "values");
+    assert_eq!(
+        l[..3],
+        [
+            "race: vector X:1.5 Y:2 Z:3 True True 1 True",
+            "race: lua sees vector3(1.5, 2.0, 3.0) vector4(1.0, 2.0, 3.0, 4.0) quat(1.0, 0.0, 0.0, 0.0)",
+            "race: state Ammo 1.5 2",
+        ]
+    );
+    assert!(l[3].contains("function") && l[4].contains("function") && l.len() == 5, "{l:?}");
+    assert_eq!(run(&mut m, "callbacks"), ["race: core 10 15 16", "race: same True", "race: passed on True", "race: waits True"]);
+    m.runtime_mut().tick(1050);
+    m.runtime_mut().tick(1100);
+    let l: Vec<String> = log(&mut m).into_iter().filter(|l| !l.contains("tick") && !l.contains("after delay")).collect();
+    assert_eq!(l, ["race: waited 1", "race: later done 2"]);
+    assert_eq!(
+        run(&mut m, "lua"),
+        ["user_lua: price\t26.0", "user_lua: maker\t42", "user_lua: echo\tvector3\t3.0\tquat", "user_lua: same\ttrue"]
+    );
+    // Functions nobody holds any more are let go on both sides; a kept one still works after thousands of others.
+    for t in 0..8 {
+        assert_eq!(run(&mut m, "many"), Vec::<String>::new());
+        assert_eq!(run(&mut m, "manylua"), Vec::<String>::new());
+        m.runtime_mut().tick(1200 + t * 10);
+    }
+    assert_eq!(run(&mut m, "kept"), ["race: kept still here"]);
+    // One method passed thousands of times is one reference, and works again once nobody held it for a while.
+    for t in 0..3 {
+        assert_eq!(run(&mut m, "again"), ["race: again still here"]);
+        m.runtime_mut().tick(1300 + t * 10);
+    }
+    // Its resource gone, a kept function says so.
+    m.run_line("stop user_lua").unwrap();
+    log(&mut m);
+    let l = run(&mut m, "kept");
+    assert!(l.len() == 1 && l[0].contains("that resource has stopped or restarted since"), "{l:?}");
 }

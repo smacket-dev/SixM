@@ -255,16 +255,14 @@ fn errors_stay_in_their_handler_and_resource() {
         Promise.reject(new Error('nobody caught me'));
         exports('fails', () => { throw new TypeError('bad input'); });
         exports('promise', async () => 1);
-        exports('fn', () => () => 1);
     "#;
     let broken_file = "this is not javascript";
     let good = r#"
         on('ping', (n) => console.log('good got', n));
         RegisterCommand('probe', () => {
-            for (const f of ['fails', 'promise', 'fn', 'missing']) {
+            for (const f of ['fails', 'promise', 'missing']) {
                 try { exports.bad[f](); } catch (e) { console.log(f, String(e.message).split('\n')[0]); }
             }
-            try { emit('x', () => 1); } catch (e) { console.log('emit fn', e.message); }
         }, false);
     "#;
     let dir = folder(&[("bad", "", &[("a.js", bad), ("b.js", broken_file)]), ("good", "", &[("main.js", good)])]);
@@ -285,12 +283,10 @@ fn errors_stay_in_their_handler_and_resource() {
     assert_eq!(l[1..], ["bad: second handler still runs", "good: good got 1"]);
     m.runtime_mut().run_command(0, "probe", &[], "probe").unwrap();
     let l = log(&mut m);
-    assert_eq!(l.len(), 5, "{l:?}");
+    assert_eq!(l.len(), 3, "{l:?}");
     assert_eq!(l[0], "good: fails export bad.fails failed: TypeError: bad input");
     assert!(l[1].starts_with("good: promise export bad.promise failed: it returned a Promise"), "{l:?}");
-    assert!(l[2].contains("function can't be passed"), "{l:?}");
-    assert_eq!(l[3], "good: missing No such export missing in resource bad");
-    assert!(l[4].starts_with("good: emit fn emit x: argument 1: function can't be passed"), "{l:?}");
+    assert_eq!(l[2], "good: missing No such export missing in resource bad");
 }
 
 #[test]

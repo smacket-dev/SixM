@@ -30,70 +30,252 @@ do
     end
 end
 
--- Vectors: vector2, vector3 and vector4 with .x .y .z .w (also [1]..[4]), + - * / between vectors
--- and numbers, unary -, ==, tostring and table.unpack(v). #v is the number of components (so
--- table.unpack works), not the length as in FiveM: use vector_length(v). Plain Lua tables underneath,
--- so they copy between resources and over the network as { x = .., y = .., ... }.
+-- Vectors and quaternions, as in FiveM: vector2, vector3, vector4 and quat values with .x .y .z .w, swizzles
+-- (v.xy), v[1] to v[4], + - * / // % between vectors of one size and with numbers, unary -, == and tostring.
+-- #v is the length, so #(a - b) is the distance; type(v) is 'vector2', 'vector3', 'vector4' or 'quat', and
+-- table.unpack(v) gives the components. A quaternion's w comes first: quat(w, x, y, z) or quat(degrees, axis).
+-- Underneath they are Lua tables whose metatable carries __sixm_vec (their size, or 5 for quat), which is how
+-- the runtime recognizes them when they cross to another resource, language or the network (value.rs).
+local rawtype = type
+local vector_metas = {}
 do
-    local sqrt, rawget, getmetatable = math.sqrt, rawget, getmetatable
-    local names = { 'x', 'y', 'z', 'w' }
-    local metas = {}
-    local function make(n, ...)
-        local v = {}
-        for i = 1, n do
-            local c = tonumber((select(i, ...)))
-            if c == nil then error(('vector%d needs %d numbers'):format(n, n), 3) end
-            v[names[i]] = c + 0.0
-        end
-        return setmetatable(v, metas[n])
+    local sqrt, sin, cos, rad = math.sqrt, math.sin, math.cos, math.rad
+    local rawget, getmetatable, byte, raw_unpack = rawget, getmetatable, string.byte, table.unpack
+    local kinds, sizes = {}, {}
+    local QUAT = 5
+    -- The names of components 1 to 4.
+    local vector_names, quat_names = { 'x', 'y', 'z', 'w' }, { 'w', 'x', 'y', 'z' }
+    local letters = { [byte('x')] = 'x', [byte('y')] = 'y', [byte('z')] = 'z', [byte('w')] = 'w' }
+
+    type = function(v)
+        local t = rawtype(v)
+        if t == 'table' then return kinds[getmetatable(v)] or t end
+        return t
     end
-    local function dims(v) local m = getmetatable(v); return m and m.__dims end
-    local function op(f)
-        return function(a, b)
-            local n = dims(a) or dims(b)
-            local out = {}
-            for i = 1, n do
-                local k = names[i]
-                local x = type(a) == 'number' and a or a[k]
-                local y = type(b) == 'number' and b or b[k]
-                out[i] = f(x, y)
+    _G.type = type
+
+    local m2, m3, m4, mq = {}, {}, {}, {}
+    local function new2(x, y) return setmetatable({ x = x, y = y }, m2) end
+    local function new3(x, y, z) return setmetatable({ x = x, y = y, z = z }, m3) end
+    local function new4(x, y, z, w) return setmetatable({ x = x, y = y, z = z, w = w }, m4) end
+    local function newq(w, x, y, z) return setmetatable({ x = x, y = y, z = z, w = w }, mq) end
+    local makers = { [2] = new2, [3] = new3, [4] = new4, [QUAT] = newq }
+
+    -- The arguments as floats, vectors among them taken apart.
+    local function flatten(...)
+        local out, n = {}, 0
+        for i = 1, select('#', ...) do
+            local a = select(i, ...)
+            local size = rawtype(a) == 'table' and sizes[getmetatable(a)]
+            if size then
+                for j = 1, size do out[n + j] = a[j] end
+                n = n + size
+            else
+                local c = tonumber(a)
+                if c == nil then return nil end
+                n = n + 1
+                out[n] = c + 0.0
             end
-            return make(n, table.unpack(out, 1, n))
+        end
+        return out, n
+    end
+
+    local function maker(n)
+        local new, name = makers[n], 'vector' .. n
+        return function(...)
+            local out, count = flatten(...)
+            if count ~= n then error(name .. ' needs ' .. n .. ' numbers', 2) end
+            return new(raw_unpack(out, 1, n))
         end
     end
-    for n = 2, 4 do
-        local m = { __dims = n }
+
+    for n, m in pairs({ [2] = m2, [3] = m3, [4] = m4, [QUAT] = mq }) do
+        local new = makers[n]
+        local size = n == QUAT and 4 or n
+        local name = n == QUAT and 'quat' or 'vector' .. n
+        local names = n == QUAT and quat_names or vector_names
+        kinds[m], sizes[m], vector_metas[n] = name, size, m
+        m.__sixm_vec = n
         m.__index = function(v, k)
-            if type(k) == 'number' then return rawget(v, names[k]) end
+            if rawtype(k) == 'number' then return rawget(v, names[k]) end
+            if rawtype(k) ~= 'string' or #k < 2 or #k > 4 then return nil end
+            local a, b, c, d = byte(k, 1, 4)
+            a, b = rawget(v, letters[a]), rawget(v, letters[b])
+            if a == nil or b == nil then return nil end
+            if #k == 2 then return new2(a, b) end
+            c = rawget(v, letters[c])
+            if c == nil then return nil end
+            if #k == 3 then return new3(a, b, c) end
+            d = rawget(v, letters[d])
+            return d ~= nil and new4(a, b, c, d) or nil
+        end
+        -- The other operand's components: a number stands for all of them.
+        local function parts(o)
+            if rawtype(o) == 'number' then return o, o, o, o end
+            if rawtype(o) == 'table' and getmetatable(o) == m then
+                if n == QUAT then return o.w, o.x, o.y, o.z end
+                return o.x, o.y, rawget(o, 'z') or 0.0, rawget(o, 'w') or 0.0
+            end
+            return nil
+        end
+        local function op(f)
+            return function(a, b)
+                local ax, ay, az, aw = parts(a)
+                local bx, by, bz, bw = parts(b)
+                if ax == nil or bx == nil then error('arithmetic between ' .. type(a) .. ' and ' .. type(b), 2) end
+                if n == 2 then return new(f(ax, bx) + 0.0, f(ay, by) + 0.0) end
+                if n == 3 then return new(f(ax, bx) + 0.0, f(ay, by) + 0.0, f(az, bz) + 0.0) end
+                return new(f(ax, bx) + 0.0, f(ay, by) + 0.0, f(az, bz) + 0.0, f(aw, bw) + 0.0)
+            end
         end
         m.__add = op(function(x, y) return x + y end)
         m.__sub = op(function(x, y) return x - y end)
         m.__mul = op(function(x, y) return x * y end)
         m.__div = op(function(x, y) return x / y end)
+        if n ~= QUAT then
+            m.__idiv = op(function(x, y) return x // (y + 0.0) end)
+            m.__mod = op(function(x, y) return x % (y + 0.0) end)
+        end
         m.__unm = function(v) return v * -1 end
         m.__eq = function(a, b)
-            if dims(a) ~= dims(b) then return false end
-            for i = 1, n do if a[names[i]] ~= b[names[i]] then return false end end
-            return true
+            if getmetatable(a) ~= getmetatable(b) then return false end
+            return a.x == b.x and a.y == b.y and rawget(a, 'z') == rawget(b, 'z') and rawget(a, 'w') == rawget(b, 'w')
         end
-        m.__len = function() return n end
+        m.__len = function(v)
+            local x, y, z, w = v.x, v.y, rawget(v, 'z') or 0.0, rawget(v, 'w') or 0.0
+            return sqrt(x * x + y * y + z * z + w * w)
+        end
         m.__tostring = function(v)
-            local parts = {}
-            for i = 1, n do parts[i] = tostring(v[names[i]]) end
-            return ('vector%d(%s)'):format(n, concat(parts, ', '))
+            local out = {}
+            for i = 1, size do out[i] = tostring(v[i]) end
+            return name .. '(' .. concat(out, ', ') .. ')'
         end
-        metas[n] = m
     end
-    function vector2(...) return make(2, ...) end
-    function vector3(...) return make(3, ...) end
-    function vector4(...) return make(4, ...) end
+
+    local function cross3(a, b)
+        return new3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+    end
+    -- One rotation after another (b first), or a rotated vector.
+    local scale = mq.__mul
+    mq.__mul = function(a, b)
+        local ka, kb = type(a), type(b)
+        if ka == 'quat' and kb == 'quat' then
+            return newq(
+                a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+                a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+                a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+                a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w)
+        elseif ka == 'quat' and kb == 'vector3' then
+            local t = cross3(a, b) * 2.0
+            return b + t * a.w + cross3(a, t)
+        end
+        return scale(a, b)
+    end
+
+    vector2, vector3, vector4 = maker(2), maker(3), maker(4)
     vec2, vec3, vec4 = vector2, vector3, vector4
+    function vec(...)
+        local out, n = flatten(...)
+        if n == nil or n < 2 or n > 4 then error('vec needs 2 to 4 numbers', 2) end
+        return makers[n](raw_unpack(out, 1, n))
+    end
+    function quat(w, x, y, z)
+        if type(x) == 'vector3' and tonumber(w) and y == nil then
+            local len = #x
+            if len == 0.0 then error('quat needs an axis with a length', 2) end
+            local half = rad(w) / 2
+            local s = sin(half) / len
+            return newq(cos(half), x.x * s, x.y * s, x.z * s)
+        end
+        w, x, y, z = tonumber(w), tonumber(x), tonumber(y), tonumber(z)
+        if not (w and x and y and z) then error('quat needs four numbers (w, x, y, z), or degrees and an axis', 2) end
+        return newq(w + 0.0, x + 0.0, y + 0.0, z + 0.0)
+    end
+
+    function dot(a, b)
+        local size = rawtype(a) == 'table' and sizes[getmetatable(a)]
+        if not size or type(a) ~= type(b) then error('dot needs two vectors of one size', 2) end
+        local s = a.x * b.x + a.y * b.y
+        if size > 2 then s = s + a.z * b.z end
+        if size > 3 then s = s + a.w * b.w end
+        return s
+    end
+    -- The rotation of both for quaternions, as FiveM's cross.
+    function cross(a, b)
+        local ka, kb = type(a), type(b)
+        if ka == 'vector3' and kb == 'vector3' then return cross3(a, b) end
+        if ka == 'vector2' and kb == 'vector2' then return a.x * b.y - a.y * b.x end
+        if ka == 'quat' and kb == 'quat' then return a * b end
+        error('cross needs two vector3, vector2 or quat values', 2)
+    end
+    -- A zero vector stays as it is.
+    function norm(v)
+        if not (rawtype(v) == 'table' and sizes[getmetatable(v)]) then error('norm needs a vector', 2) end
+        local len = #v
+        return len == 0.0 and v or v / len
+    end
+    -- What #v gives; kept from before #v was the length.
     function vector_length(v)
-        local n = dims(v)
-        if not n then error('vector_length needs a vector', 2) end
-        local s = 0.0
-        for i = 1, n do s = s + v[names[i]] ^ 2 end
-        return sqrt(s)
+        if not (rawtype(v) == 'table' and sizes[getmetatable(v)]) then error('vector_length needs a vector', 2) end
+        return #v
+    end
+
+    -- #v isn't a count, so the last component is.
+    function table.unpack(t, i, j)
+        local size = rawtype(t) == 'table' and sizes[getmetatable(t)]
+        if size then return raw_unpack(t, i or 1, j or size) end
+        if j == nil then return raw_unpack(t, i) end
+        return raw_unpack(t, i, j)
+    end
+end
+
+-- Vector arguments, for the sides' preludes. In FiveM a vector given to a native stands for its components, so
+-- SetEntityCoords(ped, coords) and CreateVehicle(model, spawn.xyz, spawn.w, true, false) work. `flat(...)` takes
+-- vectors apart (and tables with x, y and z, which is what JSON and older scripts have); `flatten(names)` makes the
+-- named global functions do it.
+local flat, flatten
+do
+    local raw_unpack, rawget, getmetatable = table.unpack, rawget, getmetatable
+    local function is_coords(v)
+        return rawtype(v) == 'table' and rawget(v, 'x') ~= nil and rawget(v, 'y') ~= nil
+            and (rawget(v, 'z') ~= nil or type(v) == 'vector2')
+    end
+    function flat(...)
+        local out, n = {}, 0
+        for i = 1, select('#', ...) do
+            local v = select(i, ...)
+            if is_coords(v) then
+                out[n + 1], out[n + 2] = v.x, v.y
+                n = n + 2
+                if v.z ~= nil then
+                    n = n + 1
+                    out[n] = v.z
+                end
+                if type(v) == 'vector4' then
+                    n = n + 1
+                    out[n] = v.w
+                end
+            else
+                n = n + 1
+                out[n] = v
+            end
+        end
+        return raw_unpack(out, 1, n)
+    end
+    -- Coordinates come among the first arguments, so those say whether there is anything to take apart.
+    local function wrap(f)
+        return function(...)
+            local a, b, c, d, e = ...
+            if rawtype(a) == 'table' or rawtype(b) == 'table' or rawtype(c) == 'table' or rawtype(d) == 'table' or rawtype(e) == 'table' then
+                return f(flat(...))
+            end
+            return f(...)
+        end
+    end
+    function flatten(owner, names)
+        for name in names:gmatch('%S+') do
+            owner[name] = wrap(owner[name])
+        end
     end
 end
 
@@ -289,4 +471,5 @@ function SaveResourceFile(resource, file, data, length)
     return N.save_file(tostring(resource), tostring(file), tostring(data), length and math.tointeger(length) or -1)
 end
 
-return { bag = bag }
+-- `type` for the sides' preludes is Lua's own: to them a vector is a table with x, y and z.
+return { bag = bag, type = rawtype, vector_metas = vector_metas, flat = flat, flatten = flatten }
