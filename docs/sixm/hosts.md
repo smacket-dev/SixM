@@ -85,7 +85,7 @@ to turn it off. A marker does not confirm a spawned body.
 | Mouse look | Always hooks the game's look function, so SixM never does | Hooks it only with `LARP_MOUSE_CAMERA`. SixM can hook it with `SIXM_GAME_THREAD=1`, if its code is unchanged |
 | Closing the game | Ends its process at once. SixM says goodbye to the server first | May end normally. SixM says goodbye then too |
 | Conflicting mods | The launcher moves them out of `mods` | Also out of `bin\mods`. In `%LOCALAPPDATA%\larp\mods` it asks you to |
-| Log in the log ZIP | VODKA's launcher log | `logs\play.log` |
+| Host log with `-IncludeRaw` | VODKA's launcher log | `logs\play.log` |
 | Add-ons | With [the mod loader](addons.md) | The same |
 
 The game code is the same on both, so SixM uses the same addresses. The larp column comes from its source and public
@@ -134,7 +134,7 @@ host's version and the results in [the evidence folder](evidence/history.md).
 6. Close the game normally, then again with Alt+F4. Both times the server logs `leave` at once and not after 10 seconds.
 7. On a server with `mods_default = "warn"`, a mod in `mods` and one in `bin\mods` are both listed.
 8. With the mod loader in place, `status` says `add-ons`, and a server's add-on car shows.
-9. **Create log ZIP on Desktop** includes `play.log`.
+9. **Create diagnostic ZIP on Desktop** reports session counts without paths or names. Only `-IncludeRaw` includes `play.log`.
 10. After `set sixm_allowedHosts vodka`, a new join is refused with the reason, in the game and in SixM's log.
 
 **On VODKA**
@@ -142,5 +142,5 @@ host's version and the results in [the evidence folder](evidence/history.md).
 1. Points 2, 3, 5, 6 and 8 above, with `runs on vodka <version>`.
 2. Mouse look feels as it does without SixM, also with `SIXM_GAME_THREAD=1`, and SixM's log says
    `game-thread hook: not used on VODKA`.
-3. The log ZIP still holds VODKA's log.
+3. Check the diagnostic ZIP for timing and session counts. Only `-IncludeRaw` includes VODKA's log.
 4. After `set sixm_allowedHosts larp`, a new join is refused with the reason.

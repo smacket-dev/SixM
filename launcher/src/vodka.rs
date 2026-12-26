@@ -221,17 +221,13 @@ pub fn start(root: &Path, env: &[(String, String)]) -> io::Result<std::process::
 }
 
 /// Use the same local-only log collector as the kit. No upload.
-pub fn export_logs(release: &Path, root: &Path, name: &str) -> io::Result<()> {
+pub fn export_logs(release: &Path, root: &Path) -> io::Result<()> {
     let mut cmd = std::process::Command::new("powershell.exe");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let safe: String = name
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
     let output = cmd
         .args([
             "-NoProfile",
@@ -243,8 +239,6 @@ pub fn export_logs(release: &Path, root: &Path, name: &str) -> io::Result<()> {
         .arg(release.join("Send-Logs-Vodka.ps1"))
         .arg("-VodkaRoot") // or larp's folder
         .arg(root)
-        .arg("-PlayerName")
-        .arg(if safe.is_empty() { "player" } else { &safe })
         .output()?;
     if !output.status.success() {
         return Err(io::Error::other(

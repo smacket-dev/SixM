@@ -1968,10 +1968,10 @@ impl App {
             }
             if self.larp.is_larp() {
                 ui.add_space(8.0);
-                if button(ui, "Create log ZIP on Desktop").clicked() {
+                if button(ui, "Create diagnostic ZIP on Desktop").clicked() {
                     if let Some(root) = self.s.larp_root.as_deref() {
-                        self.notes = match revived_launcher::vodka::export_logs(&self.release, root, &self.s.name) {
-                            Ok(()) => vec![(GOOD(), "Created the log ZIP on your Desktop.".into())],
+                        self.notes = match revived_launcher::vodka::export_logs(&self.release, root) {
+                            Ok(()) => vec![(GOOD(), "Saved diagnostic counts and timings to your Desktop. Review the ZIP before sharing.".into())],
                             Err(e) => vec![(BAD(), format!("Log export failed. {e}"))],
                         };
                     }
