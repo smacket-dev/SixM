@@ -21,6 +21,8 @@ puts every player on one game build. SixM can't switch a player's game build. It
    For LarpMoreBetter choose the folder containing `larp-launcher.exe`, `lmb.toml` and `bin\larp.exe`.
 3. Join as usual. With VODKA, press **Play** in its launcher. With larp the game starts at once, as the console you
    chose in **Settings > Game** (Xbox Series S or X).
+   Turn off **Clean Session** in LarpMoreBetter before joining. It skips all mods, including SixM.
+   SixM checks this setting and leaves your profile unchanged.
    With LarpMoreBetter, SixM runs `larp-launcher.exe --play`. Change the game folder and console
    in LarpMoreBetter. SixM reads `[meta].game_dir` and leaves the profile and CPU choice to the host.
    Direct split launches and plain launches through SixM require the older larp scripts.
