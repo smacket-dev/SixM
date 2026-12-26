@@ -250,6 +250,8 @@ declare function IsNuiFocused(): boolean;
 declare function IsNuiFocusKeepingInput(): boolean;
 /** A JSON message to the loading screen. */
 declare function SendLoadingScreenMessage(jsonString: string): boolean;
+/** SixM only: whether this resource's loading screen has loaded. Undefined or null when it has none open. */
+declare function SixMIsLoadingScreenReady(): boolean | null | undefined;
 /** Closes a `loadscreen_manual_shutdown 'yes'` loading screen. */
 declare function ShutdownLoadingScreenNui(): void;
 // SixM v0.5: in-world pages (FiveM's DUI). A page opens at its own size and shows on a runtime texture; draw it

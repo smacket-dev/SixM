@@ -103,7 +103,6 @@ pub fn upgrades(r: &Release, installed: SixmVersion, launcher: &str) -> Option<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     fn v(s: &str) -> SixmVersion {
         SixmVersion::parse(s).unwrap()
@@ -197,7 +196,7 @@ mod tests {
         assert_eq!(SixmVersion::of_release(&r), Some(v("0.0.91-sixm.2")));
         let r = Release { tag: "latest".into(), name: "SixM 0.0.91-sixm.3".into(), ..Default::default() };
         assert_eq!(SixmVersion::of_release(&r), Some(v("0.0.91-sixm.3")));
-        let dll = PathBuf::from(r"C:\x\mods\revived-0.0.91-sixm.1-lan.dll");
+        let dll = Path::new("mods").join("revived-0.0.91-sixm.1-lan.dll");
         assert_eq!(SixmVersion::of_dll(Some(&dll)), v("0.0.91-sixm.1"));
         assert!(SixmVersion::of_dll(None).is_none());
         assert_eq!(dll_sixm("revived-0.0.91-sixm.4-lan.dll"), 4);
