@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A playable street race made only of scripts, `resources/street-race` (docs/sixm/race.md). Join at its marker or with
+  `/race`, race in a server-made car through checkpoints the server decides, with positions and lap times on screen. Several
+  races run at once without seeing each other. Routes are JSON files; `/racerecord` makes one by driving it. No protocol
+  change. Not verified in game.
+- New stock resources: `baseevents`, FiveM's events about deaths, kills and vehicles, and `playernames`, names over players that
+  a server can restyle (docs/sixm/stock-resources.md). Not verified in game.
+- Client scripts can read the peds of other players the game shows (`GetPlayerPed(player)`), and get `SixM.GetPedSeat`
+  and `SixM.ShowNameTags`. `IsPedInAnyVehicle` is now true in the game's own cars too. All scripts get `GetNumResources` and
+  `GetResourceByFindIndex`.
 - Vehicles, peds and props that server scripts create now appear in the players' games (docs/sixm/entity-sync.md). No
   protocol change. Each game shows those within 300 m, a few per frame, and follows their owner. A vehicle belongs to
   whoever drives it, and an entity far from its owner goes to a player near it. A script's move is repeated until it is seen.

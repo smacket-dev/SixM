@@ -1099,6 +1099,15 @@ function SixM.StopSpectating() end
 ---@param toggle boolean
 function SixM.ShowBackWeapons(toggle) end
 
+---SixM v0.4: what a player's ped sits in, null on foot. `vehicle` is 0 for a car scripts have no handle for; `seat` is -1 for the driver.
+---@param ped number
+---@return { vehicle: number, seat?: number, model: number }|nil
+function SixM.GetPedSeat(ped) end
+
+---SixM v0.4: SixM's own name tags over other players (on unless a resource hides them).
+---@param toggle boolean
+function SixM.ShowNameTags(toggle) end
+
 ---The server ID being watched, 0 for none.
 ---@return number
 function SixM.SpectatedPlayer() end

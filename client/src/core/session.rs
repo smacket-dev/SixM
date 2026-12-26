@@ -805,6 +805,7 @@ impl Session {
             let in_world = self.in_world.then_some(local).flatten();
             // The camera is last tick's (read below); scripts project world points with it.
             let camera = if self.in_world { self.camera } else { None };
+            s.set_remote_players(self.views.iter().map(|v| (v.id, v.state)));
             // SixM v0.2: who sits in what (as last tick drew it), so a network vehicle someone drives isn't shown twice.
             s.set_remote_vehicles(
                 self.views

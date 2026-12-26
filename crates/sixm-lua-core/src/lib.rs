@@ -1267,6 +1267,13 @@ fn natives(sh: &Rc<Shared>, lua: &Lua, me: &str) -> mlua::Result<Table> {
     })?)?;
 
     let c = ctx.clone();
+    n.set("resource_names", lua.create_function(move |lua, ()| {
+        let (sh, _) = c()?;
+        let names: Vec<String> = sh.resources.borrow().keys().map(|k| k.to_string()).collect();
+        lua.create_sequence_from(names)
+    })?)?;
+
+    let c = ctx.clone();
     n.set("resource_state", lua.create_function(move |_, name: String| {
         let (sh, _) = c()?;
         Ok(match sh.get(&name).map(|r| r.phase.get()) {

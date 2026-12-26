@@ -185,6 +185,9 @@ pub static REMOTE_BACKS: std::sync::Mutex<std::collections::BTreeMap<u8, Vec<u32
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 /// SixM v0.2 (protocol 25): a script keeps the player's long guns off its back (`SixM.ShowBackWeapons(false)`).
 pub static BACK_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// SixM v0.4: a script draws names of its own (`SixM.ShowNameTags(false)`).
+pub static TAGS_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub const LIFE_VALID: u16 = 1 << 15;
 
 /// Handle for a remote player's puppet ped, handed out by [`GameApi::puppet_create`].

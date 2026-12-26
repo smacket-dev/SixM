@@ -24,6 +24,7 @@
 - [Resource manifests and lifecycle](sixm/resources.md)
 - [Editor typings](sixm/scripting.md#editor-typings) and the [natives parity list](sixm/natives.md)
 - [Stock resources](sixm/stock-resources.md)
+- [Street race](sixm/race.md): a whole multiplayer race made of scripts, with your own routes
 - [Browser UI](sixm/nui.md)
 - [Files and asset streaming](sixm/assets.md) and the [asset policy](sixm/assets-policy.md)
 - [Add-on vehicles, maps and clothing](sixm/addons.md)

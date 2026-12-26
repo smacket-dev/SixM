@@ -170,7 +170,10 @@ function IsEntityAVehicle(entity) return N.kind(entity) == VEHICLE end
 function IsEntityAnObject(entity) return N.kind(entity) == OBJECT end
 function IsEntityDead(entity) return N.exists(entity) and N.health(entity) <= 0 end
 function IsPedDeadOrDying(ped, _p1) return IsEntityDead(ped) end
-function IsPedInAnyVehicle(ped, _atGetIn) return N.vehicle_of(ped) ~= 0 end
+function IsPedInAnyVehicle(ped, _atGetIn)
+    local sits = N.seat_of(ped)
+    return sits
+end
 function IsPedInVehicle(ped, vehicle, _atGetIn) return vehicle ~= 0 and N.vehicle_of(ped) == vehicle end
 function GetVehiclePedIsIn(ped, _lastVehicle) return N.vehicle_of(ped) end
 function SetEntityAsMissionEntity(_entity, _p1, _p2) end
@@ -532,13 +535,21 @@ function SixM.ChatLine(text) N.chat_line(tostring(text)) end
 -- { sent, total, players } while latent event id is on its way, else nil; cancelling answers whether it was.
 SixM.GetLatentEventProgress = N.latent_progress
 SixM.CancelLatentEvent = N.latent_cancel
--- SixM v0.6: watch another player through the camera (a server ID), and back (nil). Other players' peds have no
--- script handles in SixM yet, so this takes the server ID instead of FiveM's ped.
+-- SixM v0.6: watch another player through the camera (a server ID), and back (nil).
 function SixM.SpectatePlayer(serverId) return N.spectate(serverId) end
 function SixM.StopSpectating() return N.spectate(nil) end
 function SixM.SpectatedPlayer() return N.spectating() end
 -- SixM v0.2 (protocol 25): long guns carried on this player's back, for everyone (on unless a resource hides them).
 function SixM.ShowBackWeapons(toggle) N.show_back(toggle) end
+-- SixM v0.4: what a player's ped sits in: nil on foot, else { vehicle, seat, model }. vehicle is 0 for a car scripts
+-- have no handle for; seat is -1 for the driver, nil where it isn't known.
+function SixM.GetPedSeat(ped)
+    local sits, vehicle, seat, model = N.seat_of(ped)
+    if not sits then return nil end
+    return { vehicle = vehicle, seat = seat, model = model ~= 0 and model or N.model(vehicle) }
+end
+-- SixM v0.4: SixM's own name tags over other players (on unless a resource hides them).
+function SixM.ShowNameTags(toggle) N.show_tags(toggle) end
 function NetworkSetInSpectatorMode(toggle, _ped)
     if not toggle then N.spectate(nil) return end
     error('NetworkSetInSpectatorMode: other players\' peds have no handles in SixM yet; use SixM.SpectatePlayer(serverId)', 2)

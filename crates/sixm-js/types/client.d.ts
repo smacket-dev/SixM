@@ -303,6 +303,10 @@ declare namespace SixM {
     function StopSpectating(): boolean;
     /** SixM v0.2 (protocol 25): long guns carried on this player's back, for everyone (on unless a resource hides them). */
     function ShowBackWeapons(toggle: boolean): void;
+    /** SixM v0.4: what a player's ped sits in, null on foot. `vehicle` is 0 for a car scripts have no handle for; `seat` is -1 for the driver. */
+    function GetPedSeat(ped: number): { vehicle: number; seat?: number; model: number } | null;
+    /** SixM v0.4: SixM's own name tags over other players (on unless a resource hides them). */
+    function ShowNameTags(toggle: boolean): void;
     /** The server ID being watched, 0 for none. */
     function SpectatedPlayer(): number;
 }

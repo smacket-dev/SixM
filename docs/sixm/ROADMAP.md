@@ -197,6 +197,9 @@ Discord account and check that a role change grants and revokes its principal.
    and `SaveResourceFile` confined to the resource.
 7. Ship original equivalents of FiveM's stock resources: spawn manager, map and game
    type manager, session manager, base events and overhead player names.
+   *Status:* all there ([stock resources](stock-resources.md)). The exit test's race is
+   [street-race](race.md), written in Lua and played by bots in tests. Still to do for the exit test: the same race in
+   JavaScript, and playing it in the game.
 
 **Exit test.** Install an entirely resource-defined multiplayer race with
 checkpoints and server-scored results without recompiling either binary. Write it
@@ -232,6 +235,8 @@ interrupt an upgrade, corrupt a file and roll back. Install custom visuals witho
 changing the core or granting access to unrelated resources. Show race blips,
 checkpoint markers, notifications and a translated scoreboard. Drive an add-on car on
 an add-on map from a clean cache, and get refused with a disallowed client mod.
+*Status:* [street-race](race.md) runs two races in two buckets with their own scoreboards, blips, markers and
+notifications, in English and Spanish. Session tests check that nothing crosses between them. Not played in the game yet.
 
 ## v0.6 — Administration and recovery
 

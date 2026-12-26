@@ -28,7 +28,7 @@ use std::sync::mpsc;
 use revived_net::latent::{LatentReceiver, LatentSender};
 use revived_net::proto::netevent::{pack, split, unpack, Arg, Reassembly, AMBIENT_REMOVE_EVENT, MAX_EVENT_PAYLOAD};
 use revived_net::proto::convar::ConvarView;
-use revived_net::proto::{BagId, EntityWrite, Event, NetId, Value as Wire};
+use revived_net::proto::{BagId, EntityWrite, Event, NetId, PlayerState, Value as Wire};
 use revived_net::resources::{ClientResources, ResourceAction};
 use revived_net::statebag::{StateChange, StateView};
 use revived_net::LinkEvent;
@@ -121,6 +121,10 @@ pub(crate) struct ClientSide {
     models: RefCell<BTreeMap<String, BTreeSet<u64>>>,
     /// SixM v0.2 (protocol 25): resources that keep the player's long guns off its back.
     back_hidden: RefCell<BTreeSet<String>>,
+    /// SixM v0.4: resources that keep SixM's own name tags off other players (`SixM.ShowNameTags`).
+    tags_hidden: RefCell<BTreeSet<String>>,
+    /// SixM v0.4: the other players near enough to be in this game, as it shows them now.
+    remotes: RefCell<BTreeMap<u8, PlayerState>>,
     /// Blips scripts made: handle -> (resource, what it is now).
     blips: RefCell<BTreeMap<Blip, (String, BlipInfo)>>,
     next_blip: Cell<Blip>,
@@ -379,6 +383,8 @@ impl ClientScripts {
             owned: RefCell::default(),
             models: RefCell::default(),
             back_hidden: RefCell::default(),
+            tags_hidden: RefCell::default(),
+            remotes: RefCell::default(),
             blips: RefCell::default(),
             next_blip: Cell::new(FIRST_BLIP),
             draws: RefCell::default(),
@@ -867,6 +873,12 @@ impl ClientScripts {
     /// [`ClientScripts::tick`], so a network vehicle one of them drives isn't shown twice.
     pub fn set_remote_vehicles(&mut self, all: Vec<RemoteVehicle>) {
         entities::set_remote_vehicles(&self.side, all);
+    }
+
+    /// SixM v0.4: the other players this game has a state of, as it shows them now. What `GetEntityCoords`,
+    /// `GetEntityHealth` and the other readers answer for their peds. Tell it before every [`ClientScripts::tick`].
+    pub fn set_remote_players(&mut self, all: impl IntoIterator<Item = (u8, PlayerState)>) {
+        *self.side.remotes.borrow_mut() = all.into_iter().collect();
     }
 
     /// SixM v0.2: where the network entities this player owns are, for `ClientLink::send_entities` after every

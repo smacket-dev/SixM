@@ -2744,7 +2744,7 @@ impl World {
         let extent = self.extent.unwrap_or([1920.0, 1080.0]);
         let mut marks: Vec<(u8, Mark)> = peers
             .iter()
-            .filter(|p| !self.menu.hide_tags && self.actors.get(&p.id).is_some_and(|a| a.dressed))
+            .filter(|p| !self.menu.hide_tags && !super::TAGS_HIDDEN.load(std::sync::atomic::Ordering::Relaxed) && self.actors.get(&p.id).is_some_and(|a| a.dressed))
             .filter_map(|p| Some((p.id, mark(p)?)))
             .collect();
         declutter(&mut marks, peers);

@@ -721,6 +721,10 @@ fn active_manifest_metadata_is_ordered_and_activation_scoped_in_lua_and_js() {
             assert(GetResourceMetadata('target','tag',0.5) == nil)
             assert(GetResourceMetadata('target','tag','0') == nil)
             assert(GetResourceMetadata('target','tag',99999999) == nil)
+            assert(GetResourceByFindIndex(-1) == nil and GetResourceByFindIndex(GetNumResources()) == nil)
+            local seen = {}
+            for i = 0, GetNumResources() - 1 do seen[GetResourceByFindIndex(i)] = GetResourceState(GetResourceByFindIndex(i)) end
+            assert(seen.observer == 'started' and seen.target == 'started')
             print('lua:' .. GetResourceMetadata('target','tag',0))
         end)
         AddEventHandler('onResourceStart', function(name)
