@@ -963,6 +963,8 @@ fn main() -> ExitCode {
     // B112: aiming lasts until this time; each peer's last position (for --shoot-at).
     let mut aim_until = 0u64;
     let mut peer_pos: std::collections::HashMap<u8, [f64; 3]> = std::collections::HashMap::new();
+    // SixM v0.4: each peer's last state, for client scripts (GetEntityCoords(GetPlayerPed(player))).
+    let mut peer_states: std::collections::BTreeMap<u8, revived_net::proto::PlayerState> = std::collections::BTreeMap::new();
     let mut shoot_at_missing_logged = false;
     // B108: the roster (id -> name) to find --hit-target, hits sent and hits taken (count, damage).
     let mut roster: std::collections::HashMap<u8, String> = std::collections::HashMap::new();
@@ -1053,6 +1055,7 @@ fn main() -> ExitCode {
             vel_track = VelTrack::default();
             roster.clear();
             peer_pos.clear();
+            peer_states.clear();
             seen.clear();
             dead_seen.clear();
             gear_seen.clear();
@@ -1192,6 +1195,7 @@ fn main() -> ExitCode {
                     cs.on_link_event(e); // the bot itself carries orders out
                 }
             }
+            cs.set_remote_players(peer_states.clone());
             cs.set_latent_room(link.bulk_room(now_us()));
             for ev in cs.tick(now_us() / 1000) {
                 link.send_event(ev);
@@ -1303,6 +1307,7 @@ fn main() -> ExitCode {
                             });
                         }
                         seen.insert(p.id, t);
+                        peer_states.insert(p.id, p.state);
                         peer_pos.insert(p.id, p.state.vehicle.as_ref().map_or(p.state.pos, |v| v.pos));
                         if ride_id == Some(p.id) {
                             ride_hist.push_back((t, p.state.vehicle));
@@ -1413,6 +1418,7 @@ fn main() -> ExitCode {
                             // A reused slot is a new peer, even if its first life
                             // and gear values happen to match the last occupant's.
                             peer_pos.remove(id);
+                            peer_states.remove(id);
                             seen.remove(id);
                             dead_seen.remove(id);
                             gear_seen.remove(id);

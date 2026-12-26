@@ -93,6 +93,10 @@ declare function RemoveConvarChangeListener(cookie: number): void;
 declare function GetCurrentResourceName(): string;
 declare function GetInvokingResource(): string | null;
 declare function GetResourceState(resourceName: string): 'started' | 'starting' | 'stopping' | 'stopped';
+/** How many resources run on this side. */
+declare function GetNumResources(): number;
+/** The name of running resource `index`, counted from 0 in the order of names. */
+declare function GetResourceByFindIndex(index: number): string | null;
 declare function GetGameTimer(): number;
 
 // State bags.

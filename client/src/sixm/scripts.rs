@@ -712,6 +712,9 @@ impl GameHost for TickHost {
     fn show_back_weapons(&mut self, on: bool) {
         crate::game::BACK_HIDDEN.store(!on, std::sync::atomic::Ordering::Relaxed);
     }
+    fn show_name_tags(&mut self, on: bool) {
+        crate::game::TAGS_HIDDEN.store(!on, std::sync::atomic::Ordering::Relaxed);
+    }
     // SixM v0.2 (protocol 17): the game side applies these once a second with the server's rules (wanted_rules_tick).
     fn wanted_level(&self) -> HostResult<u8> {
         self.0.borrow().on(Feature::Wanted)?;
@@ -1200,6 +1203,11 @@ impl Scripts {
     /// SixM v0.2: the vehicles other players sit in, before every [`Scripts::tick`].
     pub fn set_remote_vehicles(&mut self, all: Vec<RemoteVehicle>) {
         self.rt.set_remote_vehicles(all);
+    }
+
+    /// SixM v0.4: the other players as this game shows them, before every [`Scripts::tick`].
+    pub fn set_remote_players(&mut self, all: impl IntoIterator<Item = (u8, PlayerState)>) {
+        self.rt.set_remote_players(all);
     }
 
     /// SixM v0.2: where the network entities this player owns are, after every [`Scripts::tick`].

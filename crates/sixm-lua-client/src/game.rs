@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use revived_net::proto::NetId;
+use revived_net::proto::{flags, NetId, PlayerState};
 use sixm_lua_core::mlua::{self, Lua, Table, Value};
 use sixm_lua_core::{script_error as lua_err, ResHandle};
 
@@ -88,6 +88,23 @@ fn model_out(h: u64) -> i64 {
     }
 }
 
+/// SixM v0.4: another player's ped, from the state this game shows. Health is the server's (at most 200); scripts have
+/// no handle for the vehicle.
+fn remote_info(s: &PlayerState) -> EntityInfo {
+    EntityInfo {
+        kind: EntityKind::Ped,
+        model: u64::from(s.model),
+        pos: s.pos,
+        heading: f64::from(s.heading).to_degrees().rem_euclid(360.0),
+        health: if s.has(flags::DEAD) { 0 } else { i32::from(s.health) },
+        max_health: 200,
+        armour: i32::from(s.armor),
+        vehicle: 0,
+        weapon: s.weapon,
+        upright: 1.0,
+    }
+}
+
 /// What a resource's natives share: the runtime side and the lines already logged.
 struct Ctx {
     side: std::rc::Weak<ClientSide>,
@@ -129,6 +146,9 @@ impl Ctx {
     /// An entity as the host has it now.
     fn ent(&self, e: Entity) -> mlua::Result<Option<EntityInfo>> {
         let side = self.get()?;
+        if let Some(id) = remote_player(e) {
+            return Ok(side.remotes.borrow().get(&id).map(remote_info));
+        }
         let host = side.host.borrow();
         Ok(if e == 0 { None } else { host.entity(e) })
     }
@@ -189,6 +209,23 @@ pub(crate) fn natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Tab
     field!("model", 0, |i| model_out(i.model));
     field!("kind", 0, |i| i.kind as i64);
     field!("vehicle_of", 0, |i| i.vehicle);
+    // SixM v0.4: what a player's ped sits in, also a car scripts have no handle for: (in one, handle, seat, model).
+    let c = cx.clone();
+    n.set("seat_of", lua.create_function(move |_, e: Value| {
+        let side = c.get()?;
+        let e = entity(&e);
+        let state = match remote_player(e) {
+            Some(id) => side.remotes.borrow().get(&id).copied(),
+            None if e == LOCAL_PED => side.host.borrow().local_player(),
+            None => None,
+        };
+        let handle = c.ent(e)?.map_or(0, |i| i.vehicle);
+        // A state counts seats from the driver's, 0; scripts from -1.
+        Ok(match state.and_then(|s| s.vehicle) {
+            Some(v) => (true, handle, Some(i64::from(v.seat) - 1), model_out(u64::from(v.model))),
+            None => (handle != 0, handle, None, 0),
+        })
+    })?)?;
     field!("weapon", signed(hash_key(b"WEAPON_UNARMED") as u32), |i| if i.weapon == 0 { signed(hash_key(b"WEAPON_UNARMED") as u32) } else { signed(i.weapon) });
 
     // Moving and changing entities.
@@ -302,6 +339,20 @@ pub(crate) fn natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Tab
             hidden.insert(c.res.name().to_string());
         }
         side.host.borrow_mut().show_back_weapons(hidden.is_empty());
+        Ok(())
+    })?)?;
+    // SixM v0.4: SixM's own name tags over other players, off while any resource hides them.
+    let c = cx.clone();
+    n.set("show_tags", lua.create_function(move |_, on: Value| {
+        let side = c.get()?;
+        let on = matches!(on, Value::Boolean(true)) || matches!(on, Value::Integer(i) if i != 0);
+        let mut hidden = side.tags_hidden.borrow_mut();
+        if on {
+            hidden.remove(c.res.name());
+        } else {
+            hidden.insert(c.res.name().to_string());
+        }
+        side.host.borrow_mut().show_name_tags(hidden.is_empty());
         Ok(())
     })?)?;
     let c = cx.clone();
@@ -667,6 +718,10 @@ pub(crate) fn cleanup(side: &ClientSide, resource: &str) -> Cleanup {
     let mut hidden = side.back_hidden.borrow_mut();
     if hidden.remove(resource) {
         host.show_back_weapons(hidden.is_empty());
+    }
+    let mut untagged = side.tags_hidden.borrow_mut();
+    if untagged.remove(resource) {
+        host.show_name_tags(untagged.is_empty());
     }
     for b in &blips {
         host.remove_blip(*b);

@@ -188,6 +188,15 @@ function GetInvokingResource() end
 ---@return 'started'|'starting'|'stopping'|'stopped'
 function GetResourceState(resourceName) end
 
+---How many resources run on this side.
+---@return number
+function GetNumResources() end
+
+---The name of running resource `index`, counted from 0 in the order of names.
+---@param index number
+---@return string|nil
+function GetResourceByFindIndex(index) end
+
 ---@return number
 function GetGameTimer() end
 

@@ -201,6 +201,9 @@ RemoveConvarChangeListener = N.remove_convar_handler
 GetGameTimer = N.now
 GetInvokingResource = N.invoking
 GetResourceState = N.resource_state
+-- The running resources in the order of their names, counted from 0. Stopped ones aren't listed.
+function GetNumResources() return #N.resource_names() end
+function GetResourceByFindIndex(index) return N.resource_names()[(math.tointeger(tonumber(index)) or -1) + 1] end
 GetNumResourceMetadata = N.resource_metadata_count
 GetResourceMetadata = N.resource_metadata
 function GetCurrentResourceName() return resname end

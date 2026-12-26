@@ -1366,6 +1366,8 @@ mod convars; // SixM v0.4: replicated convars (protocol 28)
 // SixM v0.4: server scripts' entities, players and routing buckets (FiveM's server natives).
 #[path = "session/script_world.rs"]
 mod script_world;
+#[path = "session/race.rs"]
+mod race; // SixM v0.4/v0.5: resources/street-race, whole races
 #[path = "session/stock_session.rs"]
 mod stock_session;
 // SixM v0.4: the stock chat resource takes players' typed lines.
