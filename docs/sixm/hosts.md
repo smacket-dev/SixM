@@ -1,11 +1,11 @@
-# Game hosts: VODKA and larp
+# Game hosts: VODKA, larp and LarpMoreBetter
 
-SixM v0.1, protocol 29. A *host* here is the program that runs the game on a player's PC and loads SixM. SixM supports
-[VODKA](https://github.com/skuza-oss/vodka) and larp, the program VODKA is a fork of. Players on both can share a
+Host reporting started in protocol 29. A *host* here is the program that runs the game on a player's PC and loads SixM. SixM supports
+[VODKA](https://github.com/skuza-oss/vodka), larp and LarpMoreBetter. Players on different hosts can share a
 server. Code: [the client's host profiles](../../client/src/sixm/host.rs), [the launcher](../../launcher/src/larp.rs),
 [the server's rule](../../server/src/hosts.rs), tests in [session::hosts](../../server/tests/session/hosts.rs).
 
-**Not verified in game.** Mixed sessions have been tested with bots that report each host. SixM's current client has
+Mixed sessions have been tested with bots that report each host. SixM's current client has
 not been run under larp. The [check list](#in-game-check-list) says what to look at.
 
 FiveM's nearest feature is [`sv_enforceGameBuild`](https://docs.fivem.net/docs/server-manual/server-commands/), which
@@ -13,11 +13,19 @@ puts every player on one game build. SixM can't switch a player's game build. It
 
 ## For players
 
-1. Set the game up in VODKA or larp and start it once without SixM.
+1. Extract the chosen host into a persistent folder, set up the game and start it once without SixM.
+   Close the game and host launcher before joining. Running a launcher directly from an archive
+   can leave settings, saves and shortcuts pointing into a temporary extraction folder.
 2. In the SixM launcher, open **Settings > Game** and choose that program's folder: VODKA's holds `vodka.exe` and
-   `vodka-launcher.exe`, larp's holds `series-s.cmd` and `bin\larp.exe`. **Find it** looks for VODKA first, then larp.
+   `vodka-launcher.exe`, larp's holds `series-s.cmd` and `bin\larp.exe`.
+   For LarpMoreBetter choose the folder containing `larp-launcher.exe`, `lmb.toml` and `bin\larp.exe`.
 3. Join as usual. With VODKA, press **Play** in its launcher. With larp the game starts at once, as the console you
    chose in **Settings > Game** (Xbox Series S or X).
+   Turn off **Clean Session** in LarpMoreBetter before joining. It skips all mods, including SixM.
+   SixM checks this setting and leaves your profile unchanged.
+   With LarpMoreBetter, SixM runs `larp-launcher.exe --play`. Change the game folder and console
+   in LarpMoreBetter. SixM reads `[meta].game_dir` and leaves the profile and CPU choice to the host.
+   Direct split launches and plain launches through SixM require the older larp scripts.
 
 Every player and the server still need the same SixM build. `Join-Vodka.cmd` is for VODKA only.
 
@@ -33,11 +41,13 @@ Everyone may join unless you say otherwise. In `server.cfg` or the console:
 set sixm_allowedHosts "vodka"
 # VODKA, and larp with this game version:
 set sixm_allowedHosts "vodka, larp@1.0.2.1"
+# Include LarpMoreBetter as a distinct host.
+set sixm_allowedHosts "vodka, larp, larp-more-better@1.0.2.1"
 # Everyone (the default):
 set sixm_allowedHosts ""
 ```
 
-- Names are `vodka` and `larp`. A program SixM doesn't know reports `other`. At most 16 entries. A value that makes no
+- Names are `vodka`, `larp` and `larp-more-better`. A program SixM doesn't know reports `other`. At most 16 entries. A value that makes no
   sense is refused: the console keeps the old one, and a server with a mistake in `server.cfg` doesn't start.
 - It applies at once to new joins in every routing bucket. Players who are already in, or
   waiting in the queue, aren't checked again.
@@ -55,6 +65,17 @@ version), the game version and the add-on flag. It goes over the encrypted chann
 
 ## What differs
 
+LarpMoreBetter 0.8.1 uses `bin\larp.exe` or `bin\larp-znver5.exe` on Zen 5.
+SixM recognizes the shared executable by the adjacent installation's launcher and
+`lmb.toml`. The DLL goes into the installation's `mods` folder. Saves use the
+larp data layout. SixM leaves the frame hook disabled on this host.
+
+**Experimental support.** In the [0.8.1 Windows run](evidence/2026-12-24-lmb.md),
+the client entered the world and exchanged player states. Dedicated bodies
+failed validation at `LOCK_ENTER`. The launcher defaults to the name and
+distance overlay on LarpMoreBetter. Set `SIXM_OVERLAY=0` in extra settings
+to turn it off. A marker does not confirm a spawned body.
+
 | | VODKA | larp |
 | --- | --- | --- |
 | Program | `vodka.exe`, started from `vodka-launcher.exe` | `bin\larp.exe`, started by `series-s.cmd` or `series-x.cmd` |
@@ -64,7 +85,7 @@ version), the game version and the add-on flag. It goes over the encrypted chann
 | Mouse look | Always hooks the game's look function, so SixM never does | Hooks it only with `LARP_MOUSE_CAMERA`. SixM can hook it with `SIXM_GAME_THREAD=1`, if its code is unchanged |
 | Closing the game | Ends its process at once. SixM says goodbye to the server first | May end normally. SixM says goodbye then too |
 | Conflicting mods | The launcher moves them out of `mods` | Also out of `bin\mods`. In `%LOCALAPPDATA%\larp\mods` it asks you to |
-| Log in the log ZIP | VODKA's launcher log | `logs\play.log` |
+| Host log with `-IncludeRaw` | VODKA's launcher log | `logs\play.log` |
 | Add-ons | With [the mod loader](addons.md) | The same |
 
 The game code is the same on both, so SixM uses the same addresses. The larp column comes from its source and public
@@ -113,7 +134,7 @@ host's version and the results in [the evidence folder](evidence/history.md).
 6. Close the game normally, then again with Alt+F4. Both times the server logs `leave` at once and not after 10 seconds.
 7. On a server with `mods_default = "warn"`, a mod in `mods` and one in `bin\mods` are both listed.
 8. With the mod loader in place, `status` says `add-ons`, and a server's add-on car shows.
-9. **Create log ZIP on Desktop** includes `play.log`.
+9. **Create diagnostic ZIP on Desktop** reports session counts without paths or names. Only `-IncludeRaw` includes `play.log`.
 10. After `set sixm_allowedHosts vodka`, a new join is refused with the reason, in the game and in SixM's log.
 
 **On VODKA**
@@ -121,5 +142,5 @@ host's version and the results in [the evidence folder](evidence/history.md).
 1. Points 2, 3, 5, 6 and 8 above, with `runs on vodka <version>`.
 2. Mouse look feels as it does without SixM, also with `SIXM_GAME_THREAD=1`, and SixM's log says
    `game-thread hook: not used on VODKA`.
-3. The log ZIP still holds VODKA's log.
+3. Check the diagnostic ZIP for timing and session counts. Only `-IncludeRaw` includes VODKA's log.
 4. After `set sixm_allowedHosts larp`, a new join is refused with the reason.

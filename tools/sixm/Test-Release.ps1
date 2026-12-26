@@ -9,6 +9,7 @@ param(
     [string]$LauncherVersion,
     [ValidateRange(1, 65535)][int]$Revision,
     [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$Sha256,
+    [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$TestedServerSha256,
     [switch]$Candidate,
     [switch]$TestTampering
 )
@@ -155,6 +156,9 @@ function Assert-ReleaseContents([IO.Compression.ZipArchive]$Archive) {
         try { $digest = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '') }
         finally { $hash.Dispose() }
         if ($digest -ne $expected) { throw "SHA-256 mismatch for $name" }
+        if ($name -eq 'server/sixm-server.exe' -and $TestedServerSha256 -and $digest -ne $TestedServerSha256) {
+            throw 'Packaged server differs from the server tested with UDP bots'
+        }
         if ($name -like 'server/dotnet/*.dll') { Assert-ManagedAssembly $name $bytes }
         elseif ($name -match '\.(exe|dll)$') { Assert-ReleaseBinary $name $bytes }
         [void]$entries.Remove($name)

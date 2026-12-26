@@ -111,8 +111,10 @@ Use `-BinDir .\target\release` to exercise optimized binaries. A timeout or miss
 `-TimeoutTest` kills a guest bot and waits for the server's ten-second timeout.
 `-RestartTest` stops the server with an observer and a guest connected, checks that both
 report a shutdown rather than a lost connection, starts a new server on the same port and
-checks the observer's rejoin, a late guest join, chat and fresh snapshots. The candidate
-script runs all three scenarios. For tick time, traffic and recovery at 2–16 clients see
+checks the observer's rejoin, a late guest join, chat and fresh snapshots. `-MoveTest` moves a player between worlds and back,
+checking the player ID, membership changes and peer snapshots. The candidate
+script runs all four scenarios and verifies the server inside the Windows zip
+against the SHA-256 recorded before the bot tests. For tick time, traffic and recovery at 2–16 clients see
 [the capacity baseline](CAPACITY.md).
 
 For a Linux check of the same loopback behavior, build with
@@ -146,9 +148,18 @@ and the same with `--name b --seed 4`, and after 8 s a late joiner, `revived-bot
 `state counters [#1=.. #2=..]`: once the writers stop, all three bots must show `#1=150 #2=150` with `stale 0`
 and `unknown bag 0`.
 
+To test public downloads and rollback on two pinned [published builds](evidence/2026-12-24-public-rollback.md),
+run `cargo test --locked --manifest-path launcher/Cargo.toml --lib private_updates::tests::public_release_rollback -- --ignored --exact`.
+This requires network access and both tags in the launcher's latest 20 releases.
+
 To check updates from a private fork or test repository, sign in to GitHub CLI and run
 `cargo test --manifest-path launcher/Cargo.toml signed_in_release_list -- --ignored`.
-This checks release enumeration only. For two locally built revisions set
+This checks release enumeration only. For a signed-in installation and rollback, set
+`SIXM_TEST_TAG`, `SIXM_TEST_SHA256`, `SIXM_TEST_NEXT_TAG` and `SIXM_TEST_NEXT_SHA256`
+to the older and newer release tags and independently verified Windows ZIP hashes.
+Run `cargo test --locked --manifest-path launcher/Cargo.toml --lib private_updates::tests::signed_in_install -- --ignored --exact`.
+Both installation tests work in temporary directories without running the downloaded executables.
+For two locally built revisions set
 `SIXM_RELEASES` to their folder and run
 `cargo test --manifest-path launcher/Cargo.toml sixm_zips -- --ignored`.
 The real-log test requires a separate local fixture. Never commit logs.
@@ -407,9 +418,15 @@ repository access and does not publish releases.
 1. Set the workspace version, and the launcher's if it changed. Head the first sections of `CHANGELOG.md` and
    `KNOWN-ISSUES.md` with the new version. The release notes show the changelog section up to its first `###`
    heading, so say there what was not checked in game.
-2. Run the **SixM release** workflow on the branch with the new revision and `publish` off. It runs the tests and
-   builds the Windows and Linux archives from that commit.
-3. After the merge, run it on `main` with `publish` on. It builds again, attests where the archives were built and
+2. Run **SixM release** on the branch with `publish` off. For 0.0.x enter the numeric revision.
+   For a stable candidate enter the exact workspace version, for example `0.2.1`.
+   The workflow tests both platforms, compares the server BUILD.txt files to the requested
+   version, checks the Windows digest against the notes and records both hashes in the run summary.
+   Run `python tools/sixm/test_release_pair.py` with Python 3.11+ to test those checks locally.
+3. For 0.0.x prereleases only, after the merge run it on `main` with `publish` on.
+   Stable requests with publication enabled fail before building while the
+   [signed-in update and rollback checks](ROADMAP.md) are outstanding.
+   The prerelease run builds again, attests where the archives were built and
    uploads a draft, downloads it again to compare every file, then publishes it as a prerelease with its tag. It never replaces a published version.
 4. Record the release in the [history](evidence/history.md).
 

@@ -21,6 +21,10 @@ OUT = SITE / "_site"
 sys.path.insert(0, str(ROOT / "tools" / "sixm"))
 import progress_score  # noqa: E402
 
+# Pin both platforms to one published release. Update together after testing.
+VERSION = "0.0.92-sixm.6"
+WINDOWS_BYTES = 12963748
+
 SOURCES = ("index.html", "404.html", "style.css")
 REPO_LINK = re.compile(r'href="https://github\.com/smacket-dev/SixM/(?:blob|tree)/main/([^"#?]+)')
 # Evidence level: (CSS class, label). Best evidence first.
@@ -28,7 +32,7 @@ LEVELS = {
     "done": ("done", "Done"),
     "verified": ("verified", "Verified in game"),
     "local": ("local", "Seen working in game on one PC"),
-    "code": ("code-level", "Built and tested without the game"),
+    "code": ("code-level", "Implemented, awaiting game checks"),
     "partial": ("partial", "Partly built"),
     "open": ("open", "Not built yet"),
 }
@@ -66,7 +70,7 @@ def status(rows):
             for level in order if (n := sum(r[2] == level for r in items)))
         lines = "".join(
             f'<li class="dot {LEVELS[level][0]}"><span class="sr">{LEVELS[level][1]}: </span>'
-            f'{html.escape(capability)}</li>'
+            f'{html.escape(capability)}<small aria-hidden="true">{level.capitalize()}</small></li>'
             for _, capability, level in items)
         out.append(f'<details><summary>{name}<span class="meter" aria-hidden="true">{meter}</span>'
                    f'</summary><ul>{lines}</ul></details>')
@@ -77,7 +81,11 @@ def main():
     rows = list(progress_score.parity_rows(read(progress_score.PARITY)))
     if not rows:
         sys.exit(f"{progress_score.PARITY}: no capability rows")
+    archive = f"SixM-{VERSION}" if "-sixm." in VERSION else f"SixM-v{VERSION}"
     values = {
+        "version": VERSION,
+        "size": f"{WINDOWS_BYTES / (1024 ** 2):.1f}",
+        "archive": f"https://github.com/smacket-dev/SixM/releases/download/v{VERSION}/{archive}",
         "progress": find(r"Progress to v1\.0: ([\d.]+)%", progress_score.README),
         "key": key(rows),
         "status": status(rows),

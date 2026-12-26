@@ -1,10 +1,10 @@
 /* SixM colours: docs/sixm/branding/BRANDING.md. Text is large because the screen is seen from metres away. */
-html, body { margin: 0; height: 100%; overflow: hidden; background: #151927; color: #ffffff; font: 34px/1.3 "Segoe UI", system-ui, sans-serif; }
-body { box-sizing: border-box; border: 8px solid #ff763f; }
-header { display: flex; justify-content: space-between; padding: 28px 44px; background: #202537; font-weight: 600; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: radial-gradient(ellipse at 80% 110%, #803633, #351e34 42%, #11131e 80%); color: #ffffff; font: 34px/1.3 "Segoe UI", system-ui, sans-serif; }
+body { box-sizing: border-box; border: 8px solid #ff8658; }
+header { display: flex; justify-content: space-between; padding: 28px 44px; background: #191d2c; font-weight: 600; }
 time { font-variant-numeric: tabular-nums; }
 main { padding: 60px 44px; text-align: center; }
 h1 { margin: 0 0 20px; font-size: 84px; line-height: 1.1; overflow-wrap: anywhere; }
-p { margin: 0; color: #b4bac6; }
-button { position: absolute; left: 50%; top: 552px; transform: translate(-50%, -50%); min-width: 420px; padding: 22px 40px; border: 0; border-radius: 14px; background: #bc401a; color: #ffffff; font: inherit; font-weight: 600; }
-button:hover { background: #ca481c; }
+p { margin: 0; color: #bdc1d1; }
+button { position: absolute; left: 50%; top: 552px; transform: translate(-50%, -50%); min-width: 420px; padding: 22px 40px; border: 0; border-radius: 14px; background: #ba401c; color: #ffffff; font: inherit; font-weight: 600; }
+button:hover { background: #c5471e; }

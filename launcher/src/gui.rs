@@ -148,7 +148,7 @@ fn apply_style(ctx: &egui::Context) {
         v.hyperlink_color = ACCENT_TEXT();
         v.warn_fg_color = WARN();
         v.error_fg_color = BAD();
-        v.selection.bg_fill = ACCENT();
+        v.selection.bg_fill = if revived_launcher::theme::current_name() == "sixm" { FILL() } else { ACCENT() };
         v.selection.stroke = Stroke::new(1.0, INK());
         v.window_corner_radius = CornerRadius::same(6);
         v.menu_corner_radius = CornerRadius::same(4);
@@ -247,6 +247,7 @@ struct App {
     saved: Settings,
     page: Page,
     logo: TextureHandle,
+    sunset: TextureHandle,
     has_icons: bool,
     release: PathBuf,
     larp: larp::LarpCheck,
@@ -334,6 +335,9 @@ impl App {
         let img = image::load_from_memory(include_bytes!("../assets/sixm-header.png")).expect("SixM header").to_rgba8();
         let size = [img.width() as usize, img.height() as usize];
         let logo = ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR);
+        let sky = image::load_from_memory(include_bytes!("../assets/sixm-nav.png")).expect("SixM skyline").to_rgba8();
+        let sunset = ctx.load_texture("sunset", egui::ColorImage::from_rgba_unmultiplied(
+            [sky.width() as usize, sky.height() as usize], sky.as_raw()), egui::TextureOptions::LINEAR);
         let mut s = Settings::load();
         if s.larp_root.is_none() {
             s.larp_root = larp::find();
@@ -357,6 +361,7 @@ impl App {
             s,
             page,
             logo,
+            sunset,
             has_icons,
             dll: join::find_dll(&release.join("mods")),
             presets: Some(release.join("presets").join("locations.tsv")).filter(|p| p.is_file()),
@@ -500,7 +505,7 @@ impl App {
     fn tick(&mut self, ctx: &egui::Context) {
         if self.last.elapsed() >= Duration::from_millis(1500) {
             self.last = Instant::now();
-            if self.is_vodka() { // SixM: clear stale split profiles
+            if self.uses_host_launcher() { // SixM: clear stale split profiles
                 self.s.split.on = false;
                 self.s.hosting.splitscreen = false;
             }
@@ -886,12 +891,12 @@ impl App {
                                 }
                             }
                         });
-                    ui.label(text("Your current save is moved to save-backups in your VODKA or larp folder first, never deleted.", 13.5, MUTED()));
+                    ui.label(text("Your current save is moved to save-backups in your game host folder first, never deleted.", 13.5, MUTED()));
                 }
             }
         });
 
-        if !self.is_vodka() { self.split_section(ui); } // SixM: legacy only
+        if !self.uses_host_launcher() { self.split_section(ui); } // SixM: legacy only
 
         section(ui, "Advanced", "");
         egui::CollapsingHeader::new(text("Extra SixM settings", 15.0, SILVER())).show(ui, |ui| { // SixM: name
@@ -1000,11 +1005,11 @@ impl App {
         };
         let mut clicked = false;
         let mut plain = false;
-        let can_plain = !self.is_vodka() && self.larp.is_larp() && self.larp.game_ok && self.live.is_none();
+        let can_plain = !self.uses_host_launcher() && self.larp.is_larp() && self.larp.game_ok && self.live.is_none();
         ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
             clicked = launch_button(ui, ready).clicked() && ready;
             ui.add_space(10.0);
-            if !self.is_vodka() { // SixM: no direct launch
+            if !self.uses_host_launcher() { // SixM: no direct launch
                 plain = sized_button(ui, "No mods", 120.0, can_plain, false)
                     .on_hover_text("Launch with no mods: plain larp, SixM not loaded, no server. Your normal save and settings.") // SixM: name
                     .clicked()
@@ -1122,7 +1127,7 @@ impl App {
 
     /// Split screen, the same way. A server the launcher starts itself has nobody in between.
     fn launch_split(&mut self, req: &join::JoinRequest, plan: &join::Plan) {
-        if self.s.split.local_server && !self.is_vodka() {
+        if self.s.split.local_server && !self.uses_host_launcher() {
             return self.launch_split_checked(req, plan);
         }
         self.start_key_check(req, plan, true);
@@ -1195,7 +1200,7 @@ impl App {
             return self.launch_now(req, plan);
         }
         if larp::is_running() {
-            return self.notes.push((BAD(), "Couldn't start: Close the game and VODKA's launcher first.".into()));
+            return self.notes.push((BAD(), "Couldn't start: Close the game and its launcher first.".into()));
         }
         self.start_addons(req, plan, None);
     }
@@ -1268,7 +1273,7 @@ impl App {
 
     /// Split screen: the server if asked for, then game 1, and game 2 once game 1 is in the world.
     fn launch_split_checked(&mut self, req: &join::JoinRequest, plan: &join::Plan) {
-        if self.is_vodka() { // SixM: stale host presets cannot start a second game
+        if self.uses_host_launcher() { // SixM: stale host presets cannot start a second game
             self.s.split.on = false;
             return self.launch_join_checked(req, plan);
         }
@@ -1557,7 +1562,7 @@ impl App {
         );
         card(ui, |ui| {
             if !has_current {
-                ui.label(text("No save yet (or the VODKA or larp folder isn't set). The game makes one when you play.", 14.5, MUTED()));
+                ui.label(text("No save yet (or the game host folder isn't set). The game makes one when you play.", 14.5, MUTED()));
             }
             for s in saves::story(&self.current) {
                 slot_row(ui, s);
@@ -1569,7 +1574,7 @@ impl App {
             ui.add_space(10.0);
             ui.label(text("Every button below works on all of these at once, as one save.", 13.5, MUTED()));
             ui.add_space(4.0);
-            action(ui, "Copies them into save-backups in your VODKA or larp folder. Get them back with Restore under Backups below.", |ui| {
+            action(ui, "Copies them into save-backups in your game host folder. Get them back with Restore under Backups below.", |ui| {
                 if ui.add_enabled(has_current, egui::Button::new(text("Back up now", 14.5, INK())).min_size(egui::vec2(150.0, 34.0))).clicked() {
                     self.act(|app, root| {
                         saves::backup_now(root, &join::stamp()).map(|d| {
@@ -1697,7 +1702,7 @@ impl App {
         });
 
         // backups
-        section(ui, "Backups", "Made automatically every time the launcher swaps the game's save (and with Back up now), so nothing is ever lost. In save-backups in your VODKA or larp folder, newest first.");
+        section(ui, "Backups", "Made automatically every time the launcher swaps the game's save (and with Back up now), so nothing is ever lost. In save-backups in your game host folder, newest first.");
         let backups = self.backups.clone();
         card(ui, |ui| {
             if backups.is_empty() {
@@ -1717,7 +1722,7 @@ impl App {
                         if self.delete_button(ui, &b.dir) {
                             let (dir, root) = (b.dir.clone(), root.clone());
                             self.act_any(|app| {
-                                let root = root.ok_or_else(|| std::io::Error::other("no VODKA or larp folder"))?;
+                                let root = root.ok_or_else(|| std::io::Error::other("no game host folder"))?;
                                 saves::delete_stored(&saves::backups_dir(&root), &dir).map(|_| app.save_notes.push((MUTED(), "Backup deleted.".into())))
                             });
                         }
@@ -1816,11 +1821,11 @@ impl App {
     fn act(&mut self, f: impl FnOnce(&mut Self, &Path) -> std::io::Result<()>) {
         self.save_notes.clear();
         let Some(root) = self.s.larp_root.clone() else {
-            self.save_notes.push((WARN(), "Choose your VODKA or larp folder first (Settings > Game).".into()));
+            self.save_notes.push((WARN(), "Choose your game host folder first (Settings > Game).".into()));
             return;
         };
         if larp::is_running() {
-            self.save_notes.push((WARN(), "Close the game and VODKA's launcher first (the game writes its save).".into()));
+            self.save_notes.push((WARN(), "Close the game and its launcher first (the game writes its save).".into()));
             return;
         }
         if let Err(e) = f(self, &root) {
@@ -1880,8 +1885,8 @@ impl App {
     }
 
     // SixM: legacy direct-launch modes require larp scripts.
-    fn is_vodka(&self) -> bool {
-        self.s.larp_root.as_deref().is_some_and(revived_launcher::vodka::is_vodka)
+    fn uses_host_launcher(&self) -> bool {
+        self.s.larp_root.as_deref().is_some_and(larp::uses_launcher)
     }
 
     /// SixM: larp has no window of its own to set these in: the console it pretends to be and the game's folder.
@@ -1917,7 +1922,7 @@ impl App {
 
     fn larp_body(&mut self, ui: &mut Ui) {
         title(ui, "Game");
-        section(ui, "VODKA or larp folder", "The program that runs your game: VODKA's folder with vodka.exe and vodka-launcher.exe, or larp's with series-s.cmd. Players on both can share a server.");
+        section(ui, "Game host folder", "Select the folder containing vodka-launcher.exe, LarpMoreBetter's larp-launcher.exe or larp's series-s.cmd.");
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 let mut shown = self.s.larp_root.as_deref().map(path_text).unwrap_or_default();
@@ -1926,14 +1931,14 @@ impl App {
                         .font(egui::TextStyle::Monospace)
                         .desired_width(ui.available_width() - 260.0)
                         .margin(Margin::symmetric(10, 8))
-                        .hint_text("VODKA or larp folder"),
+                        .hint_text("game host folder"),
                 );
                 if r.changed() {
                     self.s.larp_root = (!shown.trim().is_empty()).then(|| larp::root_of(Path::new(shown.trim())));
                     self.last = Instant::now() - Duration::from_secs(10);
                 }
                 if button(ui, "Browse…").clicked() {
-                    if let Some(p) = pick_folder("Your VODKA or larp folder") {
+                    if let Some(p) = pick_folder("Your game host folder") {
                         self.s.larp_root = Some(larp::root_of(&p));
                         self.last = Instant::now() - Duration::from_secs(10);
                     }
@@ -1941,26 +1946,32 @@ impl App {
                 if button(ui, "Find it").clicked() {
                     match larp::find() {
                         Some(p) => self.s.larp_root = Some(p),
-                        None => self.notes.push((WARN(), "Could not find VODKA or larp. Use Browse to select its folder.".into())),
+                        None => self.notes.push((WARN(), "Could not find a game host. Use Browse to select its folder.".into())),
                     }
                     self.last = Instant::now() - Duration::from_secs(10);
                 }
             });
             ui.add_space(8.0);
 
-            if self.is_vodka() {
+            if self.s.larp_root.as_deref().is_some_and(larp::is_lmb) {
+                if self.larp.game_ok {
+                    status_line(ui, GOOD(), "LarpMoreBetter found. SixM uses the console profile in lmb.toml.");
+                } else {
+                    status_line(ui, WARN(), "Choose the game folder in LarpMoreBetter and close its launcher before joining.");
+                }
+            } else if self.uses_host_launcher() {
                 status_line(ui, GOOD(), "VODKA found. Set your game folder and console profile in VODKA, then close it before joining.");
             } else if self.larp.is_larp() {
                 self.larp_game(ui);
             } else {
-                status_line(ui, WARN(), "Select a VODKA or larp installation.");
+                status_line(ui, WARN(), "Select a VODKA, LarpMoreBetter or larp installation.");
             }
             if self.larp.is_larp() {
                 ui.add_space(8.0);
-                if button(ui, "Create log ZIP on Desktop").clicked() {
+                if button(ui, "Create diagnostic ZIP on Desktop").clicked() {
                     if let Some(root) = self.s.larp_root.as_deref() {
-                        self.notes = match revived_launcher::vodka::export_logs(&self.release, root, &self.s.name) {
-                            Ok(()) => vec![(GOOD(), "Created the log ZIP on your Desktop.".into())],
+                        self.notes = match revived_launcher::vodka::export_logs(&self.release, root) {
+                            Ok(()) => vec![(GOOD(), "Saved diagnostic counts and timings to your Desktop. Review the ZIP before sharing.".into())],
                             Err(e) => vec![(BAD(), format!("Log export failed. {e}"))],
                         };
                     }
@@ -2128,6 +2139,12 @@ fn game_details(ui: &mut Ui, g: &sessions::Stats) {
         None => format!("{} (never joined)", duration(g.seconds)),
     };
     kv(ui, "Lasted", lasted);
+    if let Some(observed) = g.world_observed {
+        kv(ui, "Game world", if observed { "Entered" } else { "No entry recorded" }.into());
+    }
+    if let Some(reason) = &g.bodies_disabled {
+        kv(ui, "Remote bodies", format!("Disabled ({reason})"));
+    }
     let others: Vec<String> = g.others.iter().cloned().collect();
     kv(
         ui,
@@ -2156,8 +2173,8 @@ fn game_details(ui: &mut Ui, g: &sessions::Stats) {
     if let Some(r) = &g.refused {
         kv(ui, "Refused", r.clone());
     }
-    if g.dropped {
-        kv(ui, "Ended by", "the server closing or going silent".into());
+    if let Some(reason) = &g.disconnect {
+        kv(ui, "Last disconnect", reason.clone());
     }
     ui.add_space(4.0);
     ui.label(strong("Out of sync", 14.5, INK()));
@@ -2218,7 +2235,10 @@ fn sized_button_h(ui: &mut Ui, label: &str, width: f32, height: f32, enabled: bo
             p.rect_filled(rect.expand(grow), CornerRadius::same(10), NEON().gamma_multiply(if hovered { alpha * 1.6 } else { alpha }));
         }
     }
+    let sunset = primary && enabled && revived_launcher::theme::current_name() == "sixm";
     let fill = match (primary, enabled, hovered) {
+        _ if sunset && hovered => Color32::from_rgb(255, 147, 95),
+        _ if sunset => ACCENT(),
         (true, true, true) => FILL_HOVER(),
         (true, true, false) => FILL(),
         (true, false, _) => FILL().gamma_multiply(0.45),
@@ -2227,7 +2247,7 @@ fn sized_button_h(ui: &mut Ui, label: &str, width: f32, height: f32, enabled: bo
     };
     p.rect_filled(rect, CornerRadius::same(6), fill);
     p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, if primary { ACCENT() } else { EDGE() }), StrokeKind::Inside);
-    let color = if enabled { Color32::WHITE } else { FAINT() };
+    let color = if sunset { Color32::from_rgb(28, 16, 22) } else if enabled { Color32::WHITE } else { FAINT() };
     let size = if height < 50.0 { 15.0 } else if width < 180.0 { 16.0 } else { 19.0 };
     p.text(rect.center(), Align2::CENTER_CENTER, label, FontId::new(size, bold()), color);
     if enabled {

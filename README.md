@@ -10,10 +10,10 @@
 <!-- sixm-progress:end -->
 
 <p align="center">
-  <img alt="Windows 10 / 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-BC401A?style=for-the-badge&labelColor=151927">
-  <img alt="Runs on VODKA and larp" src="https://img.shields.io/badge/runs%20on-VODKA%20%7C%20larp-BC401A?style=for-the-badge&labelColor=151927">
-  <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-BC401A?style=for-the-badge&labelColor=151927&logo=rust&logoColor=white">
-  <img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-444C65?style=for-the-badge&labelColor=151927">
+  <img alt="Windows 10 / 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-BA401C?style=for-the-badge&labelColor=11131E">
+  <img alt="Runs on VODKA and larp" src="https://img.shields.io/badge/runs%20on-VODKA%20%7C%20larp-BA401C?style=for-the-badge&labelColor=11131E">
+  <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-BA401C?style=for-the-badge&labelColor=11131E&logo=rust&logoColor=white">
+  <img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-35394D?style=for-the-badge&labelColor=11131E">
 </p>
 
 <p align="center">
@@ -46,7 +46,7 @@ JavaScript or C#, and build custom game modes the way you would on FiveM.
 
 | Launcher | Server dashboard |
 | :---: | :---: |
-| ![The SixM launcher's server browser](docs/sixm/branding/screenshots/launcher.png) | ![The SixM server dashboard's player list](docs/sixm/branding/screenshots/dashboard.png) |
+| ![The SixM launcher's Quick Join screen](docs/sixm/branding/screenshots/launcher.png) | ![The SixM server dashboard's player list](docs/sixm/branding/screenshots/dashboard.png) |
 
 ## Get started
 

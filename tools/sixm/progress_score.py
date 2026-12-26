@@ -176,9 +176,9 @@ def progress_svg(total):
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" '
             f'viewBox="0 0 {w} {h}" role="img" aria-label="{total:.1f}% complete">\n'
             f'  <rect x="0.5" y="0.5" width="{w - 1}" height="{h - 1}" rx="{h / 2 - 0.5}" '
-            f'fill="#151927" stroke="#444C65"/>\n'
+            f'fill="#11131E" stroke="#35394D"/>\n'
             f'  <rect x="{pad}" y="{pad}" width="{fill:.1f}" height="{h - 2 * pad}" '
-            f'rx="{r}" fill="#BC401A"/>\n</svg>\n')
+            f'rx="{r}" fill="#FF713B"/>\n</svg>\n')
 
 
 def check_progress(ref, total):

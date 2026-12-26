@@ -1965,3 +1965,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 }
+
+#[cfg(all(windows, test))]
+#[path = "windows_example_pages.rs"]
+mod windows_example_pages;

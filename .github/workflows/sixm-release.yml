@@ -5,7 +5,8 @@ on:
   workflow_dispatch:
     inputs:
       revision:
-        description: The N of -sixm.N
+        description: Legacy revision N or stable candidate X.Y.Z (validation only)
+        type: string
         required: true
       publish:
         description: Publish a prerelease (main only). Off builds and tests only.
@@ -16,11 +17,30 @@ permissions:
 concurrency:
   group: release-${{ github.ref }}
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      revision: ${{ steps.plan.outputs.revision }}
+      stable: ${{ steps.plan.outputs.stable }}
+      label: ${{ steps.plan.outputs.label }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 tools/sixm/test_release_pair.py
+      - id: plan
+        env:
+          REQUEST: ${{ inputs.revision }}
+          PUBLISH: ${{ inputs.publish }}
+        run: python3 tools/sixm/release_pair.py >> "$GITHUB_OUTPUT"
   windows:
+    needs: plan
     uses: ./.github/workflows/sixm-windows.yml
     with:
-      revision: ${{ inputs.revision }}
+      revision: ${{ needs.plan.outputs.revision }}
+      stable_version: ${{ needs.plan.outputs.stable }}
   linux-tests:
+    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -29,10 +49,12 @@ jobs:
           persist-credentials: false
       - run: cargo test --workspace --exclude revived --locked
   linux:
+    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      REVISION: ${{ inputs.revision }}
+      REVISION: ${{ needs.plan.outputs.revision }}
+      STABLE_VERSION: ${{ needs.plan.outputs.stable }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,7 +62,7 @@ jobs:
       - name: Test Linux archive names, versions and executable modes
         run: python3 tools/sixm/test_pack_server.py
       - name: Build the server archive with Docker
-        run: docker build -f tools/sixm/docker/Dockerfile --build-arg "REVISION=$REVISION" --target archive --output out .
+        run: docker build -f tools/sixm/docker/Dockerfile --build-arg REVISION --build-arg STABLE_VERSION --target archive --output out .
       - name: Start the packed programs on plain Debian
         run: |
           mkdir check
@@ -59,9 +81,30 @@ jobs:
           path: out/*.zip
           if-no-files-found: error
           retention-days: 7
+  verify:
+    needs: [plan, windows, linux-tests, linux]
+    runs-on: ubuntu-24.04
+    outputs:
+      archive_hash: ${{ steps.verify.outputs.archive_hash }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: SixM-{validation,linux}-${{ github.sha }}
+          path: files
+          merge-multiple: true
+      - name: Verify the Windows and Linux archive pair
+        id: verify
+        env:
+          LABEL: ${{ needs.plan.outputs.label }}
+        run: |
+          python3 tools/sixm/release_pair.py files "$LABEL" >> "$GITHUB_STEP_SUMMARY"
+          echo "archive_hash=$(sha256sum files/*.zip files/*-release-notes.md | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
   publish:
-    if: inputs.publish && github.ref == 'refs/heads/main'
-    needs: [windows, linux-tests, linux]
+    if: inputs.publish && github.ref == 'refs/heads/main' && needs.plan.outputs.revision != ''
+    needs: [plan, verify]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -79,8 +122,11 @@ jobs:
           pattern: SixM-{validation,linux}-${{ github.sha }}
       - name: Check the archives and finish the notes
         id: files
+        env:
+          ARCHIVE_HASH: ${{ needs.verify.outputs.archive_hash }}
         run: |
           set -euo pipefail
+          test "$(sha256sum files/*.zip files/*-release-notes.md | sha256sum | cut -d' ' -f1)" = "$ARCHIVE_HASH"
           cd files
           windows=$(ls SixM-*.zip | grep -v -- -linux-)
           version=${windows#SixM-}; version=${version%.zip}

@@ -107,6 +107,29 @@ fn both_hosts_play_together() {
 }
 
 #[test]
+fn larp_more_better_is_a_distinct_host_in_a_mixed_session() {
+    let mut w = World::new(Config::default());
+    let mut c = console(&mut w);
+    let lmb = || HostInfo::new("larp-more-better", "0.8.1", "1.0.2.1", 0);
+    let v = w.add(on("vic", vodka()));
+    let l = w.add(on("lara", larp()));
+    go(&mut w, 20);
+    assert!(c.run(Source::Console, "set sixm_allowedHosts larp-more-better@1.0.2.1").is_empty());
+    let m = w.add(on("morgan", lmb()));
+    let rejected = w.add(on("other", larp()));
+    go(&mut w, 60);
+    assert_eq!(refusal(&w, rejected).unwrap().0, RefuseReason::WrongBuild);
+    let mid = w.clients[m].link.player_id().unwrap();
+    for peer in [v, l] {
+        assert!(seen(&w, peer, mid).is_some());
+        assert!(seen(&w, m, w.clients[peer].link.player_id().unwrap()).is_some());
+    }
+    follow(&mut w, &mut c);
+    let status = c.run(Source::Console, "status");
+    assert!(status.iter().any(|s| s.ends_with("on larp-more-better 0.8.1, game 1.0.2.1")), "{status:?}");
+}
+
+#[test]
 fn owners_choose_the_hosts_while_the_server_runs() {
     let mut w = World::new(Config::default());
     let mut c = console(&mut w);

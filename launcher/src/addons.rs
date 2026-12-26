@@ -153,7 +153,11 @@ pub struct Source {
 
 /// Downloads what the server streams and puts its add-ons in place.
 pub fn prepare(src: &Source, stop: &Stop, progress: &mut dyn FnMut(&Progress)) -> Outcome {
-    match try_prepare(src, stop, progress) {
+    prepare_checked(src, stop, progress, crate::larp::is_running)
+}
+
+fn prepare_checked(src: &Source, stop: &Stop, progress: &mut dyn FnMut(&Progress), running: fn() -> bool) -> Outcome {
+    match try_prepare(src, stop, progress, running) {
         Ok(o) => o,
         Err(_) if stop.stopped() => Outcome::Without("Joining without add-ons.".into()),
         Err(why) => Outcome::Without(format!("Joining without add-ons: {why}.")),
@@ -164,7 +168,7 @@ fn offered(manifest: &[u8]) -> Result<Plan, String> {
     Ok(Plan::of(&AssetManifest::parse(manifest, &Limits::default()).map_err(|e| e.to_string())?))
 }
 
-fn try_prepare(src: &Source, stop: &Stop, progress: &mut dyn FnMut(&Progress)) -> Result<Outcome, String> {
+fn try_prepare(src: &Source, stop: &Stop, progress: &mut dyn FnMut(&Progress), running: fn() -> bool) -> Result<Outcome, String> {
     const NONE: &str = "This server has no add-ons.";
     let st = staging(&src.root);
     match st.loader() {
@@ -205,7 +209,7 @@ fn try_prepare(src: &Source, stop: &Stop, progress: &mut dyn FnMut(&Progress)) -
     if stop.stopped() {
         return Err("stopped".into());
     }
-    if crate::larp::is_running() {
+    if running() {
         return Err("the game was started meanwhile".into());
     }
     let done = ready.place().map_err(|e| e.to_string())?;
@@ -338,7 +342,10 @@ mod tests {
         assert!(!root.join("mods/sixm-cache").exists(), "nothing is downloaded before the player says yes");
 
         let src = Source { server_key: Some(q.key), allowed: Some(q.key), list: Some(q.list), ..src };
-        let run = || prepare(&src, &Stop::default(), &mut |_| {});
+        let attempt = |running| prepare_checked(&src, &Stop::default(), &mut |_| {}, running);
+        assert!(why(attempt(|| true)).contains("started meanwhile"));
+        assert!(!in_place(&root));
+        let run = || attempt(|| false);
         let Outcome::Ready(said) = run() else { panic!() };
         assert_eq!(said[0], "Add-ons ready: 1 model.");
         assert_eq!(said[1], "Conflicting add-ons left out: \"cars/stream/x/banshee.zft\"");

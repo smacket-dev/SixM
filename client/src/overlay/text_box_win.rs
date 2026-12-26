@@ -45,11 +45,11 @@ const TIMER: usize = 1;
 const TIMER_MS: u32 = 30;
 
 // docs/sixm/branding/BRANDING.md, "Default colours".
-const SLATE: COLORREF = rgb(0x15, 0x19, 0x27);
-const CARD: COLORREF = rgb(0x20, 0x25, 0x37);
+const SLATE: COLORREF = rgb(0x11, 0x13, 0x1E);
+const CARD: COLORREF = rgb(0x19, 0x1D, 0x2C);
 const TEXT: COLORREF = rgb(0xFF, 0xFF, 0xFF);
-const SECOND: COLORREF = rgb(0xB4, 0xBA, 0xC6);
-const HIGHLIGHT: COLORREF = rgb(0xFF, 0x76, 0x3F);
+const SECOND: COLORREF = rgb(0xBD, 0xC1, 0xD1);
+const HIGHLIGHT: COLORREF = rgb(0xFF, 0x86, 0x58);
 const FULL: COLORREF = rgb(0xFF, 0xC4, 0x6B);
 
 struct Fonts {

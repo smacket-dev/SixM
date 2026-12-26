@@ -224,6 +224,11 @@ impl App {
     pub(super) fn top_nav(&mut self, ui: &mut Ui) {
         let (up, players) = self.servers.list.totals();
         let [a, b, c] = self.mod_version();
+        if theme::current_name() == "sixm" {
+            let rect = ui.max_rect().expand2(egui::vec2(28.0, 12.0));
+            let area = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), 92.0));
+            ui.painter().image(self.sunset.id(), area, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+        }
         ui.horizontal(|ui| {
             ui.add(super::gui_sixm::header(&self.logo, 32.0, INK()));
             ui.add_space(22.0);
@@ -1272,7 +1277,7 @@ impl App {
             ui.label(text("Everyone plays from their own save (chosen on the Join page); world sync shares the people and cars.", 12.5, FAINT()));
         });
         ui.add_space(14.0);
-        if self.is_vodka() { return; } // SixM: direct split launches require larp
+        if self.uses_host_launcher() { return; } // SixM: direct split launches require larp
         panel(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
@@ -1778,9 +1783,7 @@ impl App {
         let list = self.servers.up.releases.as_ref()?.as_ref().ok()?;
         let r = update::latest(list, self.s.update_test)?;
         let ours = SixmVersion::of_dll(self.dll.as_deref()); // SixM: -sixm.<n> counts
-        let m = SixmVersion::of_release(r).filter(|v| !ours.is_none() && *v > ours).map(|v| v.to_string()); // SixM
-        let l = r.launcher_version().filter(|v| Some(*v) > update::parse_version(revived_launcher::VERSION)).map(update::version_text);
-        (m.is_some() || l.is_some()).then_some((m, l))
+        revived_launcher::sixm_version::upgrades(r, ours, revived_launcher::VERSION)
     }
 
     fn check_updates(&mut self) {
@@ -1864,12 +1867,12 @@ impl App {
         let private = self.s.update_private; // SixM: opt-in private downloads
         let home = self.release.clone();
         let current = SixmVersion::of_dll(self.dll.as_deref()).to_string(); // SixM: backups named mod-0.0.91-sixm.1
-        let exe = std::env::current_exe().ok();
-        let new_launcher = r.launcher_version().is_some_and(|v| Some(v) > update::parse_version(revived_launcher::VERSION));
+        let Some((mod_target, launcher_target)) = self.newer() else { return };
         let (tx, rx) = mpsc::channel();
         self.servers.up.job = Some(rx);
         self.servers.up.step = 0;
-        self.servers.up.what = SixmVersion::of_release(&r).map(|v| v.to_string()).unwrap_or_else(|| r.tag.clone()); // SixM
+        self.servers.up.what = mod_target.iter().map(|v| format!("SixM {v}"))
+            .chain(launcher_target.iter().map(|v| format!("Launcher {v}"))).collect::<Vec<_>>().join(" and ");
         self.servers.up.note = None;
         std::thread::spawn(move || {
             let run = || -> Result<String, String> {
@@ -1887,24 +1890,33 @@ impl App {
                     }
                 }
                 let u = update::unpack(&dl)?;
-                let mod_files = u.verified(update::is_mod_file)?;
+                // Validate every requested component before touching either installation.
+                let launcher = if launcher_target.is_some() {
+                    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                    Some((exe, u.verified(update::is_launcher_file)?[0].1))
+                } else {
+                    None
+                };
                 let _ = tx.send(Step::At(2));
                 let versions = update::versions_dir();
-                // SixM: reinstalling the same build keeps no extra copy of it.
-                if current != "0.0.0" && SixmVersion::of_release(&r).map(|v| v.to_string()).as_deref() != Some(current.as_str()) {
-                    update::back_up(&home, &versions, "mod", &current, &update::is_mod_file).map_err(|e| e.to_string())?;
-                }
-                let _ = tx.send(Step::At(3));
-                update::install_mod(&home, &mod_files).map_err(|e| e.to_string())?;
-                let mut said = format!("Installed SixM {}.", /* SixM */ SixmVersion::of_release(&r).unwrap_or_default());
-                if new_launcher {
-                    if let (Some(exe), Ok(l)) = (&exe, u.verified(update::is_launcher_file)) {
-                        let _ = tx.send(Step::At(4));
-                        update::keep_launcher(exe, &versions, revived_launcher::VERSION).map_err(|e| format!("{said} The current launcher couldn't be kept, so it wasn't replaced: {e}"))?;
-                        let script = update::stage_launcher(exe, l[0].1).map_err(|e| e.to_string())?;
-                        let _ = tx.send(Step::Swap(script));
-                        said.push_str(" The new launcher takes over when you press Restart.");
+                let mut said = String::new();
+                if let Some(target) = mod_target.as_ref() {
+                    let files = u.verified(update::is_mod_file)?;
+                    let dll = files.iter().find_map(|(name, _)| name.strip_prefix("mods/").filter(|n| join::is_client_dll(n)));
+                    if dll.and_then(SixmVersion::parse) != SixmVersion::of_release(&r) {
+                        return Err("The packaged mod version differs from the selected release.".into());
                     }
+                    update::back_up(&home, &versions, "mod", &current, &update::is_mod_file).map_err(|e| e.to_string())?;
+                    let _ = tx.send(Step::At(3));
+                    update::install_mod(&home, &files).map_err(|e| e.to_string())?;
+                    said = format!("Installed SixM {target}. ");
+                }
+                if let Some((exe, bytes)) = launcher {
+                    let _ = tx.send(Step::At(4));
+                    update::keep_launcher(&exe, &versions, revived_launcher::VERSION).map_err(|e| format!("{said}Could not back up the launcher. {e}"))?;
+                    let script = update::stage_launcher(&exe, bytes).map_err(|e| format!("{said}Could not stage the launcher. {e}"))?;
+                    let _ = tx.send(Step::Swap(script));
+                    said.push_str("The new launcher takes over when you press Restart.");
                 }
                 Ok(said)
             };
@@ -2173,8 +2185,10 @@ impl App {
             self.roll_back(&k);
         }
         if let Some(script) = restart {
-            update::run_swap(&script);
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            match update::run_swap(&script) {
+                Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                Err(e) => self.servers.up.note = Some((BAD(), format!("Restart failed: {e}. Check the staged update and retry."))),
+            }
         }
     }
 

@@ -1,6 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
   <title>SixM</title>
   <!-- Original SixM artwork, GPL-3.0-or-later -->
-  <rect width="128" height="128" rx="26" fill="#151927"/>
+  <defs><linearGradient id="sunset" x2="0.45" y2="1"><stop stop-color="#652d43"/><stop offset=".72" stop-color="#11131e"/></linearGradient></defs>
+  <rect width="128" height="128" rx="26" fill="url(#sunset)"/>
   <path transform="translate(20 20) scale(.88)" fill="#fff" fill-rule="evenodd" d="M48 3H71L56 28L25 42ZM19 52L71 29L92 95H9L5 84ZM32 78H68L61 58L39 68Z"/>
 </svg>

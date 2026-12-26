@@ -23,5 +23,5 @@ Do the steps in order and write down what you see on **each** screen.
 
 ## Reporting
 Open an issue at https://github.com/smacket-dev/SixM/issues with the build number, the step, what you expected and
-what you saw. `Send-Logs-Vodka.cmd` puts your logs into a ZIP on your Desktop. Remove names, addresses and local paths
-before you share it, and never share game files.
+what you saw. `Send-Logs-Vodka.cmd` creates a diagnostic ZIP on your Desktop. Review the summary
+before sharing it. Keep raw logs private and never share game files.
