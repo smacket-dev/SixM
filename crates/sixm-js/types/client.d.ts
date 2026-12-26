@@ -250,10 +250,10 @@ declare function IsNuiFocused(): boolean;
 declare function IsNuiFocusKeepingInput(): boolean;
 /** A JSON message to the loading screen. */
 declare function SendLoadingScreenMessage(jsonString: string): boolean;
+/** SixM only: whether this resource's loading screen has loaded. Undefined or null when it has none open. */
+declare function SixMIsLoadingScreenReady(): boolean | null | undefined;
 /** Closes a `loadscreen_manual_shutdown 'yes'` loading screen. */
 declare function ShutdownLoadingScreenNui(): void;
-/** Whether this resource's loading screen has loaded: false while it loads, true when it's ready, nothing when there is none (any more). */
-declare function SixMIsLoadingScreenReady(): boolean | null | undefined;
 // SixM v0.5: in-world pages (FiveM's DUI). A page opens at its own size and shows on a runtime texture; draw it
 // each frame with DrawSpritePoly (in the world) or DrawSprite (on the screen). Pages close when the resource stops.
 /** Opens a page: https://, http://, nui://<this resource>/file.html or https://cfx-nui-<this resource>/file.html, 1 to 2048 pixels a side. 0 if it can't (see the log). */
