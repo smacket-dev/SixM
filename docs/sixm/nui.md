@@ -30,6 +30,7 @@ ui_page 'html/index.html'
 | `IsNuiFocused()`, `IsNuiFocusKeepingInput()` | The current state. |
 | `loadscreen 'file.html'` (+ `loadscreen_manual_shutdown 'yes'`) | A loading screen shown while the player joins. It gets FiveM's `{ eventName = 'loadProgress', loadFraction }` messages while files download. Without manual shutdown it closes once every resource has started. |
 | `SendLoadingScreenMessage(jsonText)`, `ShutdownLoadingScreenNui()` | Talk to and close the loading screen. |
+| `SixMIsLoadingScreenReady()` | SixM only. Whether this resource's loading screen has loaded: `true`, `false`, or `nil` when it has none open. |
 
 On the page, `GetParentResourceName()` returns the resource's name. JavaScript client scripts have the same
 natives (`RegisterNuiCallback(name, (data, cb) => ...)`, `SendNUIMessage(object)`). Typings are in

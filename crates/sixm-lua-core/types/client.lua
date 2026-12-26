@@ -909,6 +909,10 @@ function IsNuiFocusKeepingInput() end
 ---@return boolean
 function SendLoadingScreenMessage(jsonString) end
 
+---SixM only: whether this resource's loading screen has loaded. Undefined or null when it has none open.
+---@return boolean|nil
+function SixMIsLoadingScreenReady() end
+
 ---Closes a `loadscreen_manual_shutdown 'yes'` loading screen.
 function ShutdownLoadingScreenNui() end
 
