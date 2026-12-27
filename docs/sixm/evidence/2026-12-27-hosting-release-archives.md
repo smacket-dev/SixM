@@ -1,8 +1,8 @@
 # Hosting from the release archives, 2026-12-27
 
-GitHub built the Windows and Linux archives of `0.0.92-sixm.7` (protocol 32) from
-`8da963c` with the [SixM release](../../../.github/workflows/sixm-release.yml) workflow
-([run](https://github.com/smacket-dev/SixM/actions/runs/52045533969), not published). The
+GitHub built the Windows and Linux archives of `0.0.92-sixm.7` (protocol 33) from
+`2c8a9be` with the [SixM release](../../../.github/workflows/sixm-release.yml) workflow
+([run](https://github.com/smacket-dev/SixM/actions/runs/52076338808), not published). The
 [SixM hosting proof](../TESTING.md#hosting-proof-on-two-machines) workflow took them to fresh GitHub
 machines: Windows Server 2025 and Ubuntu 24.04. The jobs that install and run the server have no
 checkout. They run the commands of the [server guide](../dedicated-server.md) as it is written there.
@@ -10,7 +10,7 @@ Test bots stood in for games. No game ran and nobody tried it by hand.
 
 ## Following the guide
 
-@RUNS@
+Everything below comes from [one run](https://github.com/smacket-dev/SixM/actions/runs/52078824235).
 
 | Step | Windows | Linux |
 | --- | --- | --- |
@@ -23,11 +23,22 @@ Test bots stood in for games. No game ran and nobody tried it by hand.
 | Nine wrong settings, each answered with the reason: a misspelled key, a port and a player limit out of range, a missing quote, an address the machine doesn't have, a missing `server.cfg`, `lobby` without a directory, a missing resources folder, a port in use | Passed | Passed |
 | The firewall rules, then the background service: a systemd unit on Linux, a scheduled task as `LOCAL SERVICE` on Windows | Passed | Passed |
 | The service comes back after a kill, and stopping it says goodbye to the players | Not a feature of the task | Passed |
-| The archive's server in an empty container (`windows/servercore:ltsc2025`, `debian:bookworm-slim`), a player joins | @WINC@ | Passed |
+| The archive's server in an empty container (`windows/servercore:ltsc2025`, `debian:bookworm-slim`), a player joins | Passed | Passed |
 
 ## Joining from another network
 
-@MEET@
+A Windows and a Linux machine each ran a released server and sent a bot to the other's server for 90 s, both at the same
+time.
+
+| Check | Bot on Windows, server on Linux | Bot on Linux, server on Windows |
+| --- | --- | --- |
+| Joins from a public address with the password | Passed | Passed |
+| Gets the server's scripts, sends a chat line, stays 90 s, leaves | Passed | Passed |
+
+GitHub's machines accept no incoming traffic, so this isn't a player who types the address of a server with an open port.
+[udp_meet.py](../../../tools/sixm/udp_meet.py) first opened a way from both sides, and the bot's datagrams went through a
+small forwarder on its own machine. Eight machines looked for a way. Two of the four Linux ones and all four Windows ones
+had a network that allows it, and the first of each kind played.
 
 ## Public HTTPS
 
@@ -46,7 +57,7 @@ temporary Cloudflare tunnel giving it a public `https` address with a valid cert
 | `PerformHttpRequest` from both to public services: `GET`, `POST`, a redirect, a 404 | Passed |
 | An expired certificate, one for another name, and the machine's own address | Refused |
 
-One earlier run failed here because the public site with the wrong-name certificate didn't answer in 15 s. The test now
+An earlier run failed here because the public site with the wrong-name certificate didn't answer in 15 s. The test now
 asks up to three times.
 
 ## What went wrong and was fixed
