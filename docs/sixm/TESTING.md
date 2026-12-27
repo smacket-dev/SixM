@@ -195,6 +195,25 @@ one-shot event. After console `ensure` reloads the Lua resource, both still-conn
 clients see the new generation and each new probe reply exactly once. This exercises the
 named state and event sequence only, not live networking, native clients, or release acceptance.
 
+## Hosting proof on two machines
+
+The [SixM hosting proof](../../.github/workflows/sixm-hosting-proof.yml) workflow takes the archives of a finished "SixM
+release" run (its number is `release_run`; `publish` can be off) to fresh GitHub Windows and Linux machines without a
+checkout, and:
+
+- runs the install, firewall, service and scheduled task commands copied out of the [server guide](dedicated-server.md);
+- goes through the setup wizard, dashboard roles, bans, resources, a crash, a backup restored to an empty host, and wrong
+  settings ([Test-ReleaseHosting.py](../../tools/sixm/Test-ReleaseHosting.py));
+- starts the archive's server in an empty Debian and Windows Server Core container;
+- joins each machine's bot to the other machine's server over the internet. Neither runner accepts incoming traffic, so
+  [udp_meet.py](../../tools/sixm/udp_meet.py) opens a way between them first and the bot joins through it;
+- puts a server behind Caddy and a temporary Cloudflare tunnel, and calls it from the other machine by its public https
+  address ([Test-PublicHttp.py](../../tools/sixm/Test-PublicHttp.py));
+- runs [soak.py](../../bot/soak/soak.py) for `load_minutes` with 64 bots, and with 32 bots, 300 entities and restarting
+  resources.
+
+Start it from the Actions page. The scripts also run by hand: see `--help`. Bots stand in for games throughout.
+
 ## Stubbed local harness fixture
 
 With PowerShell 7 or newer, run `pwsh -NoProfile -File tools/sixm/Test-VodkaLocalFixture.ps1`.

@@ -1,0 +1,236 @@
+name: SixM hosting proof
+# Follows docs/sixm/dedicated-server.md and http.md with the archives a "SixM release" run built, on a Windows and a Linux
+# machine that then join each other's server and call each other over the internet, and measures both under load.
+# The jobs have no checkout: they get the archives, the matching test bot, the guide and the test scripts. See docs/sixm/TESTING.md.
+on:
+  workflow_dispatch:
+    inputs:
+      release_run:
+        description: Number of the finished SixM release run whose archives to use
+        type: string
+        required: true
+      hosting:
+        description: Follow the guides
+        type: boolean
+        default: true
+      load_minutes:
+        description: Minutes of each load test (0 = none)
+        type: string
+        default: '30'
+  push:
+    branches: [claude/project-thread-7vgqy6]
+    paths: [.github/workflows/sixm-hosting-proof.yml]
+permissions:
+  contents: read
+  actions: read
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  RELEASE_RUN: ${{ inputs.release_run || '52044356795' }}
+  RAW: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}
+jobs:
+  bot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      sha: ${{ steps.run.outputs.sha }}
+    steps:
+      - id: run
+        run: |
+          [[ $RELEASE_RUN =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/actions/runs/$RELEASE_RUN" --jq 'select(.path == ".github/workflows/sixm-release.yml") | "sha=" + .head_sha' >> "$GITHUB_OUTPUT"
+          grep -qE '^sha=[0-9a-f]{40}$' "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.run.outputs.sha }}
+          persist-credentials: false
+      - run: cargo build --release --locked -p revived-bot
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bot-Linux
+          path: target/release/revived-bot
+          retention-days: 7
+
+  hosting:
+    needs: bot
+    if: inputs.hosting != false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, peer: Windows}
+          - {os: windows-latest, peer: Linux}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    env:
+      SHA: ${{ needs.bot.outputs.sha }}
+    steps:
+      - name: Get the archive, the bot, the guide and the test scripts
+        run: |
+          mkdir test && cd test
+          for f in tools/sixm/{Test-ReleaseHosting,Test-PublicHttp,udp_meet}.py docs/sixm/dedicated-server.md; do curl -sSfO "$RAW/$f"; done
+          if [ $RUNNER_OS = Windows ]; then
+            gh run download $RELEASE_RUN -n SixM-validation-$SHA -D zip; gh run download $RELEASE_RUN -n SixM-test-bot-$SHA -D bot
+          else
+            gh run download $RELEASE_RUN -n SixM-linux-$SHA -D zip; gh run download $GITHUB_RUN_ID -n bot-Linux -D bot; chmod +x bot/*
+          fi
+          sha256sum zip/*.zip
+          test ! -e "$GITHUB_WORKSPACE/.git"
+          # The guide's own blocks: guide <language> <text in it>
+          cat > guide.py <<'EOF'
+          import re, sys
+          text = open("dedicated-server.md", encoding="utf-8").read()
+          blocks = [b for lang, b in re.findall(r"```(\w*)\n(.*?)```", text, re.S) if lang == sys.argv[1] and sys.argv[2] in b]
+          assert len(blocks) == 1, (sys.argv, len(blocks))
+          sys.stdout.buffer.write(blocks[0].replace("<version>", sys.argv[3] if len(sys.argv) > 3 else "").encode())
+          EOF
+      - name: "Linux: install as in step 1"
+        if: runner.os == 'Linux'
+        run: |
+          cd test/zip
+          version=$(basename SixM-*-linux-x86_64.zip -linux-x86_64.zip); version=${version#SixM-}
+          (cd ..; python3 guide.py sh useradd "$version") > ../install.sh
+          cat ../install.sh; bash -e ../install.sh
+          sudo cp -r .. /opt/sixm-test; sudo install -d -o sixm /srv/sixm-tests
+      - name: "Windows: install as in step 1"
+        if: runner.os == 'Windows'
+        run: |
+          cd test/zip
+          version=$(basename SixM-*.zip .zip); version=${version#SixM-}
+          (cd ..; python guide.py powershell Expand-Archive "$version") > ../install.ps1
+          cat ../install.ps1; powershell -NoProfile -Command '$ErrorActionPreference = "Stop"; ../install.ps1'
+      - name: Set up, use, break and restore a server
+        run: |
+          if [ $RUNNER_OS = Linux ]; then
+            (cd /srv/sixm && sudo -u sixm python3 /opt/sixm-test/Test-ReleaseHosting.py setup --server /opt/sixm --bot /opt/sixm-test/bot/revived-bot --data /srv/sixm --work /srv/sixm-tests/work)
+          else
+            python test/Test-ReleaseHosting.py setup --server 'C:\SixM\program\server' --bot test/bot/revived-bot.exe --data 'C:\SixM\data' --work 'C:\SixM\tests'
+          fi
+      - name: "Linux: the firewall rules and the service from the guide"
+        if: runner.os == 'Linux'
+        run: |
+          cd test
+          sudo ufw allow 22/tcp >/dev/null
+          python3 guide.py sh 'ufw allow' > ufw.sh; bash -e ufw.sh; sudo ufw --force enable
+          python3 guide.py ini 'ExecStart' | sudo tee /etc/systemd/system/sixm.service
+          sudo systemctl daemon-reload; sudo systemctl enable --now sixm; sleep 3
+          here=$(hostname -I | cut -d' ' -f1)
+          ./bot/revived-bot --server $here:7777 --name service --password 'first night 7' --seconds 5 | grep 'joined as'
+          sudo systemctl kill --kill-whom=all -s KILL sixm; sleep 3; systemctl is-active sixm
+          ./bot/revived-bot --server $here:7777 --name goodbye --password 'first night 7' --seconds 40 > bye.log & sleep 3
+          sudo systemctl stop sixm; wait
+          sudo journalctl -u sixm --no-pager -o cat | grep -E 'listening|join|leave|stopp' | sed -E 's/[0-9]+(\.[0-9]+){3}/<ip>/g; s/[0-9a-f]{40}/<hex>/g'
+          test "$(systemctl show sixm -p Result --value)" = success
+          tail -3 bye.log
+          sudo systemctl disable sixm
+      - name: "Windows: the firewall rules and the task from the guide"
+        if: runner.os == 'Windows'
+        run: |
+          cd test
+          python guide.py powershell NetFirewallRule > fw.ps1; python guide.py powershell ScheduledTask > task.ps1
+          powershell -NoProfile -Command '$ErrorActionPreference = "Stop"; Set-NetFirewallProfile -All -Enabled True; ./fw.ps1; ./task.ps1' | tail -8
+          sleep 8
+          here=$(python -c 'from importlib import import_module; print(import_module("Test-ReleaseHosting").own_address())')
+          ./bot/revived-bot.exe --server $here:7777 --name task --password 'first night 7' --seconds 5 | grep 'joined as'
+          powershell -NoProfile -Command '$p = Get-CimInstance Win32_Process -Filter "Name=\"sixm-server.exe\""; "processes " + $p.Count; ($p | Invoke-CimMethod -MethodName GetOwner).User; Stop-ScheduledTask "SixM server"; Start-Sleep 5; $left = @(Get-Process sixm-server -ErrorAction SilentlyContinue).Count; "left after the stop: $left"; Disable-ScheduledTask "SixM server" | Out-Null; if ($left) { exit 1 }'
+      - name: The archive's server on a system with nothing installed
+        run: |
+          mkdir -p test/clean; printf 'bind = "0.0.0.0"\nport = 7777\n' > test/clean/sixm-server.toml
+          if [ $RUNNER_OS = Linux ]; then
+            image=debian:bookworm-slim
+            docker run -di --name clean -v /opt/sixm:/program:ro -v "$PWD/test/clean:/data" -w /data $image /program/sixm-server --supervise
+          else
+            image=mcr.microsoft.com/windows/servercore:ltsc2025
+            MSYS_NO_PATHCONV=1 docker run -di --name clean -v 'C:\SixM\program\server:C:\program' -v "$(cygpath -w test/clean):C:\\data" -w 'C:\data' $image 'C:\program\sixm-server.exe' --supervise
+          fi
+          sleep 6; at=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' clean)
+          test/bot/revived-bot* --server $at:7777 --name visitor --seconds 5 > visitor.log || true
+          docker logs clean 2>&1 | grep -E 'listening|join  |leave|error|failed' | sed -E 's/[0-9a-f]{40}/<hex>/g' || true
+          docker rm -f clean >/dev/null; grep 'joined as' visitor.log; echo "PASS a player joined the server in an empty $image"
+      - name: Find this machine's public ports
+        id: find
+        run: |
+          mkdir me; python test/udp_meet.py find --port 7777 --out me/server.txt; python test/udp_meet.py find --port 7001 --out me/bot.txt
+      - uses: actions/upload-artifact@v4
+        with: {name: "ports-${{ runner.os }}", path: me, retention-days: 1}
+      - name: Join the other machine's server while its bot joins this one
+        run: |
+          for i in $(seq 400); do gh run download $GITHUB_RUN_ID -n ports-${{ matrix.peer }} -D peer 2>/dev/null && break; sleep 3; done
+          python test/udp_meet.py join --port 7001 --peer peer/server.txt --listen 7800 --seconds 200 > way.log 2>&1 &
+          python test/udp_meet.py open --port 7777 --peer peer/bot.txt
+          if [ $RUNNER_OS = Linux ]; then
+            (cd /srv/sixm && sudo -u sixm python3 /opt/sixm-test/Test-ReleaseHosting.py play --server /opt/sixm --bot /opt/sixm-test/bot/revived-bot --data /srv/sixm --work /srv/sixm-tests/work --through 127.0.0.1:7800 --seconds 90)
+          else
+            python test/Test-ReleaseHosting.py play --server 'C:\SixM\program\server' --bot test/bot/revived-bot.exe --data 'C:\SixM\data' --work 'C:\SixM\tests' --through 127.0.0.1:7800 --seconds 90
+          fi
+          wait; cat way.log
+      - name: "Linux: public https in front of the server, and requests out"
+        id: serve
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.find.outcome == 'success' }}
+        run: |
+          sudo apt-get install -y caddy >/dev/null; sudo systemctl stop caddy; caddy version
+          curl -sSfL -o cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64; chmod +x cloudflared; ./cloudflared --version
+          python3 test/Test-PublicHttp.py serve --server /opt/sixm --work "$PWD/http" --cloudflared "$PWD/cloudflared" --out "$PWD/url.txt" --wait 1500 > serve.log 2>&1 &
+          serve=$!
+          while kill -0 $serve 2>/dev/null && [ ! -s url.txt ]; do sleep 1; done
+          cat serve.log; test -s url.txt
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.serve.outcome == 'success' }}
+        with: {name: url, path: url.txt, retention-days: 1}
+      - name: "Linux: wait for the Windows server's webhook"
+        if: ${{ !cancelled() && steps.serve.outcome == 'success' }}
+        run: |
+          for i in $(seq 300); do grep -qE 'delivered its webhook|Traceback' serve.log && break; sleep 3; done
+          sleep 8; tail -5 serve.log; grep -q 'delivered its webhook' serve.log
+      - name: "Windows: call the Linux server's public address from a script, and requests out"
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.find.outcome == 'success' }}
+        run: |
+          for i in $(seq 300); do gh run download $GITHUB_RUN_ID -n url -D url 2>/dev/null && break; sleep 3; done
+          python test/Test-PublicHttp.py call --server 'C:\SixM\program\server' --work http --url-file url/url.txt
+
+  load:
+    needs: bot
+    if: inputs.load_minutes != '0'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+        load:
+          - {name: players, args: --bots 64}
+          - {name: entities, args: --bots 32 --entities 300 --restart-every 30}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      SHA: ${{ needs.bot.outputs.sha }}
+      MINUTES: ${{ inputs.load_minutes || '30' }}
+    steps:
+      - name: "${{ matrix.load.name }}: ${{ matrix.load.args }}"
+        run: |
+          [[ $MINUTES =~ ^[0-9]+$ ]]
+          curl -sSfO "$RAW/bot/soak/soak.py"
+          if [ $RUNNER_OS = Windows ]; then
+            gh run download $RELEASE_RUN -n SixM-validation-$SHA -D zip; gh run download $RELEASE_RUN -n SixM-test-bot-$SHA -D bot
+          else
+            gh run download $RELEASE_RUN -n SixM-linux-$SHA -D zip; gh run download $GITHUB_RUN_ID -n bot-Linux -D bot; chmod +x bot/*
+          fi
+          python -c 'import glob, zipfile; zipfile.ZipFile(glob.glob("zip/*.zip")[0]).extractall("kit")'
+          server=$(ls kit/*/server/sixm-server*); server=$(ls $server | grep -E 'sixm-server(\.exe)?$'); chmod +x $server
+          python -c 'import os, platform; print(platform.platform(), os.cpu_count(), "logical CPUs")'
+          grep -m1 'model name' /proc/cpuinfo || true
+          sha256sum zip/*.zip $server
+          python soak.py --server $server --bot $(ls bot/revived-bot*) --minutes $MINUTES ${{ matrix.load.args }} --layout clustered --loopback-source --out out | tee summary.txt
+          grep 'perf' out/server.log > perf.log
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: load-${{ runner.os }}-${{ matrix.load.name }}
+          path: |
+            summary.txt
+            perf.log
+          retention-days: 7
