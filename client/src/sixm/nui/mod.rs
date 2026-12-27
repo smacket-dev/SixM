@@ -73,7 +73,7 @@ impl Drop for Link {
     fn drop(&mut self) {
         let _ = self.tx.send(Command::Shutdown);
         (self.wake)();
-        set_blocks_input(false);
+        BLOCKS_INPUT.store(false, Relaxed);
     }
 }
 
@@ -122,5 +122,51 @@ pub fn link(tx: mpsc::Sender<Command>, rx: mpsc::Receiver<Event>) -> Link {
 }
 
 pub(crate) fn set_blocks_input(on: bool) {
-    BLOCKS_INPUT.store(on, Relaxed);
+    static LETTING_GO: Mutex<Option<LettingGo>> = Mutex::new(None);
+    let mut letting_go = LETTING_GO.lock().unwrap_or_else(|e| e.into_inner());
+    if on {
+        *letting_go = None;
+        BLOCKS_INPUT.store(true, Relaxed);
+    } else if BLOCKS_INPUT.load(Relaxed) && letting_go.get_or_insert_with(|| LettingGo::new(crate::sixm::input::held_vks())).done(crate::sixm::input::vk_down) {
+        *letting_go = None;
+        BLOCKS_INPUT.store(false, Relaxed);
+    }
+}
+
+/// The keys held when a page gives the keyboard back. The game reads whether a key is down, not only that it went down,
+/// so the Escape that closed a page would open its pause menu too: the keyboard goes back once they are up.
+struct LettingGo {
+    held: Vec<i32>,
+    since: Instant,
+}
+
+/// A key held longer than this is given to the game as it is (walking on while a page closes).
+const LET_GO_MS: u128 = 1000;
+
+impl LettingGo {
+    fn new(held: Vec<i32>) -> Self {
+        Self { held, since: Instant::now() }
+    }
+
+    /// Whether the keyboard may go back to the game.
+    fn done(&mut self, down: impl Fn(i32) -> bool) -> bool {
+        self.held.retain(|vk| down(*vk));
+        self.held.is_empty() || self.since.elapsed().as_millis() >= LET_GO_MS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_keyboard_goes_back_once_the_keys_held_then_are_up() {
+        let mut g = LettingGo::new(vec![0x1B]);
+        assert!(!g.done(|vk| vk == 0x1B));
+        // One pressed after that is the game's.
+        assert!(g.done(|vk| vk == 0x57));
+        assert!(LettingGo::new(vec![]).done(|_| true));
+        let mut long = LettingGo { held: vec![0x57], since: Instant::now() - std::time::Duration::from_millis(1100) };
+        assert!(long.done(|_| true));
+    }
 }

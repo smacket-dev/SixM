@@ -600,6 +600,7 @@ impl World {
                         if self.switch_to(new) {
                             engine::set_ped_position(new, pos, true);
                             engine::set_ped_heading(new, h);
+                            self.clothes_fresh(new); // SixM v0.4: made without clothes, it isn't drawn
                             let old = (local, engine::Pool::Peds.slot_of(local).unwrap_or(0));
                             if live(self.trainer.current) == Some(old) {
                                 engine::delete_ped(local);
@@ -608,6 +609,7 @@ impl World {
                                 self.trainer.original = Some(old);
                                 engine::set_ped_position(local, Vec3::new(side.x, side.y, side.z - 0.5), true);
                                 cmd::call(&g::SET_ENTITY_ALPHA, Args::new().handle(Handle(engine::script_handle(local))).i32(0).bool(false), 0);
+                                self.show_kept(local, false);
                                 engine::set_damage_multipliers(local, &NO_DAMAGE);
                             }
                             self.trainer.current = Some((new, slot));
@@ -625,6 +627,17 @@ impl World {
         }
         if word != 0 {
             engine::release_model_request(word);
+        }
+    }
+
+    /// SixM v0.4: the alpha of our own kept ped doesn't reach its backpack, which stayed in the air without it. Not
+    /// verified in game.
+    ///
+    /// # Safety
+    /// The game thread; `ped` is a live ped.
+    unsafe fn show_kept(&mut self, ped: usize, on: bool) {
+        if let Some(n) = self.native(N_SET_ENTITY_VISIBLE) {
+            cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ped))).bool(on), 0);
         }
     }
 
@@ -647,6 +660,7 @@ impl World {
             engine::set_ped_position(orig, pos, true);
             engine::set_ped_heading(orig, h);
             cmd::call(&g::RESET_ENTITY_ALPHA, Args::new().handle(Handle(engine::script_handle(orig))), 0);
+            self.show_kept(orig, true);
             engine::set_damage_multipliers(orig, &FULL_DAMAGE);
             if let Some((cur, _)) = live(self.trainer.current).filter(|(p, _)| *p != orig) {
                 engine::delete_ped(cur);

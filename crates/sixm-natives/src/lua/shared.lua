@@ -124,6 +124,25 @@ function norm(v) end
 ---@return number
 function vector_length(v) end
 
+---One thing a ped wears: a GTA VI item and its variant, as hashes.
+---@class SixMOutfitItem
+---@field item integer
+---@field variant integer
+
+---An outfit as scripts may write it: each item as its hash, its name, or "0x..." in hexadecimal. Without a variant it
+---gets the item's plain one.
+---@alias SixMOutfitInput { item: number|string, variant?: number|string }[]
+
+---What one of FiveM's clothing numbers stands for (docs/sixm/clothing.md). Leave texture or model out for any; no items
+---means nothing is worn there.
+---@class SixMClothingEntry
+---@field component? integer
+---@field prop? integer
+---@field drawable integer
+---@field texture? integer
+---@field model? number|string
+---@field items SixMOutfitInput
+
 ---Read and assign keys; `bag:set(key, value, replicated)` controls replication.
 ---@class StateBag
 ---@field [string] any

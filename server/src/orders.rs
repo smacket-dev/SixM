@@ -219,7 +219,7 @@ fn dist_xy(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 /// A game's words in the server's log: one line, no control characters.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_owned()
 }
 

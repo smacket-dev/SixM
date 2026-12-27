@@ -37,6 +37,10 @@ pub enum Op {
     /// vehicle (FiveM's `TaskLeaveVehicle` flags).
     Velocity([f64; 3]),
     LeaveVehicle(u32),
+    /// SixM v0.4 (protocol 35): these items go on the local player or a script-made ped; [`Snapshot::dress_ends`] says
+    /// under this op's number what came of it. And read what a ped wears from now on.
+    Dress(Entity, Vec<revived_proto::outfit::Item>),
+    WatchOutfit(Entity),
     /// SixM v0.2: the dead local player gets up where it lies.
     Revive,
     RequestModel(u64),
@@ -175,6 +179,11 @@ pub struct Snapshot {
     pub vehicles: BTreeMap<Entity, (u8, revived_proto::VehicleExt)>,
     /// SixM v0.2: place, rotation and speed of every live entity scripts or the server made.
     pub motions: BTreeMap<Entity, Motion>,
+    /// SixM v0.4 (protocol 35): what the local player and the watched peds wear, as read from the bodies they have now;
+    /// what came of the newest [`Op::Dress`]es (the items refused, or why nothing was put on); the player's body.
+    pub outfits: BTreeMap<Entity, Vec<revived_proto::outfit::Item>>,
+    pub dress_ends: BTreeMap<u64, Result<Vec<u32>, String>>,
+    pub body_id: u64,
 }
 
 /// SixM v0.5: the game's pause menu is open (`game/real.rs`): the scripts' text box closes.
@@ -194,6 +203,8 @@ pub static ACTIVE: AtomicBool = AtomicBool::new(false);
 pub static CLOCK_HELD: AtomicBool = AtomicBool::new(false);
 /// A script holds the weather: the weather authority's weather isn't applied until released.
 pub static WEATHER_HELD: AtomicBool = AtomicBool::new(false);
+/// The weather a script holds, and when its blend is over. The game's own command doesn't keep it, so `weather_sync` does.
+pub static WEATHER_WANT: Mutex<Option<(u32, std::time::Instant)>> = Mutex::new(None);
 /// Help text to show (text, until), set by the game side from `Op::Help`, drawn by the overlay.
 pub static HELP: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
 

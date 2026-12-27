@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **Protocol 35.** Players, server and bots need the same version.
+- Scripts can dress players (docs/sixm/clothing.md). `SixM.SetPlayerOutfit` on the server puts GTA VI clothing items on a player:
+  everyone sees them, late joiners too, and they come back after a respawn or a model change. Client scripts read, change and undo
+  what the player's ped and script-made peds wear. Not verified in game.
+  - `SetPedComponentVariation`, `SetPedPropIndex` and their readers work through a list the server's owner fills in
+    (`SixM.RegisterClothing`, or the new stock resource `clothing-table`). GTA VI has no such numbers of its own.
+  - The `skinchanger` stand-in puts on clothes from that list and saves what a player wears with the look.
+  - Peds that scripts or a model change make now get the clothes their model comes with. The game makes them undressed,
+    and in one test it drew nothing of the player after `SetPlayerModel` but the old character's backpack.
+- **Fixed:** weapons given by server scripts never reached players who joined while their game was loading, and their ammo wasn't
+  synced. SixM read the game's weapon list too early and kept an empty one. The client log now lists the game's weapons
+  with their hashes, as GTA VI doesn't know GTA V's weapon names.
+- **Fixed:** weather set by scripts and the admin menu stays. The game used to move on to its next weather after a few minutes.
+- **Fixed:** `TaskWarpPedIntoVehicle` and `TaskEnterVehicle` left the player standing. They used another of the game's vehicle tasks.
+- **Changed:** `SetEntityHeading` also sets the way a ped wants to face, as a standing player turned back to its old heading.
+- **Fixed:** the key that closes a browser page, such as Escape, no longer reaches the game too, where it opened the pause menu.
+- **New:** players can type in chat. T opens a text box, and a line that starts with `/` runs a command. The key can be changed in
+  F8 > Settings > Server key bindings.
+- **Fixed:** `ExecuteCommand` did nothing in client scripts. It now runs a client script's command, or sends the line to the server.
 - Server scripts can save vehicles, peds and props, which then come back after a server restart or crash with their place, bucket and
   state bag: `SixM.SaveEntity`, `GetSavedEntity`, `GetSavedEntities` and `ForgetEntity` (docs/sixm/saved-entities.md). A save that is
   cut short never loses the one before it, and backups include them. Not verified in game.

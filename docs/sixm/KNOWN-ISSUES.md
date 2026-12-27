@@ -5,10 +5,20 @@
 - **World sync.** Clients can't ask for ownership of an entity. Entities and their state bags are culled by distance only with
   [`scoped_sync`](scoped-sync.md). [Saved entities](saved-entities.md) come back after a restart without animations,
   attachments and vehicle details.
+- **First game session with 0.0.92-sixm.7** ([results](evidence/2026-12-27-lmb-sixm7.md)). On one LarpMoreBetter PC the client
+  loads and bodies, the F8 menu, health, time, freeze and noclip work. Weapons, weather and seating players from scripts
+  didn't, and closing a page with Escape opened the pause menu. All four are fixed in code since; the fixes haven't run in the game yet.
+- **GTA V weapon names.** GTA VI doesn't know `weapon_pistol` and the 51 others tried. Use the game's own hashes: the client log
+  lists them when scripts start (`scripts: the game's weapons`).
+- **Armor.** The game's armor commands don't read armor, so `SetPedArmour` counts on the server but doesn't show in the game.
+- **`SetPlayerModel`.** The new body wasn't drawn in that session. New bodies now get [their model's clothes](clothing.md#clothes-of-new-peds),
+  which should fix it; that hasn't run in the game yet.
 - **Loading screens.** The handover data, `loadscreen_cursor` and the keys and mouse going to the loading screen haven't been seen in
   the game. SixM opens the page once the player is admitted, and it takes keys only in the world.
 - **Owner settings.** `sv_filterRequestControl`, `sv_authMinTrust` and rate limits for things SixM doesn't have say so when they are set and
   change nothing ([settings](console.md)).
+- **Clothing from scripts** hasn't been [checked in the game](clothing.md#to-check-in-game). FiveM's clothing numbers do nothing until
+  the server's owner fills in a [table](clothing.md#fivems-numbers), and hair and faces can't be changed.
 
 ## Experimental 0.0.92-sixm.7
 
@@ -68,7 +78,7 @@
   show unless you add `SIXM_OVERLAY=1` to the launcher's extra settings.
 - **C#.** Only [server scripts](scripting.md#c) can use C#, and the host needs .NET 10. The Linux archive has no C# host.
 - **QBCore and ESX.** Their cores start and save players in a [database](database.md), tested with a bot. Resources that need
-  GTA V content don't work, and looks from `skinchanger` are kept but not shown.
+  GTA V content don't work, and hair and faces from `skinchanger` are kept but not shown.
 - **Large servers.** 128 players were tested with bots on one PC only ([upload per size](CAPACITY.md)).
 - **World state.** Entities that scripts create don't survive a server restart.
 - **Sounds.** Synced script sounds reach players' games but don't play: no audio function is

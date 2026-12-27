@@ -27,6 +27,7 @@
 //!   resource gets a reference to call it by ([`FuncRef`]).
 
 pub mod budget; // SixM: per-resource time and memory budgets
+pub mod clothing; // SixM v0.4: outfits as scripts see them, and what FiveM's numbers stand for
 mod convar; // SixM v0.4: convars as scripts see them
 pub mod json; // SixM v0.5: shared by server and client scripts
 pub mod kvp;

@@ -595,6 +595,16 @@ function SixM.GetPedSeat(ped)
     if not sits then return nil end
     return { vehicle = vehicle, seat = seat, model = model ~= 0 and model or N.model(vehicle) }
 end
+-- SixM v0.4: what a ped wears (docs/sixm/clothing.md), as plain data: { { item = , variant = }, ... }.
+SixM.GetPedOutfit = N.outfit
+SixM.SetPedOutfit = N.set_outfit
+-- Whether a server script's outfit is on the ped: client scripts can't change it then.
+SixM.IsPedOutfitHeld = N.outfit_held
+function SixM.AddPedOutfitItem(ped, item, variant) return N.outfit_item(ped, item, variant, true) end
+function SixM.RemovePedOutfitItem(ped, item) return N.outfit_item(ped, item, nil, false) end
+function SixM.ResetPedOutfit(ped) return N.reset_outfit('SixM.ResetPedOutfit', ped) end
+-- What FiveM's component, prop, drawable and texture numbers stand for: this resource's entries, in place of its last.
+SixM.RegisterClothing = N.register_clothing
 -- SixM v0.4: SixM's own name tags over other players (on unless a resource hides them).
 function SixM.ShowNameTags(toggle) N.show_tags(toggle) end
 function NetworkSetInSpectatorMode(toggle, _ped)
@@ -602,6 +612,37 @@ function NetworkSetInSpectatorMode(toggle, _ped)
     error('NetworkSetInSpectatorMode: other players\' peds have no handles in SixM yet; use SixM.SpectatePlayer(serverId)', 2)
 end
 function NetworkIsInSpectatorMode() return N.spectating() ~= 0 end
+
+-- Clothes by FiveM's numbers: what the entries of SixM.RegisterClothing say. A number without one changes nothing and is
+-- logged once. Palettes mean nothing here.
+function SetPedComponentVariation(ped, componentId, drawableId, textureId, _paletteId)
+    N.wear('SetPedComponentVariation', ped, false, componentId, drawableId, textureId)
+end
+function GetPedDrawableVariation(ped, componentId) return (N.wears(ped, false, componentId)) or 0 end
+function GetPedTextureVariation(ped, componentId)
+    local _, texture = N.wears(ped, false, componentId)
+    return texture or 0
+end
+function GetPedPaletteVariation(_ped, _componentId) return 0 end
+function SetPedPropIndex(ped, componentId, drawableId, textureId, _attach)
+    N.wear('SetPedPropIndex', ped, true, componentId, drawableId, textureId)
+end
+function GetPedPropIndex(ped, componentId) return (N.wears(ped, true, componentId)) or -1 end
+function GetPedPropTextureIndex(ped, componentId)
+    local _, texture = N.wears(ped, true, componentId)
+    return texture or -1
+end
+function ClearPedProp(ped, propId) N.wear('ClearPedProp', ped, true, propId, -1) end
+function ClearAllPedProps(ped) N.clear_props('ClearAllPedProps', ped) end
+-- The clothes the ped had before scripts dressed it.
+function SetPedDefaultComponentVariation(ped) N.reset_outfit('SetPedDefaultComponentVariation', ped) end
+function GetNumberOfPedDrawableVariations(ped, componentId) return N.clothing_count(ped, false, componentId) end
+function GetNumberOfPedTextureVariations(ped, componentId, drawableId) return N.clothing_count(ped, false, componentId, drawableId or 0) end
+function GetNumberOfPedPropDrawableVariations(ped, propId) return N.clothing_count(ped, true, propId) end
+function GetNumberOfPedPropTextureVariations(ped, propId, drawableId) return N.clothing_count(ped, true, propId, drawableId or 0) end
+function IsPedComponentVariationValid(ped, componentId, drawableId, textureId)
+    return N.clothing_valid(ped, componentId, drawableId, textureId or 0)
+end
 
 -- State bags: LocalPlayer.state (writable; replicated writes go to the server), Player(serverId).state
 -- and GlobalState (read-only here).

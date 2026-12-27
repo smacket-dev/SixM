@@ -9,6 +9,7 @@ pub mod anticheat; // SixM v0.8: cheat detection (no wire change)
 pub mod ambient;
 pub mod backup; // SixM v0.6: backups of the whole server and restoring them (docs/sixm/backups.md)
 pub mod carry; // SixM v0.2: long guns on the back (protocol 25)
+pub mod dress; // SixM v0.4: what players wear (protocol 35)
 pub mod orders; // SixM v0.4: what server scripts have a player's game do (protocol 31)
 pub mod pilots; // SixM v0.2: network vehicles belong to their driver or pilot (protocol 25)
 pub mod anims; // SixM v0.2: scripted animations and attachments (protocol 13)
@@ -263,6 +264,8 @@ struct Player {
     stance: stance::Stance,
     /// SixM v0.4 (protocol 31): what scripts have its game do (orders.rs).
     orders: orders::Orders,
+    /// SixM v0.4 (protocol 35): the outfit scripts put on it (dress.rs).
+    dress: dress::Dress,
 }
 
 /// A137: the first version that decodes [`Event::PvpState`].
@@ -1036,11 +1039,9 @@ impl Server {
                 // A77: relayed as is, with the sender's id.
                 // B102: and kept for players who join later.
                 Event::Outfit { items, .. } => {
-                    if let Some(pl) = self.players.get_mut(&id) {
-                        pl.outfit = Some(items.clone());
-                    }
-                    self.broadcast(Event::Outfit { id, items }, Some(id));
+                    self.outfit_report(id, items); // SixM (protocol 35): rate limited, behind a script's (dress.rs)
                 }
+                Event::Dressed { rev, why, refused, text } => self.outfit_answer(id, rev, why, &refused, &text, now_us),
                 // SixM v0.2 (protocol 25): the long guns on its back (carry.rs).
                 Event::BackWeapons { weapons, .. } => self.back_report(id, weapons, now_us),
                 Event::Shot { origin, dir, weapon, .. } => self.shot(id, origin, dir, weapon, now_us),
@@ -1789,6 +1790,7 @@ impl Server {
                     // SixM v0.2 (protocol 7): the new session's game starts its health revisions over; give it ours.
                     pl.fighter.rev = 0;
                     pl.orders.restart(); // SixM v0.4 (protocol 31)
+                    pl.dress.restart(); // SixM v0.4 (protocol 35)
                     pl.delivery.reset();
                     pl.latent_out.clear();
                     pl.settling = Settling::Sending(pl.backlog.len());
@@ -1899,7 +1901,7 @@ impl Server {
         self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), movement: Default::default(), ambient_budget: Default::default(), entities: self.cfg.scoped_sync.then(Default::default), around: Default::default(), refresh: (0, 0), // SixM: fresh scope
             id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, settling: Settling::Sending(backlog.len()), backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, game_host: game_host.clone(), pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), state_write_bytes: combat::Bucket::new(statebag::WRITE_BYTE_BURST), command_budget: combat::Bucket::new(limiters::COMMAND_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), latent_turn: false, bulk_broken: 0,
             key, auth_nonce, identifiers: identifiers.clone(), placed: false, chat_muted: false,
-            fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), stance: Default::default(), sounds: combat::Bucket::new(sound::SOUND_BURST), carried: Vec::new(), confiscated: Vec::new(), back: Vec::new(), loadout_reported: false, backs: combat::Bucket::new(carry::BACK_BURST), flying: None, controls: None, took_off_us: None, orders: Default::default() });
+            fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), stance: Default::default(), sounds: combat::Bucket::new(sound::SOUND_BURST), carried: Vec::new(), confiscated: Vec::new(), back: Vec::new(), loadout_reported: false, backs: combat::Bucket::new(carry::BACK_BURST), flying: None, controls: None, took_off_us: None, orders: Default::default(), dress: Default::default() });
         self.by_addr.insert(from, id);
         if let Some(p) = self.players.get(&id) {
             self.voice_channels.lock().unwrap_or_else(|e| e.into_inner()).joined(id, p.occupation); // SixM v0.3
@@ -1924,7 +1926,7 @@ impl Server {
             conn.send_event(self.cfg.streaming.policy());
         }
         for p in self.players.values().filter(|p| p.id != id) {
-            if let Some(items) = &p.outfit {
+            if let Some(items) = p.wears() {
                 conn.send_event(Event::Outfit { id: p.id, items: items.clone() });
             }
             if let Some(ev) = p.back_event() {
@@ -2214,6 +2216,7 @@ impl Server {
         self.expire_fires(now_us); // SixM v0.2 (protocol 18)
         self.pickups_tick(now_us); // SixM v0.2 (protocol 26)
         self.orders_tick(now_us); // SixM v0.4 (protocol 31)
+        self.dress_tick(now_us); // SixM v0.4 (protocol 35)
         // SixM v0.4 (protocol 23): once a tick, however many packets were broken.
         let broken: Vec<u8> = self
             .players

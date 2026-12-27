@@ -168,6 +168,15 @@ namespace CitizenFX.Core.Native
         public static void SetEntityVelocity(object entity, object x, object y, object z) => Native.InvokeVoid("SetEntityVelocity", new object?[] { entity, x, y, z });
         /// <remarks>From server.d.ts: <c>SetPlayerModel(player: number | string, model: number | string): void</c></remarks>
         public static void SetPlayerModel(object player, object model) => Native.InvokeVoid("SetPlayerModel", new object?[] { player, model });
+        /// <remarks>From server.d.ts: <c>SetPedComponentVariation(ped: number, componentId: number, drawableId: number, textureId: number, paletteId: number): void</c></remarks>
+        public static void SetPedComponentVariation(object ped, object componentId, object drawableId, object textureId, object paletteId) => Native.InvokeVoid("SetPedComponentVariation", new object?[] { ped, componentId, drawableId, textureId, paletteId });
+        /// <remarks>From server.d.ts: <c>SetPedPropIndex(ped: number, componentId: number, drawableId: number, textureId: number, attach: boolean): void</c></remarks>
+        public static void SetPedPropIndex(object ped, object componentId, object drawableId, object textureId, bool attach) => Native.InvokeVoid("SetPedPropIndex", new object?[] { ped, componentId, drawableId, textureId, attach });
+        /// <remarks>From server.d.ts: <c>ClearPedProp(ped: number, propId: number): void</c></remarks>
+        public static void ClearPedProp(object ped, object propId) => Native.InvokeVoid("ClearPedProp", new object?[] { ped, propId });
+        /// <summary>Gives the player's own clothes back.</summary>
+        /// <remarks>From server.d.ts: <c>SetPedDefaultComponentVariation(ped: number): void</c></remarks>
+        public static void SetPedDefaultComponentVariation(object ped) => Native.InvokeVoid("SetPedDefaultComponentVariation", new object?[] { ped });
         /// <remarks>From server.d.ts: <c>SetPlayerControl(player: number | string, bHasControl: boolean, flags: number): void</c></remarks>
         public static void SetPlayerControl(object player, bool bHasControl, object flags) => Native.InvokeVoid("SetPlayerControl", new object?[] { player, bHasControl, flags });
         /// <summary>Seat -1 is the driver's, 0 the front passenger's.</summary>
@@ -456,6 +465,18 @@ namespace CitizenFX.Core.Native
         /// <summary>The <c>SixM.*</c> natives.</summary>
         public static partial class SixM
         {
+            /// <summary>SixM (protocol 35): what a player wears, null while unknown, and whether the server holds it.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.GetPlayerOutfit(player: number | string): [SixMOutfitItem[] | null, boolean]</c></remarks>
+            public static dynamic GetPlayerOutfit(object player) => Native.Invoke<dynamic>("SixM.GetPlayerOutfit", new object?[] { player });
+            /// <summary>SixM (protocol 35): dresses a player (at most 64 items). The server holds it: others and late joiners see it, and it comes back after a respawn or a model change. False when the player is gone.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.SetPlayerOutfit(player: number | string, outfit: SixMOutfitInput): boolean</c></remarks>
+            public static bool SetPlayerOutfit(object player, object outfit) => Native.Invoke<bool>("SixM.SetPlayerOutfit", new object?[] { player, outfit });
+            /// <summary>SixM (protocol 35): lets go of it; the player gets their own clothes back.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.ResetPlayerOutfit(player: number | string): boolean</c></remarks>
+            public static bool ResetPlayerOutfit(object player) => Native.Invoke<bool>("SixM.ResetPlayerOutfit", new object?[] { player });
+            /// <summary>SixM: says what FiveM's component, drawable and texture numbers stand for in GTA VI. Replaces this resource's earlier entries.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.RegisterClothing(entries: SixMClothingEntry[]): void</c></remarks>
+            public static void RegisterClothing(object entries) => Native.InvokeVoid("SixM.RegisterClothing", new object?[] { entries });
             /// <summary>How far a latent event of this side is: the slowest receiver's bytes, the payload's size and how many players still get it. Null once it is over (sent, cancelled or its receivers left).</summary>
             /// <remarks>From server.d.ts: <c>SixM.GetLatentEventProgress(id: number): { sent: number; total: number; players: number } | null</c></remarks>
             public static dynamic GetLatentEventProgress(object id) => Native.Invoke<dynamic>("SixM.GetLatentEventProgress", new object?[] { id });

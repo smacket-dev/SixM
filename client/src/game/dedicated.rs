@@ -23,6 +23,8 @@ mod objects;
 mod trainer;
 #[path = "script_game.rs"]
 mod script_game; // SixM v0.4: client scripts' game control natives
+#[path = "clothes.rs"]
+mod clothes; // SixM v0.4 (protocol 35): outfits from scripts
 #[path = "net_game.rs"]
 mod net_game; // SixM v0.2: network entities
 #[path = "map_fx.rs"]
@@ -1721,6 +1723,7 @@ impl World {
             if self.outfit_read.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 self.outfit_read = Some(Instant::now());
                 if let Some(items) = unsafe { read_outfit(local) } {
+                    self.script.clothes.read_local(&items);
                     if let Ok(mut o) = super::LOCAL_OUTFIT.lock() {
                         if *o != items {
                             // Logged when it changes (A77 tests replay it with revived-bot --outfit).
@@ -4842,6 +4845,14 @@ impl World {
         if !blend.is_finite() {
             return;
         }
+        // SixM: a script's weather stays until it is let go; the game's own cycle or a mission may have moved it on.
+        let held = crate::sixm::game_bridge::WEATHER_WANT.lock().ok().and_then(|w| *w);
+        if let Some((hash, _)) = held.filter(|(_, from)| Instant::now() >= *from) {
+            let index = engine::weather_index(hash);
+            if index.is_some() && engine::persisting_weather_index() != index {
+                engine::set_weather(hash);
+            }
+        }
         let want = super::WEATHER_IN.lock().ok().and_then(|mut w| w.take());
         // SixM v0.4: a client script holds the weather (SetWeatherTypeNowPersist ...): the authority's waits.
         let want = want.filter(|_| !crate::sixm::game_bridge::WEATHER_HELD.load(Relaxed));
@@ -6512,7 +6523,7 @@ unsafe fn read_outfit(ped: usize) -> Option<Vec<[u32; 2]>> {
 
 /// A115: the pair that starts the extra part of an outfit list on the wire ("RVO1", then the number of asset
 /// references): `[OUTFIT_EXT, n]`, `[f32 bits, 0]`, then n references of 3 words each, padded to whole pairs.
-pub(super) const OUTFIT_EXT: u32 = 0x5256_4F31;
+pub(super) const OUTFIT_EXT: u32 = revived_proto::outfit::EXT;
 /// A115: the list as it goes out: the items, then the outfit's asset references (at most 6) and its float.
 /// Without references the list is the items alone, as before 0.0.64. A build that does not know the extra
 /// part offers its pairs to the add-item command, which finds no such items and refuses them.
