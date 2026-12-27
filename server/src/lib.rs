@@ -264,18 +264,22 @@ const PVP_STATE_SINCE: [u16; 3] = [0, 0, 79];
 const PVP_STATE_EVERY_US: u64 = 500_000;
 
 /// SixM v0.4 (protocol 23): how far a player is in taking in a world it just entered.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Settling {
-    /// Its backlog still goes out.
-    #[default]
-    Sending,
+    /// This many events of the backlog it entered with still go out. Changes since then queue behind those, and on a
+    /// busy server there may always be some, so they don't count.
+    Sending(usize),
     /// All of it went out; its game has it once it has everything before this mark ([`Connection::events_mark`]).
     Until(u64),
     Done,
 }
 
-/// B121: a player's join backlog is fed into its connection while fewer reliable events than this wait there.
-pub const BACKLOG_IN_FLIGHT: usize = 4;
+/// B121: a player's join backlog is fed into its connection while fewer reliable events than this wait there. Some of the
+/// [`revived_net::proto::MAX_RELIABLE_IN_FLIGHT`] stay free, so a chat or a shot leaves at once.
+pub const BACKLOG_IN_FLIGHT: usize = 24;
+/// While the world's changes alone keep more than [`BACKLOG_IN_FLIGHT`] waiting (a busy server, a slow link), one backlog
+/// event a tick still goes out below this many: otherwise a joiner never gets the rest of the world.
+pub const BACKLOG_MOST_WAITING: usize = 128;
 
 /// The backlog event is about an ambient ped or car, by the key its host gave it: it means nothing once the player has
 /// another host. Everything else a joiner waits for (objects, network entities, state, map, pickups) stays true.
@@ -300,11 +304,23 @@ impl Player {
         self.conn.send_event(ev);
     }
 
-    /// SixM v0.2: a state change. While a backlog is still draining it goes behind it (replacing a pending copy
-    /// of the same key in place), so it never overtakes the NetSpawn or the older value it updates; otherwise
-    /// straight into the connection.
+    /// The world's changes wait in the backlog: it still drains, or the link is too slow for all of them. There a newer
+    /// value replaces the older one and a deleted entity takes its events with it. In the connection they would pile up
+    /// for as long as the player is in.
+    fn behind(&self) -> bool {
+        !self.backlog.is_empty() || self.conn.unacked_events() >= BACKLOG_MOST_WAITING
+    }
+
+    /// The spawn of `net` hasn't left for this player's game yet.
+    fn awaits_spawn(&self, net: NetId) -> bool {
+        self.backlog.iter().any(|e| matches!(e, Event::NetSpawn { net: n, .. } if *n == net))
+    }
+
+    /// SixM v0.2: a state change. While the player is [behind](Player::behind) it goes to the end of its backlog
+    /// (replacing a pending copy of the same key in place), so it never overtakes the NetSpawn or the older value it
+    /// updates; otherwise straight into the connection.
     fn send_state(&mut self, ev: Event) {
-        if self.backlog.is_empty() {
+        if !self.behind() {
             self.conn.send_event(ev);
         } else if let Some(old) = self.backlog.iter_mut().find(|b| same_subject(b, &ev)) {
             *old = ev;
@@ -1228,9 +1244,15 @@ impl Server {
             if let (Event::NetSpawn { req, .. }, Some((c, r))) = (&mut ev, creator) {
                 if p.id == c {
                     *req = r;
+                    p.conn.send_event(ev); // it waits for the answer to its request
+                    continue;
                 }
             }
-            p.conn.send_event(ev);
+            if p.behind() {
+                p.backlog.push_back(ev);
+            } else {
+                p.conn.send_event(ev);
+            }
         }
     }
 
@@ -1289,7 +1311,7 @@ impl Server {
                         }
                     }
                     netid::Change::Deleted { net } => {
-                        p.drop_pending(net); // SixM v0.2: its bag goes with it
+                        p.drop_pending(|n| n == net); // SixM v0.2: its bag goes with it
                         p.unlearns(net);
                         p.conn.send_event(Event::NetDelete { net });
                     }
@@ -1741,10 +1763,11 @@ impl Server {
                     pl.orders.restart(); // SixM v0.4 (protocol 31)
                     pl.delivery.reset();
                     pl.latent_out.clear();
-                    pl.settling = Settling::Sending;
+                    pl.settling = Settling::Sending(pl.backlog.len());
                     pl.bulk_broken = 0;
                     self.script_session_reset(id); // SixM v0.4: a half-sent script event died with the old session
                     self.adopt_orphans(id);
+                    self.ask_for_warps(id, now_us); // SixM: scoped entities
                     self.health_roster(id);
                     self.effects_restarted(id); // SixM v0.2 (protocol 18)
                     self.back_restarted(id); // SixM v0.2 (protocol 25): its game says again what it carries
@@ -1846,7 +1869,7 @@ impl Server {
         backlog.extend(self.pickup_backlog()); // SixM v0.2 (protocol 26)
         self.broadcast(Event::Join { id, name: name.clone() }, None);
         self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), movement: Default::default(), ambient_budget: Default::default(), entities: self.cfg.scoped_sync.then(Default::default), refresh: (0, 0), // SixM: fresh scope
-            id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, game_host: game_host.clone(), pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), state_write_bytes: combat::Bucket::new(statebag::WRITE_BYTE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), settling: Settling::Sending, latent_turn: false, bulk_broken: 0,
+            id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, settling: Settling::Sending(backlog.len()), backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, game_host: game_host.clone(), pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), state_write_bytes: combat::Bucket::new(statebag::WRITE_BYTE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), latent_turn: false, bulk_broken: 0,
             key, auth_nonce, identifiers: identifiers.clone(), placed: false, chat_muted: false,
             fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), stance: Default::default(), sounds: combat::Bucket::new(sound::SOUND_BURST), carried: Vec::new(), confiscated: Vec::new(), back: Vec::new(), loadout_reported: false, backs: combat::Bucket::new(carry::BACK_BURST), flying: None, controls: None, took_off_us: None, orders: Default::default() });
         self.by_addr.insert(from, id);
@@ -2254,7 +2277,14 @@ impl Server {
             self.last_refresh_us = now_us;
             self.refresh_round = self.refresh_round.wrapping_add(1);
             let slow = self.refresh_round % REFRESH_SLOW_ROUNDS == 0;
-            for p in self.players.values_mut().filter(|p| p.backlog.is_empty() && (slow || p.refresh.1 < REFRESH_QUICK_ROUNDS)) {
+            // SixM: and what just came into a player's scope.
+            for p in self.players.values_mut() {
+                let places: Vec<_> = p.take_placing().into_iter().filter_map(|net| self.net.place_for(p.id, net)).collect();
+                for chunk in places.chunks(MAX_WRITES_PER_MSG) {
+                    out.push((p.conn.build(Message::Entities { time_us: now_us, writes: chunk.to_vec() }), p.addr));
+                }
+            }
+            for p in self.players.values_mut().filter(|p| !matches!(p.settling, Settling::Sending(_)) && (slow || p.refresh.1 < REFRESH_QUICK_ROUNDS)) {
                 let most = if p.refresh.1 < REFRESH_QUICK_ROUNDS { REFRESH_ENTITIES_QUICK } else { REFRESH_ENTITIES };
                 let (writes, next) = self.net.refresh(p.id, p.refresh.0, most, now_us, |net| p.knows(net));
                 p.refresh = (next, p.refresh.1.saturating_add(1));
@@ -2282,7 +2312,7 @@ impl Server {
                 // A joiner still waiting for this entity's spawn gets the newest state with its backlog.
                 if let Some(ev) = p.backlog.iter_mut().find(|e| matches!(e, Event::NetVehicle { net: n, .. } if *n == net)) {
                     *ev = vehicle_event(net, epoch, v);
-                } else if p.backlog.iter().any(|e| matches!(e, Event::NetSpawn { net: n, .. } if *n == net)) {
+                } else if p.awaits_spawn(net) {
                     p.backlog.push_back(vehicle_event(net, epoch, v));
                 } else {
                     p.conn.send_event(vehicle_event(net, epoch, v));
@@ -2291,22 +2321,33 @@ impl Server {
         }
         for p in self.players.values_mut() {
             // B121: the join backlog, a few events at a time.
-            while p.conn.unacked_events() < BACKLOG_IN_FLIGHT {
-                let Some(ev) = p.backlog.pop_front() else { break };
+            let mut most = BACKLOG_MOST_WAITING;
+            while p.conn.unacked_events() < most {
+                let Some(mut ev) = p.backlog.pop_front() else { break };
+                // It may have moved while its spawn waited, and its game ignored the writes that said so.
+                if let Event::NetSpawn { net, pos, .. } = &mut ev {
+                    if let Some(e) = self.net.get(*net) {
+                        *pos = e.pos_f32();
+                    }
+                    let net = *net;
+                    p.spawn_left(net); // SixM: scoped entities
+                }
                 p.conn.send_event(ev);
+                most = BACKLOG_IN_FLIGHT;
+                if let Settling::Sending(left) = &mut p.settling {
+                    *left = left.saturating_sub(1);
+                }
             }
             // SixM v0.4 (protocol 23): the bulk lane's room goes to latent events' parts that are due (protocol 21)
             // and wanted client script blobs (protocol 6), half each while both have something to send. Latent events
             // wait for the backlog and, after a join or a move, until all of it arrived.
-            if p.backlog.is_empty() {
-                p.settling = match p.settling {
-                    Settling::Sending => Settling::Until(p.conn.events_mark()),
-                    Settling::Until(mark) if p.conn.events_arrived(mark) => Settling::Done,
-                    other => other,
-                };
-            }
+            p.settling = match p.settling {
+                Settling::Sending(left) if left == 0 || p.backlog.is_empty() => Settling::Until(p.conn.events_mark()),
+                Settling::Until(mark) if p.conn.events_arrived(mark) => Settling::Done,
+                other => other,
+            };
             let room = p.conn.bulk_room(now_us);
-            let latent = if !p.backlog.is_empty() || p.settling != Settling::Done {
+            let latent = if p.settling != Settling::Done {
                 0
             } else if p.delivery.is_idle() || p.latent_out.is_empty() {
                 room

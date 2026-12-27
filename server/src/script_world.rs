@@ -109,7 +109,7 @@ impl ScriptWorld {
                     Some((bucket, net)) => out.extend(self.saved.save(handle, &resource, &key, server, bucket, net)),
                     // The server refused to make it. What the key held before stays.
                     None if self.saved.entity(&resource, &key).is_none() => rt.world_unsaved(&resource, Some(&key)),
-                    None => {}
+                    None => self.saved.not_replaced(&resource, &key),
                 },
                 WorldOp::Forget { resource, key } => self.saved.forget(&resource, Some(&key)),
                 WorldOp::Restore { handle, resource, key } => {
@@ -139,6 +139,8 @@ impl ScriptWorld {
                         if b.live(server).is_some() {
                             out.extend(self.saved.released(handle, server, b.bucket, b.net));
                             server.delete_entity_in(b.bucket, b.net, now_us);
+                        } else {
+                            self.saved.deleted(handle); // its owner was first
                         }
                     }
                     rt.world_entity(handle, None);
@@ -321,6 +323,15 @@ impl ScriptWorld {
             }
         }
         out
+    }
+
+    /// SixM: notes how the entities are that scripts just saved, with what the scripts said about them since.
+    pub(crate) fn save_fresh(&mut self, server: &Server) {
+        for (handle, resource, key) in self.saved.take_fresh() {
+            if let Some((bucket, net)) = self.live_entity(handle, server) {
+                self.saved.update(&resource, &key, server, bucket, net);
+            }
+        }
     }
 
     /// SixM: notes how saved entities are now, a part of them on each call.

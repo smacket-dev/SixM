@@ -233,7 +233,7 @@ declare namespace SixM {
     function RevivePlayer(player: number | string): void;
     /** SixM v0.6: the cheat checks ignore the player's speed and teleports for up to 60 s (0 ends it). */
     function ExemptPlayerMovement(player: number | string, seconds: number): boolean;
-    /** SixM: keeps a vehicle, ped or object this resource created across server restarts, under a name of its own: another entity saved under the same name replaces it. False when it can't be saved (the log says why). */
+    /** SixM: keeps a vehicle, ped or object this resource created across server restarts, under a name of its own: saving another entity under the same name deletes the one it named. False when it can't be saved (the log says why). */
     function SaveEntity(entity: number, key: string): boolean;
     /** SixM: the entity saved under `key`, or 0. After a restart it is there before the resource's scripts run; wait for DoesEntityExist before reading it. */
     function GetSavedEntity(key: string): number;

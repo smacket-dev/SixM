@@ -390,17 +390,28 @@ impl Scripting {
             busy |= !ops.is_empty() || !writes.is_empty();
             let moved = !ops.is_empty();
             // SixM: what a stopping resource last wrote to its saved entities comes before they are noted and go.
-            if let Some(i) = ops.iter().position(|op| matches!(op, WorldOp::Release { .. })) {
-                let going: std::collections::BTreeSet<u32> = ops.iter().filter_map(|op| if let WorldOp::Release { handle } = op { Some(*handle) } else { None }).collect();
-                let rest = ops.split_off(i);
-                out.extend(self.world.apply_ops(std::mem::replace(&mut ops, rest), rt, server, self.now_us));
-                let last;
-                (last, writes) = writes.into_iter().partition(|w| matches!(w.write.bag, Bag::Entity(h) if going.contains(&h)));
-                self.state_writes(last, rt, server, &mut out);
+            let mut last: std::collections::BTreeMap<u32, Vec<_>> = ops.iter().filter_map(|op| if let WorldOp::Release { handle } = op { Some((*handle, Vec::new())) } else { None }).collect();
+            if !last.is_empty() {
+                let (going, rest): (Vec<_>, Vec<_>) = writes.into_iter().partition(|w| matches!(w.write.bag, Bag::Entity(h) if last.contains_key(&h)));
+                writes = rest;
+                for w in going {
+                    if let Bag::Entity(h) = w.write.bag {
+                        last.entry(h).or_default().push(w);
+                    }
+                }
+                for op in std::mem::take(&mut ops) {
+                    if let WorldOp::Release { handle } = op {
+                        // All before it first: the entity may be made there.
+                        out.extend(self.world.apply_ops(std::mem::take(&mut ops), rt, server, self.now_us));
+                        self.state_writes(last.remove(&handle).unwrap_or_default(), rt, server, &mut out);
+                    }
+                    ops.push(op);
+                }
             }
             out.extend(self.world.apply_ops(ops, rt, server, self.now_us));
             if moved { crate::script_world::sync_observations(rt, server, self.now_us); }
             self.state_writes(writes, rt, server, &mut out);
+            self.world.save_fresh(server); // SixM: with the state just written
             while let Ok(c) = self.changes.try_recv() {
                 busy = true;
                 let bag = match c.bag {

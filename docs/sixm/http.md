@@ -96,8 +96,8 @@ http_handlers = true
 
 - The listener is the [health endpoint's](monitoring.md#health-endpoint): it answers this machine
   only, and refuses requests whose `Host` isn't `127.0.0.1`, `localhost` or `[::1]` (so a web page
-  can't reach it through DNS rebinding). To publish an endpoint, put a reverse proxy in front and
-  have it send `Host: localhost`.
+  can't reach it through DNS rebinding). To publish an endpoint, put a
+  [reverse proxy](#behind-a-reverse-proxy) in front.
 - `req`: `method`, `path`, `headers`, `address`, `body` and `setDataHandler(cb)` (calls `cb` with the
   body on the next tick, as FiveM does). `res`: `writeHead(status, headers)`, `setHeader`,
   `setStatus`, `write(data)`, `send(data)` (also `end`). Nothing is sent until `send`.
@@ -109,6 +109,39 @@ http_handlers = true
 - `SetHttpHandler(nil)` closes the route for new requests (404). Requests already
   handed to the handler can still finish normally. Registering a new function
   reopens the route and calls that function once per incoming request.
+
+### Behind a reverse proxy
+
+A proxy such as [Caddy](https://caddyserver.com/docs/) or nginx on the server's machine gives an endpoint a public
+name and HTTPS. It has to send `Host: localhost`, or the listener refuses the request with 403. Pass on only the
+resources you mean to publish: the same port serves `/health` and `/metrics`.
+
+```caddyfile
+# Caddyfile. Caddy gets the certificate for the name by itself.
+hooks.example.com {
+	handle /shop/* {
+		reverse_proxy 127.0.0.1:30121 {
+			header_up Host localhost
+		}
+	}
+	handle {
+		respond "not found" 404
+	}
+}
+```
+
+```nginx
+location /shop/ {
+    proxy_pass http://127.0.0.1:30121;
+    proxy_set_header Host localhost;
+    proxy_set_header X-Forwarded-For $remote_addr;
+}
+```
+
+- `req.address` is the proxy's address. The caller's is in `req.headers['X-Forwarded-For']`. Trust it only because your
+  proxy is the only way in.
+- Anyone can call a public endpoint. Check a secret the sender knows, such as a header, before acting on a request.
+- While the server restarts, the proxy answers 502. Webhook senders usually try again; your own callers should too.
 
 ## Testing
 

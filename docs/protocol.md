@@ -366,7 +366,9 @@ replicated or not, `sv_stateBagStrictMode`), not its source.
 - **Joiners** (and restarted sessions) get every replicated key as `StateSet` through the paced backlog, after the
   NetSpawns: global, then players, then entities, oldest revision first, at most 4096 (the newest win). A change
   made while a player's backlog still drains goes behind it, replacing a pending copy of that key in place, so it
-  never overtakes the spawn or the older value.
+  never overtakes the spawn or the older value. The same goes for a player with 128 or more unacknowledged events (more
+  changes than its link carries), and for NetSpawns, except the creator's own. A deleted entity takes its waiting events
+  with it.
 - **Change handlers** (FiveM's `AddStateBagChangeHandler`): `Server::add_state_handler(key, bag filter, f)` runs
   after every accepted change in any world, with bucket, bag, key, value, revision, replicated and source (player
   id, 0 = server); global changes once. `StateView::add_change_handler` does the same on a client for changes it
@@ -423,7 +425,7 @@ events wait behind them.
   is resent as it was until acknowledged. The receiver delivers segments in order, whatever the order of the ordinary
   events: the two lanes never wait for each other, and nothing orders an event of one against an event of the other. One
   exception: after a join or a routing bucket move the server holds latent events back until the player has acknowledged
-  the world's state, and whenever the backlog of world events is not empty.
+  the world it entered with. Changes queued behind that don't hold them back.
 - **Outside the sequence.** Bulk and BulkAck packets take no `seq` and ack nothing in their header, so a burst of them
   can't push other packets out of the 33 an ack names. They count as a sign of life.
 - **Acks.** The receiver acks every second new segment at once and the rest, copies included, with one ack on its next
@@ -701,7 +703,8 @@ others drop), or change bucket (carried to the new bucket); and an entity's when
 - **Refusals.** PlayerOrderRefused gives a reason: 1 this game can't (the server won't send that kind again in this session), 2 not now, 3
   it was tried and failed. It counts once, and only for an order the server sent.
 - A new session of the same player gets the model, a freeze, taken controls and all orders that weren't done, under new
-  revisions. Orders wait until the player's backlog has gone out. On a bucket move ForgetWarps goes ahead of the
+  revisions. Orders wait until the world the player entered with has gone out, and a warp into a vehicle until that vehicle's
+  NetSpawn has. On a bucket move ForgetWarps goes ahead of the
   NetDeletes of the old bucket.
 - A client's PlayerOrder is dropped.
 

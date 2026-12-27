@@ -25,7 +25,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sixm_lua::{HttpIncoming, HttpReply};
 
@@ -377,7 +377,10 @@ pub fn serve(port: u16, scripts: Option<mpsc::Sender<HttpIncoming>>) -> std::io:
             let (state, scripts, open2) = (state.clone(), scripts.clone(), open.clone());
             let spawned = std::thread::Builder::new().name("health-conn".into()).spawn(move || {
                 // A failed client is that client's problem only.
-                let _ = handle(stream, &state, scripts.as_ref());
+                let mut stream = stream;
+                if handle(&mut stream, &state, scripts.as_ref()).is_ok() {
+                    finish(&mut stream);
+                }
                 open2.fetch_sub(1, Ordering::SeqCst);
             });
             if spawned.is_err() {
@@ -388,7 +391,29 @@ pub fn serve(port: u16, scripts: Option<mpsc::Sender<HttpIncoming>>) -> std::io:
     Ok((addr, shared))
 }
 
-fn handle(mut stream: TcpStream, state: &Shared, scripts: Option<&mpsc::Sender<HttpIncoming>>) -> std::io::Result<()> {
+/// Closes after an answer. Closing with part of the request unread resets the connection, and the caller (a reverse
+/// proxy, say) loses the answer, such as a 413 to a large body. So this side says it is done, then reads the rest away.
+fn finish(stream: &mut TcpStream) {
+    const LONGEST: Duration = Duration::from_secs(2);
+    const MOST: usize = 32 * 1024 * 1024;
+    let end = Instant::now() + LONGEST;
+    let (mut chunk, mut read) = ([0u8; 16 * 1024], 0);
+    if stream.shutdown(std::net::Shutdown::Write).is_err() {
+        return;
+    }
+    while read < MOST {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            return;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => read += n,
+        }
+    }
+}
+
+fn handle(stream: &mut TcpStream, state: &Shared, scripts: Option<&mpsc::Sender<HttpIncoming>>) -> std::io::Result<()> {
     let peer = stream.peer_addr()?;
     if !peer.ip().is_loopback() {
         return Ok(()); // dropped: closed unanswered
@@ -426,7 +451,7 @@ fn handle(mut stream: TcpStream, state: &Shared, scripts: Option<&mpsc::Sender<H
         }
         return Ok(());
     };
-    let reply = script_request(&mut stream, peer, &request, &buf[head_end..], tx, resource, sub)?;
+    let reply = script_request(stream, peer, &request, &buf[head_end..], tx, resource, sub)?;
     stream.write_all(&reply_bytes(&reply, request.starts_with("HEAD ")))
 }
 
@@ -692,6 +717,12 @@ mod tests {
         assert!(got.starts_with("HTTP/1.1 411"), "{got}");
         let got = fetch(addr, &format!("POST /api/ HTTP/1.1\r\n{host}\r\nContent-Length: {}\r\n\r\n", sixm_http::MAX_INCOMING_BODY + 1));
         assert!(got.starts_with("HTTP/1.1 413"), "{got}");
+        // The refusal arrives even when the caller sends the whole body first, as reverse proxies do.
+        let large = "z".repeat(sixm_http::MAX_INCOMING_BODY + 300_000);
+        for path in ["/api/", "/nobody", "/health"] {
+            let got = fetch(addr, &format!("POST {path} HTTP/1.1\r\n{host}\r\nContent-Length: {}\r\n\r\n{large}", large.len()));
+            assert!(got.starts_with("HTTP/1.1 4"), "{path}: {got}");
+        }
         // A request the main loop drops unanswered.
         let got = fetch(addr, &format!("GET /silent/ HTTP/1.1\r\n{host}\r\n\r\n"));
         assert!(got.starts_with("HTTP/1.1 500"), "{got}");

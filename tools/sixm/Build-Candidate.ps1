@@ -41,9 +41,14 @@ try {
     $env:CARGO_TARGET_DIR = $null
     Invoke-CheckedCargo @('test','--workspace','--locked')
     Invoke-CheckedCargo @('test','--manifest-path','launcher/Cargo.toml','--locked')
-    $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:USERPROFILE=/build","--remap-path-prefix=$root=/SixM",'-C','link-arg=/PDBALTPATH:%_PDB%') -join [char]31
+    # crt-static: a clean Windows has no VCRUNTIME140.dll, and programs that need it don't start there.
+    $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$env:USERPROFILE=/build","--remap-path-prefix=$root=/SixM",'-C','link-arg=/PDBALTPATH:%_PDB%','-C','target-feature=+crt-static') -join [char]31
     Invoke-CheckedCargo @('build','--locked','--workspace','--release')
     Invoke-CheckedCargo @('build','--locked','--release','--manifest-path','launcher/Cargo.toml')
+    foreach ($program in (Get-ChildItem 'target\release\*.exe','target\release\*.dll','launcher\target\release\*.exe')) {
+        $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($program.FullName))
+        if ($text -match '(?i)\b(VCRUNTIME|MSVCP)\d+(_\d)?\.dll') { throw "$($program.Name) needs $($Matches[0]), which a clean Windows doesn't have" }
+    }
     $serverHash = (Get-FileHash -LiteralPath "$root\target\release\revived-server.exe" -Algorithm SHA256).Hash
     foreach ($scenario in @{}, @{ MoveTest = $true }, @{ TimeoutTest = $true }, @{ RestartTest = $true }) {
         $result = & "$PSScriptRoot\Test-BotSession.ps1" -BinDir "$root\target\release" @scenario

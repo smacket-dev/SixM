@@ -187,6 +187,15 @@ RegisterCommand('make', function(_, a)
     local e = CreateObject('prop', tonumber(a[2]) or 0.0, 0.0, 0.0, true, true, false)
     say('save', tostring(SixM.SaveEntity(e, a[1])))
 end)
+RegisterCommand('makewith', function(_, a)
+    local e = CreateObject('prop', 0.0, 0.0, 0.0, true, true, false)
+    Entity(e).state.before = 1
+    SixM.SaveEntity(e, a[1])
+    Entity(e).state.after = 2
+end)
+RegisterCommand('makenowhere', function(_, a)
+    say('save', tostring(SixM.SaveEntity(CreateObject('prop', 1e9, 0.0, 0.0, true, true, false), a[1])))
+end)
 RegisterCommand('del', function(_, a) DeleteEntity(SixM.GetSavedEntity(a[1])) end)
 RegisterCommand('forget', function(_, a) say('forget', tostring(SixM.ForgetEntity(a[1]))) end)
 RegisterCommand('forgethandle', function(_, a) say('forget', tostring(SixM.ForgetEntity(SixM.GetSavedEntity(a[1])))) end)
@@ -245,6 +254,70 @@ fn keys_name_one_entity_and_deleting_or_forgetting_ends_it() {
     r.pump(3);
     r.stop();
     assert_eq!(Run::boot(&dir.0, &["tools"]).entities().len(), 1);
+}
+
+/// What replaces a saved entity can be refused by the server: then the stored one stays stored.
+#[test]
+fn an_entity_the_server_refuses_does_not_cost_the_saved_one() {
+    let dir = Dir::new("refused");
+    dir.resource("tools", TOOLS);
+    let mut r = Run::boot(&dir.0, &["tools"]);
+    r.run("make a 7");
+    r.run("makenowhere a");
+    assert_eq!(r.said("was not created"), 1, "{:#?}", r.log);
+    r.stop();
+    let r = Run::boot(&dir.0, &["tools"]);
+    assert_eq!(r.w.server.entities_in(0).map(|e| e.pos[0]).collect::<Vec<_>>(), [7.0]);
+}
+
+/// What a script says about its entity right after it saves it is part of that save.
+#[test]
+fn a_crash_right_after_the_save_keeps_the_state_set_with_it() {
+    let dir = Dir::new("same-tick");
+    dir.resource("tools", TOOLS);
+    let mut r = Run::boot(&dir.0, &["tools"]);
+    r.run("makewith a");
+    r.s.world.saved.wait_written();
+    r.die();
+    let e = SavedEntities::open(&dir.kvp()).0.entity("tools", "a").unwrap();
+    assert_eq!(e.state.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["before", "after"]);
+}
+
+/// Two resources stop at once, and the second makes, saves and describes an entity as it goes.
+#[test]
+fn what_resources_do_as_they_stop_together_is_saved() {
+    let dir = Dir::new("stop-together");
+    dir.resource("one", "SixM.SaveEntity(CreateObject('prop', 1.0, 0.0, 0.0, true, true, false), 'x')");
+    dir.resource("two", r#"
+        local had = SixM.GetSavedEntity('late')
+        if had ~= 0 then CreateThread(function() Wait(0) print('late ' .. tostring(Entity(had).state.why)) end) end
+        AddEventHandler('onResourceStop', function(name)
+            if name ~= GetCurrentResourceName() or had ~= 0 then return end
+            local e = CreateObject('prop', 2.0, 0.0, 0.0, true, true, false)
+            SixM.SaveEntity(e, 'late')
+            Entity(e).state.why = 'closing'
+        end)
+    "#);
+    let mut r = Run::boot(&dir.0, &["one", "two"]);
+    let m = r.console.resources.as_mut().unwrap();
+    m.run_line("stop one").unwrap();
+    m.run_line("stop two").unwrap();
+    r.pump(3);
+    r.stop();
+    assert_eq!(Run::boot(&dir.0, &["one", "two"]).said("late closing"), 1);
+}
+
+/// Its owner deletes it and its resource stops before the server's next look.
+#[test]
+fn an_entity_deleted_just_before_its_resource_stops_stays_gone() {
+    let dir = Dir::new("gone-first");
+    dir.resource("tools", TOOLS);
+    let mut r = Run::boot(&dir.0, &["tools"]);
+    r.run("make a 1");
+    let net = r.entities()[0].1;
+    assert!(r.w.server.delete_entity_in(0, net, 1));
+    r.stop();
+    assert_eq!(Run::boot(&dir.0, &["tools"]).entities().len(), 0);
 }
 
 const FILL: &str = r#"
@@ -338,10 +411,37 @@ fn a_damaged_file_costs_only_what_is_damaged_and_is_kept() {
         bad[at] ^= 0x55;
         let (n, log) = keys(&bad);
         assert!(n >= 5, "byte {at}: {n} left");
-        assert!(log.iter().any(|l| l.contains("damaged")), "{log:?}");
-        assert_eq!(std::fs::read(&kept).unwrap(), bad, "a copy of what was there");
+        // A record that only looks unfinished at the end is what a crash leaves, and is dropped without a word.
+        if log.is_empty() {
+            assert!(!kept.exists() && n == 5, "byte {at}");
+        } else {
+            assert!(log.iter().any(|l| l.contains("damaged")), "{log:?}");
+            assert_eq!(std::fs::read(&kept).unwrap(), bad, "a copy of what was there");
+            std::fs::remove_file(&kept).unwrap();
+        }
         assert_eq!(keys(&std::fs::read(dir.file()).unwrap()).1, Vec::<String>::new(), "repaired");
     }
+    // An older copy is never lost to a newer one.
+    let mut bad = good.clone();
+    bad[40] ^= 0x55;
+    std::fs::write(&kept, "from before").unwrap();
+    keys(&bad);
+    assert_eq!(std::fs::read(&kept).unwrap(), b"from before");
+    assert_eq!(std::fs::read(dir.kvp().join(format!("{FILE}.damaged.2"))).unwrap(), bad);
+    // No room for a copy: what can be read is still there, and saving goes on.
+    let copies = |on: bool| (1..=9).for_each(|i| {
+        let p = dir.kvp().join(if i == 1 { format!("{FILE}.damaged") } else { format!("{FILE}.damaged.{i}") });
+        let _ = std::fs::remove_file(&p);
+        if on { std::fs::create_dir_all(&p).unwrap() } else { let _ = std::fs::remove_dir(&p); }
+    });
+    copies(true);
+    assert!(keys(&bad).0 >= 5);
+    assert_eq!(std::fs::read(dir.file()).unwrap(), bad, "not touched without a copy");
+    let mut r = Run::boot(&dir.0, &["tools"]);
+    r.run("make y 1");
+    r.stop();
+    assert!(SavedEntities::open(&dir.kvp()).0.entity("tools", "y").is_some());
+    copies(false);
     // Something else entirely: the server starts, empty, and saves again.
     let (n, log) = keys(b"what is this");
     assert!(n == 0 && log.len() == 1, "{log:?}");

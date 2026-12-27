@@ -40,12 +40,13 @@ They work in Lua, JavaScript and C#.
   for `DoesEntityExist` before you read its place or state.
 - A key belongs to one resource. Another resource can't see, change or take it, and only entities the resource made itself can be
   saved.
-- Saving another entity under a key that is in use replaces it. The older entity stays, unsaved.
+- A key names one entity. Saving another entity under it deletes the one it named before. If the server refuses to make the new
+  one, what was stored under the key stays stored.
 - State handlers on the server (`AddStateBagChangeHandler`) run with the values that came back.
 
 ## When an entity is saved
 
-At once when you call `SaveEntity`, and then every 10 seconds if something changed. The server also saves when the resource stops,
+At once when you call `SaveEntity`, with the state set before and right after it, and then within 10 seconds of a change. The server also saves when the resource stops,
 after its `onResourceStop` handlers, and when the server stops. After a crash or a power cut you can lose up to about 10 seconds of
 changes.
 
@@ -80,8 +81,8 @@ All of it is in `sixm-kvp/sixm%2Fentities.kvp`, next to what resources save with
 way: a change is added at the end with a checksum. If a save is cut short, by a crash or a full disk, the save before it counts. The
 file is in every [backup](backups.md).
 
-If the file is damaged, the server keeps a copy named `sixm%2Fentities.kvp.damaged`, brings back every entity whose record is whole,
-and says so in the log. If the disk is full, the server goes on, logs it and tries again.
+If the file is damaged, the server brings back every entity whose record is whole, says so in the log and keeps a copy of the damaged
+file. The first is named `sixm%2Fentities.kvp.damaged`, and later ones end in `.damaged.2` to `.damaged.9`. If the disk is full, the server goes on, logs it and tries again.
 
 The server console shows and clears what is stored:
 

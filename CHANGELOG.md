@@ -1,6 +1,6 @@
 # SixM changelog
 
-## 0.0.92-sixm.7 (experimental) · Launcher 3.0.9
+## Unreleased
 
 - Server scripts can save vehicles, peds and props, which then come back after a server restart or crash with their place, bucket and
   state bag: `SixM.SaveEntity`, `GetSavedEntity`, `GetSavedEntities` and `ForgetEntity` (docs/sixm/saved-entities.md). A save that is
@@ -9,6 +9,19 @@
   (docs/sixm/scoped-sync.md). Far entities used to come once a second. With it off, nothing changes. No protocol change.
 - A test sends on every channel and checks that nothing reaches another routing bucket. docs/sixm/routing-buckets.md lists what is
   global on purpose.
+
+## 0.0.92-sixm.7 (experimental) · Launcher 3.0.9
+
+- A guide to running a dedicated server from the release archive on Windows or Linux
+  (docs/sixm/dedicated-server.md), and one to putting scripts' HTTP endpoints behind a reverse proxy (docs/sixm/http.md).
+- Mistakes in a server's settings say more: the file's name, the range a number must be in, what to change when the port can't
+  be opened, and that `lobby` does nothing without a `directory`.
+- Fixed: a caller who sent a script's HTTP endpoint too large a body through a reverse proxy got a 502 instead of the 413.
+- Fixed: the Windows server and launcher didn't start on a clean Windows without Microsoft's Visual C++ runtime.
+- Fixed: on a busy server or a slow connection, a player who joined late could wait for the rest of the world for as long as
+  things kept changing. The world now arrives while it changes.
+- Fixed: when a server's scripts changed the world faster than a player's connection could carry, the changes piled up for that
+  player without end. Now a newer value replaces the one that waits, and a deleted entity takes its changes with it.
 - Resources, permissions and the console work much more like FiveM's (docs/sixm/resources.md, permissions.md, console.md),
   **protocol 34** (provided names in file lists; protocols 0-33 are refused). Not verified in game.
   - **Changed:** `ExecuteCommand` from a script needs `add_ace resource.<name> command.<command> allow` for built-in and

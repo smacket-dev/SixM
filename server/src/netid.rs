@@ -454,6 +454,13 @@ impl Registry {
         out
     }
 
+    /// SixM: where `net` is, as `player` is to hear it. `None` when it says so itself, or nothing is known.
+    pub fn place_for(&self, player: u8, net: NetId) -> Option<EntityWrite> {
+        let e = self.get(net)?;
+        let (_, w) = e.state?;
+        (e.owner != player || e.placed || w.epoch != e.epoch).then_some(EntityWrite { epoch: e.epoch, vel: [0.0; 3], ..w })
+    }
+
     /// SixM v0.2: up to `most` entities at rest after slot `after`, for `player` to hear of again: a write can get
     /// lost, and a joiner never got the last one (its spawn names no heading). Returns the writes and the slot to go on after.
     pub fn refresh(&self, player: u8, after: u16, most: usize, now_us: u64, tell: impl Fn(NetId) -> bool) -> (Vec<EntityWrite>, u16) {

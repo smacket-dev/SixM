@@ -658,25 +658,23 @@ function SixM.RevivePlayer(player) end
 ---@return boolean
 function SixM.ExemptPlayerMovement(player, seconds) end
 
----SixM: keeps a vehicle, ped or object this resource created across server restarts, under a name of its own: another
----entity saved under the same name replaces it. False when it can't be saved (the log says why).
----@param entity integer
+---SixM: keeps a vehicle, ped or object this resource created across server restarts, under a name of its own: saving another entity under the same name deletes the one it named. False when it can't be saved (the log says why).
+---@param entity number
 ---@param key string
 ---@return boolean
 function SixM.SaveEntity(entity, key) end
 
----SixM: the entity saved under `key`, or 0. After a restart it is there before the resource's scripts run; wait for
----DoesEntityExist before reading it.
+---SixM: the entity saved under `key`, or 0. After a restart it is there before the resource's scripts run; wait for DoesEntityExist before reading it.
 ---@param key string
----@return integer
+---@return number
 function SixM.GetSavedEntity(key) end
 
 ---SixM: this resource's saved entities by key.
----@return table<string, integer>
+---@return table<string, number>
 function SixM.GetSavedEntities() end
 
 ---SixM: stops saving an entity, named by its key or handle. The entity stays until its resource stops.
----@param entityOrKey integer|string
+---@param entityOrKey number|string
 ---@return boolean
 function SixM.ForgetEntity(entityOrKey) end
 

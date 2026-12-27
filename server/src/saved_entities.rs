@@ -6,7 +6,7 @@
 //! one no resource can have. Each entity is one record of that log, so what a crash or a full disk cuts short is that
 //! entity's newest save, and the one before it still counts.
 //!
-//! The main loop only encodes what changed: a few entities at a time, all of them every [`SAVE_EVERY_US`]. A thread of
+//! The main loop only encodes what changed: a few entities at a time, all of them within [`SAVE_EVERY_US`]. A thread of
 //! its own writes, so a slow disk never holds up the server. What couldn't be written is tried again.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -24,8 +24,10 @@ use crate::Server;
 /// The store's name (a resource's can't hold a `/`), and its file in the key-value stores' folder.
 const STORE: &str = "sixm/entities";
 pub const FILE: &str = "sixm%2Fentities.kvp";
-/// Every saved entity is looked at this often.
+/// A change to a saved entity is noted within this time. Each is looked at twice as often: a new one waits for the next
+/// round, and then for its turn in it.
 pub const SAVE_EVERY_US: u64 = 10_000_000;
+const ROUND_US: u64 = SAVE_EVERY_US / 2;
 /// A part of them at a time.
 const PART_US: u64 = 250_000;
 /// Most bytes stored for one resource's entities.
@@ -33,7 +35,7 @@ pub const MAX_RESOURCE_BYTES: usize = 4 * 1024 * 1024;
 /// How long after a failed write the next try is.
 const RETRY: Duration = Duration::from_secs(10);
 const LIMITS: KvpLimits =
-    KvpLimits { key: 1024, value: 256 * 1024, total: 16 * 1024 * 1024, entries: MAX_SAVED, finds: 0, folder: None, wait_for_disk: true };
+    KvpLimits { key: 1024, value: 256 * 1024, total: 16 * 1024 * 1024, entries: 2 * MAX_SAVED, finds: 0, folder: None, wait_for_disk: true };
 /// Of a stored entity; another one is left alone.
 const VERSION: u8 = 1;
 
@@ -132,6 +134,10 @@ struct Record {
 pub struct SavedEntities {
     records: BTreeMap<Name, Record>,
     by_handle: BTreeMap<u32, Name>,
+    /// Saved since [`SavedEntities::take_fresh`]: what the script said about them right after that isn't in yet.
+    fresh: Vec<u32>,
+    /// What a later version of the server stored, or what isn't an entity at all: it stays, and takes its room.
+    foreign: BTreeMap<Vec<u8>, usize>,
     /// Still to look at in this round.
     round: VecDeque<u32>,
     per_part: usize,
@@ -167,19 +173,20 @@ impl SavedEntities {
                 return (me, log);
             }
         };
-        let mut unknown = 0;
         let mut at: Option<Vec<u8>> = None;
         while let Some(key) = store.next_key(b"", at.as_deref()).map(<[u8]>::to_vec) {
             match (name(&key), store.get(&key)) {
                 (Some(name), Some(KvpValue::Str(b))) if SavedEntity::decode(b).is_some() => {
                     me.records.insert(name, Record { bytes: b.clone(), handle: None, warned: false });
                 }
-                _ => unknown += 1,
+                (_, v) => {
+                    me.foreign.insert(key.clone(), key.len() + v.map_or(0, KvpValue::len));
+                }
             }
             at = Some(key);
         }
-        if unknown > 0 {
-            log.push(format!("saved entities: {unknown} can't be read by this version of the server; they stay in the file"));
+        if !me.foreign.is_empty() {
+            log.push(format!("saved entities: {} can't be read by this version of the server; they stay in the file", me.foreign.len()));
         }
         me.writer = Some(Writer::start(dir.to_owned(), store));
         (me, log)
@@ -197,17 +204,37 @@ impl SavedEntities {
     /// `handle` is saved as `resource`'s `key` from now on, instead of what the key named before.
     pub(crate) fn save(&mut self, handle: u32, resource: &str, key: &str, server: &Server, bucket: u8, net: NetId) -> Option<String> {
         let name = (resource.to_owned(), key.to_owned());
+        if self.foreign.contains_key(&store_key(&name)) {
+            return Some(format!("[{resource}] {key:?} isn't saved: a later version of the server stored something under that name. `saved_entities clear {resource}` removes it"));
+        }
         let r = self.records.entry(name.clone()).or_insert(Record { bytes: Vec::new(), handle: None, warned: false });
         if let Some(old) = r.handle.replace(handle) {
             self.by_handle.remove(&old);
         }
         r.warned = false;
         self.by_handle.insert(handle, name);
+        self.fresh.push(handle);
         self.update(resource, key, server, bucket, net);
         if self.records.get(&(resource.to_owned(), key.to_owned())).is_some_and(|r| r.bytes.is_empty()) {
             return self.log.pop(); // too large from the start: it is tried again on every round
         }
         None
+    }
+
+    /// What was to take `key`'s place doesn't exist: it stays stored as it was, and the entity it named is no longer it.
+    pub(crate) fn not_replaced(&mut self, resource: &str, key: &str) {
+        if let Some(old) = self.records.get_mut(&(resource.to_owned(), key.to_owned())).and_then(|r| r.handle.take()) {
+            self.by_handle.remove(&old);
+        }
+    }
+
+    /// Those saved since the last call, as (handle, resource, key).
+    pub(crate) fn take_fresh(&mut self) -> Vec<(u32, String, String)> {
+        std::mem::take(&mut self.fresh).into_iter().filter_map(|h| self.named(h)).collect()
+    }
+
+    fn named(&self, handle: u32) -> Option<(u32, String, String)> {
+        self.by_handle.get(&handle).map(|(r, k)| (handle, r.clone(), k.clone()))
     }
 
     /// The entity is in the world again, as `handle`.
@@ -228,7 +255,7 @@ impl SavedEntities {
         }
         let of_resource = self.records.range((resource.to_owned(), String::new())..).take_while(|((r, _), _)| r == resource);
         let others: usize = of_resource.filter(|((_, k), _)| k != key).map(|((r, k), e)| r.len() + 1 + k.len() + e.bytes.len()).sum();
-        let all: usize = self.records.iter().filter(|(n, _)| **n != name).map(|((r, k), e)| r.len() + 1 + k.len() + e.bytes.len()).sum();
+        let all: usize = self.records.iter().filter(|(n, _)| **n != name).map(|((r, k), e)| r.len() + 1 + k.len() + e.bytes.len()).sum::<usize>() + self.foreign.values().sum::<usize>();
         let Some(r) = self.records.get_mut(&name) else { return };
         let size = resource.len() + 1 + key.len() + bytes.len();
         if bytes.len() > LIMITS.value || others + size > MAX_RESOURCE_BYTES || all + size > LIMITS.total {
@@ -270,6 +297,14 @@ impl SavedEntities {
             }
             self.put(&name, None);
         }
+        if key.is_none() {
+            let of = [resource.as_bytes(), b"\0"].concat();
+            let gone: Vec<Vec<u8>> = self.foreign.keys().filter(|k| k.starts_with(&of)).cloned().collect();
+            for k in gone {
+                self.foreign.remove(&k);
+                self.put_key(k, None);
+            }
+        }
     }
 
     /// Those to note now, as (handle, resource, key).
@@ -282,12 +317,13 @@ impl SavedEntities {
             if now_us < self.next_round_us {
                 return Vec::new();
             }
-            self.next_round_us = now_us + SAVE_EVERY_US;
+            self.next_round_us = now_us + ROUND_US;
             self.round = self.by_handle.keys().copied().collect();
-            self.per_part = self.round.len().div_ceil((SAVE_EVERY_US / PART_US) as usize);
+            self.per_part = self.round.len().div_ceil((ROUND_US / PART_US) as usize);
         }
         let n = self.per_part.min(self.round.len());
-        self.round.drain(..n).filter_map(|h| self.by_handle.get(&h).map(|(r, k)| (h, r.clone(), k.clone()))).collect()
+        let part: Vec<u32> = self.round.drain(..n).collect();
+        part.into_iter().filter_map(|h| self.named(h)).collect()
     }
 
     pub(crate) fn take_log(&mut self) -> Vec<String> {
@@ -313,8 +349,12 @@ impl SavedEntities {
     }
 
     fn put(&self, name: &Name, bytes: Option<Vec<u8>>) {
+        self.put_key(store_key(name), bytes);
+    }
+
+    fn put_key(&self, key: Vec<u8>, bytes: Option<Vec<u8>>) {
         if let Some(w) = &self.writer {
-            w.lock().waiting.insert(store_key(name), bytes);
+            w.lock().waiting.insert(key, bytes);
             w.shared.1.notify_all();
         }
     }
@@ -406,7 +446,10 @@ fn write(dir: &Path, store: KvpStore, shared: &(Mutex<Shared>, Condvar)) {
         s.busy = true;
         drop(s);
         // A store that failed may hold what the disk doesn't: it is read again.
-        let done = store.take().map_or_else(|| KvpStore::open_salvaged(dir, STORE, LIMITS).map(|(s, _)| s).map_err(|e| e.to_string()), Ok).and_then(|mut st| {
+        let done = store.take().map_or_else(|| KvpStore::open_salvaged(dir, STORE, LIMITS).map_err(|e| e.to_string()).map(|(s, damage)| {
+                    lock().log.extend(damage.map(|d| format!("saved entities: {d}")));
+                    s
+                }), Ok).and_then(|mut st| {
             // Removals first: they make room.
             for remove in [true, false] {
                 for (key, bytes) in batch.iter().filter(|(_, b)| b.is_none() == remove) {

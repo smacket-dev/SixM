@@ -18,21 +18,25 @@ use std::collections::BTreeSet;
 use revived_net::proto::{BagId, EntityRef, Event, NetId};
 
 use crate::netid::{Change, NetEntity, Orphan};
-use crate::{anims, vehicle_event, Player, Server, REFRESH_QUICK_ROUNDS};
+use crate::{anims, vehicle_event, Player, Server};
 
 /// Each player's scope is worked out every this many ticks, a part of the players each tick.
 const EVERY_TICKS: u8 = 5;
 /// How long an entity that a script sends a player to stays in scope before the player is there.
 const ASKED_US: u64 = 30_000_000;
-/// Rounds of quick repeats ([`crate::netid::Registry::refresh`]) after something came into scope: a spawn names no
-/// heading, and the one write that does can get lost.
+/// How often an entity's place is repeated once its spawn left for the player: a spawn names no heading, and the write
+/// that does can get lost.
 const REPEAT_ROUNDS: u8 = 8;
+/// Entities that come into one player's scope at a time, the nearest first. The rest follows at the next look.
+const MOST_AT_ONCE: usize = 128;
 
 /// What one player was told of.
 #[derive(Default)]
 pub(crate) struct EntityScope {
     known: BTreeSet<NetId>,
     asked: Vec<(NetId, u64)>,
+    /// Whose spawn left, with the repeats of its place still to come ([`REPEAT_ROUNDS`]).
+    placing: Vec<(NetId, u8)>,
     /// Worked out at least once since the player arrived in this world.
     looked: bool,
 }
@@ -41,11 +45,11 @@ fn dist2(a: [f64; 3], b: [f64; 3]) -> f64 {
     (0..3).map(|i| (a[i] - b[i]).powi(2)).sum()
 }
 
-fn is_about(ev: &Event, net: NetId) -> bool {
+fn is_about(ev: &Event, gone: impl Fn(NetId) -> bool) -> bool {
     match ev {
-        Event::NetSpawn { net: n, .. } | Event::NetVehicle { net: n, .. } => *n == net,
-        Event::StateSet { bag, .. } => *bag == BagId::Entity(net),
-        _ => anims::about(ev, |e| e == EntityRef::Net(net)),
+        Event::NetSpawn { net, .. } | Event::NetVehicle { net, .. } => gone(*net),
+        Event::StateSet { bag, .. } => matches!(bag, BagId::Entity(net) if gone(*net)),
+        _ => anims::about(ev, |e| matches!(e, EntityRef::Net(net) if gone(net))),
     }
 }
 
@@ -83,11 +87,35 @@ impl Player {
         }
     }
 
-    /// Drops what waits in its backlog about `net`. True if its game hasn't heard of `net` yet.
-    pub(crate) fn drop_pending(&mut self, net: NetId) -> bool {
-        let unsent = self.backlog.iter().any(|ev| matches!(ev, Event::NetSpawn { net: n, .. } if *n == net));
-        self.backlog.retain(|ev| !is_about(ev, net));
+    /// Drops what waits in its backlog about entities that are `gone`. Those its game hasn't heard of yet.
+    pub(crate) fn drop_pending(&mut self, gone: impl Fn(NetId) -> bool) -> BTreeSet<NetId> {
+        let mut unsent = BTreeSet::new();
+        self.backlog.retain(|ev| {
+            let drop = is_about(ev, &gone);
+            if let (true, Event::NetSpawn { net, .. }) = (drop, ev) {
+                unsent.insert(*net);
+            }
+            !drop
+        });
         unsent
+    }
+
+    /// The spawn of `net` left for its game: from now on it takes in where the entity is.
+    pub(crate) fn spawn_left(&mut self, net: NetId) {
+        if let Some(s) = &mut self.entities {
+            s.placing.push((net, REPEAT_ROUNDS));
+        }
+    }
+
+    /// The entities whose place is to be repeated this round.
+    pub(crate) fn take_placing(&mut self) -> Vec<NetId> {
+        let Some(s) = &mut self.entities else { return Vec::new() };
+        let now = s.placing.iter().map(|(net, _)| *net).filter(|net| s.known.contains(net)).collect();
+        s.placing.retain_mut(|(_, left)| {
+            *left -= 1;
+            *left > 0
+        });
+        now
     }
 
     /// Where it is, once this session said so in this world.
@@ -162,15 +190,16 @@ impl Server {
         let Some(at) = p.place() else { return };
         let Some(s) = &mut p.entities else { return };
         s.looked = true;
-        s.asked.retain(|(_, until)| now_us < *until);
+        s.asked.retain(|(net, until)| now_us < *until || p.orders.warps_to(*net));
         let stays = |e: &NetEntity| e.owner == id || interest.in_focus(true, at, e.pos) || s.asked.iter().any(|(n, _)| *n == e.id);
-        let out: Vec<NetId> = s.known.iter().copied().filter(|n| self.net.get(*n).is_none_or(|e| !stays(e))).collect();
+        let out: BTreeSet<NetId> = s.known.iter().copied().filter(|n| self.net.get(*n).is_none_or(|e| !stays(e))).collect();
         let near = |e: &&NetEntity| e.owner == id || interest.in_focus(false, at, e.pos);
         let mut come: Vec<(f64, NetId, u8)> = self.net.entities().filter(near).filter(|e| !s.known.contains(&e.id)).map(|e| (dist2(at, e.pos), e.id, e.owner)).collect();
-        for net in out {
-            self.stream_out(id, net);
+        if !out.is_empty() {
+            self.stream_out(id, &out);
         }
         come.sort_by(|a, b| a.0.total_cmp(&b.0));
+        come.truncate(MOST_AT_ONCE);
         for (_, net, owner) in come {
             // Told of it as its owner, so its game has it from the first moment.
             match (owner == 0).then(|| self.net.set_owner(net, id)).flatten() {
@@ -185,7 +214,6 @@ impl Server {
         let Some(spawn) = self.spawn_event(net) else { return };
         let Some(p) = self.players.get_mut(&id).filter(|p| !p.knows(net)) else { return };
         p.learns(net);
-        p.refresh.1 = p.refresh.1.min(REFRESH_QUICK_ROUNDS - REPEAT_ROUNDS);
         p.backlog.push_back(spawn);
         // Its own class state, and those of the carriages it pulls, whose link its game couldn't place before.
         for e in self.net.entities() {
@@ -205,20 +233,20 @@ impl Server {
         }
     }
 
-    /// `net` is out of player `id`'s scope: its game drops it, its bag and what hangs on it.
-    fn stream_out(&mut self, id: u8, net: NetId) {
-        let hanging = self.anims.hanging_on(EntityRef::Net(net));
+    /// `out` left player `id`'s scope: its game drops them, their bags and what hangs on them.
+    fn stream_out(&mut self, id: u8, out: &BTreeSet<NetId>) {
+        let hanging = self.anims.hanging_on(|e| matches!(e, EntityRef::Net(net) if out.contains(&net)));
         let Some(p) = self.players.get_mut(&id) else { return };
-        p.unlearns(net);
-        if p.drop_pending(net) {
-            return; // it never heard of it
-        }
-        for entity in hanging {
-            if p.knows_ref(entity) {
+        let unsent = p.drop_pending(|net| out.contains(&net));
+        out.iter().for_each(|net| p.unlearns(*net));
+        for (entity, on) in hanging {
+            if p.knows_ref(entity) && !matches!(on, EntityRef::Net(net) if unsent.contains(&net)) {
                 p.conn.send_event(Event::Detach { id: 0, entity, flags: 0 });
             }
         }
-        p.conn.send_event(Event::NetDelete { net });
+        for net in out.difference(&unsent) {
+            p.conn.send_event(Event::NetDelete { net: *net });
+        }
     }
 
     /// A script sends player `id` to `net`: its game needs the entity before the player gets there.
@@ -227,6 +255,13 @@ impl Server {
             s.asked.retain(|(n, _)| *n != net);
             s.asked.push((net, now_us + ASKED_US));
             self.stream_in(id, net);
+        }
+    }
+
+    /// Player `id`'s game started over: the vehicles it is still to be put into come again, ahead of the orders.
+    pub(crate) fn ask_for_warps(&mut self, id: u8, now_us: u64) {
+        for net in self.players.get(&id).map(|p| p.orders.warps()).unwrap_or_default() {
+            self.ask_for(id, net, now_us);
         }
     }
 

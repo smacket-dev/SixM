@@ -221,9 +221,12 @@ impl Anims {
     }
 
     /// What hangs on `e`.
-    pub(crate) fn hanging_on(&self, e: EntityRef) -> Vec<EntityRef> {
-        let on = |s: &Subject| matches!(&s.attach, Some(Event::Attach { to, .. }) if *to == e);
-        self.subjects.values().filter(|s| on(s)).filter_map(|s| s.attach.as_ref().and_then(subject_of)).collect()
+    pub(crate) fn hanging_on(&self, on: impl Fn(EntityRef) -> bool) -> Vec<(EntityRef, EntityRef)> {
+        let attach = |s: &Subject| match &s.attach {
+            Some(Event::Attach { entity, to, .. }) if on(*to) => Some((*entity, *to)),
+            _ => None,
+        };
+        self.subjects.values().filter_map(attach).collect()
     }
 
     /// SixM: what a player who comes to have `net` in scope is told: what it hangs on, what hangs on it, and what it
@@ -232,7 +235,7 @@ impl Anims {
         let me = EntityRef::Net(net);
         let mine = self.subjects.get(&me);
         let mut out: Vec<Event> = mine.and_then(|s| s.attach.clone()).into_iter().collect();
-        out.extend(self.subjects.values().filter_map(|s| s.attach.clone()).filter(|a| matches!(a, Event::Attach { to, .. } if *to == me)));
+        out.extend(self.subjects.values().filter_map(|s| s.attach.as_ref()).filter(|a| matches!(a, Event::Attach { to, .. } if *to == me)).cloned());
         if let Some(s) = mine {
             out.extend(s.scenario.clone());
             out.extend(s.anims.iter().filter_map(|(a, t)| still_playing(a, *t, now_us)));
@@ -422,14 +425,15 @@ impl Server {
         }
     }
 
-    /// Sends an animation event to everyone here. A joiner still waiting for an older one about the same entity (or
-    /// what this one hangs on) gets it after that, so a stop or detach never overtakes its start.
+    /// Sends an animation event to everyone here. Who still waits for an older one about the same entity (or what this one
+    /// hangs on), or for that entity itself, gets it after that, so a stop or detach never overtakes its start.
     fn anim_send(&mut self, ev: Event, except: Option<u8>) {
         let Some(who) = subject_of(&ev).map(|e| e.key()) else { return };
         let to = if let Event::Attach { to, .. } = &ev { Some(to.key()) } else { None };
         for p in self.players.values_mut().filter(|p| Some(p.id) != except) {
             let Some(ev) = p.sees_anim(ev.clone()) else { continue };
-            if p.backlog.iter().filter_map(subject_of).any(|e| e.key() == who || Some(e.key()) == to) {
+            let waits = |e: EntityRef| e.key() == who || Some(e.key()) == to;
+            if p.backlog.iter().any(|b| if let Event::NetSpawn { net, .. } = b { waits(EntityRef::Net(*net)) } else { subject_of(b).is_some_and(waits) }) {
                 p.backlog.push_back(ev);
             } else {
                 p.conn.send_event(ev);

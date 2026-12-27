@@ -203,7 +203,8 @@ fn road(config: Config, loss: f64, late: bool) {
     };
     let mut cars: Vec<NetId> = Vec::new();
     let mut n = 0;
-    let (steps, settle) = (900, 160);
+    // What lies still is said again 16 at a time, once a second: at this loss a few rounds may miss one.
+    let (steps, settle) = (900, 400);
     for k in 0..steps + settle {
         if k < steps {
             if k % 12 == 0 && cars.len() < 40 {
@@ -399,4 +400,84 @@ fn a_restarted_game_and_a_bucket_move_start_over() {
     assert_eq!(g.net.entities().map(|e| (e.id, e.model)).collect::<Vec<_>>(), [(car, 7)]);
     assert_eq!(g.n(car), Some(3));
     assert_eq!(about(&w.clients[a], far) + about(&w.clients[b], far), 0);
+}
+
+/// A player arrives among hundreds of cars with state: the last to come have their heading too, however long that takes.
+#[test]
+fn many_entities_at_once_all_come_with_their_heading() {
+    let mut w = World::new(scoped());
+    let p = w.add(cfg("p", ""));
+    stand(&mut w, &[9000.0], 10);
+    let cars: Vec<NetId> = (0..400)
+        .map(|k| {
+            let net = w.server.create_entity(CAR, 7, [k as f64, 0.0, 0.0], w.now).unwrap();
+            w.server.move_entity_in(0, net, None, Some(90.0), w.now);
+            for key in ["a", "b", "c", "d", "e", "f"] {
+                w.server.set_state(0, BagId::Entity(net), key, Some(Value::Int(k)), true).unwrap();
+            }
+            net
+        })
+        .collect();
+    stand(&mut w, &[9000.0], 60);
+    assert_eq!(game(&w.clients[p]).net.len(), 0);
+    let (mut g, mut came) = (game(&w.clients[p]), std::collections::BTreeMap::new());
+    for k in 0..1500 {
+        stand(&mut w, &[0.0], 1);
+        g.read(&w.clients[p]);
+        for e in g.net.entities() {
+            let since = *came.entry(e.id).or_insert(k);
+            // A game waits 3 s for a new entity's place, then says itself where it is.
+            assert!(k - since < 50 || e.last.is_some(), "no heading for {:?} after {} steps", e.id, k - since);
+        }
+    }
+    assert_eq!(came.len(), cars.len());
+    for net in cars {
+        let e = g.net.get(net).unwrap();
+        assert!((revived_server::netid::quat_yaw(e.last.unwrap().1.rot).to_degrees() - 90.0).abs() < 0.1);
+    }
+}
+
+/// An animation that starts while the ped's spawn still waits comes after the spawn.
+#[test]
+fn an_animation_never_overtakes_its_entity() {
+    let mut w = World::new(scoped());
+    let p = w.add(cfg("p", ""));
+    stand(&mut w, &[9000.0], 10);
+    for k in 0..200 {
+        car_at(&mut w, k as f64, k);
+    }
+    let ped = w.server.create_entity(net_kind::PED, 8, [300.0, 0.0, 0.0], w.now).unwrap();
+    stand(&mut w, &[9000.0], 10);
+    let before = w.clients[p].events.len();
+    let mut played = false;
+    for _ in 0..300 {
+        stand(&mut w, &[0.0], 1);
+        if !played && w.server.net.get(ped).unwrap().owner != 0 {
+            played = w.server.script_anim(0, Event::Scenario { id: 0, ped: EntityRef::Net(ped), name: "SIT".into(), pos: [0.0; 3], heading: 0.0, flags: 0 }, w.now);
+            assert!(played);
+        }
+    }
+    let at = |f: &dyn Fn(&Event) -> bool| w.clients[p].events[before..].iter().position(|e| matches!(e, LinkEvent::Event(ev) if f(ev)));
+    let spawn = at(&|e| matches!(e, Event::NetSpawn { net, .. } if *net == ped)).unwrap();
+    let anim = at(&|e| matches!(e, Event::Scenario { .. })).expect("it comes");
+    assert!(spawn < anim, "{spawn} {anim}");
+}
+
+/// The game restarts while a script sends its player to a far car: the car comes again before the order.
+#[test]
+fn a_warp_that_outlives_the_game_brings_its_vehicle_again() {
+    let mut w = World::new(scoped());
+    let p = w.add(cfg("p", ""));
+    stand(&mut w, &[9000.0], 10);
+    let car = car_at(&mut w, 0.0, 1);
+    let id = id_of(&w.clients[p]);
+    assert!(w.server.order_player(id, PlayerOrder::Warp { net: car, seat: -1 }, "r", w.now));
+    w.clients[p].link = ClientLink::new(cfg("p", ""));
+    w.clients[p].events.clear();
+    stand(&mut w, &[9000.0], 40);
+    let events = &w.clients[p].events;
+    let order = events.iter().rposition(|e| matches!(e, LinkEvent::Event(Event::PlayerOrder { order: PlayerOrder::Warp { .. }, .. }))).expect("the order");
+    let spawn = events.iter().rposition(|e| matches!(e, LinkEvent::Event(Event::NetSpawn { net, .. }) if *net == car)).expect("the car");
+    assert!(spawn < order);
+    assert!(game(&w.clients[p]).net.get(car).is_some());
 }

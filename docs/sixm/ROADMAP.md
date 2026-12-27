@@ -350,6 +350,7 @@ retest if the intended stable binaries differ.
 Attach dated evidence for each row against the release build. Track implementation,
 compilation, unit tests, integration tests, bot runs, in-game checks, separate-PC
 verification and release readiness independently. Missing evidence keeps a row open.
+Gates 02, 09, 13, 15 and 19 have [first evidence and a list of what each lacks](evidence/2026-12-27-hosting-release-archives.md#what-the-v10-gates-still-lack).
 
 | Gate | Evidence required |
 | --- | --- |
