@@ -33,7 +33,7 @@ pub use conn::{Connection, Received, Stats};
 pub use identity::{Identity, IDENTITY_FILE};
 pub use interp::{InterpBuffer, SampleKind, DEFAULT_DELAY_US, DEFAULT_MAX_EXTRAPOLATION_US};
 pub use seq::{seq_diff, seq_newer};
-pub use udp::{MismatchedHello, NatMode, Socket, Traffic};
+pub use udp::{MismatchedHello, NatMode, Socket, Traffic, RCON_HEAD};
 pub use sixm_relay as relay;
 
 pub use revived_proto as proto;

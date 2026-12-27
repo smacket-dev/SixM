@@ -33,6 +33,12 @@
   controls away is off in the game ([limits](player-control.md#limits)).
 - **Backups.** A [backup](backups.md) holds the server key and passwords and isn't encrypted. Restoring needs a restart of
   the server. Not tried on a server with real players.
+- **Scripts and commands.** A resource that uses `ExecuteCommand` for built-in commands needs an
+  [`add_ace` line](permissions.md#resources) since this version. The log shows which.
+- **Remote console.** [It](console.md#remote-console) sends its password unencrypted, like every `rcon`. Leave it to the server's own
+  machine, a VPN or an SSH tunnel. No third-party rcon program has been tried.
+- **Failed restarts.** The copy that comes back has its own scripts, but files sent to players come from disk
+  ([details](resources.md#starting-and-stopping)).
 - **Event order.** Latent and ordinary events keep no order between them ([scripting](scripting.md)).
 
 ## Experimental 0.0.92-sixm.6

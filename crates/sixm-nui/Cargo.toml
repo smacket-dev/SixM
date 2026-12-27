@@ -8,5 +8,5 @@ description = "SixM browser UI for client scripts (FiveM NUI's model): pages, me
 
 [dependencies]
 sixm-assets = { path = "../sixm-assets" }
-sixm-resources = { path = "../sixm-resources" }
+sixm-resources = { path = "../sixm-resources", default-features = false }
 serde_json = "1" # MIT OR Apache-2.0, already locked

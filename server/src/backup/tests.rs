@@ -16,6 +16,7 @@ const FILES: &[(&str, &str)] = &[
     ("resources/mine/server.lua", "print('old')\n"),
     ("sixm-bans.txt", "ip:25.1.2.3\tperm\t1\tkim\told\n"),
     ("sixm-server.identity", "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\n"),
+    ("sixm-convars.cfg", "seta motd \"Old\"\n"),
     // Never in a backup.
     ("sixm-operators.txt", "alex\thost\tsecret-hash\n"),
     ("sixm-audit.log", "1\talex\tlogin\tok\thost\n"),
@@ -47,6 +48,7 @@ fn server(tag: &str) -> Sources {
 fn change(src: &Sources) {
     put(&src.dir, "sixm-server.toml", "name = \"New\"\npassword = \"other\"\nresources = \"resources\"\nserver_cfg = \"server.cfg\"\n");
     put(&src.dir, "server.cfg", "ensure mine\n");
+    put(&src.dir, "sixm-convars.cfg", "seta motd \"New\"\n");
     put(&src.dir, "resources/mine/server.lua", "print('new')\n");
     put(&src.dir, "resources/added/server.lua", "print('added')\n");
     fs::remove_file(src.dir.join("sixm-bans.txt")).unwrap();
@@ -90,6 +92,7 @@ fn a_backup_holds_the_server_and_nothing_else() {
         [
             "bans/sixm-bans.txt",
             "cfg/server.cfg",
+            "cfg/sixm-convars.cfg",
             "config.toml",
             "key/sixm-server.identity",
             "key/sixm-server.key",

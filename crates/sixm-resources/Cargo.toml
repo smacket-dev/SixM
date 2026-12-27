@@ -4,7 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "SixM resource discovery and declarative fxmanifest.lua parsing (no Lua runtime)"
+description = "SixM resource discovery, fxmanifest.lua reading and resource lifecycle"
 
-# No third-party dependencies: only the Rust standard library.
+[features]
+default = ["lua"]
+# Runs manifests that need Lua in a sandbox. Without it they are refused, and the crate has no dependencies.
+lua = ["dep:mlua", "dep:memchr"]
+
 [dependencies]
+# MIT. Builds Lua 5.4 (MIT) from source, as sixm-lua-core does.
+mlua = { version = "0.12", default-features = false, features = ["lua54", "vendored"], optional = true }
+# Unlicense OR MIT. Substring search for plain string.find.
+memchr = { version = "2", optional = true }

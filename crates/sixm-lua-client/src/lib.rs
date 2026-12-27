@@ -332,6 +332,8 @@ pub struct ClientScripts {
     engine: Engine,
     side: Rc<ClientSide>,
     downloads: ClientResources,
+    /// The names started resources answer to besides their own (`provide`), with which do.
+    provided: BTreeMap<String, BTreeSet<String>>,
     /// The resources' other files are still on their way ([`ClientScripts::files_coming`]).
     files_coming: bool,
     /// When scripts began to wait for those files, or last saw more of them arrive.
@@ -423,6 +425,7 @@ impl ClientScripts {
         Self {
             engine,
             side,
+            provided: BTreeMap::new(),
             downloads,
             files_coming: false,
             files_heard: None,
@@ -778,6 +781,11 @@ impl ClientScripts {
         self.flush();
     }
 
+    fn tell_stand_ins(&mut self) {
+        let first = |(other, by): (&String, &BTreeSet<String>)| Some((other.clone(), by.first()?.clone()));
+        self.engine.set_stand_ins(self.provided.iter().filter_map(first).collect());
+    }
+
     fn run_resources(&mut self, actions: Vec<ResourceAction>) {
         if !actions.is_empty() {
             // So `GetResourceState` tells one that starts later from one the server doesn't run.
@@ -786,7 +794,12 @@ impl ClientScripts {
         for action in actions {
             self.drain_log();
             match action {
-                ResourceAction::Start { name, files, exports } => {
+                ResourceAction::Start { name, files, exports, provides } => {
+                    for other in provides {
+                        // The first by name, as on the server.
+                        self.provided.entry(other).or_default().insert(name.clone());
+                    }
+                    self.tell_stand_ins();
                     // The page opens first, so messages sent while the scripts start wait for it.
                     self.side.nui.borrow_mut().resource_started(&name);
                     if let Err(e) = self.engine.start_sources_with(&name, files, &exports) {
@@ -797,6 +810,11 @@ impl ClientScripts {
                     }
                 }
                 ResourceAction::Stop { name } => {
+                    self.provided.retain(|_, by| {
+                        by.remove(&name);
+                        !by.is_empty()
+                    });
+                    self.tell_stand_ins();
                     if self.engine.resources().contains(&name) {
                         self.engine.stop_named(&name);
                         self.side.nui.borrow_mut().resource_stopped(&name);

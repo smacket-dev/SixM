@@ -131,7 +131,7 @@ struct ServerSide {
     /// SixM v0.3: the server's voice channels (voice.rs).
     voice: RefCell<Option<Rc<dyn VoiceHost>>>,
     /// SixM v0.6: `IsPlayerAceAllowed(player, object)`, answered by the host's access list. `None`: always no.
-    ace: RefCell<Option<AceCheck>>,
+    ace: RefCell<Option<Rc<dyn AceCheck>>>,
     /// SixM v0.6: `SixM.AuditLog` records since the last `take_audits`.
     audits: RefCell<Vec<ScriptAudit>>,
 }
@@ -144,8 +144,18 @@ impl Default for LatentBook {
     }
 }
 
-/// SixM v0.6: the host's answer to `IsPlayerAceAllowed(player, object)`.
-pub type AceCheck = Rc<dyn Fn(u8, &str) -> bool>;
+/// SixM v0.6: the host's access list, as scripts ask it.
+pub trait AceCheck {
+    /// `IsPlayerAceAllowed(player, object)`.
+    fn player(&self, id: u8, object: &str) -> bool;
+    /// `IsPrincipalAceAllowed(principal, object)`.
+    fn principal(&self, principal: &str, object: &str) -> bool;
+    /// `IsAceAllowed(object)` of `resource`.
+    fn resource(&self, resource: &str, object: &str) -> bool;
+    /// `resource` called `ExecuteCommand(line)`. The console runs it once the script yields, but as in FiveM a change
+    /// of the list counts for the very next check, if the resource may make it.
+    fn asked(&self, _resource: &str, _line: &str) {}
+}
 
 /// Most `SixM.AuditLog` records kept between two `take_audits` calls; later ones are dropped and counted.
 pub const MAX_PENDING_AUDITS: usize = 256;
@@ -323,6 +333,12 @@ impl Extension for ServerExt {
         self.0.client_events.borrow_mut().push(ClientEvent {
             resource: resource.into(), target: ClientEventTarget::Player(peer), name: name.into(), payload, latent: None, out,
         });
+    }
+    fn command_asked(&self, resource: &str, line: &str) {
+        let check = self.0.ace.borrow().clone();
+        if let Some(check) = check {
+            check.asked(resource, line);
+        }
     }
     fn bind_connecting(&self, temp: u32, owner: &str) -> Option<ConnectingEffect> {
         let token = Rc::downgrade(&self.0.connecting.borrow().get(&temp)?.lifetime);
@@ -530,7 +546,20 @@ fn server_natives(side: &Rc<ServerSide>, res: &ResHandle, lua: &Lua, n: &Table) 
         let Value::String(object) = object else { return Ok(false) };
         let Ok(object) = object.to_str() else { return Ok(false) };
         let check = side.ace.borrow().clone();
-        Ok(check.is_some_and(|f| f(id, &object)))
+        Ok(check.is_some_and(|f| f.player(id, &object)))
+    })?)?;
+    // IsPrincipalAceAllowed(principal, object); with nil, IsAceAllowed(object): this resource's own.
+    let c = ctx.clone();
+    n.set("principal_allowed", lua.create_function(move |_, (principal, object): (Value, Value)| {
+        let (side, res) = c()?;
+        let Value::String(object) = object else { return Ok(false) };
+        let Ok(object) = object.to_str() else { return Ok(false) };
+        let Some(check) = side.ace.borrow().clone() else { return Ok(false) };
+        Ok(match principal {
+            Value::Nil => check.resource(res.name(), &object),
+            Value::String(p) => p.to_str().is_ok_and(|p| check.principal(&p, &object)),
+            _ => false,
+        })
     })?)?;
 
     // SixM v0.6: SixM.AuditLog(player, action, outcome, detail): one line in the server's audit log.
@@ -634,8 +663,8 @@ impl LuaRuntime {
         std::mem::take(&mut self.side.drops_out.borrow_mut())
     }
 
-    /// SixM v0.6: answers `IsPlayerAceAllowed` from now on (`None`: every answer is no).
-    pub fn set_ace_check(&mut self, check: Option<AceCheck>) {
+    /// SixM v0.6: answers `IsPlayerAceAllowed` and its kin from now on (`None`: every answer is no).
+    pub fn set_ace_check(&mut self, check: Option<Rc<dyn AceCheck>>) {
         *self.side.ace.borrow_mut() = check;
     }
 
@@ -1039,8 +1068,8 @@ impl Runtime for LuaRuntime {
         for file in resource.shared_scripts.iter().chain(resource.scripts(ScriptKind::Server)) {
             let lower = file.to_ascii_lowercase();
             let lua_file = lower.ends_with(".lua");
-            if !lua_file && !lower.ends_with(".js") { continue; }
-            let check = if lua_file { "Lua restart preflight" } else { "JavaScript restart staging" };
+            let js_file = lower.ends_with(".js");
+            let check = if lua_file { "Lua restart preflight" } else if js_file { "JavaScript restart staging" } else { "restart staging" };
             let bytes_left = budget.next_entry().map_err(|e| format!("{check}, {file}: {e}"))?;
             let text = resource.read_script(self.root(), file, bytes_left.min(sixm_lua_core::MAX_RESOURCE_FILE))
                 .map_err(|e| format!("{check}, {e}"))?;
@@ -1055,10 +1084,13 @@ impl Runtime for LuaRuntime {
                     .set_name(sixm_lua_core::chunk_name(&resource.name, file))
                     .set_mode(mlua::chunk::ChunkMode::Text).into_function()
                     .map_err(|e| format!("{check}, {file}: {e}"))?;
+            } else if js_file {
+                sixm_js::check_syntax(&text, &sixm_lua_core::chunk_name(&resource.name, file), limit)
+                    .map_err(|e| format!("{check}, {file}: {e}"))?;
             }
-            sources.push((file.clone(), text));
+            sources.push((file.clone(), text.into()));
         }
-        Ok((!sources.is_empty()).then(|| PreparedRestartSources::new(resource, sources)))
+        Ok(Some(PreparedRestartSources::new(resource, sources)))
     }
 
     fn start_prepared(&mut self, resource: &Resource, prepared: PreparedRestartSources) -> Result<(), String> {
@@ -1082,6 +1114,14 @@ impl Runtime for LuaRuntime {
 
     fn found(&mut self, names: Vec<String>) {
         self.engine.set_known_resources(names);
+    }
+
+    fn stand_ins(&mut self, provided: std::collections::BTreeMap<String, String>) {
+        self.engine.set_stand_ins(provided);
+    }
+
+    fn running_sources(&self, resource: &Resource) -> Option<PreparedRestartSources> {
+        Some(PreparedRestartSources::new(resource, self.engine.running_sources(&resource.name)?))
     }
 
     fn convar(&mut self, name: &str, value: &str) {

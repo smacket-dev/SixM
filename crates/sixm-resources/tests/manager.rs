@@ -206,7 +206,7 @@ fn restart_keeps_the_last_good_deployment() {
     run(&mut m, "start app");
 
     // A copy that fails its checks is refused before anything stops.
-    r.res("base", "version '2'\nprovide 'x'");
+    r.res("base", "version '2'\ndata_file 'X' 'x.meta'");
     run(&mut m, "refresh");
     let o = run(&mut m, "restart base");
     assert!(!o.ok());
@@ -391,13 +391,13 @@ fn restart_prepares_dependencies_in_exact_order_and_uses_the_staged_bytes() {
                 let bytes = fs::read(self.fixture.join("base/entry.lua")).unwrap();
                 assert!(bytes.len() as u64 <= budget.next_entry()?);
                 budget.record_bytes(bytes.len() as u64)?;
-                return Ok(Some(PreparedRestartSources::new(r, vec![("entry.lua".into(), bytes)])));
+                return Ok(Some(PreparedRestartSources::new(r, vec![("entry.lua".into(), bytes.into())])));
             }
             Ok(None)
         }
         fn start_prepared(&mut self, r: &Resource, prepared: PreparedRestartSources) -> Result<(), String> {
             assert_eq!(r.name, "base");
-            assert_eq!(prepared.into_sources(r)?, [("entry.lua".into(), b"checked bytes".to_vec())]);
+            assert_eq!(prepared.into_sources(r)?, [("entry.lua".into(), b"checked bytes".to_vec().into())]);
             assert_eq!(fs::read(self.fixture.join("base/entry.lua")).unwrap(), b"disk edit");
             self.start(r)
         }

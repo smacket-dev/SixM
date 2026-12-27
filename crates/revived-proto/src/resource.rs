@@ -66,6 +66,8 @@ pub fn valid_file_path(path: &str) -> bool {
 /// Most exports a list names, and the longest name in bytes.
 pub const MAX_EXPORTS: usize = 256;
 pub const MAX_EXPORT_NAME: usize = 128;
+/// Most names a resource stands in for (`provide`).
+pub const MAX_PROVIDES: usize = 32;
 
 /// One file of a resource's list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,22 +83,31 @@ pub struct FileList {
     pub files: Vec<FileEntry>,
     /// SixM v0.4 (protocol 33): the manifest's `export` lines, global functions other resources may call.
     pub exports: Vec<String>,
+    /// SixM v0.4 (protocol 34): the manifest's `provide` lines, other resource names it answers to.
+    pub provides: Vec<String>,
 }
 
 impl FileList {
     /// The list for these files (path, contents).
-    pub fn of(files: &[(String, Vec<u8>)]) -> Self {
+    pub fn of<B: AsRef<[u8]>>(files: &[(String, B)]) -> Self {
         Self {
             files: files
                 .iter()
+                .map(|(p, b)| (p, b.as_ref()))
                 .map(|(p, b)| FileEntry { path: p.clone(), size: b.len() as u32, digest: digest(b) })
                 .collect(),
             exports: Vec::new(),
+            provides: Vec::new(),
         }
     }
 
     pub fn with_exports(mut self, exports: Vec<String>) -> Self {
         self.exports = exports;
+        self
+    }
+
+    pub fn with_provides(mut self, provides: Vec<String>) -> Self {
+        self.provides = provides;
         self
     }
 
@@ -112,6 +123,11 @@ impl FileList {
         w.u16(n as u16);
         for e in &self.exports[..n] {
             w.str(e, MAX_EXPORT_NAME);
+        }
+        let n = self.provides.len().min(MAX_PROVIDES);
+        w.u8(n as u8);
+        for p in &self.provides[..n] {
+            w.str(p, MAX_RESOURCE_NAME);
         }
         w.buf
     }
@@ -152,10 +168,15 @@ impl FileList {
             }
             exports.push(name);
         }
+        let n = r.u8()? as usize;
+        if n > MAX_PROVIDES {
+            return Err(Error::BadValue("too many provided names in a resource"));
+        }
+        let provides = (0..n).map(|_| self::name(&mut r)).collect::<Result<_>>()?;
         if r.remaining() != 0 {
             return Err(Error::BadValue("bytes after a file list"));
         }
-        Ok(Self { files, exports })
+        Ok(Self { files, exports, provides })
     }
 }
 
@@ -376,7 +397,7 @@ mod tests {
         let mut w = Writer::default();
         Event::ResourceData { head: DataHead::First { digest: [0; 32], size: MAX_BLOB as u32 + 1 }, data: vec![] }.encode(&mut w);
         assert!(Event::decode(&mut Reader::new(&w.buf)).is_err());
-        let list = FileList { files: vec![FileEntry { path: "../x.lua".into(), size: 1, digest: [0; 32] }], exports: vec![] };
+        let list = FileList { files: vec![FileEntry { path: "../x.lua".into(), size: 1, digest: [0; 32] }], exports: vec![], provides: vec![] };
         assert!(FileList::decode(&list.encode()).is_err());
     }
 
@@ -424,6 +445,15 @@ mod tests {
         many.truncate(2);
         many.extend((MAX_EXPORTS as u16 + 1).to_le_bytes());
         assert!(FileList::decode(&many).is_err());
+        let l = l.with_provides(vec!["qtarget".into(), "old-target".into()]);
+        assert_eq!(FileList::decode(&l.encode()).unwrap(), l);
+        for bad in ["", "../x", "a\n"] {
+            assert!(FileList::decode(&l.clone().with_provides(vec![bad.into()]).encode()).is_err(), "{bad:?}");
+        }
+        let mut many = FileList::default().encode();
+        many.pop();
+        many.push(MAX_PROVIDES as u8 + 1);
+        assert!(matches!(FileList::decode(&many), Err(Error::BadValue("too many provided names in a resource"))));
         // Any cut is refused.
         let whole = l.encode();
         for n in 0..whole.len() {

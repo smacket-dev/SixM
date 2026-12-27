@@ -4,7 +4,8 @@
 //! - An **ACE** is `principal object allow|deny`: `add_ace group.admin trainer.vehicle allow`.
 //! - A **principal** is who an entry is for: `group.<name>`, `builtin.everyone` (every principal, always),
 //!   `system.console` (the server console), `name.<player name>` (SixM: a player by session name, see below)
-//!   and `identifier.<type>:<value>` (FiveM's authenticated identifiers).
+//!   `player.<server ID>` (a player while they are on), `identifier.<type>:<value>` (FiveM's authenticated
+//!   identifiers) and `resource.<name>` (what a resource's `ExecuteCommand` may run).
 //! - A principal **inherits** every entry of its parents: `add_principal name.kim group.moderator`. Parents can
 //!   have parents. A loop is refused.
 //! - An **object** is a dotted name. An entry on `trainer.vehicle` covers `trainer.vehicle` and everything under
@@ -19,8 +20,8 @@
 //! **Identity** (SixM v0.3): a player holds `name.<their name, lower-case>` and, once its key is proven on join,
 //! `identifier.sixm:<40 hex>` and `identifier.ip:<address>` (see `Perms::bind`). Bind roles to `identifier.sixm:`:
 //! a name is whatever the player typed (the server only keeps it unique while that player is on), an `ip:` is
-//! shared behind one router. ACE commands still run only from the server console and config, not from chat
-//! ([`crate::config::perms::Perms::command`]).
+//! shared behind one router. ACE commands run from the server console, the config and resources the operator lets, not
+//! from chat ([`crate::config::perms::Perms::command`]).
 
 use std::collections::{HashSet, VecDeque};
 use std::fmt::Write as _;
@@ -97,6 +98,27 @@ pub fn name_principal(name: &str) -> String {
     s
 }
 
+/// The principal for resource `name`: `resource.` and the name lower-cased, as FiveM's, with every byte a principal
+/// can't hold written as [`name_principal`] writes it.
+pub fn resource_principal(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    let dots = !lower.split('.').any(str::is_empty);
+    let mut s = String::from("resource.");
+    for b in lower.bytes() {
+        if b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-') || (b == b'.' && dots) {
+            s.push(b as char);
+        } else {
+            let _ = write!(s, ":{b:02x}");
+        }
+    }
+    s
+}
+
+/// The principal for the player with server ID `id`, for as long as they are on: FiveM's `player.<id>`.
+pub fn player_principal(id: u8) -> String {
+    format!("player.{id}")
+}
+
 /// `entry` covers `object`: equal, or a dotted parent of it.
 pub fn covers(entry: &str, object: &str) -> bool {
     object.strip_prefix(entry).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
@@ -157,6 +179,12 @@ impl Acl {
         let before = self.links.len();
         self.links.retain(|(a, b)| !(*a == c && *b == p));
         Ok(self.links.len() != before)
+    }
+
+    /// Drops every entry and link of `principal` itself: who it stood for is gone.
+    pub fn forget(&mut self, principal: &str) {
+        self.aces.retain(|a| a.principal != principal);
+        self.links.retain(|(child, parent)| child != principal && parent != principal);
     }
 
     /// Longest chain of links above (`up`) or below `p`, counted up to [`MAX_DEPTH`]. Walks one level at a time

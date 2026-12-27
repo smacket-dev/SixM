@@ -540,6 +540,12 @@ impl Files {
                 },
                 "exec" => match words.get(1).filter(|_| words.len() == 2) {
                     None => f.error(n, "usage: exec <file>"),
+                    Some(file) if file.starts_with('@') => {
+                        let name = file[1..].split('/').next().unwrap_or_default();
+                        if !has(name) && !found.as_ref().is_some_and(|m| m.discovery().provided().contains_key(name)) {
+                            f.warn(n, format!("there is no resource {:?} in {}", cut(name), config.resources));
+                        }
+                    }
                     Some(file) if !self.dir.join(file).is_file() => f.warn(n, format!("there is no file {:?}", cut(file))),
                     Some(_) => {}
                 },
@@ -549,6 +555,8 @@ impl Files {
                 _ => {
                     for said in console.run(Source::Console, line) {
                         match said.strip_prefix("Error: ") {
+                            // The server starts all the same, with the remote console off. The reason never holds the password.
+                            Some(e) if e.starts_with(crate::rcon::PASSWORD) => f.warn(n, e),
                             Some(e) if secret_in(Which::Startup, line).is_some() && !e.starts_with("usage:") => f.error(n, "this value is refused (it is hidden here)"),
                             Some(e) => f.error(n, e),
                             None => {

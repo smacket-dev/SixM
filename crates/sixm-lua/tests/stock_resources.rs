@@ -74,7 +74,8 @@ fn drain_commands(m: &mut Manager<LuaRuntime>) {
         }
         for c in cmds {
             match c {
-                sixm_lua::ConsoleCall::Line(line) => run(m, &line),
+                sixm_lua::ConsoleCall::Line { line, .. } => run(m, &line),
+                sixm_lua::ConsoleCall::Resource { verb, name, .. } => run(m, &format!("{verb} {name}")),
                 c => panic!("{c:?}"),
             }
         }

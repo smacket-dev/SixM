@@ -306,6 +306,10 @@ fn lay_out(src: &Sources, c: &Contents, config: Option<Config>, part: &Path, par
                 moves.push((Some(unpacked.join(p)), rel.into()));
             }
         }
+        // Convars saved since then would win over what the backup has.
+        if !c.files.contains_key(&format!("cfg/{}", crate::convar::ARCHIVE_FILE)) {
+            moves.push((None, crate::convar::ARCHIVE_FILE.into()));
+        }
         // Last: until it is there, the server's old config still fits what is around it.
         moves.push((Some(unpacked.join("config.toml")), CONFIG.into()));
     }

@@ -27,9 +27,11 @@ pub struct ClientResource {
     /// Changes on every start of the resource (a restart is announced again even with the same files).
     pub epoch: u64,
     /// `(path, contents)`: shared scripts, then client scripts, in manifest order.
-    pub files: Vec<(String, Vec<u8>)>,
+    pub files: Vec<(String, Arc<[u8]>)>,
     /// The manifest's `export` lines.
     pub exports: Vec<String>,
+    /// The manifest's `provide` lines.
+    pub provides: Vec<String>,
 }
 
 /// What a resource can't be sent for.
@@ -85,19 +87,19 @@ impl ClientResource {
 pub struct ClientFiles {
     /// `(name, epoch, list digest, list size)` in start order.
     announced: Vec<(String, u64, Digest, u32)>,
-    blobs: HashMap<Digest, Arc<Vec<u8>>>,
+    blobs: HashMap<Digest, Arc<[u8]>>,
 }
 
 impl ClientFiles {
     fn build(list: &[ClientResource]) -> Self {
         let mut out = ClientFiles::default();
         for r in list {
-            let fl = FileList::of(&r.files).with_exports(r.exports.clone()).encode();
+            let fl = FileList::of(&r.files).with_exports(r.exports.clone()).with_provides(r.provides.clone()).encode();
             let d = resource::digest(&fl);
             out.announced.push((r.name.clone(), r.epoch, d, fl.len() as u32));
-            out.blobs.insert(d, Arc::new(fl));
+            out.blobs.insert(d, fl.into());
             for (_, b) in &r.files {
-                out.blobs.entry(resource::digest(b)).or_insert_with(|| Arc::new(b.clone()));
+                out.blobs.entry(resource::digest(b)).or_insert_with(|| b.clone());
             }
         }
         out
@@ -121,7 +123,7 @@ impl ClientFiles {
 pub struct Outgoing {
     queue: VecDeque<Digest>,
     /// The blob being sent and how much of it went.
-    sending: Option<(Arc<Vec<u8>>, usize)>,
+    sending: Option<(Arc<[u8]>, usize)>,
 }
 
 impl Outgoing {

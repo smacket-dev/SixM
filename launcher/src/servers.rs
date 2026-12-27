@@ -367,9 +367,56 @@ pub fn uptime(secs: u32) -> String {
     }
 }
 
+/// What a server says about itself with `sets` (its server info convars), as (label, value) for its details: without empty
+/// values and FiveM's colour codes (`^1`), and with the convars FiveM's servers use under a plain name.
+pub fn details(info: &ServerInfo) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (name, value) in &info.vars {
+        let mut shown = String::new();
+        let mut chars = value.chars().filter(|c| !c.is_control()).peekable();
+        while let Some(c) = chars.next() {
+            if c == '^' && chars.next_if(char::is_ascii_digit).is_some() {
+                continue;
+            }
+            shown.push(c);
+        }
+        let shown = shown.trim();
+        if shown.is_empty() {
+            continue;
+        }
+        let label = match name.to_ascii_lowercase().as_str() {
+            "sv_projectname" => "Project",
+            "sv_projectdesc" => "About",
+            "tags" => "Tags",
+            "locale" => "Language",
+            "gametype" => "Game type",
+            "mapname" => "Map",
+            _ => name,
+        };
+        out.push((label.to_string(), shown.to_string()));
+    }
+    // What the server is comes before the rest, which keeps the server's order.
+    out.sort_by_key(|(label, _)| ["Project", "About"].iter().position(|l| l == label).unwrap_or(2));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn details_are_what_the_server_set_in_plain_words() {
+        let var = |n: &str, v: &str| (n.to_string(), v.to_string());
+        let sent = ServerInfo {
+            name: "Drift".into(),
+            vars: vec![var("sv_projectName", "^1Drift ^7night"), var("discord", "example.org/drift"), var("empty", " ^3 "), var("math", "2^x"), var("Locale", "en-GB")],
+            ..Default::default()
+        };
+        // Through the answer a server really sends.
+        let got = ServerInfo::parse(&sent.answer(7)).unwrap().1;
+        assert_eq!(details(&got), [var("Project", "Drift night"), var("discord", "example.org/drift"), var("math", "2^x"), var("Language", "en-GB")]);
+        assert!(details(&ServerInfo::default()).is_empty());
+    }
 
     fn listed(port: u16, players: u8, ping: u32, password: bool, version: [u16; 3]) -> Listed {
         Listed {

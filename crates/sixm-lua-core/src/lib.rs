@@ -34,7 +34,6 @@ pub mod latent; // SixM v0.4: latent events' ids, progress and cancelling
 mod debuglib;
 pub mod dialect;
 mod netref; // SixM v0.4 (protocol 33): functions sent to the other side
-mod pattern;
 mod refs; // SixM: functions passed between resources
 mod value;
 
@@ -48,7 +47,7 @@ use std::time::{Duration, Instant};
 use mlua::chunk::ChunkMode;
 use mlua::thread::ThreadStatus;
 use mlua::{Function, HookTriggers, Lua, LuaOptions, MultiValue, StdLib, Table, Thread, Value, VmState};
-use sixm_resources::{Resource, Runtime, ScriptKind};
+use sixm_resources::{Resource, Runtime, ScriptKind, Source as Script};
 
 pub use mlua;
 pub use convar::{ConsoleCall, ConvarKind, MAX_PENDING_WRITES};
@@ -380,6 +379,8 @@ struct Res {
     /// SixM: the most bytes each of its runtimes may hold.
     memory: Rc<Cell<usize>>,
     phase: Cell<Phase>,
+    /// On the server: the scripts it was started with, to start this copy again if a newer one can't start.
+    sources: Vec<Script>,
     metadata: Option<std::sync::Arc<[sixm_resources::MetadataEntry]>>,
     /// Open `StartFindKvp` handles: handle to (prefix, last key returned).
     finds: RefCell<HashMap<i32, Find>>,
@@ -540,6 +541,8 @@ struct Shared {
     /// Resources that aren't running but exist: the host's list, and those that ran once.
     known: RefCell<BTreeSet<String>>,
     ran: RefCell<BTreeSet<String>>,
+    /// The resource that stands in for each name no resource has (`provide`).
+    stand_ins: RefCell<BTreeMap<String, String>>,
     cancel: Cancellation,
     log: RefCell<Vec<LogLine>>,
     capture: RefCell<Option<Capture>>,
@@ -877,7 +880,8 @@ impl Shared {
     /// then its results, a box to wait on, or the function to call with the arguments.
     fn call_export(&self, caller: &Rc<Res>, target: &str, name: &str, can_wait: bool, args: MultiValue) -> mlua::Result<MultiValue> {
         let missing = || lua_err(format!("No such export {name} in resource {target}"));
-        let res = self.get(target).ok_or_else(missing)?;
+        let res = self.answers_for(target).ok_or_else(missing)?;
+        let target = res.name.as_str();
         let id = *self.reg.borrow().exports.get(&(target.to_string(), name.to_string())).ok_or_else(missing)?;
         if Rc::ptr_eq(caller, &res) {
             if let Some(f) = res.func(id) {
@@ -1129,7 +1133,8 @@ impl Shared {
     /// Calls an export with copied arguments, in whichever runtime holds it.
     fn call_export_copied(&self, target: &str, name: &str, copied: Vec<ScriptValue>, wait: Wait) -> Result<Called, String> {
         let missing = || format!("No such export {name} in resource {target}");
-        let res = self.get(target).ok_or_else(missing)?;
+        let res = self.answers_for(target).ok_or_else(missing)?;
+        let target = res.name.as_str();
         let id = *self.reg.borrow().exports.get(&(target.to_string(), name.to_string())).ok_or_else(missing)?;
         let f = match self.callee(&res, id).ok_or_else(missing)? {
             Callee::Lua(f) => f,
@@ -1237,6 +1242,19 @@ impl Shared {
                 self.count_closed_kvp(dir, &self.kvp.borrow());
             }
         }
+    }
+
+    /// The running resource other scripts mean by `name`: its own, or the one that stands in for it.
+    fn answers_for(&self, name: &str) -> Option<Rc<Res>> {
+        self.get(name).or_else(|| self.get(&self.stand_in(name)?))
+    }
+
+    /// Who stands in for `name`, unless a resource of that name is here.
+    fn stand_in(&self, name: &str) -> Option<String> {
+        if self.resources.borrow().contains_key(name) || self.known.borrow().contains(name) {
+            return None;
+        }
+        self.stand_ins.borrow().get(name).cloned()
     }
 
     fn remove(&self, name: &str) -> Option<Rc<Res>> {
@@ -1517,8 +1535,17 @@ fn natives(sh: &Rc<Shared>, lua: &Lua, me: &str) -> mlua::Result<Table> {
 
     let c = ctx.clone();
     n.set("execute", lua.create_function(move |_, line: String| {
-        let (sh, _) = c()?;
-        sh.commands_out.borrow_mut().push(ConsoleCall::Line(line));
+        let (sh, res) = c()?;
+        sh.ext.command_asked(&res.name, &line);
+        sh.commands_out.borrow_mut().push(ConsoleCall::Line { resource: res.name.clone(), line });
+        Ok(())
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("resource_command", lua.create_function(move |_, (start, name): (bool, String)| {
+        let (sh, res) = c()?;
+        let verb = if start { "start" } else { "stop" };
+        sh.commands_out.borrow_mut().push(ConsoleCall::Resource { resource: res.name.clone(), verb, name });
         Ok(())
     })?)?;
 
@@ -1544,6 +1571,7 @@ fn natives(sh: &Rc<Shared>, lua: &Lua, me: &str) -> mlua::Result<Table> {
     let c = ctx.clone();
     n.set("resource_state", lua.create_function(move |_, name: String| {
         let (sh, _) = c()?;
+        let name = sh.stand_in(&name).unwrap_or(name);
         Ok(match sh.get(&name).map(|r| r.phase.get()) {
             Some(Phase::Starting) => "starting",
             Some(Phase::Started) => "started",
@@ -1930,6 +1958,9 @@ pub trait Extension {
     /// SixM v0.4 (protocol 33): sends one of the runtime's own events to `peer` (a player; 0 on a client: the server),
     /// in order with what scripts send, then calls [`Engine::net_sent`]. `resource` is for the log.
     fn send_net(&self, _peer: u8, _resource: &str, _name: &str, _payload: Vec<u8>, _out: NetOut) {}
+
+    /// `resource` called `ExecuteCommand(line)`, which the console runs once the script yields.
+    fn command_asked(&self, _resource: &str, _line: &str) {}
 
     /// Binds host operations to the current incarnation of an already pending connection.
     fn bind_connecting(&self, _temp: u32, _owner: &str) -> Option<ConnectingEffect> { None }
@@ -2475,8 +2506,9 @@ fn build_state(
     // A finalizer runs inside the garbage collector, where Lua turns the hook off: an endless one would hang
     // the server. Lua looks for `__gc` only when a metatable is set, so it is out of sight for that moment.
     lua.load(NO_FINALIZERS).set_name("=sixm-sandbox").set_mode(ChunkMode::Text).exec()?;
+    lua.load(sixm_resources::lua::SAFE_LIBRARY).set_name("=sixm-sandbox").set_mode(ChunkMode::Text).exec()?;
     // Lua's pattern functions run in C, out of the hook's reach; these check the deadline.
-    pattern::install(&lua, &string, deadline_for_patterns, memory)?;
+    sixm_resources::lua::pattern::install(&lua, &string, deadline_for_patterns, memory)?;
     Ok(lua)
 }
 
@@ -2527,6 +2559,7 @@ impl Engine {
                 stack: RefCell::default(),
                 known: RefCell::default(),
                 ran: RefCell::default(),
+                stand_ins: RefCell::default(),
                 cancel: Cancellation::default(),
                 log: RefCell::default(),
                 capture: RefCell::default(),
@@ -2587,6 +2620,18 @@ impl Engine {
     pub fn set_known_resources(&mut self, names: Vec<String>) {
         self.sh.ran.borrow_mut().clear();
         *self.sh.known.borrow_mut() = names.into_iter().collect();
+    }
+
+    /// The resource that stands in for each name no resource has (`provide`): exports and `GetResourceState` of
+    /// that name are the stand-in's.
+    pub fn set_stand_ins(&mut self, provided: BTreeMap<String, String>) {
+        *self.sh.stand_ins.borrow_mut() = provided;
+    }
+
+    /// The scripts running `name` was started with. Server only; empty for a resource without any.
+    pub fn running_sources(&self, name: &str) -> Option<Vec<Script>> {
+        let res = self.sh.get(name)?;
+        (self.sh.side == Side::Server).then(|| res.sources.clone())
     }
 
     /// Keeps resources' key-value stores (`SetResourceKvp` and friends) in `dir`, one file per
@@ -3052,19 +3097,19 @@ impl Engine {
     /// Starts `r` from script sources the host already has (`(file, text)`, shared scripts first, in
     /// manifest order). The client gets them from the server instead of a folder.
     pub fn start_sources(&mut self, name: &str, sources: Vec<(String, Vec<u8>)>) -> Result<(), String> {
-        self.start_with_metadata(name, sources, None, &[])
+        self.start_sources_with(name, sources, &[])
     }
 
     /// SixM v0.4: [`Self::start_sources`], offering the global functions its manifest names (`export 'name'`) to other
     /// resources.
     pub fn start_sources_with(&mut self, name: &str, sources: Vec<(String, Vec<u8>)>, exports: &[String]) -> Result<(), String> {
-        self.start_with_metadata(name, sources, None, exports)
+        self.start_with_metadata(name, sources.into_iter().map(|(f, b)| (f, b.into())).collect(), None, exports)
     }
 
     fn start_with_metadata(
         &mut self,
         name: &str,
-        sources: Vec<(String, Vec<u8>)>,
+        sources: Vec<Script>,
         metadata: Option<std::sync::Arc<[sixm_resources::MetadataEntry]>>,
         exports: &[String],
     ) -> Result<(), String> {
@@ -3109,6 +3154,7 @@ impl Engine {
             meter: Rc::new(budget::Meter::new(self.sh.limit_records.borrow_mut().entry(name.to_string()).or_default().clone())),
             memory,
             phase: Cell::new(Phase::Starting),
+            sources: if self.sh.side == Side::Server { sources.clone() } else { Vec::new() },
             metadata,
             finds: RefCell::default(),
             foreign_ids: RefCell::default(),
@@ -3236,52 +3282,50 @@ impl Engine {
         r.shared_scripts.iter().chain(r.scripts(self.sh.side.kind())).collect()
     }
 
-    pub fn start_prepared_restart(
-        &mut self, r: &Resource, sources: Vec<(String, Vec<u8>)>,
-    ) -> Result<(), String> {
+    /// Starts `r` from `sources`, its scripts in the order of [`Self::script_files`], read ahead of time.
+    pub fn start_prepared_restart(&mut self, r: &Resource, sources: Vec<Script>) -> Result<(), String> {
+        let expected = self.script_files(r);
+        if let Some(i) = (0..expected.len().max(sources.len())).find(|i| expected.get(*i).copied() != sources.get(*i).map(|(f, _)| f)) {
+            return Err(match expected.get(i) {
+                Some(f) => format!("prepared script order does not match {f}"),
+                None => "unexpected extra prepared scripts".into(),
+            });
+        }
+        self.load(r, sources)
+    }
+
+    /// The scripts of `r` this side runs, from its folder.
+    fn read_sources(&self, r: &Resource) -> Result<Vec<Script>, String> {
+        let dir = self.sh.root.join(&r.path);
+        self.script_files(r).into_iter().map(|f| {
+            let text = if f.starts_with('@') {
+                r.read_script(&self.sh.root, f, MAX_RESOURCE_FILE).map_err(|e| format!("can't read {e}"))?
+            } else {
+                std::fs::read(dir.join(f)).map_err(|e| format!("can't read {f}: {e}"))?
+            };
+            Ok((f.clone(), text.into()))
+        }).collect()
+    }
+
+    fn load(&mut self, r: &Resource, sources: Vec<Script>) -> Result<(), String> {
         if self.sh.get(&r.name).is_some() {
             return Err(format!("{} is already loaded", r.name));
         }
-        self.load(r, Some(sources))
-    }
-
-    fn load(&mut self, r: &Resource, prepared: Option<Vec<(String, Vec<u8>)>>) -> Result<(), String> {
-        let mut prepared = prepared.map(Vec::into_iter);
-        let files = self.script_files(r);
-        let dir = self.sh.root.join(&r.path);
-        self.sh.files.borrow_mut().insert(r.name.clone(), FileSource::Folder(dir.clone()));
-        let mut sources = Vec::new();
-        for f in files {
-            let text = match prepared.as_mut() {
-                Some(prepared) if {
-                    let lower = f.to_ascii_lowercase();
-                    lower.ends_with(".lua") || lower.ends_with(".js")
-                } => {
-                    match prepared.next() {
-                        Some((file, text)) if file == *f => text,
-                        _ => return Err(format!("prepared script order does not match {f}")),
-                    }
-                }
-                _ if f.starts_with('@') => r.read_script(&self.sh.root, f, MAX_RESOURCE_FILE).map_err(|e| format!("can't read {e}"))?,
-                _ => std::fs::read(dir.join(f)).map_err(|e| format!("can't read {f}: {e}"))?,
-            };
-            sources.push((f.clone(), text));
-        }
-        if prepared.as_mut().is_some_and(|prepared| prepared.next().is_some()) {
-            return Err("unexpected extra prepared scripts".into());
-        }
         let metadata = if self.sh.side == Side::Server { r.manifest.as_ref().map(|m| m.metadata.clone()) } else { None };
         let exports: Vec<String> = r.manifest.as_ref().map(|m| m.exports(self.sh.side.kind()).into_iter().map(str::to_string).collect()).unwrap_or_default();
-        self.start_with_metadata(&r.name, sources, metadata, &exports)
+        let folder = FileSource::Folder(self.sh.root.join(&r.path));
+        let before = self.sh.files.borrow_mut().insert(r.name.clone(), folder);
+        let started = self.start_with_metadata(&r.name, sources, metadata, &exports);
+        if started.is_err() {
+            self.set_file_source(&r.name, before);
+        }
+        started
     }
 }
 
 impl Runtime for Engine {
     fn start(&mut self, resource: &Resource) -> Result<(), String> {
-        if self.sh.get(&resource.name).is_some() {
-            return Err(format!("{} is already loaded", resource.name));
-        }
-        self.load(resource, None)
+        self.load(resource, self.read_sources(resource)?)
     }
 
     fn stop(&mut self, resource: &Resource) {

@@ -9,14 +9,15 @@ access control: entries (`add_ace`, `remove_ace`), principals and inheritance
 
 This is roadmap v0.3 item "ACE permissions". Player identifiers come from the protocol 3
 identity proofs (see Identity). The live server
-checks `command.<name>` for players' chat commands (see [console.md](console.md)). The trainer
-request event that calls `Perms::check` comes later, as before.
+checks `command.<name>` for players' chat commands (see [console.md](console.md)) and for what resources run with
+`ExecuteCommand`, and scripts ask it with [their own functions](#from-scripts).
 
 ## Rules
 
 - An entry is `principal object allow|deny`.
 - Principals: `group.<name>`, `builtin.everyone` (every player, always), `system.console`,
-  `name.<player name>` (SixM, see Identity) and `identifier.<type>:<value>`.
+  `name.<player name>` (SixM, see Identity), `player.<server ID>` for a player who is online,
+  `identifier.<type>:<value>` and `resource.<name>` for a resource's scripts.
 - `add_principal child parent` makes `child` inherit every entry of `parent`, and of the
   parent's parents. A loop is refused. Chains are limited to 32 principals.
 - Objects are dotted names. An entry on `trainer.vehicle` covers `trainer.vehicle` and
@@ -64,6 +65,39 @@ A player's role (for `/role`, rate limits and the host's exemption) is the highe
 `group.<role>` its name or one of its identifiers inherits, directly or through other groups,
 otherwise the default.
 
+## Resources
+
+A resource's scripts run commands with `ExecuteCommand` under the principal `resource.<name>`, as in FiveM. A command built
+into the server, or one another resource registered as restricted, needs `command.<name>` on it:
+
+```cfg
+add_ace resource.adminpanel command.kick allow
+add_ace resource.permissions command.add_principal allow
+add_ace resource.permissions command.remove_principal allow
+```
+
+- Without the entry the command is refused, and the log has the exact line that would allow it. A manifest can say what it
+  needs with [`permission`](resources.md#supported-directives); the operator still has to grant it.
+- The principal `resource.<name>` inherits like any other, so `add_principal resource.adminpanel group.admin` works. A deny wins.
+- A resource that may use `add_ace` can give itself anything else. Grant it only to code you trust with the whole server.
+- Some things stay the operator's whatever a resource holds: `resource_limit`, and the convars for HTTP, the database
+  and the [remote console](console.md#remote-console).
+- `StartResource`, `StopResource` and commands other resources left open to everyone need nothing.
+- SixM's own admin menu and map manager get the few commands they use before `server.cfg` runs. `remove_ace` or a deny takes
+  them away.
+
+## From scripts
+
+| Function | Answers |
+| --- | --- |
+| `IsPlayerAceAllowed(player, object)` | Whether the player holds the object, through names, identifiers, roles and groups. Unknown players don't. |
+| `IsPrincipalAceAllowed(principal, object)` | The same for any principal, such as `group.moderator` or `resource.shop`. |
+| `IsAceAllowed(object)` | The same for the resource that asks. |
+
+They read the server's live list, and see what the script itself changed with `ExecuteCommand('add_ace ...')` or
+`add_principal` right away. `add_principal player.<ID> group.<name>` lasts until that player leaves, so the next one with that
+number starts without it.
+
 ## Assert one group permission before startup
 
 Use a trusted, explicitly selected regular TOML file (UTF-8, at most 64 KiB,
@@ -92,8 +126,10 @@ anyone.
 
 The server console, `server.cfg` and files run with `exec` take `add_ace`, `remove_ace`,
 `add_principal`, `remove_principal`, `test_ace`, `list_aces` and `list_principals`
-(`Perms::console`, through the dispatcher in [console.md](console.md)). Changes apply at once
-and last until restart. `ace` lines in `sixm-server.toml` run first, then `server.cfg`. `/role NAME ROLE` from chat moves the player's own `group.<role>` link.
+(`Perms::console`, through the dispatcher in [console.md](console.md)). Resources may too, [when granted](#resources). Changes apply at once
+and last until restart. `ace` lines in `sixm-server.toml` run first, then `server.cfg`. A player reads their
+role and what it allows with `/role` and `/perms`, and `/role NAME ROLE` from someone who holds `players.role` gives a player who
+is online another role until they leave: a name is anyone's after that. For a role that lasts, use `add_principal` with their identifier.
 It refuses a player whose role comes through another group and points to the console.
 
 ## Identity
@@ -128,8 +164,8 @@ lines are kept, but a name is whatever a player types. The server keeps names un
 their player is online, so someone else can join under an admin's name while the admin is away.
 At start-up the server warns about every grant to a `name.` principal.
 
-**Still to come:** ACE commands are refused from chat (`/add_ace` and the rest), whatever
-`command.*` a player holds. Only the server console, `server.cfg` and the config can change
+ACE commands are refused from chat (`/add_ace` and the rest), whatever
+`command.*` a player holds. The server console, `server.cfg`, the config and resources that were granted it can change
 the list. Identifier-bound admins can kick, ban and edit the allowlist from chat
 ([admin.md](admin.md)).
 

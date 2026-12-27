@@ -219,6 +219,7 @@ fn limits_and_operator_settings_hold_for_scripts() {
     assert_eq!(slog[2..], ["[demo] while asked\ttrue", "[demo] after\tunset"], "a refused write reads as before");
     assert_eq!(st.console.convars.get("sixm_httpAllowPrivate"), None);
     // A listener reads the value it hears of, and a warning in the log doesn't repeat a secret.
+    assert_eq!(set(&mut st, "add_ace resource.demo command allow").len(), 1);
     set(&mut st, "order");
     let (slog, _) = run(&mut st, &mut c, 3);
     assert!(!slog.join("").contains("hunter2") && slog.iter().any(|l| l.contains("sv_licenseKey is not sent")), "{slog:?}");
