@@ -159,7 +159,7 @@ fn a_fresh_server_is_set_up_edited_backed_up_and_restored() {
     let before = read(&dir, "sixm-server.toml");
     let bad = before.replace("\"hunter2\"", "\"<hidden 1>\"") + "port = many\n";
     let (_, a) = s.http("POST", "/api/settings/save", Some(&alex), &format!("file=config&base={}&text={}", field(&page, "base"), enc(&bad)));
-    assert!(a.contains("\"saved\":false") && a.contains("not a valid number"), "{a}");
+    assert!(a.contains("\"saved\":false") && a.contains("is not a number"), "{a}");
     assert_eq!(read(&dir, "sixm-server.toml"), before);
     let (status, _) = s.http("POST", "/api/operators/put", Some(&alex), &format!("name=kim&role=moderator&password={}", enc(MOD_PW)));
     assert_eq!(status, 200);

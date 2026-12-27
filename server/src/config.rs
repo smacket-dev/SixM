@@ -406,7 +406,17 @@ impl Config {
             let (k, v) = (k.trim(), v.trim());
             let string = || unquote(v).ok_or_else(|| err(format!("{k}: expected a \"quoted string\"")));
             fn num<T: std::str::FromStr>(k: &str, v: &str, line: usize) -> Result<T, ConfigError> {
-                v.parse().map_err(|_| ConfigError { line, msg: format!("{k}: {v:?} is not a valid number") })
+                v.parse().map_err(|_| {
+                    // Only whole numbers get here with a value that is a number after all.
+                    let msg = match v.parse::<f64>() {
+                        Ok(_) if std::mem::size_of::<T>() <= 4 => {
+                            format!("{k}: {v} is not a whole number from 0 to {}", (1u64 << (8 * std::mem::size_of::<T>())) - 1)
+                        }
+                        Ok(_) => format!("{k}: {v} is not a whole number from 0 up"),
+                        Err(_) => format!("{k}: {v:?} is not a number"),
+                    };
+                    ConfigError { line, msg }
+                })
             }
             match k {
                 "port" => c.port = num(k, v, line)?,
@@ -459,9 +469,9 @@ impl Config {
                     c.identity_scope = if v.is_empty() { None } else { Some(parse_hex32(&v).ok_or_else(|| err("identity_scope: expected 64 hex digits".into()))?) };
                 }
                 "max_players" => {
-                    c.max_players = num(k, v, line)?;
+                    c.max_players = v.parse().unwrap_or(0);
                     if !(1..=revived_net::proto::MAX_PLAYERS).contains(&c.max_players) {
-                        return Err(err(format!("max_players must be 1..{}", revived_net::proto::MAX_PLAYERS)));
+                        return Err(err(format!("max_players: {v} is not a whole number from 1 to {}", revived_net::proto::MAX_PLAYERS)));
                     }
                 }
                 "motd" => c.motd = string()?,
@@ -773,7 +783,13 @@ mod tests {
         assert_eq!(Config::parse("max_players = 0").unwrap_err().line, 1);
         // SixM v0.3 (protocol 22): up to 48.
         assert_eq!(Config::parse("max_players = 128").unwrap().max_players, 128);
-        assert!(Config::parse("max_players = 129").is_err());
+        for (text, says) in [
+            ("max_players = 500", "max_players: 500 is not a whole number from 1 to 128"),
+            ("port = 99999", "port: 99999 is not a whole number from 0 to 65535"),
+            ("port = many", "port: \"many\" is not a number"),
+        ] {
+            assert_eq!(Config::parse(text).unwrap_err().msg, says);
+        }
         assert_eq!(Config::parse("exe_sha256 = \"12\"").unwrap_err().line, 1);
         assert_eq!(Config::parse("port").unwrap_err().line, 1);
     }

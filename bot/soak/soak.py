@@ -28,6 +28,48 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 REL = os.path.join(ROOT, "target", "release")
+EXE = ".exe" if os.name == "nt" else ""
+SERVER, BOT = (os.path.join(REL, name + EXE) for name in ("revived-server", "revived-bot"))
+# --entities and --restart-every: a server script that keeps making, moving and deleting entities, and one that is restarted.
+CHURN_LUA = """
+local want, kinds, live, made = @WANT@, { CreateVehicle, CreatePed, CreateObject }, {}, 0
+SetTimeout(0, function() print('entity soak: ' .. want .. ' entities') end)
+CreateThread(function()
+    while true do
+        for _ = 1, 4 do
+            if #live >= want then
+                local e = table.remove(live, 1)
+                if DoesEntityExist(e) then DeleteEntity(e) end
+            end
+            local x, y, e = math.random(0, 300) + 0.0, math.random(0, 300) + 0.0
+            local kind = made % 3
+            if kind == 0 then e = CreateVehicle(GetHashKey('buffalo'), x, y, 5.0, 0.0, true, true)
+            elseif kind == 1 then e = CreatePed(4, GetHashKey('a_m_y_hipster_01'), x, y, 5.0, 0.0, true, true)
+            else e = CreateObject(GetHashKey('prop_barrel_01a'), x, y, 5.0, true, true, false) end
+            if e and e ~= 0 then live[#live + 1] = e; made = made + 1 end
+        end
+        for i = 1, #live, 10 do
+            if DoesEntityExist(live[i]) then
+                SetEntityCoords(live[i], math.random(0, 300) + 0.0, math.random(0, 300) + 0.0, 5.0)
+                Entity(live[i]).state:set('fuel', math.random(0, 100), true)
+            end
+        end
+        GlobalState.made = made
+        Wait(200)
+    end
+end)
+RegisterCommand('soak_entities', function() print('ENTITIES live ' .. #live .. ' made ' .. made) end, true)
+"""
+CYCLE_LUA = """
+local kept = {}
+for i = 1, 2000 do kept[i] = { i, tostring(i) } end
+AddEventHandler('playerDropped', function() kept[1] = source end)
+AddStateBagChangeHandler('fuel', nil, function() end)
+CreateThread(function() while true do Wait(100) TriggerClientEvent('soak:tick', -1, #kept) end end)
+SetTimeout(0, function()
+    for i = 1, 20 do CreateVehicle(GetHashKey('buffalo'), 400.0 + i * 5, 0.0, 5.0, 0.0, true, true) end
+end)
+"""
 
 
 def windows_stat(pid):
@@ -80,7 +122,7 @@ class Bot:
         # The child retains its own handle. Keeping one open in the parent for
         # every completed run eventually exhausts Windows file descriptors.
         with open(log_path, "w") as log:
-            self.p = subprocess.Popen([os.path.join(REL, "revived-bot")] + args, stdout=log, stderr=subprocess.STDOUT)
+            self.p = subprocess.Popen([BOT] + args, stdout=log, stderr=subprocess.STDOUT)
         self.started = time.time()
         self.killed = False
 
@@ -120,6 +162,7 @@ def bot_args(rng, name, port, slot, kind, bad_share, at):
 
 
 def main():
+    global BOT
     ap = argparse.ArgumentParser()
     ap.add_argument("--minutes", type=float, default=10)
     ap.add_argument("--bots", type=int, default=16)
@@ -132,8 +175,13 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--churn", type=float, default=3.0, help="seconds between churn actions")
     ap.add_argument("--out", default="/tmp/revived-soak")
+    ap.add_argument("--server", default=SERVER, help="the server program, such as a release's sixm-server")
+    ap.add_argument("--bot", default=BOT)
+    ap.add_argument("--entities", type=int, default=0, help="a server script keeps this many entities, replacing 20 a second")
+    ap.add_argument("--restart-every", type=float, default=0, help="restart a resource with entities, timers and handlers this often, seconds")
     ap.add_argument("--bad-links", type=float, default=0.4, help="share of bots on a lossy, jittery link")
     o = ap.parse_args()
+    o.server, BOT = os.path.abspath(o.server), os.path.abspath(o.bot)
     local_bind = ["--local-bind", "127.0.0.1"] if o.loopback_source else []
     rng = random.Random(o.seed)
     os.makedirs(o.out, exist_ok=True)
@@ -142,8 +190,21 @@ def main():
         ap.error("--max-players must be 1..128")
     with open(os.path.join(o.out, "sixm-server.toml"), "w") as f:
         f.write(f"max_players = {o.max_players}\nperf_every = 10\n" + "".join(l + "\n" for l in o.config))
+    if o.entities or o.restart_every:
+        resources = {"entities": CHURN_LUA.replace("@WANT@", str(o.entities)), "cycle": CYCLE_LUA}
+        for name, lua in resources.items():
+            folder = os.path.join(o.out, "resources", name)
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, "fxmanifest.lua"), "w") as f:
+                f.write("fx_version 'cerulean'\ngame 'gta6'\nserver_script 'server.lua'\n")
+            with open(os.path.join(folder, "server.lua"), "w") as f:
+                f.write(lua)
+        with open(os.path.join(o.out, "server.cfg"), "w") as f:
+            f.write(("ensure entities\n" if o.entities else "") + ("ensure cycle\n" if o.restart_every else ""))
+        with open(os.path.join(o.out, "sixm-server.toml"), "a") as f:
+            f.write('resources = "resources"\nserver_cfg = "server.cfg"\n')
     srv_log = open(os.path.join(o.out, "server.log"), "w")
-    srv = subprocess.Popen([os.path.join(REL, "revived-server"), "--port", str(o.port), "--bind", "127.0.0.1", "--ambient"],
+    srv = subprocess.Popen([o.server, "--port", str(o.port), "--bind", "127.0.0.1", "--ambient"],
                            stdin=subprocess.PIPE, stdout=srv_log, stderr=subprocess.STDOUT, cwd=o.out)
     time.sleep(0.5)
     kinds = ["walker", "driver", "shooter", "dier", "walker", "driver"]
@@ -167,6 +228,7 @@ def main():
         time.sleep(0.05)
     end = time.time() + o.minutes * 60
     next_churn, next_sample = time.time() + o.churn, time.time()
+    next_restart = time.time() + o.restart_every if o.restart_every else float("inf")
     extra = []
     while time.time() < end and srv.poll() is None:
         now = time.time()
@@ -200,6 +262,10 @@ def main():
                          os.path.join(o.out, f"extra-{n:04d}.log"), "extra")
                 n += 1
                 extra.append(eb)
+        if now >= next_restart:
+            next_restart = now + o.restart_every
+            srv.stdin.write(b"restart cycle\n" + (b"soak_entities\nresmon\n" if o.entities else b"resmon\n"))
+            srv.stdin.flush()
         if now >= next_sample:
             next_sample = now + 5
             try:
@@ -234,7 +300,7 @@ CHEAT = re.compile(r"anticheat: (speed|teleport|health|weapons|entities|events) 
 
 
 PERF = re.compile(r"perf: (\d+) players, (\d+) ticks in ([\d.]+) s, tick mean (\d+) us p99 (\d+) us max (\d+) us, (\d+) late, "
-                  r"out (\d+) B/s (\d+) pkt/s, in (\d+) B/s (\d+) pkt/s")
+                  r"out (\d+) B/s (\d+) pkt/s, in (\d+) B/s (\d+) pkt/s; window p50 (\d+) us p95 (\d+) us")
 
 
 def perf_summary(srv_text):
@@ -248,10 +314,13 @@ def perf_summary(srv_text):
     mean = sum(r[3] * r[1] for r in rows) / max(ticks, 1)
     full = [r for r in rows if r[0] == max(pl)]
     out = sorted(r[7] for r in rows)
+    p95, p99 = sorted(r[12] for r in rows), sorted(r[4] for r in rows)
     return [
         f"perf: {len(rows)} windows, players min {min(pl):.0f} mean {sum(pl) / len(pl):.1f} max {max(pl):.0f}; "
         f"{ticks / max(secs, 1):.1f} ticks/s, tick mean {mean:.0f} us, worst window p99 {max(r[4] for r in rows):.0f} us, "
         f"max {max(r[5] for r in rows):.0f} us, {sum(r[6] for r in rows):.0f} late",
+        f"perf windows of 10 s, tick work: p95 median {p95[len(p95) // 2]:.0f} us, worst {p95[-1]:.0f} us; "
+        f"p99 median {p99[len(p99) // 2]:.0f} us, worst {p99[-1]:.0f} us",
         f"perf traffic: out mean {sum(out) / len(out):.0f} B/s (median {out[len(out) // 2]:.0f}, peak {out[-1]:.0f}), "
         f"{sum(r[8] for r in rows) / len(rows):.0f} pkt/s; in mean {sum(r[9] for r in rows) / len(rows):.0f} B/s; "
         f"at the most players seen ({max(pl):.0f}): out mean {sum(r[7] for r in full) / len(full):.0f} B/s over {len(full)} windows",
@@ -274,6 +343,35 @@ def queue_summary(srv_text):
     if kinds:
         out.append("sent, mean B/s: " + ", ".join(f"{k} {sum(int(r[k]) for r in kinds) / len(kinds):.0f}" for k in kinds[0]))
     return out
+
+
+def memory_summary(samples):
+    """Resident memory over the run after the first tenth (warm-up), as means of five equal parts."""
+    rss = [s[2] for s in samples[len(samples) // 10:]]
+    if len(rss) < 10:
+        return []
+    size = len(rss) // 5
+    parts = [sum(rss[i * size:(i + 1) * size]) / size for i in range(5)]
+    return ["server memory after warm-up, mean MB in each fifth of the run: " + ", ".join(f"{p:.1f}" for p in parts)]
+
+
+def soak_summary(o, srv_text):
+    """--entities and --restart-every: what the resources did, and anything they or the server complained about."""
+    out, problems = [], []
+    if o.entities:
+        live = [(int(a), int(b)) for a, b in re.findall(r"ENTITIES live (\d+) made (\d+)", srv_text)]
+        if live:
+            out.append(f"entity soak: {live[-1][1]} made, live at most {max(a for a, _ in live)} (asked for {o.entities})")
+        if not live or live[-1][1] <= o.entities or max(a for a, _ in live) > o.entities:
+            problems.append(f"entity soak didn't keep going: {live[-1:]}")
+    if o.restart_every:
+        restarts = len(re.findall(r"console: restarted cycle|: restarted cycle", srv_text))
+        used = [float(x) for x in re.findall(r"\bcycle\b.*?([\d.]+) MiB", srv_text)]
+        out.append(f"resource soak: {restarts} restarts" + (f", its memory {used[0]} to {used[-1]} MiB, most {max(used)}" if used else ""))
+        if not restarts:
+            problems.append("the resource was never restarted")
+    problems += ["server: " + l for l in srv_text.splitlines() if re.search(r"\[(entities|cycle)\].*(ERROR|error)|resource_limit.*stop", l)]
+    return out, problems
 
 
 def roster_errors(name, text):
@@ -322,6 +420,10 @@ def report(o, finished, extra, samples, srv_dead):
         t1, c1, _ = samples[-1]
         peak = max(s[2] for s in samples)
         lines.append(f"server: cpu {100 * (c1 - c0) / max(t1 - t0, 1):.2f}% of a core, rss {samples[0][2]:.1f} -> {samples[-1][2]:.1f} MB (peak {peak:.1f})")
+        lines += memory_summary(samples)
+    more, bad = soak_summary(o, srv_text)
+    lines += more
+    problems += bad
     lines.append(f"server: {joins} joins, leaves {dict(leaves)}, refused {dict(refused)}")
     lines += perf_summary(srv_text) + queue_summary(srv_text)
     lines.append(f"anticheat: {cheats} findings (bots play legitimately: expected 0)")
