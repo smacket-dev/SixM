@@ -1283,6 +1283,14 @@ fn ambient_combat_and_wanted_are_rate_limited() {
 // SixM: exercise the scoped relay over the same encoded wire as upstream sessions.
 #[path = "session/scoped.rs"]
 mod scoped;
+#[path = "session/server_info.rs"]
+mod server_info; // SixM: /info.json, /players.json and /dynamic.json
+#[path = "session/owner_settings.rs"]
+mod owner_settings; // SixM: convar permissions, rate limits, blocked game events and the timeout
+#[path = "session/scope_events.rs"]
+mod scope_events; // SixM: playerEnteredScope and playerLeftScope
+#[path = "session/loading_screen.rs"]
+mod loading_screen; // SixM: deferrals.handover to the page
 
 #[path = "session/snapshot_packing.rs"]
 mod snapshot_packing;

@@ -57,9 +57,10 @@ impl Bucket {
 
     /// SixM v0.4: takes `n` tokens if there are that many (a byte budget).
     pub fn take_n(&mut self, now_us: u64, rate: f64, burst: f64, n: f64) -> bool {
-        if let Some(t) = self.last_us {
-            self.tokens = (self.tokens + now_us.saturating_sub(t) as f64 / 1e6 * rate).min(burst);
-        }
+        self.tokens = match self.last_us {
+            Some(t) => (self.tokens + now_us.saturating_sub(t) as f64 / 1e6 * rate).min(burst),
+            None => burst, // an owner may have set another than it was made with (limiters.rs)
+        };
         self.last_us = Some(now_us);
         if self.tokens >= n {
             self.tokens -= n;

@@ -8,6 +8,7 @@ use revived_net::proto::{AmbientEntity, AmbientKind, Event};
 
 use crate::ambient::Ambient;
 use crate::config::Streaming;
+use crate::player_scope::IdSet;
 
 /// Real ticks start a little late by varying amounts. Without slack, a peer sent on a late tick
 /// misses the tick 200 ms later by a fraction of a millisecond and waits 250 ms: the client's
@@ -29,6 +30,8 @@ pub(super) struct Scope {
     peers: Vec<Peer>,
     // Version queued reliably for each currently visible entity.
     revisions: HashMap<Key, u64>,
+    /// The peers streamed out now.
+    out: IdSet,
 }
 
 impl Scope {
@@ -36,6 +39,11 @@ impl Scope {
         if let Some(p) = self.peers.get_mut(usize::from(id)) {
             *p = Peer::default();
         }
+        self.out.set(id, false);
+    }
+
+    pub fn streamed_out(&self) -> IdSet {
+        self.out
     }
 
     fn peer(&mut self, id: u8) -> &mut Peer {
@@ -66,13 +74,15 @@ impl Scope {
         now_us: u64,
         streaming: &Streaming,
     ) -> (bool, Option<Event>) {
-        let peer = self.peer(id);
+        self.peer(id); // makes room for it
+        let peer = &mut self.peers[usize::from(id)];
         let mut change = None;
         // A receiver still loading has no focus: its peers keep their state and get the full rate.
         if let Some(a) = focus {
             let close = streaming.interest().in_focus(!peer.out, a, pos);
             if close == peer.out {
                 peer.out = !close;
+                self.out.set(id, !close);
                 change = Some(if close { Event::StreamIn { id } } else { Event::StreamOut { id } });
             }
         }

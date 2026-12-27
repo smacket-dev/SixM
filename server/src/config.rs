@@ -63,6 +63,7 @@
 //! mods_refuse = ""            #   such as "trainer*.asi, sha256:<64 hex digits>"
 //! deferral_timeout = 120      # SixM v0.3: seconds scripts may take to check a join before it is refused
 //! assets = true               # SixM v0.4: send resources' files and stream/ folders over HTTP (TCP, same port); see docs/sixm/assets.md
+//! info_pages = true           # SixM: /info.json, /players.json and /dynamic.json for tools and server lists, on assets' port; see docs/sixm/server-info.md
 //! assets_connections = 64     # SixM v0.4: most asset downloads at once
 //! assets_per_address = 4      # SixM v0.4: most asset downloads at once from one address
 //! assets_rate_kib = 0         # SixM v0.4: pace each download to N KiB/s (0 = unpaced)
@@ -189,6 +190,8 @@ pub struct Config {
     pub mods: crate::mods::Policy,
     /// SixM v0.4: the asset server (docs/sixm/assets.md).
     pub assets: bool,
+    /// SixM: the public JSON pages on the asset server (docs/sixm/server-info.md).
+    pub info_pages: bool,
     pub assets_connections: usize,
     pub assets_per_address: usize,
     pub assets_rate_kib: u64,
@@ -255,6 +258,7 @@ impl Default for Config {
             deferral_timeout_s: crate::connecting::DEFAULT_DEFERRAL_TIMEOUT_S,
             mods: Default::default(),
             assets: true,
+            info_pages: true,
             assets_connections: 64,
             assets_per_address: 4,
             assets_rate_kib: 0,
@@ -552,6 +556,7 @@ impl Config {
                     update_line = line;
                 }
                 // SixM v0.4: asset delivery.
+                "info_pages" => c.info_pages = v.parse().map_err(|_| err("info_pages expects true or false".into()))?,
                 "assets" => c.assets = v.parse().map_err(|_| err("assets expects true or false".into()))?,
                 "assets_connections" | "assets_per_address" => {
                     let n: usize = num(k, v, line)?;

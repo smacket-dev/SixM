@@ -1,7 +1,7 @@
 //! SixM v0.4: convars as scripts see them: `GetConvar`, `SetConvar` (servers) and `AddConvarChangeListener`, from
 //! FiveM's public native reference. Names ignore case, as in the server's console.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mlua::{Function, Lua, MultiValue, Table, Value};
 use revived_proto::convar::{MAX_CONVAR_NAME, MAX_CONVAR_VALUE};
@@ -41,12 +41,30 @@ pub(crate) struct Convars {
     /// Scripts' writes the console hasn't seen yet: a script reads back what it wrote.
     pending: BTreeMap<String, String>,
     writes: usize,
+    /// FiveM's `add_convar_permission`: who may read a convar, by its lower-case name. One that isn't here is for all.
+    readers: BTreeMap<String, BTreeSet<String>>,
+    /// Refused reads the log was told of: (resource, convar).
+    refused: BTreeSet<(String, String)>,
 }
 
 impl Convars {
     pub fn get(&self, name: &str) -> Option<&str> {
         let key = name.to_ascii_lowercase();
         self.pending.get(&key).or_else(|| self.values.get(&key)).map(String::as_str)
+    }
+
+    /// Whether `resource` may read `key` (lower case).
+    fn readable(&self, resource: &str, key: &str) -> bool {
+        self.readers.get(key).is_none_or(|r| r.contains(resource))
+    }
+
+    /// What `resource` reads: nothing where it isn't permitted. `Err`: that, for the first time.
+    pub fn read(&mut self, resource: &str, name: &str) -> Result<Option<String>, ()> {
+        let key = name.to_ascii_lowercase();
+        if self.readable(resource, &key) {
+            return Ok(self.get(name).map(str::to_string));
+        }
+        if self.refused.insert((resource.to_string(), key)) { Err(()) } else { Ok(None) }
     }
 }
 
@@ -148,6 +166,16 @@ impl Engine {
         *self.sh.convars.borrow_mut() = Convars::default();
     }
 
+    /// Whether `add_convar_permission` keeps convar `name` to some resources.
+    pub fn convar_is_kept(&self, name: &str) -> bool {
+        self.sh.convars.borrow().readers.contains_key(&name.to_ascii_lowercase())
+    }
+
+    /// `add_convar_permission`: only resources named this way read convar `name` from now on.
+    pub fn permit_convar(&mut self, resource: &str, name: &str) {
+        self.sh.convars.borrow_mut().readers.entry(name.to_ascii_lowercase()).or_default().insert(resource.to_string());
+    }
+
     /// Convar `name` now has `value`, or none scripts may read. Runs `AddConvarChangeListener` listeners when that is
     /// news.
     pub fn convar_changed(&mut self, name: &str, value: Option<&str>) {
@@ -163,7 +191,7 @@ impl Engine {
             }
         }
         let list: Vec<(String, u64)> =
-            self.sh.reg.borrow().convar_handlers.iter().filter(|(_, _, f)| f.matches(&key)).map(|(id, r, _)| (r.clone(), *id)).collect();
+            self.sh.reg.borrow().convar_handlers.iter().filter(|(_, r, f)| f.matches(&key) && self.sh.convars.borrow().readable(r, &key)).map(|(id, r, _)| (r.clone(), *id)).collect();
         let what = "convar change listener";
         for (rname, id) in list {
             let Some(res) = self.sh.get(&rname) else { continue };

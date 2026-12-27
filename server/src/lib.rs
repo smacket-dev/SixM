@@ -33,10 +33,13 @@ pub mod mods; // SixM v0.5: the client mod policy (protocol 19)
 pub mod netid; // SixM v0.2: server-issued network ids
 pub mod pickups; // SixM v0.2: pickups the server holds (protocol 26)
 pub mod perf; // SixM: tick timing and traffic reports
+pub mod info_pages; // SixM: /info.json, /players.json and /dynamic.json
+pub mod limiters; // SixM: rateLimiter_* and the other limits convars set
 pub mod pvp;
 pub mod record;
 pub mod rcon; // SixM: the remote console, off by default
 pub mod restart; // SixM v0.6: scheduled restarts with warnings
+mod player_scope; // SixM: playerEnteredScope and playerLeftScope
 mod entity_scope; // SixM: network entities only for players in scope
 mod scope; // SixM: per-recipient replication
 mod snapshot;
@@ -153,6 +156,10 @@ struct Player {
     ambient_budget: snapshot::Budget,
     /// SixM: the network entities in its scope, with `scoped_sync`; `None`: it is told of all (entity_scope.rs).
     entities: Option<entity_scope::EntityScope>,
+    /// SixM: console and script commands it may still send.
+    command_budget: combat::Bucket,
+    /// SixM: the players in its scope, as scripts were told (player_scope.rs).
+    around: player_scope::IdSet,
     /// SixM v0.2: the slot its entity refresh goes on after, and rounds so far.
     refresh: (u16, u8),
     id: u8,
@@ -368,6 +375,8 @@ pub enum LogLine {
     Population { bucket: u8, enabled: bool },
     /// SixM v0.4: a script moved player `id` between routing buckets.
     Moved { id: u8, from: u8, to: u8 },
+    /// SixM: player `id` came into player `of`'s scope or left it. For scripts, not for the server's log.
+    Scope { entered: bool, id: u8, of: u8 },
     /// SixM v0.4 (protocol 31): a script's order a player's game didn't carry out, and why (orders.rs).
     Order { text: String },
     /// SixM v0.2 (protocol 7): player `id` died; `killer` 0 = no player. `weapon` 0 = unknown.
@@ -398,6 +407,8 @@ pub struct Server {
     /// SixM: which players' entity scopes are due, and the clock of the last tick (entity_scope.rs).
     scope_round: u8,
     entity_clock_us: u64,
+    /// SixM: what the owner allows players' games (limiters.rs), the same in every world.
+    limits: limiters::Limits,
     /// SixM v0.2: when entities at rest were last repeated, and far owners looked for.
     last_refresh_us: u64,
     refresh_round: u8,
@@ -588,6 +599,7 @@ impl Server {
             last_pvp_us: 0,
             scope_round: 0,
             entity_clock_us: 0,
+            limits: Default::default(),
             last_refresh_us: 0,
             refresh_round: 0,
             started_us: 0,
@@ -851,6 +863,16 @@ impl Server {
         }
     }
 
+    /// Who the public pages may name (info_pages.rs): everyone, in whatever bucket, since that isn't said. Nobody with
+    /// `discovery_player_names` off, or where the owner's config keeps players apart by name.
+    pub(crate) fn public_players(&self) -> Vec<(u8, String)> {
+        if self.cfg.discovery_player_names && self.cfg.buckets == Default::default() {
+            self.player_names()
+        } else {
+            Vec::new()
+        }
+    }
+
     pub fn player_names(&self) -> Vec<(u8, String)> {
         self.all_players().map(|p| (p.id, p.name.clone())).collect() // SixM: server console
     }
@@ -980,7 +1002,12 @@ impl Server {
                         // command.<name> ACE objects and answers with tell().
                         let word = text.strip_prefix('/').unwrap_or_default().split(char::is_whitespace).next().unwrap_or_default().to_ascii_lowercase();
                         if console::routes_chat(&text) || self.script_commands.contains(&word) {
-                            if let Some(player) = self.players.get(&id) {
+                            // SixM: more than rateLimiter_netCommand allows are dropped (limiters.rs).
+                            let limit = self.limits.net_command;
+                            if let Some(player) = self.players.get_mut(&id) {
+                                if !player.command_budget.take(now_us, limit.rate, limit.burst) {
+                                    continue;
+                                }
                                 let binding = ChatCommandBinding::of(player);
                                 self.commands.push(ChatCommand { id, name, line: text[1..].to_string(), binding });
                             }
@@ -1387,9 +1414,10 @@ impl Server {
     /// world, the sender included (that confirms its own copy).
     fn client_state_write(&mut self, id: u8, bag: BagId, key: String, value: Option<Value>, now_us: u64) {
         let bytes = value.as_ref().map_or(key.len(), |v| statebag::cost(&key, v)) as f64;
+        let limits = &self.limits;
         let rate_ok = self.players.get_mut(&id).is_some_and(|p| {
-            p.state_writes.take(now_us, statebag::WRITE_RATE, statebag::WRITE_BURST)
-                && p.state_write_bytes.take_n(now_us, statebag::WRITE_BYTE_RATE, statebag::WRITE_BYTE_BURST, bytes)
+            p.state_writes.take(now_us, limits.state_bag.rate, limits.state_bag.burst)
+                && p.state_write_bytes.take_n(now_us, limits.state_bag_size.rate, limits.state_bag_size.burst, bytes)
         });
         let allowed = if !rate_ok {
             Err(state_refuse::RATE)
@@ -1868,8 +1896,8 @@ impl Server {
         backlog.extend(self.anim_backlog(now_us)); // SixM v0.2 (protocol 13): animations and attachments
         backlog.extend(self.pickup_backlog()); // SixM v0.2 (protocol 26)
         self.broadcast(Event::Join { id, name: name.clone() }, None);
-        self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), movement: Default::default(), ambient_budget: Default::default(), entities: self.cfg.scoped_sync.then(Default::default), refresh: (0, 0), // SixM: fresh scope
-            id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, settling: Settling::Sending(backlog.len()), backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, game_host: game_host.clone(), pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), state_write_bytes: combat::Bucket::new(statebag::WRITE_BYTE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), latent_turn: false, bulk_broken: 0,
+        self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), movement: Default::default(), ambient_budget: Default::default(), entities: self.cfg.scoped_sync.then(Default::default), around: Default::default(), refresh: (0, 0), // SixM: fresh scope
+            id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, settling: Settling::Sending(backlog.len()), backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, game_host: game_host.clone(), pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), state_write_bytes: combat::Bucket::new(statebag::WRITE_BYTE_BURST), command_budget: combat::Bucket::new(limiters::COMMAND_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), latent_turn: false, bulk_broken: 0,
             key, auth_nonce, identifiers: identifiers.clone(), placed: false, chat_muted: false,
             fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), stance: Default::default(), sounds: combat::Bucket::new(sound::SOUND_BURST), carried: Vec::new(), confiscated: Vec::new(), back: Vec::new(), loadout_reported: false, backs: combat::Bucket::new(carry::BACK_BURST), flying: None, controls: None, took_off_us: None, orders: Default::default() });
         self.by_addr.insert(from, id);
@@ -2090,6 +2118,7 @@ impl Server {
         if self.players.contains_key(&id) {
             self.sounds_player_leaves(id, false);
         }
+        self.leaves_scopes(id); // SixM: before the leave itself
         if let Some(p) = self.players.remove(&id) {
             self.by_addr.remove(&p.addr);
             // SixM: a reused slot must send immediately, even at a distance.
@@ -2170,10 +2199,11 @@ impl Server {
         if self.started_us == 0 {
             self.started_us = now_us;
         }
+        let timeout_us = self.limits.timeout_us;
         let silent: Vec<u8> = self
             .players
             .values()
-            .filter(|p| now_us.saturating_sub(p.last_heard_us) > PLAYER_TIMEOUT_US)
+            .filter(|p| now_us.saturating_sub(p.last_heard_us) > timeout_us)
             .map(|p| p.id)
             .collect();
         for id in silent {
@@ -2409,6 +2439,7 @@ impl Server {
             }
             out.extend(p.conn.bulk_poll(now_us).into_iter().map(|q| (q, p.addr)));
         }
+        self.player_scopes(); // SixM: once this tick's stream decisions are made
         out
     }
 

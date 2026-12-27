@@ -897,6 +897,11 @@ pub trait GameHost {
         None
     }
 
+    /// `GetNuiCursorPosition`: the mouse cursor in pixels from the game window's top left corner, if it can be read.
+    fn cursor_position(&self) -> Option<(i32, i32)> {
+        None
+    }
+
     /// SixM v0.6: what the player sees now, for a screenshot a server operator asked for (the player is told).
     fn capture_screen(&mut self) -> HostResult<Frame> {
         Err(HostError::unsupported("this game host can't capture the screen"))
@@ -1354,6 +1359,8 @@ pub struct MockArms {
 /// a frame after they're asked for, weapons, a clock and the weather; and a record of what scripts did.
 #[derive(Debug, Clone)]
 pub struct MockHost {
+    /// Where the mouse cursor is.
+    pub cursor: Option<(i32, i32)>,
     pub player: Option<PlayerState>,
     pub teleports: Vec<[f64; 3]>,
     pub chat: Vec<String>,
@@ -1509,6 +1516,7 @@ pub struct MockHost {
 impl Default for MockHost {
     fn default() -> Self {
         Self {
+            cursor: None,
             player: None,
             teleports: Vec::new(),
             commands: Vec::new(),
@@ -1882,6 +1890,9 @@ impl GameHost for MockHost {
     }
     fn spectating(&self) -> Option<u8> {
         self.spectating
+    }
+    fn cursor_position(&self) -> Option<(i32, i32)> {
+        self.cursor
     }
     fn capture_screen(&mut self) -> HostResult<Frame> {
         self.on(Feature::Screenshot)?;

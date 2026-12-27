@@ -189,6 +189,7 @@ impl Convars {
         if let Some((_, check)) = CHECKED.iter().find(|(n, _)| *n == key) {
             check(value)?;
         }
+        crate::limiters::check(&key, value)?;
         if !self.vars.contains_key(&key) && self.vars.len() >= MAX_CONVARS {
             return Err(format!("there are already {MAX_CONVARS} convars"));
         }

@@ -123,14 +123,73 @@ the console says the same:
 | `sv_master1` | [`directory`](directory.md). Without it the server is listed nowhere. |
 | `sv_entityLockdown` | `SetRoutingBucketEntityLockdownMode` in a script |
 | `sv_stateBagStrictMode` | `state_bag_strict` in `sixm-server.toml` |
+| `sv_filterRequestControl` and its settle timer | Nothing to set: no player's game can ask for another's entity, FiveM's mode 4 |
+| `sv_clientConnectingTimeoutMilliseconds` | `deferral_timeout` in `sixm-server.toml` |
+| `sv_pingIntervalMilliseconds`, `sv_resourceFileDownloadTimeout` | Nothing to set |
 | `sv_lan`, `sv_enforceSteamAuth`, `sv_endpointPrivacy`, `voice_internal` | Nothing to set |
-| `add_convar_permission`, `add_filesystem_permission`, `banner_connecting`, `load_server_icon`, `sv_requestParanoia` and some others | Nothing yet: every server script can read a convar, except `rcon_password` |
+| `add_filesystem_permission`, `banner_connecting`, `load_server_icon` and some others | Nothing yet |
 
 A resource can't register a command named like one of these settings, a secret or a `sixm_` setting: the operator's line always
 reaches the server and never the script.
 
 `basic-gamemode`, which FiveM's example starts, doesn't come with SixM: use your own, or the `freeroam` one the
 [setup page](dashboard.md#setup) makes.
+
+### Who may read a convar
+
+Every server script can read every convar, except `rcon_password`. To keep one to the resources that need it, name them in
+`server.cfg`:
+
+```cfg
+set shop_api_key "..."
+add_convar_permission shop read shop_api_key
+```
+
+From the first permission on, only resources permitted this way read that convar. Others get the default they pass to `GetConvar`, hear of
+no changes, and the log says so once. Each further line adds a resource. Only the operator can run the command, and it holds until the server
+stops. No resource can take the convar's name for a command. It is about server scripts: a convar set with `setr` or `sets` is public, and the command warns about one.
+
+### Limits
+
+These follow FiveM's names and work at once, also on a running server. A name or value that has no effect says so.
+
+| Setting | Default | What it limits |
+| --- | --- | --- |
+| `rateLimiter_netEvent_rate`, `_burst` | 20, 50 | Events a player's scripts send: this many a second, and this many at once |
+| `rateLimiter_netEventSize_rate`, `_burst` | 8192, 32768 | Their bytes. The burst is at least 16384, the largest event. Latent events have fixed limits of their own |
+| `rateLimiter_netCommand_rate`, `_burst` | 7, 14 | Console and script commands a player types or sends. More are dropped |
+| `rateLimiter_stateBag_rate`, `_burst` | 30, 60 | State bag changes a player's game makes |
+| `rateLimiter_stateBagSize_rate`, `_burst` | 8192, 32768 | Their bytes. The burst is at least 8192, the largest value |
+| `rateLimiter_rcon_rate`, `_burst` | 5, 20 | Commands of the [remote console](#remote-console) |
+| `rateLimiter_http_info_rate` and the like | 4, 10 | Requests for the [public pages](server-info.md#limits) |
+| `sv_requestParanoia` | 0 | [Who may use the server's web port](server-info.md#limits) |
+| `sv_clientConnectedTimeoutMilliseconds` | 10000 | How long a silent game stays in the session, 5000 to 600000 |
+
+FiveM's defaults for events and state bags are higher. A script that sends more than these allow needs the owner to raise them.
+Players over the event limits are also a finding of the [cheat detection](anticheat.md), so don't set them lower than your scripts need.
+
+A longer timeout helps a player whose game hangs while it loads. When the connection itself is gone, the player's game gives up after 10
+seconds whatever the server says, and [rejoins](monitoring.md) or shows why.
+
+FiveM has limiters for things SixM limits in another way, such as `netEventFlood`. Setting one prints what does the job here.
+
+### Blocking game events
+
+`block_net_game_event <name>` stops players' games from causing something for the others, and `unblock_net_game_event` allows it again:
+
+| Name | What it stops |
+| --- | --- |
+| `WEAPON_DAMAGE_EVENT` | Damage to other players |
+| `EXPLOSION_EVENT` | Explosions |
+| `START_PROJECTILE_EVENT` | Thrown and fired projectiles, as others see them |
+| `FIRE_EVENT` | Fires |
+| `NETWORK_PTFX_EVENT` | Networked particle effects |
+| `NETWORK_PLAY_SOUND_EVENT` | Networked sounds |
+| `REQUEST_PICKUP_EVENT` | Picking up what lies around |
+
+Handlers such as `explosionEvent` don't run for a blocked event. What server scripts cause still works. For single explosion types there is
+[`ac_blocked_explosions`](anticheat.md). Other names from FiveM's list are refused, since SixM's players can't send them or the server can't tell
+them apart.
 
 ### On the command line
 

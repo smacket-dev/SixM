@@ -6,16 +6,34 @@
 //! desktop composes. An exclusive full-screen game may come back black; the caller reports that to the server
 //! instead of sending a black picture. Nothing is read from game memory.
 
+use std::sync::atomic::{AtomicIsize, Ordering};
+
 use sixm_lua_client::Frame;
 use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
+    BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, ScreenToClient, SelectObject,
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, SRCCOPY,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos, IsIconic, IsWindow};
 
 /// Largest window captured (8K); bigger ones are refused rather than allocating hundreds of MiB.
 const MAX_SIDE: i32 = 7680;
+
+/// The mouse cursor in pixels from the top left corner of the game window's client area.
+pub fn cursor() -> Option<(i32, i32)> {
+    // Scripts may ask every frame, and finding the window looks at every window on the desktop.
+    static WINDOW: AtomicIsize = AtomicIsize::new(0);
+    let mut hwnd = WINDOW.load(Ordering::Relaxed) as windows_sys::Win32::Foundation::HWND;
+    // SAFETY: IsWindow takes any value, a closed window's too.
+    if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 {
+        hwnd = crate::overlay::win::larp_window()?;
+        WINDOW.store(hwnd as isize, Ordering::Relaxed);
+    }
+    let mut at = POINT { x: 0, y: 0 };
+    // SAFETY: both calls only write to our own POINT; a window closed since then makes the second one fail.
+    let ok = unsafe { GetCursorPos(&mut at) != 0 && ScreenToClient(hwnd, &mut at) != 0 };
+    ok.then_some((at.x, at.y))
+}
 
 /// The game window's client area as it is on screen now.
 pub fn screen() -> Result<Frame, String> {

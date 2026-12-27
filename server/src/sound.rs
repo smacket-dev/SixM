@@ -110,6 +110,10 @@ impl Server {
             self.sound_stats.rate_dropped += 1;
             return;
         }
+        if self.limits.blocked.has(crate::limiters::GameEventKind::Sound) {
+            self.sound_stats.refused += 1;
+            return;
+        }
         // The decoder checked lengths, the range and the place; a server-made event gets the same limits.
         if name.is_empty() || name.len() > MAX_SOUND_NAME || set.len() > MAX_SOUND_NAME || !(0.0..=MAX_SOUND_RANGE).contains(&range) || !valid_pos(at.pos()) {
             self.sound_stats.refused += 1;

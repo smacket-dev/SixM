@@ -12,6 +12,7 @@ sixm-js = { path = "../sixm-js" } # SixM v0.4: JavaScript scripts
 sixm-dotnet = { path = "../sixm-dotnet" } # SixM v0.4: C# scripts
 sixm-resources = { path = "../sixm-resources" }
 revived-proto = { path = "../revived-proto" }
+serde_json = "1" # MIT OR Apache-2.0, already locked: handover data for loading screens
 sixm-http = { path = "../sixm-http" } # SixM v0.4: PerformHttpRequest, SetHttpHandler
 sixm-db = { path = "../sixm-db" } # SixM v0.4: MySQL and MariaDB
 

@@ -1563,7 +1563,14 @@ fn natives(sh: &Rc<Shared>, lua: &Lua, me: &str) -> mlua::Result<Table> {
     })?)?;
 
     let c = ctx.clone();
-    n.set("convar", lua.create_function(move |_, name: String| Ok(c()?.0.convars.borrow().get(&name).map(str::to_string)))?)?;
+    n.set("convar", lua.create_function(move |_, name: String| {
+        let (sh, res) = c()?;
+        let read = sh.convars.borrow_mut().read(&res.name, &name);
+        Ok(read.unwrap_or_else(|()| {
+            sh.say(&res.name, true, format!("may not read the convar {name}: add_convar_permission gave it to other resources, so this one gets the default"));
+            None
+        }))
+    })?)?;
     convar::install(&n, lua, &ctx, sh.side)?;
 
     let c = ctx.clone();
@@ -3350,6 +3357,14 @@ impl Runtime for Engine {
 
     fn convar(&mut self, name: &str, value: &str) {
         self.convar_changed(name, Some(value));
+    }
+
+    fn convar_is_kept(&self, name: &str) -> bool {
+        Engine::convar_is_kept(self, name)
+    }
+
+    fn permit_convar(&mut self, resource: &str, name: &str) {
+        Engine::permit_convar(self, resource, name);
     }
 
     fn command(&self, name: &str) -> Option<bool> {

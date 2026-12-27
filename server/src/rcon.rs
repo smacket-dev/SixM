@@ -17,6 +17,8 @@ use std::net::{IpAddr, Ipv6Addr};
 
 use sha2::{Digest, Sha256};
 
+use crate::limiters::Rate;
+
 /// The password's convar, under FiveM's name. Empty: the remote console is off.
 pub const PASSWORD: &str = "rcon_password";
 /// Addresses and networks that may use it besides this machine.
@@ -157,6 +159,8 @@ pub struct Rcon {
     minute: (u64, u32),
     /// Commands that may run now, and when that was counted (µs).
     tokens: Option<(f64, u64)>,
+    /// `rateLimiter_rcon_*`; `None`: [`RATE`] and [`BURST`].
+    pub limit: Option<Rate>,
 }
 
 impl Rcon {
@@ -196,8 +200,9 @@ impl Rcon {
             return Request::Wrong { locked: Some(secs) };
         }
         self.tries.remove(&key);
-        let (had, at) = self.tokens.unwrap_or((BURST, now_us));
-        let have = (had + now_us.saturating_sub(at) as f64 / 1e6 * RATE).min(BURST);
+        let limit = self.limit.unwrap_or(Rate { rate: RATE, burst: BURST });
+        let (had, at) = self.tokens.unwrap_or((limit.burst, now_us));
+        let have = (had + now_us.saturating_sub(at) as f64 / 1e6 * limit.rate).min(limit.burst);
         if have < 1.0 {
             self.tokens = Some((have, now_us));
             return Request::Refused("Error: too many commands at once; wait a moment.");
