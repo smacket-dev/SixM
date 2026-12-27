@@ -2,6 +2,12 @@
 
 ## 0.0.92-sixm.7 (experimental) · Launcher 3.0.9
 
+- A guide to running a dedicated server from the release archive on Windows or Linux
+  (docs/sixm/dedicated-server.md), and one to putting scripts' HTTP endpoints behind a reverse proxy (docs/sixm/http.md).
+- Mistakes in a server's settings say more: the file's name, the range a number must be in, what to change when the port can't
+  be opened, and that `lobby` does nothing without a `directory`.
+- Fixed: a caller who sent a script's HTTP endpoint too large a body through a reverse proxy got a 502 instead of the 413.
+- Fixed: the Linux server archive and Docker image didn't build.
 - The street race is also written in JavaScript, with the same rules, routes, texts and page. Four lines in its manifest choose
   the language (docs/sixm/race.md). Its Lua scripts moved to `lua/` and its texts to `locales.json`. Not verified in game.
 - TypeScript typings: `Vector3` has `x`, `y` and `z`, and `CreateVehicleServerSetter` takes only the vehicle types there are.
