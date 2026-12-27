@@ -189,6 +189,9 @@ impl Meter {
             self.frames = None;
             return self.last_us.take().map(|_| None);
         }
+        if !on(&[Panel::Fps, Panel::Perf]) {
+            LAST_US.store(0, Relaxed); // nobody counts now: the gap until the next frame counted is no frame's
+        }
         if self.last_us.is_some_and(|t| now_us.saturating_sub(t) < EVERY_US) {
             return None;
         }

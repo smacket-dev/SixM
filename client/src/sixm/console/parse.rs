@@ -93,6 +93,11 @@ pub fn address(text: &str) -> Result<String, String> {
     Ok(format!("{host}:{port}"))
 }
 
+/// A command without the `/` it may start with.
+pub fn bare(command: &str) -> &str {
+    command.trim_start_matches(|c: char| c.is_whitespace() || c == '/')
+}
+
 /// `line` with the password of every `connect` and other secret values hidden.
 pub fn hide_secrets(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
@@ -111,12 +116,16 @@ pub fn hide_secrets(line: &str) -> String {
     ends.push(line.len());
     for end in ends {
         let part = &line[from..end];
+        out.push_str(&part[..part.len() - bare(part).len()]);
+        let part = bare(part);
         let w = words(part);
-        let name = w.first().map(|w| w.text.trim_start_matches('/').to_ascii_lowercase()).unwrap_or_default();
+        let name = w.first().map(|w| bare(&w.text).to_ascii_lowercase()).unwrap_or_default();
         match (name.as_str(), w.get(2)) {
-            ("connect", Some(secret)) => {
-                out.push_str(&part[..secret.at]);
+            // To the end of the line: a `;` may be part of a password without quotes.
+            ("connect", secret) if secret.is_some() || end < line.len() => {
+                out.push_str(&part[..secret.map_or(part.len(), |s| s.at)]);
                 out.push_str("<hidden>");
+                return out;
             }
             // The command inside a bind is one of its own.
             ("bind" | "rbind", _) => {
@@ -178,7 +187,12 @@ mod tests {
     fn secrets_in_typed_lines_are_hidden() {
         for (typed, want) in [
             ("connect play.example.com hunter2", "connect play.example.com <hidden>"),
-            ("say hi; /Connect  a:1 \"two; words\" ; help", "say hi; /Connect  a:1 <hidden>; help"),
+            ("say hi; /Connect  a:1 \"two; words\" ; help", "say hi; /Connect  a:1 <hidden>"),
+            ("/ connect a:1 pw", "/ connect a:1 <hidden>"),
+            ("connect a:1 pa;ss", "connect a:1 <hidden>"),
+            ("connect a:1;ss", "connect a:1<hidden>"),
+            ("bind keyboard F9 \"/ connect a b\"", "bind keyboard F9 / connect a <hidden>"),
+            ("login --authToken abc", "login --authToken <hidden>"),
             ("set rcon_password abc", "set rcon_password <hidden>"),
             ("bind keyboard F9 \"connect a b\"", "bind keyboard F9 connect a <hidden>"),
             ("bind keyboard F9 connect a b", "bind keyboard F9 connect a <hidden>"),

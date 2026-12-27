@@ -17,7 +17,7 @@ Open it with **Shift+F8**, or F8 > **Console**. F8 alone stays the SixM menu. Es
 | Ctrl+C | Copies the lines marked with the mouse, or the marked text of the line you type |
 | Ctrl+Shift+C | Copies everything the console shows |
 
-The game and scripts get no keys while it is open. It holds the newest 2,000 lines, in memory only.
+The game and scripts get no keys while it is open; a [browser page](nui.md) that asks for them gets them when it closes. It holds the newest 2,000 lines, in memory only.
 
 ## Commands
 
@@ -38,7 +38,7 @@ Any other command runs the client script's command of that name. If there is non
 against the player's own [permissions](permissions.md), as it does a `/` command in the chat. The rest of the server sees
 nothing of it, and the answer comes back to the console. A leading `/` is optional.
 
-- `connect` takes an address, not an invite code. A server whose key changed is refused, as in the launcher. If the new
+- `connect` must be the last command of its line, and nothing runs after `disconnect` or `quit`. `connect` takes an address, not an invite code. A server whose key changed is refused, as in the launcher. If the new
   server refuses you, you are on none: `connect` again.
 - [Add-ons](addons.md) load only when the game starts. A server that needs others than the ones loaded needs a restart of the
   game through the launcher.
@@ -88,7 +88,7 @@ its own.
 - **Read the console.** No script function gives out its lines, the typed lines or the binds.
 - **Flood it.** Scripts and the server together may print 200 lines a second (400 at once after a pause), each up to 1,000
   characters. The console says how many were left out.
-- **Show secrets.** IP addresses, logins in links and values named like a password, token or key are hidden in what scripts and the
+- **Show secrets.** IP addresses, logins in links and values named like a password, token or API key are hidden in what scripts and the
   server print. This goes by how the text looks, so it isn't a guarantee. The password after `connect` is hidden when shown,
   and such a line isn't kept for the Up key.
 

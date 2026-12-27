@@ -11,6 +11,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -69,13 +70,48 @@ fn if_current(run: u64, what: impl FnOnce()) {
 /// Downloads that end once the player left: the cache is locked while one runs, and the next server needs it.
 struct WhileCurrent<'a>(&'a HttpFetch, u64);
 
+/// What a download's own thread says.
+enum Part<T> {
+    Bytes(Vec<u8>),
+    End(Result<T, SyncError>),
+}
+
+impl WhileCurrent<'_> {
+    /// Runs `get` on a thread of its own and takes its bytes here, so a server that hangs or says "busy" for a minute holds
+    /// nothing up once the player left it. The thread ends by itself with its next byte or time limit.
+    fn get<T: Send + 'static>(&self, get: impl FnOnce(&HttpFetch, &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<T, SyncError> + Send + 'static, sink: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<T, SyncError> {
+        let gone = || std::io::Error::other("the player left the server");
+        let (tx, rx) = sync_channel(8);
+        let fetch = self.0.clone();
+        std::thread::Builder::new()
+            .name("sixm-download".into())
+            .spawn(move || {
+                let end = get(&fetch, &mut |bytes| tx.send(Part::Bytes(bytes.to_vec())).map_err(|_| std::io::Error::other("nobody waits for it")));
+                let _ = tx.send(Part::End(end));
+            })
+            .map_err(SyncError::Disk)?;
+        loop {
+            if !current(self.1) {
+                return Err(SyncError::Network(gone()));
+            }
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(Part::Bytes(b)) => sink(&b).map_err(SyncError::Network)?,
+                Ok(Part::End(end)) => return end,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(SyncError::Network(gone())),
+            }
+        }
+    }
+}
+
 impl sixm_assets::Fetch for WhileCurrent<'_> {
     fn manifest(&self) -> Result<Vec<u8>, SyncError> {
-        self.0.manifest()
+        self.get(|f, _| f.manifest(), &mut |_| Ok(()))
     }
 
     fn blob(&self, digest: &sixm_assets::Digest, size: u64, from: u64, sink: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<u64, SyncError> {
-        self.0.blob(digest, size, from, &mut |bytes| if current(self.1) { sink(bytes) } else { Err(std::io::Error::other("the player left the server")) })
+        let digest = *digest;
+        self.get(move |f, sink| f.blob(&digest, size, from, sink), sink)
     }
 }
 
@@ -274,6 +310,18 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that takes the connection and says nothing: the player who leaves it waits for nothing.
+    #[test]
+    fn a_hanging_server_is_let_go_of_at_once() {
+        let hangs = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let fetch = HttpFetch::new(hangs.local_addr().unwrap());
+        let run = u64::MAX; // no server's number: the player has left it
+        let t = Instant::now();
+        assert!(matches!(sixm_assets::Fetch::manifest(&WhileCurrent(&fetch, run)), Err(SyncError::Network(_))));
+        assert!(matches!(sixm_assets::Fetch::blob(&WhileCurrent(&fetch, run), &[0; 32], 9, 0, &mut |_| Ok(())), Err(SyncError::Network(_))));
+        assert!(t.elapsed() < Duration::from_secs(3));
+    }
 
     /// Waits a quarter of [`POLL`] at most.
     fn soon(what: &str, done: impl Fn() -> bool) {

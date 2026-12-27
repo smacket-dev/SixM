@@ -265,6 +265,9 @@ fn session(
         if let Some((l, _)) = leaving.take_if(|(_, until)| link.unacked_events() == 0 || now() >= *until) {
             leave(&sock, &mut link, armed);
             meter.end();
+            if let Some(v) = &mut voice {
+                v.engine.on_link_event(&LinkEvent::Closed(super::session::LEFT)); // the microphone closes with it
+            }
             log("net: left (the player's console)".into());
             return Over::Left(l);
         }
@@ -408,7 +411,8 @@ fn session(
             if armed {
                 super::parting::disarm();
             }
-            return Over::Ended(end);
+            // The player asked for something else than to get back in.
+            return leaving.map_or(Over::Ended(end), |(l, _)| Over::Left(l));
         }
         if parting && Instant::now() >= next_refresh {
             next_refresh = Instant::now() + Duration::from_millis(250);
@@ -435,11 +439,13 @@ fn session(
                 }
                 Ok(ToNet::StopRejoin) if quiet => {
                     leave(&sock, &mut link, armed);
+                    meter.end();
                     stopped(to_tick);
                     return Over::Gone;
                 }
                 Ok(ToNet::StopRejoin) => {} // just got in
                 // SixM v0.4: the console's connect, disconnect and quit.
+                Ok(ToNet::Leave(_)) if matches!(leaving, Some((Leave::Quit(_), _))) => {} // nothing comes after quit
                 Ok(ToNet::Leave(l)) => {
                     let why = match &l {
                         Leave::Quit(why) if link.player_id().is_some() && !why.is_empty() => split(QUIT_EVENT, &pack(&[Arg::Str(why.clone().into_bytes())])).unwrap_or_default(),

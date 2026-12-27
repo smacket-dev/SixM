@@ -136,6 +136,8 @@ struct State {
     next_request: u64,
     focus: FocusState,
     cursor_shown: bool,
+    /// The player's console was up when a page last asked for the keyboard: it gets it once the console closes.
+    after_console: bool,
     /// The game gets the keyboard once these keys are up.
     letting_go: Option<super::LettingGo>,
     game: Option<HWND>,
@@ -197,6 +199,7 @@ fn run(cmds: mpsc::Receiver<Command>, events: mpsc::Sender<Event>, ready: mpsc::
         next_request: 1,
         focus: FocusState::default(),
         cursor_shown: false,
+        after_console: false,
         letting_go: None,
         game: None,
         rect: RECT::default(),
@@ -464,6 +467,10 @@ fn follow() {
     let game = st.borrow().game.filter(|g| unsafe { IsWindow(Some(*g)) }.as_bool()).or_else(find_game);
     st.borrow_mut().game = game;
     let Some(game) = game else { return };
+    if st.borrow().after_console && !crate::overlay::console::open() {
+        let f = st.borrow().focus.clone();
+        focus(&st, f);
+    }
     let waiting = std::mem::take(&mut st.borrow_mut().waiting);
     if !waiting.is_empty() {
         BUSY.set(true);
@@ -1003,6 +1010,10 @@ fn close(st: &Shared, view: &ViewId) {
 
 fn focus(st: &Shared, f: FocusState) {
     let mut s = st.borrow_mut();
+    // What the player types into the console is never the page's, however often a script asks for the keyboard.
+    let console = crate::overlay::console::open();
+    s.after_console = false;
+    let mut wanted = false;
     let had_keyboard = s.focus.view.is_some() && s.focus.keyboard && !s.focus.keep_input;
     for (id, v) in s.views.iter_mut().filter(|(_, v)| v.offscreen.is_none()) {
         let mine = f.view.as_ref() == Some(id);
@@ -1014,7 +1025,8 @@ fn focus(st: &Shared, f: FocusState) {
             let _ = SetWindowPos(v.hwnd, if interactive { Some(HWND_TOP) } else { None }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | if interactive { SWP_SHOWWINDOW } else { SWP_NOZORDER });
         }
         v.interactive = interactive;
-        if keyboard {
+        wanted |= keyboard;
+        if keyboard && !console {
             // SAFETY: our own process is in front (the game), so it may hand the foreground to its own window.
             unsafe {
                 let _ = SetForegroundWindow(v.hwnd);
@@ -1023,6 +1035,7 @@ fn focus(st: &Shared, f: FocusState) {
             }
         }
     }
+    s.after_console = wanted && console;
     let want_cursor = f.view.is_some() && f.cursor;
     // SAFETY: cursor calls for this thread's display count and the global clip, undone below.
     unsafe {
@@ -1049,7 +1062,7 @@ fn focus(st: &Shared, f: FocusState) {
 
 /// Gives the game the keyboard back once the keys held at that moment are up.
 fn give_back(s: &mut State) {
-    if s.letting_go.as_mut().is_some_and(|l| !l.done(crate::sixm::input::vk_down)) {
+    if crate::overlay::console::open() || s.letting_go.as_mut().is_some_and(|l| !l.done(crate::sixm::input::vk_down)) {
         return;
     }
     // SAFETY: ends the timer `focus` started.

@@ -56,7 +56,7 @@ fn typed_commands_run_here_or_go_to_the_server_alone() {
     c.screen.submit("/mine one; status all ; say hi there; say \"a; b\"");
     let out = c.step(env(Some(&mut s), true, 0));
     let log = s.take_log();
-    assert!(log.iter().any(|l| l == "scripts: [demo] ran\t3\tone\tmine one"), "{log:?} {:?} {:?} {out:?}", texts(&c), s.commands());
+    assert!(log.iter().any(|l| l == "scripts: [demo] ran\t3\tone\tmine one"), "{log:?}");
     assert_eq!(sent(&out), ["status all"]);
     assert_eq!(out[out.len() - 2..], [ToNet::Chat("hi there".into()), ToNet::Chat("a; b".into())]);
     // Off a server, nothing is sent anywhere.
@@ -87,6 +87,26 @@ fn waits_binds_and_limits() {
     assert!(c.running.len() <= MAX_RUNNING);
     c.screen.submit(&"x".repeat(MAX_COMMAND_LINE + 1));
     assert!(texts(&c).last().unwrap().contains("longer than"));
+}
+
+#[test]
+fn nothing_typed_for_one_server_goes_to_another() {
+    let mut c = Console { resolve: Some(std::sync::Arc::new(|_, _| Err("nobody".into()))), ..Default::default() };
+    c.screen.submit("wait 5000; say mypin");
+    assert!(c.step(env(None, true, 0)).is_empty());
+    c.screen.submit("disconnect; say late");
+    assert_eq!(c.step(env(None, true, 1_000)), [ToNet::Leave(Leave::Disconnect)]);
+    assert!(c.running.is_empty() && c.step(env(None, true, 9_000_000)).is_empty());
+    // The end of a password with a `;` in it is no command for the server being left.
+    c.screen.submit("/ connect play.example.com hun;ter2");
+    assert!(c.step(env(None, true, 10_000_000)).is_empty() && c.joining.is_none());
+    assert!(texts(&c).last().unwrap().contains("last command of a line"));
+    assert!(!texts(&c).join(" ").contains("ter2") && c.screen.history().iter().all(|h| !h.contains("play.")));
+    // Nothing comes after quit, not even a server still being looked up.
+    c.screen.submit("connect play.example.com");
+    c.screen.submit("quit");
+    assert_eq!(c.step(env(None, true, 20_000_000)), [ToNet::Leave(Leave::Quit(String::new()))]);
+    assert!(c.joining.is_none());
 }
 
 #[test]

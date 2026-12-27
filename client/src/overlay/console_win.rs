@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{GlobalFree, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, GetDC, GetTextExtentPoint32W,
     InvalidateRect, ReleaseDC, SelectObject, SetBkColor, SetBkMode, SetTextColor, TextOutW, ANTIALIASED_QUALITY, DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT,
@@ -118,22 +118,27 @@ fn down(vk: u16) -> bool {
 /// Puts `s` on the clipboard.
 fn copy(owner: HWND, s: &str) -> bool {
     let w = wide(s);
-    // SAFETY: the memory is made for `w` and its NUL and filled before the clipboard gets it, which then owns it. If
-    // the clipboard doesn't take it, it is a small leak.
+    // SAFETY: the memory is made for `w` and its NUL and filled before the clipboard gets it, which then owns it. It is
+    // freed only where the clipboard didn't take it.
     unsafe {
         let mem = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
         let to = if mem.is_null() { std::ptr::null_mut() } else { GlobalLock(mem) };
         if to.is_null() {
+            GlobalFree(mem);
             return false;
         }
         std::ptr::copy_nonoverlapping(w.as_ptr(), to.cast::<u16>(), w.len());
         GlobalUnlock(mem);
         if OpenClipboard(owner) == 0 {
+            GlobalFree(mem);
             return false;
         }
         EmptyClipboard();
         let ok = !SetClipboardData(CF_UNICODETEXT, mem).is_null();
         CloseClipboard();
+        if !ok {
+            GlobalFree(mem);
+        }
         ok
     }
 }

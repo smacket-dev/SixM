@@ -227,7 +227,18 @@ pub fn redact_strict(text: &str) -> String {
 }
 
 /// Last parts of names whose value [`redact_shown`] and [`redact_typed`] hide (`rcon_password`, `api-token`).
-const SHOWN_SECRETS: &[&str] = &["password", "passwd", "pwd", "pass", "token", "secret", "apikey", "webhook", "authorization", "bearer", "cookie", "credential", "credentials"];
+const SHOWN_SECRETS: &[&str] = &["pwd", "pass", "authorization", "bearer", "cookie", "credential", "credentials"];
+/// The same for longer ones, which also count written together (`authtoken`, `accessToken`, `license_key`).
+const SHOWN_ENDS: &[&str] = &["password", "passwd", "passphrase", "token", "secret", "apikey", "licensekey", "privatekey", "secretkey", "webhook"];
+
+/// Whether a value under this name is one the player shouldn't see.
+fn names_a_secret(name: &str) -> bool {
+    let joined: String = name.chars().filter(|c| !matches!(c, '_' | '-')).map(|c| c.to_ascii_lowercase()).collect();
+    // `db_pass` and `dbPass`, but not `bypass`.
+    let end = name.trim_end_matches(|c: char| c.is_ascii_lowercase());
+    let last = if end.ends_with(|c: char| c.is_ascii_uppercase()) && name.len() > end.len() { &name[end.len() - 1..] } else { name.rsplit(['_', '-']).next().unwrap_or_default() };
+    SHOWN_ENDS.iter().any(|s| joined.ends_with(s)) || SHOWN_SECRETS.contains(&last.to_ascii_lowercase().as_str())
+}
 
 /// Hides the values of secret-looking names in one line, and what follows `/webhooks/` in an address. With `spaced` the
 /// value may follow after nothing but a space, as in a typed command.
@@ -252,7 +263,7 @@ fn hide_values(line: &str, spaced: bool) -> String {
             rest = &after[after.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>')).unwrap_or(after.len())..];
             continue;
         }
-        if !(SHOWN_SECRETS.contains(&lower.rsplit(['_', '-']).next().unwrap_or_default()) || lower.ends_with("api_key")) {
+        if !names_a_secret(name) {
             continue;
         }
         let quoted = after.trim_start_matches(['"', '\'']);
@@ -594,6 +605,9 @@ mod tests {
             ("https://hooks.example.com/api/webhooks/123/abc-def done", "https://hooks.example.com/api/webhooks/<hidden> done"),
             ("mysql://root:pw@db/x", "mysql://<hidden>@db/x"),
             ("wrong password for Bea, key: F5", "wrong password for Bea, key: F5"),
+            ("{accessToken: 'abc', \"dbPassword\":\"x\"}", "{accessToken: '<hidden>', \"dbPassword\":\"<hidden>\"}"),
+            ("sv_licenseKey=abc steam_webApiKey: abc dbPass=x authtoken=y", "sv_licenseKey=<hidden> steam_webApiKey: <hidden> dbPass=<hidden> authtoken=<hidden>"),
+            ("bypass=1 compass: north monkey=2 PASS=3", "bypass=1 compass: north monkey=2 PASS=<hidden>"),
             ("naïve пароль ok", "naïve пароль ok"),
         ] {
             assert_eq!(redact_shown(text), want);

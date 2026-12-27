@@ -117,7 +117,7 @@ pub struct Rejoining {
 }
 
 /// SixM v0.4: how scripts see a session the player ended.
-const LEFT: revived_net::CloseReason = revived_net::CloseReason::Ended { reason: revived_net::proto::bye::LEAVING };
+pub(super) const LEFT: revived_net::CloseReason = revived_net::CloseReason::Ended { reason: revived_net::proto::bye::LEAVING };
 
 /// SixM: how long the stop key must be held, so a stray press doesn't end it.
 pub const STOP_HOLD_US: u64 = 1_000_000;

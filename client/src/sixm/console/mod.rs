@@ -238,6 +238,10 @@ impl Screen {
     }
 }
 
+fn left_server(out: &[ToNet]) -> bool {
+    out.iter().any(|m| matches!(m, ToNet::Leave(_)))
+}
+
 /// One command line being worked on.
 struct Run {
     left: VecDeque<String>,
@@ -308,9 +312,15 @@ impl Console {
         self.sent_until_us = self.sent_until_us.max(env.now_us);
         let mut running = std::mem::take(&mut self.running);
         for run in &mut running {
-            while left > 0 && env.now_us >= run.until_us && self.sent_until_us - env.now_us <= (MAX_SENT - 1) * SEND_EVERY_US {
+            while left > 0 && !left_server(&out) && env.now_us >= run.until_us && self.sent_until_us - env.now_us <= (MAX_SENT - 1) * SEND_EVERY_US {
                 let Some(cmd) = run.left.pop_front() else { break };
                 left -= 1;
+                if !run.left.is_empty() && words(parse::bare(&cmd)).first().is_some_and(|w| parse::bare(&w.text).eq_ignore_ascii_case("connect")) {
+                    // The rest would go to the server being left, and may be the end of a password.
+                    self.error("connect must be the last command of a line; a password with ; needs \"quotes\"");
+                    run.left.clear();
+                    break;
+                }
                 let before = out.len();
                 if let Some(ms) = self.command(&cmd, &mut env, &mut out) {
                     run.until_us = env.now_us + ms.min(MAX_WAIT_MS) * 1000;
@@ -322,6 +332,10 @@ impl Console {
         }
         running.retain(|r| !r.left.is_empty());
         self.running = running;
+        // What still waits was meant for the server the player leaves.
+        if left_server(&out) {
+            self.running.clear();
+        }
         out
     }
 
@@ -349,9 +363,9 @@ impl Console {
 
     /// Runs one command. `Some`: wait that many milliseconds before the next one of its line.
     fn command(&mut self, line: &str, env: &mut Env, out: &mut Vec<ToNet>) -> Option<u64> {
-        let line = line.trim().trim_start_matches('/');
+        let line = parse::bare(line.trim_end());
         let w = words(line);
-        let name = w.first()?.text.to_ascii_lowercase();
+        let name = parse::bare(&w.first()?.text).to_ascii_lowercase();
         let arg = |n: usize| w.get(n).map(|w| w.text.as_str());
         // What follows the first `n` words, as typed, or the inside of the quotes around all of it.
         let rest = |n: usize| match &w[n.min(w.len())..] {
@@ -402,6 +416,7 @@ impl Console {
             "quit" => {
                 let mut reason = clean(&rest(1));
                 sixm_crash::cut(&mut reason, MAX_QUIT_REASON);
+                self.joining = None;
                 self.say("Closing the game");
                 out.push(ToNet::Leave(Leave::Quit(reason)));
             }
