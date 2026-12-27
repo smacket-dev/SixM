@@ -182,7 +182,7 @@ jobs:
       - name: "Windows: call the Linux server's public address from a script, and requests out"
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: |
-          for i in $(seq 300); do gh run download $GITHUB_RUN_ID -n url -D url 2>/dev/null && break; sleep 3; done
+          for i in $(seq 60); do gh run download $GITHUB_RUN_ID -n url -D url 2>/dev/null && break; sleep 15; done
           python test/Test-PublicHttp.py call --server 'C:\SixM\program\server' --work http --url-file url/url.txt
 
   # A Windows and a Linux machine play on each other's server. Neither accepts incoming traffic, and only some of these
@@ -194,7 +194,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-latest]
-        number: [1, 2, 3, 4, 5]
+        number: [1, 2, 3, 4]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -228,12 +228,13 @@ jobs:
       - name: Play on the other machine's server while its bot plays on this one
         run: |
           cd test; me=${{ runner.os }}-${{ matrix.number }}
-          for i in $(seq 100); do
-            rm -rf all; gh run download $GITHUB_RUN_ID -p 'ports-*' -D all 2>/dev/null || true
-            [ "$(find all -type f 2>/dev/null | wc -l)" = 10 ] && break
-            python udp_meet.py find --port 7777 --out again.txt >/dev/null 2>&1 || true; python udp_meet.py find --port 7001 --out again.txt >/dev/null 2>&1 || true
-            sleep 5
+          # One request a look: all jobs share the repository's hourly allowance.
+          for i in $(seq 40); do
+            [ "$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '[.artifacts[].name | select(startswith("ports-"))] | length')" = 8 ] && break
+            for port in 7777 7001; do python udp_meet.py find --port $port --out again.txt >/dev/null 2>&1 || true; done
+            sleep 10
           done
+          gh run download $GITHUB_RUN_ID -p 'ports-*' -D all
           first() { find all -type f -size +8c -name "$1-*" | sort | head -1; }
           linux=$(first Linux); windows=$(first Windows)
           echo "can be reached: $(find all -type f -size +8c -printf '%f ')"
