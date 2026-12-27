@@ -141,7 +141,8 @@ fn plus_commands_and_archived_convars_survive_the_supervisors_restart() {
     s.say("restart_server 1s testing");
     s.wait("supervisor: planned restart");
     let end = Instant::now() + Duration::from_secs(20);
-    while s.text().matches("listening on udp").count() < 2 {
+    // Both: it listens a moment before it answers the remote console.
+    while ["listening on udp", "the remote console is on"].iter().any(|l| s.text().matches(l).count() < 2) {
         assert!(Instant::now() < end, "{}", s.text());
         std::thread::sleep(Duration::from_millis(50));
     }

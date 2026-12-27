@@ -218,6 +218,7 @@ fn javascript_client_scripts_use_the_same_natives_events_and_state() {
         ("shared.lua", "SharedValue = 'from lua'\nexports('lua_side', function(n) return n + 1 end)"),
         ("client.js", r#"
             if (typeof SetEntityRoutingBucket !== 'undefined') throw new Error('server natives leaked into client scripts');
+            for (const name of ['require', 'process', 'Buffer']) if (name in globalThis) throw new Error(name + ' leaked into client scripts');
             const ped = PlayerPedId();
             try { Entity(ped); throw new Error('a player has no entity bag'); } catch (e) { if (!(e instanceof TypeError)) throw e; }
             const p = GetEntityCoords(ped);

@@ -803,9 +803,10 @@ nothing). `WasEventCanceled()` still reports the event that is running.
 ## Sandbox and budgets
 
 - **Libraries.** `coroutine`, `table`, `string`, `utf8`, `math` and part of `os` (`time`,
-  `clock`, `date`, `difftime`). `debug` has `getinfo` (without functions) and `traceback`. There is no `io`,
+  `clock`, `date`, `difftime`). Server scripts also have `io` and more of `os`, for
+  [files in their resource's folder](files.md). `debug` has `getinfo` (without functions) and `traceback`. There is no
   `package`/`require`, `dofile`,
-  `loadfile`, `collectgarbage`, `string.dump`, `os.execute`, `os.getenv` or file functions.
+  `loadfile`, `collectgarbage` or `string.dump`, and no way to run programs.
   `load` only takes text, never precompiled bytecode.
 - **Memory.** Each resource may hold 64 MiB. Past that, allocation fails with a Lua memory
   error in that resource only (it can catch it with `pcall`).
@@ -926,8 +927,11 @@ keys), 32 levels and 65,536 entries at most. Functions cross in exports and `emi
 [references](#values-between-resources). Promises, symbols and BigInts can't cross.
 An export may return a promise: the caller in Lua waits for it, and one in JavaScript or C# awaits it.
 
-**Sandbox and budgets.** Each resource gets its own QuickJS runtime: no `require`, `import`,
-`process`, files, network or timers outside the API. Its JavaScript heap may hold 64 MiB (counted
+**Modules and packages.** Server scripts have `require`, for the resource's own files, JSON, packages in its `node_modules`, and
+SixM's versions of Node.js's `fs`, `path`, `events`, `crypto`, `http` and others: see [nodejs.md](nodejs.md).
+
+**Sandbox and budgets.** Each resource gets its own QuickJS runtime. A client script has no `require`, files, network or
+timers outside the API. A server script has files and HTTP only as [nodejs.md](nodejs.md) says, and no programs, sockets or native add-ons. Its JavaScript heap may hold 64 MiB (counted
 apart from its Lua side); past that the running code fails with `out of memory` in the log. Each
 entry (a file, a timer, a tick, a handler, an export call, and the promise reactions it queues) may
 run 250 ms (a file 2 s). Past that QuickJS stops the code with an error `try`/`catch` can't catch,
@@ -935,8 +939,7 @@ the log says `script ran past its time budget`, and the resource keeps running. 
 most, 512 KiB of stack, calls between resources 32 deep. Stopping the resource frees its runtime and
 everything in it.
 
-**Not yet.** Node's built-ins, `require` and `node_modules` (FiveM's server Node and `yarn`
-resource), raw event listeners (`addRawEventListener` throws), `Citizen.invokeNative` and natives that only exist in FiveM's JavaScript
+**Not yet.** ES modules, the Node.js modules [nodejs.md](nodejs.md#built-in-modules) names as missing, FiveM's `yarn` resource, raw event listeners (`addRawEventListener` throws), `Citizen.invokeNative` and natives that only exist in FiveM's JavaScript
 runtime. Not verified in game yet.
 
 ## C#
@@ -1142,7 +1145,8 @@ folder, a 300 KiB file and refused wants too. `cargo test -p revived --lib` chec
 link to the runtime. `cargo test -p sixm-lua --test js` runs JavaScript resources beside Lua ones:
 Lua-to-JavaScript and back exports and events, mixed resources, error isolation, runaway code (also
 inside `try`/`catch` and regular expressions), memory, restarts, the sandbox, natives and the
-typings; `cargo test -p sixm-lua-client` and the session test
+typings. `cargo test -p sixm-lua --test node` covers `require`, packages, the Node.js modules and ways out of the folder, and
+`--test files` the same for Lua. `cargo test -p sixm-lua-client` and the session test
 `javascript_client_and_server_scripts_talk_over_the_wire` do the same for client scripts. These are
 bot-free unit and session tests on one machine, not verified play.
 

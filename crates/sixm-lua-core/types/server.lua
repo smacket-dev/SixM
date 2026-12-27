@@ -95,6 +95,30 @@ function TriggerClientEventInternal(eventName, target, data, length) end
 ---@return integer
 function TriggerLatentClientEventInternal(eventName, target, data, length, bps) end
 
+-- Files (docs/sixm/files.md). `io` and `os` are Lua's own, for this resource's folder and `@resource/path`; these are FiveM's additions.
+
+---The names in a folder: `for name in io.readdir('@' .. GetCurrentResourceName() .. '/data'):lines() do`. Close it when done.
+---@param path string
+---@return file*?
+---@return string? error
+---@return integer? code
+function io.readdir(path) end
+---Nanoseconds since the resource started, to measure time with.
+---@return integer
+function os.nanotime() end
+---Microseconds since 1970.
+---@return integer
+function os.microtime() end
+---Nanoseconds since the last call.
+---@return integer
+function os.deltatime() end
+---The processor's time-stamp counter.
+---@return integer
+function os.rdtsc() end
+---@return integer counter
+---@return integer processor Always 0.
+function os.rdtscp() end
+
 ---@param eventName string
 ---@param target number|string
 ---@param ... any
@@ -138,6 +162,11 @@ function StartResource(resourceName) end
 ---@param resourceName string
 ---@return boolean
 function StopResource(resourceName) end
+
+---The full path of a resource's folder, for `io` and `fs` (docs/sixm/files.md). Null if there is no such resource.
+---@param resourceName string
+---@return string|nil
+function GetResourcePath(resourceName) end
 
 ---@return string[]
 function GetPlayers() end

@@ -5,6 +5,9 @@ local tostring, tonumber, type = tostring, tonumber, H.type
 
 RegisterServerEvent = RegisterNetEvent
 
+-- The full path of a resource's folder, with `/`; nil if there is no such resource. `io` is in luaio.rs.
+function GetResourcePath(resource) return N.resource_path(tostring(resource)) end
+
 -- Network events to players: one player's server ID, or -1 for everyone (protocol 5).
 function TriggerClientEvent(name, target, ...)
     N.trigger_client(tostring(name), target, ...)

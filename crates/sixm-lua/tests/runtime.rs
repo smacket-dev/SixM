@@ -333,9 +333,10 @@ fn debug_tells_where_code_is_and_nothing_more() {
 }
 
 #[test]
-fn the_sandbox_has_no_files_processes_or_bytecode() {
+fn the_sandbox_has_no_outside_files_processes_or_bytecode() {
     let probe = r#"
-        print(io, debug.sethook, require, package, dofile, loadfile, os.execute, os.exit, os.getenv, os.remove, string.dump)
+        print(debug.sethook, require, package, dofile, loadfile, os.exit, os.getenv('PATH'), string.dump)
+        print(io.open('/etc/passwd'), io.open('../main.lua'), os.remove('/etc/passwd'), os.execute(), os.execute('id'), io.popen('id'))
         print(type(os.time()), type(os.clock()))
         print(load('return 1 + 1')())
         local f, err = load('\27Lua', 'bin', 'b')
@@ -347,8 +348,9 @@ fn the_sandbox_has_no_files_processes_or_bytecode() {
     let mut m = manager(&dir, Limits::default());
     ensure(&mut m, "probe");
     let l = log(&mut m);
-    assert_eq!(l[0], format!("probe: {}", ["nil"; 11].join("\t")));
-    assert_eq!(l[1..], ["probe: number\tnumber", "probe: 2", "probe: nil\ttrue", "probe: 5"]);
+    assert_eq!(l[0], format!("probe: {}", ["nil"; 8].join("\t")));
+    assert_eq!(l[1], "probe: nil\tnil\tnil\tfalse\tnil\tnil\tPermission denied\t13");
+    assert_eq!(l[2..], ["probe: number\tnumber", "probe: 2", "probe: nil\ttrue", "probe: 5"]);
 }
 
 #[test]

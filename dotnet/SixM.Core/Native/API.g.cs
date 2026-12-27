@@ -121,6 +121,9 @@ namespace CitizenFX.Core.Native
         public static bool StartResource(string resourceName) => Native.Invoke<bool>("StartResource", new object?[] { resourceName });
         /// <remarks>From server.d.ts: <c>StopResource(resourceName: string): boolean</c></remarks>
         public static bool StopResource(string resourceName) => Native.Invoke<bool>("StopResource", new object?[] { resourceName });
+        /// <summary>The full path of a resource's folder, for `io` and `fs` (docs/sixm/files.md). Null if there is no such resource.</summary>
+        /// <remarks>From server.d.ts: <c>GetResourcePath(resourceName: string): string | null</c></remarks>
+        public static string? GetResourcePath(string resourceName) => Native.Invoke<string?>("GetResourcePath", new object?[] { resourceName });
         /// <remarks>From server.d.ts: <c>GetPlayers(): string[]</c></remarks>
         public static string[] GetPlayers() => Native.Invoke<string[]>("GetPlayers", System.Array.Empty<object?>());
         /// <remarks>From server.d.ts: <c>GetPlayerIdentifiers(player: number | string): string[]</c></remarks>
