@@ -153,7 +153,7 @@ without a goodbye.
 The log should have a line like this, with your player limit and `password on`:
 
 ```
-sixm-server 0.0.92 listening on udp 0.0.0.0:7777 (proto 32, max 16 players, password on, build check off)
+sixm-server 0.0.92 listening on udp 0.0.0.0:7777 (proto 34, max 16 players, password on, build check off)
 ```
 
 Give players your public address, the port and the password, and the server key from the log if you want them to be able to

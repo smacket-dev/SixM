@@ -1,7 +1,25 @@
 # SixM known issues
 
+## Unreleased
+
+- **World sync.** Clients can't ask for ownership of an entity. Entities and their state bags are culled by distance only with
+  [`scoped_sync`](scoped-sync.md). [Saved entities](saved-entities.md) come back after a restart without animations,
+  attachments and vehicle details.
+
 ## Experimental 0.0.92-sixm.7
 
+- **Not verified in game.** Nobody has loaded this build's client in GTA VI, and it is the first with Microsoft's C++ runtime
+  built in. Earlier test builds of this version ran on one PC ([VODKA](evidence/2026-12-23-vodka-first-session.md),
+  [LarpMoreBetter](evidence/2026-12-26-lmb-menus.md)). The [feature comparison](FEATURE-PARITY.md) gives the evidence per feature.
+- **Two PCs.** Two people on two PCs, a clean Windows PC with the game and long sessions with real players are untested.
+- **Matching versions.** Players, server and bots need the same release. Every [protocol change](../protocol.md) refuses others.
+- **Unsigned programs.** The programs have no Windows code signature, so SmartScreen or an antivirus may
+  warn about them. Compare the ZIP's SHA-256 with the release page before you run anything.
+- **Updating.** The launcher offers this prerelease only under **Settings > Updates > Test builds**. Launchers up to 3.0.7
+  refuse it: download the ZIP by hand once and extract it into a new folder. There is no signed [server update](updates.md)
+  list yet, so update servers by hand.
+- **Browser UI on VODKA.** Two starts with the browser UI on crashed VODKA 0.9.1. The browser now starts later, which worked on
+  LarpMoreBetter but hasn't been tried on VODKA. If the game crashes at the start, add `SIXM_NUI=0` to the launcher's extra settings.
 - **LarpMoreBetter 0.8.1.** Turn off Clean Session to load SixM. Three sessions reached the
   world, two of them with the browser UI on. The host replaces the game's `Lock_Enter`, so SixM's check turned off
   player bodies, the F8 menu, health and clock readings, and scripts' weather, time, freeze and noclip. SixM now accepts
@@ -40,6 +58,22 @@
 - **Failed restarts.** The copy that comes back has its own scripts, but files sent to players come from disk
   ([details](resources.md#starting-and-stopping)).
 - **Event order.** Latent and ordinary events keep no order between them ([scripting](scripting.md)).
+- **Example resources.** The [stock resources](stock-resources.md) are built into the server's Setup page. The examples and the
+  street race aren't in the ZIPs: copy them from `resources` in the release's source code download.
+- **Overlay.** On VODKA and larp the launcher starts the game with SixM's overlay off, so scripts' markers and drawn text don't
+  show unless you add `SIXM_OVERLAY=1` to the launcher's extra settings.
+- **C#.** Only [server scripts](scripting.md#c) can use C#, and the host needs .NET 10. The Linux archive has no C# host.
+- **QBCore and ESX.** Their cores start and save players in a [database](database.md), tested with a bot. Resources that need
+  GTA V content don't work, and looks from `skinchanger` are kept but not shown.
+- **Large servers.** 128 players were tested with bots on one PC only ([upload per size](CAPACITY.md)).
+- **World state.** Entities that scripts create don't survive a server restart.
+- **Sounds.** Synced script sounds reach players' games but don't play: no audio function is
+  identified for this game version yet ([details](sounds.md)).
+- **Text box.** The [on-screen text box](scripting.md#text-input-and-language) takes the keyboard but not a
+  controller, which still moves the player while it is open. Input methods were not tested.
+- **Client mods.** The [client mod policy](client-mods.md) trusts the list a player's own game reports. It is not
+  cheat protection.
+- **Not built yet.** Discord linking and full vehicle tuning.
 
 ## Experimental 0.0.92-sixm.6
 
@@ -61,15 +95,12 @@
 - **Overlay.** The launcher starts the game with SixM's overlay off, so scripts' markers and drawn text don't show
   unless you add `SIXM_OVERLAY=1` to the launcher's extra settings.
 - **Linux server.** Its archive has no C# host. Lua and JavaScript resources work.
-- **World sync.** Clients can't ask for ownership of an entity. Entities and their state bags are culled by distance only with
-  [`scoped_sync`](scoped-sync.md). [Saved entities](saved-entities.md) come back after a restart without animations,
-  attachments and vehicle details.
+- **World sync.** Client-requested ownership, culling of entities and state bags by distance,
+  and state that persists across restarts are open. Clients have no entity state bags.
 - **Sounds.** Synced script sounds reach clients but don't play: no audio function is
   identified for this game build yet ([details](sounds.md)).
 - **HTTP.** [Script HTTP](http.md) is tested on loopback only, not behind public HTTPS.
 - **C#.** Only [server scripts](scripting.md#c) can use C#, and the host needs .NET 10.
-- **Text box.** The [on-screen text box](scripting.md#text-input-and-language) takes the keyboard but not a
-  controller, which still moves the player while it is open. Input methods were not tested.
 - **Not built yet.** Discord linking and full vehicle tuning.
 - **Client mods.** The [client mod policy](client-mods.md) trusts the list a player's own game reports. It is not
   cheat protection, and the list has not been verified in game.
