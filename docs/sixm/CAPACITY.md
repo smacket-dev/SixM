@@ -580,12 +580,12 @@ Windows with Linux.
 | 32 bots, entities | Linux | 18.9, 19.0, 19.2, 19.2, 19.3 | 19.4 | 510 / 512 |
 
 - **No late tick in 36,000 per row.** The worst took 25 ms, half of the 50 ms budget.
-- **Memory levels off** after the first minutes, through about 32,000 entities made and 58 or 59 resource restarts. The
-  restarting resource used 0.4 MiB after every start.
-- **Queues are bounded.** The first try-outs of the entity load found two faults, both fixed in this build: a late joiner could
+- **Memory barely grows** after the first minutes: by 0.5 MB on Linux and not at all on Windows, through about 32,000 entities made and 58 or 59 resource restarts. The
+  restarting resource used 0.4 MiB after every start. A longer run would show whether that ends.
+- **Queues don't grow** over the run, but stay long for the slowest links. The first try-outs of the entity load found two faults, both fixed in this build: a late joiner could
   wait for the world without end, and changes piled up without end for a player on a slow link
   ([evidence](evidence/2026-12-27-hosting-release-archives.md)).
 - **Upload:** 64 clustered bots need about 2.6 MB/s (21 Mbit/s before IP and UDP headers). 32 with the entity load need 1.4 MB/s.
 
-These are bots on one machine, not players. No session with real players has been measured, so these rows don't set a supported
+These are bots on one machine, not players. Entity and resource load above 32 bots wasn't measured. No session with real players has been measured, so these rows don't set a supported
 player count.

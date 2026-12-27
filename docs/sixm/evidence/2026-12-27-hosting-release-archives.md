@@ -32,15 +32,15 @@ Test bots stood in for games. No game ran and nobody tried it by hand.
 ## Public HTTPS
 
 The Linux machine ran a released server behind Caddy, set up as [http.md](../http.md#behind-a-reverse-proxy) says, with a
-temporary Cloudflare tunnel giving it a public `https` address with a valid certificate. The Windows machine called that address.
+temporary Cloudflare tunnel giving it a public `https` address with a valid certificate. The first four rows ran from both machines.
 
 | Check | Result |
 | --- | --- |
-| `GET`, and `POST` with body, query and header; the answer's status, header and body; the caller named by the proxy | Passed |
-| A webhook without the secret | 401 |
+| `GET`, and `POST` with body, query and header; the answer's status, header and body. A `POST` without the secret gets 401 | Passed |
 | `/health`, `/metrics` and other resources through the public address | Not reachable |
 | A 1 MB body; one over the 1 MiB limit | Whole; 413 |
 | 200 POSTs, 16 at a time | Each got its own answer |
+| The script sees the `X-Forwarded-For` header the proxy adds | Passed |
 | The resource stopped, then the server down, then both back | 404, then 502, then answers again |
 | A JavaScript resource on the Windows server delivers a webhook to the Linux server | Received by its Lua handler |
 | `PerformHttpRequest` from both to public services: `GET`, `POST`, a redirect, a 404 | Passed |
@@ -57,8 +57,8 @@ asks up to three times.
 - Through a reverse proxy, a body over the limit was answered 502 instead of 413.
 - On a busy server a late joiner's copy of the world stopped arriving. In a load run one bot waited for 145 events for as
   long as the run lasted.
-- With that fixed, one bot on a slow link had 7,409 changes waiting after a minute, and more every second. The same load now
-  peaks at 475 and drains.
+- With that fixed, one bot on a slow link had 7,409 changes waiting after a minute, and more every second. Under the same
+  load the longest queue is now about 500 and doesn't grow.
 
 ## Load
 

@@ -117,6 +117,30 @@ def outgoing(server):
     passed("scripts' requests to public https services: " + ", ".join(sorted(l.split("OUT ok ")[1] for l in lines)))
 
 
+def calls(url, secret):
+    """What any caller on the internet can and can't do at this address."""
+    shop = {"X-Shop-Secret": secret, "Content-Type": "application/json"}
+    need(ask(url + "/shop/")[:2] == (200, b"shop open"), "GET")
+    status, body, head = ask(url + "/shop/order?id=1", "POST", b'{"n":1}', shop)
+    need((status, body, head["X-Shop"]) == (201, b'7:{"n":1}', "sixm"), f"POST: {status} {body}")
+    need(ask(url + "/shop/order", "POST", b"{}")[0] == 401, "a POST without the secret")
+    passed("GET and POST over public https reach the script: body, query, status and headers; no secret, 401")
+    for path in ("/health", "/metrics", "/out/", "/"):
+        need(ask(url + path)[0] == 404, f"{path} is public")
+    passed("/health, /metrics and other resources stay private")
+    status, body, _ = ask(url + "/shop/big", "POST", b"x" * 1_000_000, shop)
+    need(status == 201 and body.startswith(b"1000000:"), f"1 MB body: {status}")
+    status = ask(url + "/shop/big", "POST", b"x" * 1_100_000, shop)[0]
+    need(status == 413, f"a body over the limit: {status}")
+    passed("a 1 MB body arrives whole; one over 1 MiB gets 413")
+    with ThreadPoolExecutor(16) as pool:
+        began = time.monotonic()
+        got = list(pool.map(lambda i: ask(f"{url}/shop/{i}", "POST", b"%d" % i, shop)[:2], range(200)))
+        took = time.monotonic() - began
+    need(got == [(201, b"%d:%d" % (len(str(i)), i)) for i in range(200)], f"200 requests: {[g for g in got if g[0] != 201][:5]}")
+    passed(f"200 POSTs, 16 at a time, each with its own answer, in {took:.1f} s")
+
+
 def serve(a):
     secret = secrets.token_hex(16)
     a.work.mkdir(parents=True)
@@ -143,28 +167,10 @@ def serve(a):
         else:
             tunnel = run(a.cloudflared, "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{front}")
             url = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", tunnel.wait(".trycloudflare.com", 90))[0]
-        shop = {"X-Shop-Secret": secret, "Content-Type": "application/json"}
         until(lambda: ask(url + "/shop/")[:2], lambda r: r == (200, b"shop open"), 120)
-        passed("a GET over public https reaches the script")
-        status, body, head = ask(url + "/shop/order?id=1", "POST", b'{"n":1}', shop)
-        need((status, body, head["X-Shop"]) == (201, b'7:{"n":1}', "sixm"), f"POST: {status} {body}")
+        calls(url, secret)
         need("order?id=1, 7 bytes, caller named by the proxy: true" in server.wait("webhook POST"), server.text())
-        need(ask(url + "/shop/order", "POST", b"{}")[0] == 401, "a POST without the secret")
-        passed("a POST over public https: body, query, status, header and the caller's address arrive; no secret, 401")
-        for path in ("/health", "/metrics", "/out/", "/"):
-            need(ask(url + path)[0] == 404, f"{path} is public")
-        passed("/health, /metrics and other resources stay private")
-        status, body, _ = ask(url + "/shop/big", "POST", b"x" * 1_000_000, shop)
-        need(status == 201 and body.startswith(b"1000000:"), f"1 MB body: {status}")
-        status = ask(url + "/shop/big", "POST", b"x" * 1_100_000, shop)[0]
-        need(status == 413, f"a body over the limit: {status}")
-        passed("a 1 MB body arrives whole; one over 1 MiB gets 413")
-        with ThreadPoolExecutor(16) as pool:
-            began = time.monotonic()
-            got = list(pool.map(lambda i: ask(f"{url}/shop/{i}", "POST", b"%d" % i, shop)[:2], range(200)))
-            took = time.monotonic() - began
-        need(got == [(201, b"%d:%d" % (len(str(i)), i)) for i in range(200)], f"200 requests: {[g for g in got if g[0] != 201][:5]}")
-        passed(f"200 POSTs, 16 at a time, each with its own answer, in {took:.1f} s")
+        passed("the script sees the X-Forwarded-For header")
         server.say("stop shop")
         until(lambda: ask(url + "/shop/")[0], lambda s: s == 404)
         server.say("ensure shop")
@@ -190,6 +196,7 @@ def serve(a):
 
 def call(a):
     url, secret = a.url_file.read_text().split()
+    calls(url, secret)
     a.work.mkdir(parents=True)
     exe, health = server_in(a, a.work, f'set shop_url "{url}"\nset shop_secret "{secret}"\nensure out\nensure caller\n')
     resource(a.work, "out", "server.lua", OUT_LUA.replace("@HEALTH@", str(health)))

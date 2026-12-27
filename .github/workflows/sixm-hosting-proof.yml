@@ -166,7 +166,8 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: |
           sudo apt-get install -y caddy >/dev/null; sudo systemctl stop caddy; caddy version
-          curl -sSfL --retry 6 --retry-all-errors -o cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64; chmod +x cloudflared; ./cloudflared --version
+          curl -sSfL --retry 6 --retry-all-errors -o cloudflared https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-amd64
+          echo '758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2  cloudflared' | sha256sum -c; chmod +x cloudflared; ./cloudflared --version
           python3 test/Test-PublicHttp.py serve --server /opt/sixm --work "$PWD/http" --cloudflared "$PWD/cloudflared" --out "$PWD/url.txt" --wait 1500 > serve.log 2>&1 &
           serve=$!
           while kill -0 $serve 2>/dev/null && [ ! -s url.txt ]; do sleep 1; done

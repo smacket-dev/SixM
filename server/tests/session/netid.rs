@@ -334,9 +334,11 @@ fn a_late_joiner_catches_up_while_the_world_keeps_changing() {
 fn changes_do_not_pile_up_for_a_player_whose_link_is_too_slow() {
     use revived_net::proto::{BagId, Value};
     let mut w = World::new(Config::default());
-    let a = w.add(cfg("alice", ""));
+    w.add(cfg("alice", "")); // who owns the entities, and hears of moves until it repeats them
+    let a = w.add(cfg("bob", ""));
     w.run(40);
     let mut made = std::collections::VecDeque::new();
+    let mut moved = Vec::new();
     for t in 0..400i64 {
         for k in 0..60 {
             w.server.set_state(0, BagId::Global, &format!("k{k}"), Some(Value::Int(t)), true).unwrap();
@@ -345,9 +347,24 @@ fn changes_do_not_pile_up_for_a_player_whose_link_is_too_slow() {
         if made.len() > 5 {
             assert!(w.server.delete_entity_in(0, made.pop_front().unwrap(), w.now));
         }
+        if (100..140).contains(&t) {
+            let id = w.server.create_entity_in(0, net_kind::OBJECT, 9, [0.0, 0.0, 10.0], 0.0, w.now).unwrap();
+            moved.push((id, t));
+        }
+        // Moved while the spawn waits, and never again.
+        if let Some((id, at)) = moved.iter().find(|(_, at)| *at == t) {
+            assert!(w.server.move_entity_in(0, *id, Some([*at as f64, 50.0, 10.0]), Some(90.0), w.now));
+        }
         w.run(1);
         let depth = w.server.queue_depth();
         assert!(depth.reliable_max_one < 256 && depth.replay_max_one < 100, "tick {t}: {depth:?}");
+    }
+    // Still too much to carry, so what lies still has to be repaired meanwhile.
+    let seen = view(&w.clients[a]);
+    for (id, at) in &moved {
+        let there = seen.get(*id).expect("the object");
+        assert_eq!(there.pos[..2], [*at as f64, 50.0], "{id:?}");
+        assert!(there.last.is_some(), "{id:?} has no heading");
     }
     w.run(60);
     for k in 0..60 {

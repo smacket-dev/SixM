@@ -67,8 +67,12 @@ max_players = 16
 
 and check it before you start:
 
+```powershell
+..\program\server\sixm-server.exe --check-config sixm-server.toml
 ```
-sixm-server --check-config sixm-server.toml
+
+```sh
+sudo -u sixm sh -c 'cd /srv/sixm && /opt/sixm/sixm-server --check-config sixm-server.toml'
 ```
 
 `server/sixm-server.example.toml` lists more settings. The hand-written way has no resources until you add a
@@ -97,7 +101,8 @@ answer on this machine only.
 ## 4. Keep it running
 
 `--supervise` starts the server again after a crash or a planned restart ([monitoring](monitoring.md#supervisor)).
-To start it with the machine as well:
+To start it with the machine as well, first stop the server you set up with: type `quit` in its window. Two can't share a
+port.
 
 **Linux**, as `/etc/systemd/system/sixm.service`:
 
@@ -138,7 +143,8 @@ icacls C:\SixM\data /grant '*S-1-5-19:F' /T             # and those from the set
 Start-ScheduledTask 'SixM server'
 ```
 
-A server started this way has no console window. Type commands on the [dashboard](dashboard.md)'s Console page.
+A server started this way has no console window. Read its log and type commands on the [dashboard](dashboard.md)'s Console
+page. A hand-written `sixm-server.toml` needs `dashboard_port = 40120` for that; the Setup page adds it.
 Stop it there with **Restart now** first if players are on, then with `Stop-ScheduledTask 'SixM server'`, which ends it
 without a goodbye.
 

@@ -2276,7 +2276,7 @@ impl Server {
             self.last_refresh_us = now_us;
             self.refresh_round = self.refresh_round.wrapping_add(1);
             let slow = self.refresh_round % REFRESH_SLOW_ROUNDS == 0;
-            for p in self.players.values_mut().filter(|p| p.backlog.is_empty() && (slow || p.refresh.1 < REFRESH_QUICK_ROUNDS)) {
+            for p in self.players.values_mut().filter(|p| !matches!(p.settling, Settling::Sending(_)) && (slow || p.refresh.1 < REFRESH_QUICK_ROUNDS)) {
                 let own = p.state.as_ref().filter(|_| self.cfg.scoped_sync).map(|(_, s)| s.pos);
                 let near = |pos| own.is_none_or(|own| self.cfg.streaming.interest().in_focus(true, own, pos));
                 let most = if p.refresh.1 < REFRESH_QUICK_ROUNDS { REFRESH_ENTITIES_QUICK } else { REFRESH_ENTITIES };
@@ -2313,7 +2313,13 @@ impl Server {
             // B121: the join backlog, a few events at a time.
             let mut most = BACKLOG_MOST_WAITING;
             while p.conn.unacked_events() < most {
-                let Some(ev) = p.backlog.pop_front() else { break };
+                let Some(mut ev) = p.backlog.pop_front() else { break };
+                // It may have moved while its spawn waited, and its game ignored the writes that said so.
+                if let Event::NetSpawn { net, pos, .. } = &mut ev {
+                    if let Some(e) = self.net.get(*net) {
+                        *pos = e.pos_f32();
+                    }
+                }
                 p.conn.send_event(ev);
                 most = BACKLOG_IN_FLIGHT;
                 if let Settling::Sending(left) = &mut p.settling {
