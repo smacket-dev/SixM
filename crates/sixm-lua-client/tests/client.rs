@@ -19,7 +19,7 @@ fn joined(id: u8) -> LinkEvent {
 fn deliver(c: &mut ClientScripts, name: &str, files: &[(&str, &str)]) {
     let files: Vec<(String, Vec<u8>)> = files.iter().map(|(p, t)| (p.to_string(), t.as_bytes().to_vec())).collect();
     let list = FileList::of(&files).encode();
-    c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: name.into(), list: resource::digest(&list), size: list.len() as u32 }));
+    c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: name.into(), list: resource::digest(&list), size: list.len() as u32, more: false }));
     for blob in std::iter::once(&list).chain(files.iter().map(|(_, b)| b)) {
         for ev in resource::split(blob) {
             c.on_link_event(&LinkEvent::Event(ev));
@@ -146,11 +146,35 @@ fn state_bags_on_the_client() {
 }
 
 #[test]
+fn scripts_wait_for_their_resources_files_but_not_forever() {
+    let (mut c, _) = setup(Limits::default());
+    c.files_coming(true);
+    deliver(&mut c, "a", &[("c.lua", "print('a starts', debug.getinfo(1, 'S').short_src)")]);
+    let _ = c.tick(100);
+    assert_eq!(c.take_log(), [""; 0]);
+    c.files_coming(false);
+    let _ = c.tick(200);
+    assert_eq!(c.take_log().last().map(String::as_str), Some("[a] a starts\t@a/c.lua"));
+    // Again, and nothing comes; progress starts the wait over.
+    c.files_coming(true);
+    deliver(&mut c, "b", &[("c.lua", "print('b starts')")]);
+    let _ = c.tick(1_000);
+    c.loading_progress(0.5);
+    for t in [20_000, 49_000] {
+        let _ = c.tick(t);
+        assert_eq!(c.take_log(), [""; 0], "{t}");
+    }
+    let _ = c.tick(50_000);
+    let log = c.take_log();
+    assert!(log[0].contains("files haven't arrived") && log.last().unwrap() == "[b] b starts", "{log:?}");
+}
+
+#[test]
 fn sandbox_budgets_and_cleanup_hold_on_the_client() {
     let limits = Limits { memory: 4 * 1024 * 1024, call: Duration::from_millis(50), start: Duration::from_millis(100), threads: 100, ..Limits::default() };
     let (mut c, _) = setup(limits);
     deliver(&mut c, "bad", &[("c.lua", r#"
-        print(io, debug, require, dofile, loadfile, string.dump, os.execute)
+        print(io, debug.getupvalue, require, dofile, loadfile, string.dump, os.execute)
         print(pcall(load, string.char(27) .. 'Lua'))
         CreateThread(function() while true do end end)
         CreateThread(function() local t = {} while true do t[#t + 1] = string.rep('x', 1024 * 1024) Wait(0) end end)
@@ -250,7 +274,8 @@ fn the_lua_typings_match_the_client_natives() {
     let (mut c, _) = setup(Limits::default());
     deliver(&mut c, "d", &[("c.lua", "")]);
     let mut natives = c.engine().host().natives("d");
-    natives.push("Entity".into()); // Lua's own: not forwarded to other languages.
+    // Lua's own: not forwarded to other languages.
+    natives.extend(sixm_lua_core::LUA_ONLY.iter().filter(|n| !n.contains("Client")).map(|n| n.to_string()));
     let types = concat!(include_str!("../../sixm-lua-core/types/shared.lua"), include_str!("../../sixm-lua-core/types/client.lua"));
     assert_eq!(sixm_natives::lua::gaps(&natives, types), (vec![], vec![]), "(untyped, typed but missing): see crates/sixm-natives/src/lua.rs");
 }
@@ -325,4 +350,21 @@ fn map_natives_change_the_local_game() {
         "[off] IsIplActive is turned off in this game (not mapped yet); calls do nothing",
         "[off] false",
     ]);
+}
+
+#[test]
+fn scripts_know_of_resources_that_start_later() {
+    let (mut c, _) = setup(Limits::default());
+    let mut all = Vec::new();
+    for (name, code, more) in [("a", "print(GetResourceState('a'), GetResourceState('b'), GetResourceState('c'))", true), ("b", "", false)] {
+        let files = vec![("c.lua".to_string(), code.as_bytes().to_vec())];
+        let list = FileList::of(&files).encode();
+        c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: name.into(), list: resource::digest(&list), size: list.len() as u32, more }));
+        all.extend([list, files[0].1.clone()]);
+    }
+    for ev in all.iter().flat_map(|b| resource::split(b)) {
+        c.on_link_event(&LinkEvent::Event(ev));
+    }
+    let log = c.take_log();
+    assert!(log.contains(&"[a] starting\tstopped\tmissing".to_string()), "{log:?}");
 }

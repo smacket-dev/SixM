@@ -49,6 +49,21 @@
     const noted = callers.set.bind(callers);
     N.ref_callers((fn, id, owner) => { noted(fn, [id, owner]); }, callers.get.bind(callers));
 
+    // Functions of the other side of the network: calling one gives a promise of its answer. Nobody has to look at that
+    // promise, so its own failure is not reported as unhandled. `answer` hands `done` what a function called from
+    // there returned. A call into another resource whose function waits gives such a promise too, of `all` its results.
+    N.remote((all) => {
+        let settle;
+        const p = new Promise((resolve, reject) => {
+            settle = (ok, ...values) => {
+                if (ok) resolve(all ? unwrap(values) : values[0]);
+                else reject(new Error(values[0]));
+            };
+        });
+        p.catch(() => {});
+        return [p, settle];
+    }, (p, done) => { p.then((v) => done(true, v), (e) => done(false, e)); });
+
     // Output goes to the host's log, prefixed with the resource name.
     g.console = {
         log: (...a) => N.log(line(a), false),
@@ -154,7 +169,7 @@
             return new Proxy({}, {
                 get(__, fname) {
                     if (typeof fname !== 'string') return undefined;
-                    return (...args) => unwrap(N.call_export(res, fname, ...args));
+                    return (...args) => N.call_export(res, fname, ...args);
                 },
             });
         },
@@ -216,7 +231,7 @@
 
     // Natives from the resource's Lua side, for every name the JavaScript API above does not define.
     // These take callbacks or Lua coroutines and have JavaScript forms instead.
-    const skip = new Set(['Citizen', 'CreateThread', 'SetTimeout', 'SixMCommitResourceKvpBatch']);
+    const skip = new Set(['Citizen', 'CreateThread', 'SetTimeout', 'ClearTimeout', 'SixMCommitResourceKvpBatch']);
     for (const path of N.natives()) {
         const dot = path.indexOf('.');
         const top = dot < 0 ? path : path.slice(0, dot);

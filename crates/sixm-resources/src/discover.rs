@@ -43,6 +43,9 @@ pub struct Resource {
     pub client_scripts: Vec<String>,
     pub server_scripts: Vec<String>,
     pub shared_scripts: Vec<String>,
+    /// SixM v0.4: scripts of other resources among the above, as written (`@resource/file.lua`), with that resource's
+    /// folder relative to the resources root.
+    pub borrowed: BTreeMap<String, PathBuf>,
     /// Files matched by `file(s)`.
     pub files: Vec<String>,
     /// True if any error was found for this resource itself.
@@ -55,6 +58,23 @@ impl Resource {
             ScriptKind::Client => &self.client_scripts,
             ScriptKind::Server => &self.server_scripts,
             ScriptKind::Shared => &self.shared_scripts,
+        }
+    }
+
+    /// The bytes of script `file`, which is one of this resource's or one it borrows (`@resource/file.lua`), from the
+    /// resources folder `root`. Never from outside the folder of the resource it belongs to.
+    pub fn read_script(&self, root: &Path, file: &str, limit: u64) -> Result<Vec<u8>, String> {
+        let (dir, rel) = match file.strip_prefix('@') {
+            None => (&self.path, file),
+            Some(f) => {
+                let dir = self.borrowed.get(file).ok_or_else(|| format!("{file}: no such resource"))?;
+                (dir, f.split_once('/').map_or("", |(_, f)| f))
+            }
+        };
+        match crate::files::read_file(&root.join(dir), rel, limit) {
+            Ok(Some(b)) => Ok(b),
+            Ok(None) => Err(format!("{file}: missing script")),
+            Err(e) => Err(format!("{file}: {e}")),
         }
     }
 }
@@ -159,6 +179,7 @@ impl Scan {
 
     fn literal(&mut self, dir: &Path, spec: &PathSpec) -> bool {
         if !self.spend(REFERENCES, 1) { return false; }
+        if spec.pattern.starts_with('@') { return self.stop(LayoutScanError::Unsupported); }
         let pattern = spec.pattern.trim_start_matches("./");
         // Do not build an unbounded FileIndex for glob matches in the offline subset.
         if glob::is_glob(pattern) { return self.stop(LayoutScanError::Unsupported); }
@@ -202,6 +223,7 @@ fn discover_with(root: &Path, scan: &mut Scan) -> Result<Discovery, LayoutScanEr
     }
     if let Some(reason) = scan.stopped { return Err(reason); }
     check_duplicates(&mut resources, &mut diags);
+    find_borrowed(root, &mut resources, &mut diags);
     let plan = plan(&resources, &mut diags);
     Ok(Discovery { root: root.to_path_buf(), resources, diagnostics: diags, plan })
 }
@@ -380,6 +402,13 @@ fn load_resource(
     let mut resolve = |specs: &[PathSpec], kind: Option<ScriptKind>, errs: &mut Vec<Diagnostic>| {
         let mut out: Vec<String> = Vec::new();
         for spec in specs {
+            if spec.pattern.starts_with('@') {
+                // Checked once every resource is known (`find_borrowed`).
+                if !out.contains(&spec.pattern) {
+                    out.push(spec.pattern.clone());
+                }
+                continue;
+            }
             for f in files.resolve(spec, errs) {
                 if let Some(kind) = kind {
                     if let Some(msg) = script_type_error(&f, kind) {
@@ -416,6 +445,35 @@ fn load_resource(
     Some(res)
 }
 
+/// Finds the scripts resources take from each other (`@resource/file.lua`).
+fn find_borrowed(root: &Path, resources: &mut [Resource], diags: &mut Vec<Diagnostic>) {
+    let folders: HashMap<String, PathBuf> = resources.iter().map(|r| (r.name.clone(), r.path.clone())).collect();
+    for r in resources {
+        let Some(m) = &r.manifest else { continue };
+        let mut errs = Vec::new();
+        for spec in m.shared_scripts.iter().chain(&m.client_scripts).chain(&m.server_scripts) {
+            let Some((other, file)) = spec.pattern.strip_prefix('@').and_then(|p| p.split_once('/')) else { continue };
+            if r.borrowed.contains_key(&spec.pattern) {
+                continue;
+            }
+            let why = match folders.get(other) {
+                None => format!("`{}`: there is no resource `{other}`", spec.pattern),
+                Some(dir) => match crate::files::resolve_existing(&root.join(dir), file) {
+                    Ok(Some(at)) if at.is_file() => {
+                        r.borrowed.insert(spec.pattern.clone(), dir.clone());
+                        continue;
+                    }
+                    Ok(_) => format!("file `{}` does not exist", spec.pattern),
+                    Err(e) => format!("`{}`: {e}", spec.pattern),
+                },
+            };
+            errs.push(Diagnostic::error(why).at_line(spec.line).for_resource(&r.name).in_file(r.path.join(MANIFEST_FILE)));
+        }
+        r.has_errors |= !errs.is_empty();
+        diags.extend(errs);
+    }
+}
+
 fn script_type_error(file: &str, kind: ScriptKind) -> Option<String> {
     let lower = file.to_ascii_lowercase();
     if lower.ends_with(".lua") || lower.ends_with(".js") {
@@ -448,6 +506,7 @@ impl Resource {
             client_scripts: Vec::new(),
             server_scripts: Vec::new(),
             shared_scripts: Vec::new(),
+            borrowed: BTreeMap::new(),
             files: Vec::new(),
             has_errors: true,
         }

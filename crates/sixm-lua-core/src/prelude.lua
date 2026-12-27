@@ -20,13 +20,64 @@ function print(...)
 end
 
 -- Only text chunks: precompiled bytecode can break out of the sandbox.
+-- They may use FiveM's additions to Lua, like the resource's files (dialect.rs).
 do
-    local raw_load = load
+    local raw_load, plain = load, N.plain
     function load(chunk, name, _mode, ...)
+        if type(chunk) == 'string' then
+            if name == nil then name = chunk end
+            chunk = plain(chunk)
+        end
         if select('#', ...) > 0 then
             return raw_load(chunk, name, 't', (...))
         end
         return raw_load(chunk, name, 't')
+    end
+end
+
+-- What FiveM adds to Lua's own functions: the hash of a name (as GetHashKey), a shallow copy, a table emptied in place,
+-- one with room for more, and what kind of list a table is.
+joaat = N.joaat
+-- MessagePack, as events carry it. FiveM's libraries pack an event's arguments once and send them to many players with
+-- the ...Internal functions (server.lua, client.lua).
+msgpack = {
+    pack = function(value) return N.pack(true, value) end,
+    pack_args = function(...) return N.pack(false, ...) end,
+    unpack = function(data) return N.unpack(true, data) end,
+}
+local function packed(data, length)
+    return N.unpack(false, length and data:sub(1, length) or data)
+end
+function TriggerEventInternal(name, data, length) return TriggerEvent(name, packed(data, length)) end
+do
+    local rawtype, next, rawget, getmetatable, mathtype = type, next, rawget, getmetatable, math.type
+    local function need(t, what)
+        if rawtype(t) ~= 'table' then error(what .. ' needs a table', 3) end
+    end
+    function table.clone(t)
+        need(t, 'table.clone')
+        local out = {}
+        for k, v in next, t do out[k] = v end
+        return setmetatable(out, getmetatable(t))
+    end
+    function table.wipe(t)
+        need(t, 'table.wipe')
+        for k in next, t do t[k] = nil end
+        return t
+    end
+    function table.create(_items, _pairs) return {} end
+    -- 'empty', 'array', 'hash' or 'mixed'; nil for what is no table.
+    function table.type(t)
+        if rawtype(t) ~= 'table' then return nil end
+        local items, others = 0, false
+        for k in next, t do
+            if mathtype(k) == 'integer' and k > 0 then items = items + 1 else others = true end
+        end
+        if items == 0 then return others and 'hash' or 'empty' end
+        for i = 1, items do
+            if rawget(t, i) == nil then others = true break end
+        end
+        return others and (rawget(t, 1) == nil and 'hash' or 'mixed') or 'array'
     end
 end
 
@@ -296,16 +347,217 @@ function Citizen.CreateThread(fn)
     N.schedule(fn, 0)
 end
 
+-- The same, but the thread runs up to its first Wait before this returns.
+function Citizen.CreateThreadNow(fn)
+    if type(fn) ~= 'function' then error('CreateThreadNow needs a function', 2) end
+    N.run_now(fn)
+end
+
+-- Returns an id for ClearTimeout.
 function Citizen.SetTimeout(ms, fn)
     if type(fn) ~= 'function' then error('SetTimeout needs a function', 2) end
-    N.schedule(fn, tonumber(ms) or 0)
+    return N.schedule(fn, tonumber(ms) or 0)
+end
+
+function Citizen.ClearTimeout(id)
+    id = tointeger(tonumber(id))
+    if id and id > 0 then N.unschedule(id) end
 end
 
 function Citizen.Trace(s)
     N.log(tostring(s))
 end
 
-CreateThread, Wait, SetTimeout = Citizen.CreateThread, Citizen.Wait, Citizen.SetTimeout
+CreateThread, Wait, CreateThreadNow = Citizen.CreateThread, Citizen.Wait, Citizen.CreateThreadNow
+SetTimeout, ClearTimeout = Citizen.SetTimeout, Citizen.ClearTimeout
+
+-- Promises. `promise.new()` makes one; `p:resolve(value)` and `p:reject(reason)` settle it, once. `p:next(done,
+-- failed)` runs one of them with the outcome and returns a promise of what that returns. `Citizen.Await(p)` waits
+-- for the outcome inside a thread. p.state is 0 until it is settled, then 3 (resolved) or 4 (rejected), and p.value
+-- the outcome.
+promise = {}
+local promise_meta = { __index = {} }
+local PENDING, RESOLVED, REJECTED = 0, 3, 4
+do
+    local pcall, rawget, getmetatable = pcall, rawget, getmetatable
+    local methods = promise_meta.__index
+
+    local function thenable(v)
+        return rawtype(v) == 'table' and (getmetatable(v) == promise_meta or type(rawget(v, 'next')) == 'function')
+    end
+
+    local function settle(p, state, value)
+        p.state, p.value = state, value
+        local waiting = p.waiting
+        p.waiting = nil
+        for i = 1, #waiting do waiting[i](state, value) end
+    end
+
+    local function resolve(p, value)
+        if rawequal(p, value) then return settle(p, REJECTED, "a promise can't wait for itself") end
+        if thenable(value) then
+            value:next(function(v) resolve(p, v) end, function(e) settle(p, REJECTED, e) end)
+        else
+            settle(p, RESOLVED, value)
+        end
+    end
+
+    function promise.new(executor)
+        local p = setmetatable({ state = PENDING, waiting = {} }, promise_meta)
+        if type(executor) == 'function' then executor(p) end
+        return p
+    end
+
+    function methods:resolve(value)
+        if self.state == PENDING and not self.decided then
+            self.decided = true
+            resolve(self, value)
+        end
+        return self
+    end
+
+    function methods:reject(reason)
+        if self.state == PENDING and not self.decided then
+            self.decided = true
+            settle(self, REJECTED, reason)
+        end
+        return self
+    end
+
+    methods.next = function(self, done, failed)
+        local out = promise.new()
+        local function run(state, value)
+            local f = done
+            if state == REJECTED then f = failed end
+            if type(f) ~= 'function' then
+                if state == REJECTED then return out:reject(value) end
+                return out:resolve(value)
+            end
+            local ok, r = pcall(f, value)
+            if ok then out:resolve(r) else out:reject(r) end
+        end
+        if self.state == PENDING then
+            self.waiting[#self.waiting + 1] = run
+        else
+            run(self.state, self.value)
+        end
+        return out
+    end
+
+    -- All of a list's outcomes, in its order, or the first failure.
+    function promise.all(list)
+        local out, results, left = promise.new(), {}, #list
+        if left == 0 then return out:resolve(results) end
+        for i = 1, #list do
+            list[i]:next(function(v)
+                results[i] = v
+                left = left - 1
+                if left == 0 then out:resolve(results) end
+            end, function(e) out:reject(e) end)
+        end
+        return out
+    end
+
+    -- The first of a list to be settled.
+    function promise.first(list)
+        local out = promise.new()
+        for i = 1, #list do
+            list[i]:next(function(v) out:resolve(v) end, function(e) out:reject(e) end)
+        end
+        return out
+    end
+
+    -- fn, which returns a promise, over a list's items one after the other.
+    function promise.map(list, fn)
+        local out, results = promise.new(), {}
+        local function from(i)
+            -- Items that are settled at once go on in this loop, so a long list doesn't call itself deeper and deeper.
+            while i <= #list do
+                local ok, p = pcall(fn, list[i])
+                if not ok then return out:reject(p) end
+                local here, settled = true, false
+                if thenable(p) then
+                    p:next(function(v)
+                        results[i] = v
+                        if here then settled = true else from(i + 1) end
+                    end, function(e) out:reject(e) end)
+                else
+                    results[i], settled = p, true
+                end
+                here = false
+                if not settled then return end
+                i = i + 1
+            end
+            out:resolve(results)
+        end
+        from(1)
+        return out
+    end
+
+    -- Waits until p is settled. Returns its value, or raises its reason.
+    function Citizen.Await(p)
+        if not thenable(p) then error('Await needs a promise', 2) end
+        local me, main = running()
+        if main then
+            error('Await can only be called inside a thread (Citizen.CreateThread, an event or command handler)', 2)
+        end
+        local state, value = PENDING, nil
+        p:next(function(v)
+            state, value = RESOLVED, v
+            N.wake(me)
+        end, function(e)
+            state, value = REJECTED, e
+            N.wake(me)
+        end)
+        while state == PENDING do yield(math.maxinteger) end
+        if state == REJECTED then error(value, 0) end
+        return value
+    end
+end
+
+-- Functions of the other side of the network (netref.rs). `pending` gives a call its promise and what settles it;
+-- `answer` runs a function the other side called and hands `reply` its outcome.
+local remote = {}
+do
+    local pcall = pcall
+    function remote.pending()
+        local p = promise.new()
+        return p, function(ok, value)
+            if ok then p:resolve(value) else p:reject(value) end
+        end
+    end
+    function remote.answer(fn, reply, ...)
+        reply(pcall(fn, ...))
+    end
+
+    -- Calls into other resources whose function waits: the calling thread waits for it, as in FiveM. `waiting` gives a
+    -- call its box and what fills it.
+    local unpack, isyieldable = table.unpack, coroutine.isyieldable
+    function remote.waiting()
+        local box = {}
+        return box, function(...)
+            box.n, box.out = select('#', ...), { ... }
+            if box.thread then N.wake(box.thread) end
+        end
+    end
+    -- How a call stands (lib.rs, CALL_DONE and the others), then what it has.
+    local function own(fn, ...) return fn(...) end
+    local function finish(stands, ...)
+        if stands == 0 then return ... end
+        if stands == 2 then return own(...) end
+        local box = ...
+        box.thread = running()
+        while not box.out do yield(math.maxinteger) end
+        if not box.out[1] then error(box.out[2], 0) end
+        return unpack(box.out, 2, box.n)
+    end
+    function remote.export(res, name, ...)
+        return finish(N.call_export(res, name, isyieldable(), ...))
+    end
+    function remote.caller(call)
+        return function(...) return finish(call(isyieldable(), ...)) end
+    end
+end
 
 -- Events.
 function AddEventHandler(name, fn)
@@ -430,11 +682,12 @@ exports = setmetatable({}, {
         local target = {}
         return setmetatable(target, {
             __index = function(_, fname)
+                -- FiveM always leaves the first argument out, so its scripts also write `exports.other[name](nil, ...)`.
                 return function(...)
-                    if select('#', ...) > 0 and rawequal((...), target) then
-                        return N.call_export(res, fname, select(2, ...))
+                    if select('#', ...) > 0 and (rawequal((...), target) or (...) == nil) then
+                        return remote.export(res, fname, select(2, ...))
                     end
-                    return N.call_export(res, fname, ...)
+                    return remote.export(res, fname, ...)
                 end
             end,
         })
@@ -472,4 +725,4 @@ function SaveResourceFile(resource, file, data, length)
 end
 
 -- `type` for the sides' preludes is Lua's own: to them a vector is a table with x, y and z.
-return { bag = bag, type = rawtype, vector_metas = vector_metas, flat = flat, flatten = flatten }
+return { bag = bag, type = rawtype, vector_metas = vector_metas, remote = remote, flat = flat, packed = packed, flatten = flatten }

@@ -2,6 +2,21 @@
 
 ## 0.0.92-sixm.7 (experimental) · Launcher 3.0.9
 
+- FiveM's big script libraries get much further (docs/sixm/scripting.md#running-a-fivem-resource), **protocol 33** (functions in
+  script events, exports in file lists; protocols 0-32 are refused). The cores of QBCore and ESX start, log a bot in and save it
+  with a stand-in database; what still needs a database or GTA V content is listed there. Not verified in game.
+  - Functions work in network events, both ways, in Lua, JavaScript and C#. Each belongs to the player it was sent to, and
+    calling one gives a promise. Forged and foreign references are refused.
+  - `Citizen.Await`, `promise`, `ClearTimeout`, `export` and `server_export` manifest lines, and scripts of other resources in a
+    manifest (`@my_lib/init.lua`). A caller of an export or function that waits now waits with it, where it got nil or an error.
+  - `DisableControlAction`, `DisableAllControlActions` and `EnableControlAction` for the controls whose GTA VI action is known.
+  - FiveM's additions to Lua: `` `hash` ``, `+=`, `?.`, `local a, b in t`, `{ .a }`, `/* */`, `joaat`, `table.clone` and others, `msgpack`,
+    `debug.getinfo` and `debug.traceback`.
+  - `json` takes up to 4 MiB and 262,144 entries, and lists with holes and mixed tables as FiveM does.
+  - Client scripts start once their resource's other files are there, `DoScreenFadeOut` and `DoScreenFadeIn` fade the screen, and many
+    functions that spawning code calls exist, though some only say so in the log.
+  - `GetPlayerIdentifiers` also gives `license:<hex>`, the `sixm:` number under the name frameworks look for.
+  - `GetResourceState` says `missing` for a resource that isn't there.
 - LarpMoreBetter: player bodies, the F8 menu and scripts' game control no longer turn off because this host replaces the
   game's lock function. Not verified in game.
 - The street race is also written in JavaScript, with the same rules, routes, texts and page. Four lines in its manifest choose

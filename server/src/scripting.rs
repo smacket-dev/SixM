@@ -32,7 +32,7 @@
 
 use std::sync::mpsc;
 
-use revived_net::proto::netevent::unpack;
+use revived_net::proto::netevent::{FUNC_CALL_EVENT, FUNC_DROP_EVENT, FUNC_REPLY_EVENT, FUNC_RESET_EVENT};
 use revived_net::proto::BagId;
 use sixm_lua::{Bag, ConnectOutcome, ConsoleCall, ConvarKind, LuaRuntime, ScriptValue};
 
@@ -42,6 +42,9 @@ use crate::delivery::ClientResource;
 use crate::netevent::EventTarget;
 use crate::statebag::StateChange;
 use crate::{LogLine, Server};
+
+/// SixM v0.4 (protocol 33): the runtime's events about functions that crossed the network (`sixm_lua_core`'s netref).
+const FUNCTION_EVENTS: [&str; 4] = [FUNC_CALL_EVENT, FUNC_REPLY_EVENT, FUNC_DROP_EVENT, FUNC_RESET_EVENT];
 
 fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
@@ -214,7 +217,8 @@ impl Scripting {
         // Players' network events. Without resources nobody registered them: they are dropped unseen.
         let incoming = server.take_script_events();
         // SixM v0.6: the runtime's own events (screenshots, crash reports) never reach scripts.
-        let (internal, incoming): (Vec<_>, Vec<_>) = incoming.into_iter().partition(|e| e.name.starts_with(sixm_lua::INTERNAL_EVENT_PREFIX));
+        let (internal, incoming): (Vec<_>, Vec<_>) = incoming.into_iter()
+            .partition(|e| e.name.starts_with(sixm_lua::INTERNAL_EVENT_PREFIX) && !FUNCTION_EVENTS.contains(&e.name.as_str()));
         self.captures_pump(console, server, internal, &mut out);
         // SixM v0.4: HTTP requests for resources' handlers (a server without resources has none).
         if let Some(rx) = &self.http {
@@ -252,18 +256,36 @@ impl Scripting {
         for e in incoming {
             let Some(m) = &mut console.resources else { break };
             let rt = m.runtime_mut();
+            // SixM v0.4 (protocol 33): functions that crossed the network, called, answered and let go.
+            if e.name == FUNC_RESET_EVENT {
+                rt.net_reset(e.source);
+                continue;
+            }
+            if FUNCTION_EVENTS.contains(&e.name.as_str()) {
+                if let Err(why) = rt.net_function(e.source, &e.name, &e.payload) {
+                    self.malformed_events += 1;
+                    out.push(format!("a function call or answer from player {} was refused: {why}", e.source));
+                    server.report_cheat(e.source, crate::anticheat::Check::Events, format!("network function: {why}"), self.now_us);
+                }
+                continue;
+            }
             if !rt.is_net_event(&e.name) {
+                // Read all the same: the player is told that nobody here holds the functions in it.
+                let _ = rt.net_args(e.source, &e.payload);
                 self.unregistered_events += 1;
                 out.push(format!("network event {} from player {} was dropped: no resource called RegisterNetEvent for it", e.name, e.source));
                 // SixM v0.8: a client triggering events no resource listens for is probing (anticheat.rs).
                 server.report_cheat(e.source, crate::anticheat::Check::Events, format!("sent unregistered network event {:?}", e.name), self.now_us);
                 continue;
             }
-            match unpack(&e.payload) {
+            match rt.net_args(e.source, &e.payload) {
                 Ok(args) => {
-                    rt.trigger_net_event(e.source, &e.name, args.iter().map(ScriptValue::from_arg).collect());
+                    rt.trigger_net_event(e.source, &e.name, args);
                 }
-                Err(why) => {
+                Err(sixm_lua::NetArgsError::TooMany(why)) => {
+                    out.push(format!("network event {} from player {} was dropped: {why}", e.name, e.source));
+                }
+                Err(sixm_lua::NetArgsError::Malformed(why)) => {
                     self.malformed_events += 1;
                     out.push(format!("network event {} from player {} was dropped: {why}", e.name, e.source));
                     server.report_cheat(e.source, crate::anticheat::Check::Events, format!("sent network event {:?} with malformed arguments", e.name), self.now_us);
@@ -408,7 +430,7 @@ impl Scripting {
             for e in rt.take_client_events() {
                 busy = true;
                 // SixM v0.6: runtime-owned names (screenshot requests...) can't be sent by scripts.
-                if e.name.starts_with(sixm_lua::INTERNAL_EVENT_PREFIX) {
+                if e.name.starts_with(sixm_lua::INTERNAL_EVENT_PREFIX) && !e.out.is_internal() {
                     out.push(format!("[{}] TriggerClientEvent {} was not sent: names starting {} belong to SixM", e.resource, e.name, sixm_lua::INTERNAL_EVENT_PREFIX));
                     continue;
                 }
@@ -418,10 +440,13 @@ impl Scripting {
                     sixm_lua::ClientEventTarget::Bucket(bucket) => EventTarget::Bucket(bucket),
                 };
                 let sent = match e.latent {
-                    Some(l) => server.trigger_latent_client_event(target, l.id, &e.name, e.payload, l.bps),
-                    None => server.trigger_client_event(target, &e.name, &e.payload),
+                    Some(l) => server.send_latent_client_event(target, l.id, &e.name, e.payload, l.bps),
+                    None => server.send_client_event(target, &e.name, &e.payload),
                 };
-                if let Err(why) = sent {
+                let internal = e.out.is_internal();
+                rt.net_sent(e.out, sent.as_deref().unwrap_or_default());
+                // A function's caller hears that it couldn't be asked; an answer to a player who left matters to nobody.
+                if let (Err(why), false) = (sent, internal) {
                     let who = match e.target {
                         sixm_lua::ClientEventTarget::All => "everyone".to_owned(),
                         sixm_lua::ClientEventTarget::Player(id) => format!("player {id}"),
@@ -599,7 +624,12 @@ impl Scripting {
             let mut files = Vec::new();
             let mut failed = None;
             for f in r.shared_scripts.iter().chain(&r.client_scripts) {
-                match std::fs::read(dir.join(f)) {
+                let read = if f.starts_with('@') {
+                    r.read_script(&root, f, revived_net::proto::resource::MAX_BLOB as u64)
+                } else {
+                    std::fs::read(dir.join(f)).map_err(|e| e.to_string())
+                };
+                match read {
                     Ok(b) => files.push((f.clone(), b)),
                     Err(e) => {
                         failed = Some(format!("can't read {f}: {e}"));
@@ -609,7 +639,10 @@ impl Scripting {
             }
             match failed {
                 Some(why) => out.push(format!("[{name}] client scripts not sent to players: {why}")),
-                None => list.push(ClientResource { name: name.clone(), epoch: *epoch, files }),
+                None => {
+                    let exports = r.manifest.as_ref().map(|m| m.exports(sixm_resources::ScriptKind::Client).into_iter().map(str::to_string).collect());
+                    list.push(ClientResource { name: name.clone(), epoch: *epoch, files, exports: exports.unwrap_or_default() });
+                }
             }
         }
         for (name, why) in server.set_client_resources(list) {

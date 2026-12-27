@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use revived_proto::netevent::{pack, split, unpack, Arg, Reassembly, SendError};
+use revived_proto::netevent::{pack, split, unpack_event, Arg, Reassembly, SendError};
 use revived_proto::Event;
 
 use crate::latent::LatentReceiver;
@@ -87,7 +87,7 @@ impl ClientEvents {
             self.stats.unregistered += 1;
             return None;
         }
-        match unpack(payload) {
+        match unpack_event(payload) {
             Ok(args) => {
                 self.stats.delivered += 1;
                 Some(Delivery { name, args })

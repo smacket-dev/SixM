@@ -63,6 +63,10 @@ pub fn valid_file_path(path: &str) -> bool {
         && path.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
 }
 
+/// Most exports a list names, and the longest name in bytes.
+pub const MAX_EXPORTS: usize = 256;
+pub const MAX_EXPORT_NAME: usize = 128;
+
 /// One file of a resource's list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileEntry {
@@ -75,6 +79,8 @@ pub struct FileEntry {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileList {
     pub files: Vec<FileEntry>,
+    /// SixM v0.4 (protocol 33): the manifest's `export` lines, global functions other resources may call.
+    pub exports: Vec<String>,
 }
 
 impl FileList {
@@ -85,7 +91,13 @@ impl FileList {
                 .iter()
                 .map(|(p, b)| FileEntry { path: p.clone(), size: b.len() as u32, digest: digest(b) })
                 .collect(),
+            exports: Vec::new(),
         }
+    }
+
+    pub fn with_exports(mut self, exports: Vec<String>) -> Self {
+        self.exports = exports;
+        self
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -95,6 +107,11 @@ impl FileList {
             w.str(&f.path, MAX_FILE_PATH);
             w.u32(f.size);
             w.bytes(&f.digest);
+        }
+        let n = self.exports.len().min(MAX_EXPORTS);
+        w.u16(n as u16);
+        for e in &self.exports[..n] {
+            w.str(e, MAX_EXPORT_NAME);
         }
         w.buf
     }
@@ -123,10 +140,22 @@ impl FileList {
             }
             files.push(FileEntry { path, size, digest: r.array()? });
         }
+        let n = r.u16()? as usize;
+        if n > MAX_EXPORTS {
+            return Err(Error::BadValue("too many exports in a resource"));
+        }
+        let mut exports = Vec::with_capacity(n);
+        for _ in 0..n {
+            let name = r.str(MAX_EXPORT_NAME)?;
+            if name.is_empty() || name.chars().any(char::is_control) {
+                return Err(Error::BadValue("export name"));
+            }
+            exports.push(name);
+        }
         if r.remaining() != 0 {
             return Err(Error::BadValue("bytes after a file list"));
         }
-        Ok(Self { files })
+        Ok(Self { files, exports })
     }
 }
 
@@ -141,10 +170,11 @@ pub enum DataHead {
 
 pub(crate) fn encode(ev: &Event, w: &mut Writer) {
     match ev {
-        Event::ResourceStart { name, list, size } => {
+        Event::ResourceStart { name, list, size, more } => {
             w.str(name, MAX_RESOURCE_NAME);
             w.bytes(list);
             w.u32(*size);
+            w.u8(u8::from(*more));
         }
         Event::ResourceStop { name } => w.str(name, MAX_RESOURCE_NAME),
         Event::ResourceWant { digests } => {
@@ -188,7 +218,12 @@ pub(crate) fn decode(kind: u8, r: &mut Reader) -> Result<Event> {
             if size as usize > MAX_BLOB {
                 return Err(Error::BadValue("file list too large"));
             }
-            Event::ResourceStart { name, list, size }
+            let more = match r.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(Error::BadValue("resource more")),
+            };
+            Event::ResourceStart { name, list, size, more }
         }
         35 => Event::ResourceStop { name: name(r)? },
         36 => {
@@ -315,7 +350,8 @@ mod tests {
     #[test]
     fn events_round_trip() {
         for ev in [
-            Event::ResourceStart { name: "hello".into(), list: [7; 32], size: 99 },
+            Event::ResourceStart { name: "hello".into(), list: [7; 32], size: 99, more: false },
+            Event::ResourceStart { name: "hello".into(), list: [7; 32], size: 99, more: true },
             Event::ResourceStop { name: "hello".into() },
             Event::ResourceWant { digests: vec![[1; 32], [2; 32]] },
             Event::ResourceData { head: DataHead::First { digest: [3; 32], size: 5 }, data: b"abc".to_vec() },
@@ -335,12 +371,12 @@ mod tests {
         }
         assert!(valid_file_path("client/main.lua"));
         let mut w = Writer::default();
-        Event::ResourceStart { name: "a/b".into(), list: [0; 32], size: 1 }.encode(&mut w);
+        Event::ResourceStart { name: "a/b".into(), list: [0; 32], size: 1, more: false }.encode(&mut w);
         assert!(Event::decode(&mut Reader::new(&w.buf)).is_err());
         let mut w = Writer::default();
         Event::ResourceData { head: DataHead::First { digest: [0; 32], size: MAX_BLOB as u32 + 1 }, data: vec![] }.encode(&mut w);
         assert!(Event::decode(&mut Reader::new(&w.buf)).is_err());
-        let list = FileList { files: vec![FileEntry { path: "../x.lua".into(), size: 1, digest: [0; 32] }] };
+        let list = FileList { files: vec![FileEntry { path: "../x.lua".into(), size: 1, digest: [0; 32] }], exports: vec![] };
         assert!(FileList::decode(&list.encode()).is_err());
     }
 
@@ -379,5 +415,19 @@ mod tests {
     fn file_lists_round_trip() {
         let l = FileList::of(&[("shared.lua".into(), b"x=1".to_vec()), ("client/main.lua".into(), b"print(x)".to_vec())]);
         assert_eq!(FileList::decode(&l.encode()).unwrap(), l);
+        let l = l.with_exports(vec!["getCar".into(), "set car".into()]);
+        assert_eq!(FileList::decode(&l.encode()).unwrap(), l);
+        for bad in [vec![String::new()], vec!["a\n".into()]] {
+            assert!(FileList::decode(&l.clone().with_exports(bad).encode()).is_err());
+        }
+        let mut many = FileList::default().encode();
+        many.truncate(2);
+        many.extend((MAX_EXPORTS as u16 + 1).to_le_bytes());
+        assert!(FileList::decode(&many).is_err());
+        // Any cut is refused.
+        let whole = l.encode();
+        for n in 0..whole.len() {
+            assert!(FileList::decode(&whole[..n]).is_err(), "{n}");
+        }
     }
 }

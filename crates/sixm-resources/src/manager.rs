@@ -129,6 +129,9 @@ pub trait Runtime {
         Err("runtime cannot start prepared scripts".into())
     }
 
+    /// The names of every resource the latest scan found, running or not. Default: ignored.
+    fn found(&mut self, _names: Vec<String>) {}
+
     /// A convar was set (`set`, `setr`, `sets`), so scripts read the new value with
     /// `GetConvar`. Default: ignored.
     fn convar(&mut self, _name: &str, _value: &str) {}
@@ -368,7 +371,13 @@ pub struct Manager<R: Runtime> {
 impl<R: Runtime> Manager<R> {
     /// Scans `root` once. Nothing is started.
     pub fn new(root: &Path, runtime: R) -> Self {
-        Self { root: root.to_path_buf(), scan: discover(root), running: BTreeMap::new(), next_seq: 0, runtime, over_limit: BTreeSet::new(), by_script: false }
+        let mut m = Self { root: root.to_path_buf(), scan: discover(root), running: BTreeMap::new(), next_seq: 0, runtime, over_limit: BTreeSet::new(), by_script: false };
+        m.tell_found();
+        m
+    }
+
+    fn tell_found(&mut self) {
+        self.runtime.found(self.scan.resources.iter().map(|r| r.name.clone()).collect());
     }
 
     /// The latest scan, including its diagnostics.
@@ -532,6 +541,7 @@ impl<R: Runtime> Manager<R> {
             .collect();
         let errors = new.errors().count();
         self.scan = new;
+        self.tell_found();
         ev.push(Event::Refreshed { added, removed, changed, errors });
     }
 

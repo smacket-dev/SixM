@@ -1643,7 +1643,10 @@ impl Server {
             return;
         }
         // SixM v0.5: bans and the allowlist, by the identifiers this join would have.
-        let identifiers = vec![sixm_identifier(&self.scope, &key), format!("ip:{}", from.ip())];
+        // `license:` is the same key under the type FiveM scripts look players up by; it is not a Rockstar licence.
+        let sixm = sixm_identifier(&self.scope, &key);
+        let license = sixm.replacen("sixm:", "license:", 1);
+        let identifiers = vec![sixm, format!("ip:{}", from.ip()), license];
         let verdict = self.access.lock().map(|mut a| a.check(&identifiers).map_err(|t| (RefuseReason::Identity, t)).and_then(|()| a.hosts.check(game_host).map_err(|t| (RefuseReason::WrongBuild, t)))).unwrap_or_else(|_| Err((RefuseReason::Identity, "the server's ban list is unavailable".into())));
         if let Err((reason, text)) = verdict {
             if let Some(&id) = self.by_addr.get(&from) {
@@ -1707,7 +1710,6 @@ impl Server {
                     pl.scope = Default::default(); // SixM: new receiver has no prior samples
                     pl.far_entities.clear();
                     pl.refresh = (0, 0);
-                    pl.script_in.reset(); // SixM v0.4: a half-sent script event died with the old session
                     // SixM v0.2 (protocol 7): the new session's game starts its health revisions over; give it ours.
                     pl.fighter.rev = 0;
                     pl.orders.restart(); // SixM v0.4 (protocol 31)
@@ -1715,6 +1717,7 @@ impl Server {
                     pl.latent_out.clear();
                     pl.settling = Settling::Sending;
                     pl.bulk_broken = 0;
+                    self.script_session_reset(id); // SixM v0.4: a half-sent script event died with the old session
                     let adopted = self.net.adopt_orphans(id);
                     self.net_changes(&adopted);
                     self.health_roster(id);

@@ -61,14 +61,16 @@ tables nested more than 32 deep are refused.
 | `fx_version` | Required, once. `cerulean`, `bodacious` or `adamant`. |
 | `game`, `games` | Required. `gta6`, or `common` for resources that only use framework APIs. `gta5` and `rdr3` are refused with a hint. |
 | `author`, `description`, `version` | One string each. Setting one twice is a warning; the last value wins. |
-| `client_script(s)`, `server_script(s)`, `shared_script(s)` | `.lua` or `.js` files or globs. `.net.dll` is refused until the C# runtime in v0.7. |
+| `client_script(s)`, `server_script(s)`, `shared_script(s)` | `.lua` or `.js` files or globs. `@other/file.lua` runs a script of another resource, which becomes a dependency. |
+| `export(s)`, `server_export(s)` | Global functions of the client or server scripts that other resources may call, up to 256. `exports('name', fn)` in a script wins. |
 | `file`, `files` | Files or globs sent to players with the resource's `stream/` folder (see [assets.md](assets.md)). |
 | `ui_page` | One file, which must also be listed in `files`, or an `http://` or `https://` URL. See [Browser UI](nui.md). |
 | `loadscreen` | SixM v0.5: the same forms as `ui_page`; shown while the player joins ([Browser UI](nui.md)). |
 | `loadscreen_manual_shutdown` | `'yes'` keeps the loading screen until `ShutdownLoadingScreenNui()`. |
 | `this_is_a_map` | `'yes'` or `'no'`. Accepted for FiveM resources; map files load with the rest of `stream/` ([add-ons](addons.md)). |
 | `dependency`, `dependencies` | Resource names. Missing dependencies and cycles block the resource and everything that needs it. |
-| `lua54` | Warning only. It is deprecated in FiveM, and all Lua will be 5.4. |
+| `lua54` | Warning only. It is deprecated in FiveM, and all Lua is 5.4. |
+| `use_experimental_fxv2_oal` | Accepted; there is nothing to switch. |
 | Any other key | Custom metadata, as in FiveM: `pizza_topping 'pineapple'`. A table argument is stored as JSON under `<key>_extra`. |
 
 All values are also kept as metadata in source order, with plural keys stored under the
@@ -77,8 +79,8 @@ singular name (`client_scripts` becomes `client_script`), ready for a later
 
 ### Paths and globs
 
-Paths are relative to the resource folder; `\` is treated as `/`. Absolute paths, `..`,
-and `@resource/file` references to other resources are refused. Files must exist and stay
+Paths are relative to the resource folder; `\` is treated as `/`. Absolute paths and `..`
+are refused, and `@resource/file` references to other resources work in script lines only. Files must exist and stay
 inside the resource folder after links are followed. Globs follow the manifest page:
 `*.lua` matches the resource folder only, `dir/*.lua` matches `dir` only, and `**/*.lua`
 or `**.lua` match recursively. A glob that matches nothing is a warning. Globs do not
@@ -91,16 +93,15 @@ resource never starts with part of its behaviour silently missing.
 
 | Directive | Why |
 | --- | --- |
-| `export(s)`, `server_export(s)` | Register exports from script code with `exports('name', fn)` instead. |
 | `provide` | Resource aliasing is not supported yet. |
 | `data_file(s)`, `replace_level_meta`, `before_level_meta`, `after_level_meta` | The game can't add data files or level metadata. [Add-on files](addons.md) in `stream/` need none. |
 | `server_only` | Not supported yet. |
 | `escrow_ignore` | Asset escrow does not exist in SixM. |
-| `node_version`, `use_experimental_fxv2_oal`, `clr_disable_task_scheduler` | FiveM runtime options with no SixM equivalent yet. |
+| `node_version`, `clr_disable_task_scheduler` | FiveM runtime options with no SixM equivalent yet. |
 | `convar_category` | Not supported yet. |
 | `resource_manifest_version` | Deprecated in FiveM. Use `fx_version`. |
-| Dependency constraints such as `/server:4500` or `/onesync` | Only resource names are supported. |
-| `@other/file.lua` paths | Cross-resource file references are not supported yet. |
+| Dependency constraints such as `/gameBuild:h4` | Only resource names are supported. `/onesync`, `/server:...` and `/native:...` are a warning: they say nothing about SixM. |
+| `@other/file` in `files` or `ui_page`, or with a pattern | Only script lines may name another resource's file, one at a time. |
 
 ## Activation plan
 

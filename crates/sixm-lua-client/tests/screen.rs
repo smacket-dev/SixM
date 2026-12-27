@@ -14,7 +14,7 @@ use sixm_lua_client::{Align, Anchor, BlipAt, ClientScripts, Device, Draw, Featur
 fn deliver(c: &mut ClientScripts, name: &str, file: &str, src: &str) {
     let files = vec![(file.to_string(), src.as_bytes().to_vec())];
     let list = FileList::of(&files).encode();
-    c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: name.into(), list: resource::digest(&list), size: list.len() as u32 }));
+    c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: name.into(), list: resource::digest(&list), size: list.len() as u32, more: false }));
     for blob in [&list, &files[0].1] {
         for ev in resource::split(blob) {
             c.on_link_event(&LinkEvent::Event(ev));
@@ -249,4 +249,38 @@ fn the_same_helpers_from_javascript() {
     assert_eq!(&log[1..], ["[js] true 3", "[js] boost"], "{log:#?}");
     assert!(matches!(&host.borrow().drawn[..], [Draw::Text { text, .. }] if text == "hello"));
     assert_eq!(c.key_mappings()[0].command, "+boost");
+}
+
+#[test]
+fn the_screen_fades_out_and_in_and_comes_back_when_its_resource_stops() {
+    let (mut c, host) = setup();
+    deliver(&mut c, "doors", "c.lua", r#"
+        CreateThread(function()
+            print(IsScreenFadedIn(), IsScreenFadedOut())
+            DoScreenFadeOut(100)
+            while not IsScreenFadedOut() do Wait(0) end
+            print('dark', IsScreenFadingOut(), IsScreenFadedIn())
+            DoScreenFadeIn(100)
+            print(IsScreenFadingIn(), IsScreenFadedIn())
+            while not IsScreenFadedIn() do Wait(0) end
+            DoScreenFadeOut(0)
+        end)
+    "#);
+    let black = |host: &Rc<RefCell<MockHost>>| match host.borrow().drawn.last() {
+        Some(Draw::Rect { at: Anchor::Screen([0.5, 0.5]), size: [1.0, 1.0], rgba: [0, 0, 0, a] }) => *a,
+        None => 0,
+        other => panic!("{other:?}"),
+    };
+    let mut t = 0;
+    let mut most = Vec::new();
+    for _ in 0..60 {
+        run(&mut c, &mut t, 1);
+        most.push(black(&host));
+    }
+    assert!(most.iter().any(|a| (50..200).contains(a)), "{most:?}");
+    assert_eq!(most.last(), Some(&255));
+    assert_eq!(c.take_log()[1..], ["[doors] true\tfalse", "[doors] dark\tfalse\tfalse", "[doors] true\tfalse"]);
+    c.on_link_event(&LinkEvent::Event(Event::ResourceStop { name: "doors".into() }));
+    run(&mut c, &mut t, 1);
+    assert_eq!(black(&host), 0);
 }

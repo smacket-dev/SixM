@@ -17,6 +17,12 @@ function TriggerLatentServerEvent(name, bps, ...)
     return N.trigger_latent_server(tostring(name), bps, ...)
 end
 
+-- The same with arguments packed before (msgpack.pack_args).
+function TriggerServerEventInternal(name, data, length) N.trigger_server(tostring(name), H.packed(data, length)) end
+function TriggerLatentServerEventInternal(name, data, length, bps)
+    return N.trigger_latent_server(tostring(name), bps, H.packed(data, length))
+end
+
 -- Players.
 function PlayerId() return N.me() end
 function GetPlayerServerId(player) return N.server_id(player) end
@@ -168,12 +174,28 @@ function IsEntityAVehicle(entity) return N.kind(entity) == VEHICLE end
 function IsEntityAnObject(entity) return N.kind(entity) == OBJECT end
 function IsEntityDead(entity) return N.exists(entity) and N.health(entity) <= 0 end
 function IsPedDeadOrDying(ped, _p1) return IsEntityDead(ped) end
+function IsPedFatallyInjured(ped) return IsEntityDead(ped) end
 function IsPedInAnyVehicle(ped, _atGetIn)
     local sits = N.seat_of(ped)
     return sits
 end
 function IsPedInVehicle(ped, vehicle, _atGetIn) return vehicle ~= 0 and N.vehicle_of(ped) == vehicle end
 function GetVehiclePedIsIn(ped, _lastVehicle) return N.vehicle_of(ped) end
+function GetVehiclePedIsUsing(ped) return N.vehicle_of(ped) end
+function IsPedOnFoot(ped) return N.exists(ped) and not IsPedInAnyVehicle(ped, false) end
+-- The player in that seat (-1 is the driver's), or 0: NPCs' seats aren't known.
+function GetPedInVehicleSeat(vehicle, seat)
+    if vehicle == 0 then return 0 end
+    for _, player in ipairs(GetActivePlayers()) do
+        local ped = GetPlayerPed(player)
+        local _, inside, at = N.seat_of(ped)
+        if inside == vehicle and at == seat then return ped end
+    end
+    return 0
+end
+-- SixM hears of a vehicle once the ped sits in it, so nobody is ever seen on the way in.
+function GetVehiclePedIsTryingToEnter(_ped) return 0 end
+function GetSeatPedIsTryingToEnter(_ped) return -3 end
 function SetEntityAsMissionEntity(_entity, _p1, _p2) end
 function SetEntityAsNoLongerNeeded(_entity) end
 
@@ -185,6 +207,8 @@ function RemoveWeaponFromPed(ped, weapon) N.remove_weapon(ped, weapon) end
 function RemoveAllPedWeapons(ped, _p1) N.remove_all_weapons(ped) end
 function HasPedGotWeapon(ped, weapon, _p2) return N.has_weapon(ped, weapon) end
 GetSelectedPedWeapon = N.weapon
+-- This player's own; 0 for other peds.
+function GetAmmoInPedWeapon(ped, weapon) return N.ammo(ped, weapon) end
 function GetCurrentPedWeapon(ped, _p1)
     local w = N.weapon(ped)
     return w ~= N.hash('WEAPON_UNARMED'), w
@@ -519,20 +543,38 @@ function RegisterKeyMapping(commandString, description, defaultMapper, defaultPa
     N.key_mapping(tostring(commandString), description, tostring(defaultMapper), defaultParameter)
 end
 
--- FiveM's numbered controls, by the key each has on a PC keyboard (crates/sixm-lua-client/src/controls.rs). SixM can't
--- take controls away from the game, so the "disabled" ones read the same.
-function IsControlPressed(_, control) return (N.control(control)) end
-function IsControlJustPressed(_, control)
+-- FiveM's numbered controls, by the key each has on a PC keyboard (crates/sixm-lua-client/src/controls.rs). One turned
+-- off in this frame counts as up; the "Disabled" ones read the key all the same.
+function IsDisabledControlPressed(_, control) return (N.control(control)) end
+function IsDisabledControlJustPressed(_, control)
     local now, before = N.control(control)
     return now and not before
 end
-function IsControlReleased(_, control) return not N.control(control) end
-function IsControlJustReleased(_, control)
+function IsDisabledControlReleased(_, control) return not N.control(control) end
+function IsDisabledControlJustReleased(_, control)
     local now, before = N.control(control)
     return before and not now
 end
-IsDisabledControlPressed, IsDisabledControlJustPressed = IsControlPressed, IsControlJustPressed
-IsDisabledControlReleased, IsDisabledControlJustReleased = IsControlReleased, IsControlJustReleased
+function IsControlPressed(_, control) return not N.control_off(control) and (N.control(control)) end
+function IsControlJustPressed(_, control) return not N.control_off(control) and IsDisabledControlJustPressed(0, control) end
+function IsControlReleased(_, control) return N.control_off(control) or not N.control(control) end
+function IsControlJustReleased(_, control) return not N.control_off(control) and IsDisabledControlJustReleased(0, control) end
+function IsControlEnabled(_, control) return not N.control_off(control) end
+
+-- Off for this frame only, as in FiveM: call them every frame for as long as the control is to stay off.
+function DisableControlAction(padIndex, control, disableRelatedActions)
+    N.disable_control(padIndex or 0, control, true, disableRelatedActions ~= false)
+end
+function EnableControlAction(padIndex, control, _enableRelatedActions) N.disable_control(padIndex or 0, control, false, true) end
+function DisableAllControlActions(padIndex) N.disable_all_controls(padIndex or 0) end
+
+-- The screen to black and back over some milliseconds; drawn by SixM.
+function DoScreenFadeOut(duration) N.fade(true, duration) end
+function DoScreenFadeIn(duration) N.fade(false, duration) end
+function IsScreenFadedOut() local out, done = N.fade_state() return out and done end
+function IsScreenFadingOut() local out, done = N.fade_state() return out and not done end
+function IsScreenFadedIn() local out, done = N.fade_state() return not out and done end
+function IsScreenFadingIn() local out, done = N.fade_state() return not out and not done end
 
 -- SixM: a line in the game's chat box, seen by this player only.
 SixM = SixM or {}
@@ -666,6 +708,58 @@ function SendLoadingScreenMessage(jsonString) return N.nui_send_raw('SendLoading
 -- SixM extension. nil when this resource has no active loading page.
 function SixMIsLoadingScreenReady() return N.nui_loadscreen_ready() end
 function ShutdownLoadingScreenNui() N.nui_loadscreen_done() end
+-- The game's own loading screen is over before scripts run.
+function ShutdownLoadingScreen() end
+
+-- Nothing to ask for: SetEntityCoords moves the player by the game's long teleport, which loads the place itself.
+function RequestCollisionAtCoord(_x, _y, _z) end
+function HasCollisionLoadedAroundEntity(entity) return N.exists(entity) end
+function HaveAllStreamingRequestsCompleted(ped) return N.exists(ped) end
+function NetworkSetLocalPlayerSyncLookAt(_toggle) end
+-- Moves the player there. The game brings a dead player back by itself (docs/sixm/stock-resources.md).
+function NetworkResurrectLocalPlayer(x, y, z, heading, ...)
+    local ped = PlayerPedId()
+    SetEntityCoordsNoOffset(ped, x, y, z, false, false, false)
+    SetEntityHeading(ped, heading or 0.0)
+end
+-- Without control: every control of the player is off (DisableAllControlActions) until it is given back, or until the
+-- resource stops.
+do
+    local off, running = false, false
+    function SetPlayerControl(_player, toggle, _flags)
+        off = not toggle
+        if not off or running then return end
+        running = true
+        CreateThread(function()
+            while off do
+                DisableAllControlActions(0)
+                Wait(0)
+            end
+            running = false
+        end)
+    end
+    function IsPlayerControlOn(_player) return not off end
+end
+-- Not read from the game yet: never in the pause menu, never under a parachute.
+function IsPauseMenuActive() return false end
+function GetPedParachuteState(_ped) return -1 end
+
+-- Settings the big frameworks make as they load, with no known counterpart in GTA VI or none used yet: here so that
+-- the rest of their code runs. Each says once that it does nothing.
+for _, name in ipairs({
+    'SetEntityCollision', 'SetHudComponentSize', 'SetHudComponentPosition', 'DisplayAmmoThisFrame', 'SetAudioFlag',
+    'SetUserRadioControlEnabled', 'SetVehRadioStation', 'SetPlayerTargetingMode', 'SetPlayerHealthRechargeMultiplier',
+    'SetPedConfigFlag', 'ToggleUsePickupsForPlayer', 'DisablePlayerVehicleRewards',
+    'SetDefaultVehicleNumberPlateTextPattern', 'SetAmbientVehicleRangeMultiplierThisFrame', 'SetRichPresence',
+    'SetDiscordAppId', 'SetDiscordRichPresenceAsset', 'SetDiscordRichPresenceAssetText', 'SetDiscordRichPresenceAction',
+}) do
+    local told = false
+    _G[name] = function()
+        if told then return end
+        told = true
+        print(name .. ' does nothing in SixM yet')
+    end
+end
 -- In-world pages, as FiveM's DUI (crates/sixm-nui/src/dui.rs): a page of its own size that shows on a runtime
 -- texture. They close when the resource stops. 0 and '' stand for a page that couldn't open (it's in the log).
 function CreateDui(url, width, height) return N.dui_create(tostring(url), width, height) end
@@ -809,3 +903,19 @@ H.flatten(_G, [[
     AddBlipForRadius SetBlipCoords GetInteriorAtCoords AddDoorToSystem SetDrawOrigin DrawMarker
     GetScreenCoordFromWorldCoord World3dToScreen2d TaskStartScenarioAtPosition AttachEntityToEntity DrawSpritePoly DrawTexturedPoly
 ]])
+
+-- Which side a shared script runs on, and the game's name.
+function IsDuplicityVersion() return false end
+function GetGameName() return 'gta6' end
+
+-- In SixM the server decides who can hurt whom (docs/sixm/routing-buckets.md), so these leave it as it is.
+do
+    local told = false
+    local function server_decides(name)
+        if told then return end
+        told = true
+        print(name .. ' does nothing in SixM: the server decides whether players can hurt each other')
+    end
+    function NetworkSetFriendlyFireOption(_toggle) server_decides('NetworkSetFriendlyFireOption') end
+    function SetCanAttackFriendly(_ped, _toggle, _p2) server_decides('SetCanAttackFriendly') end
+end

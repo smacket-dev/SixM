@@ -29,6 +29,9 @@ reason as a script error line and return `nil` or `false` for:
 any resource write into any other), and a refused path is logged instead of failing silently.
 Client scripts can't save files.
 
+A client's scripts start once all the files their resource delivers are there, so a script can read them as it loads. If the
+download makes no progress for 30 seconds, the scripts start without them and the log says so.
+
 ## Delivery
 
 The server lists the files of its running resources in a manifest whenever a resource starts,

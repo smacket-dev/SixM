@@ -8,6 +8,7 @@ use sixm_lua_core::mlua::{self, Lua, Table, Value};
 use sixm_lua_core::script_error as lua_err;
 
 use super::{entity, num, Ctx};
+use crate::controls;
 use crate::host::{Align, Anchor, Blip, BlipAt, BlipInfo, Draw, Feature, HostError, Marker, TextStyle, FIRST_BLIP};
 
 /// Draw calls all resources may make in one tick; more are dropped (and logged once).
@@ -341,6 +342,31 @@ pub(super) fn natives(cx: &Rc<Ctx>, lua: &Lua, n: &Table) -> mlua::Result<()> {
             c.res.log(false, format!("control {} has no key in SixM, so it is never pressed (RegisterKeyMapping can bind any key)", control as i64));
         }
         Ok(state.unwrap_or_default())
+    })?)?;
+    // SixM v0.4: controls taken from the game for a frame.
+    let c = cx.clone();
+    n.set("control_off", lua.create_function(move |_, control: f64| Ok(c.get()?.blocked.borrow().is_off(control as i64)))?)?;
+    let c = cx.clone();
+    n.set("disable_control", lua.create_function(move |_, (pad, control, disable, related): (f64, f64, bool, bool)| {
+        let (side, pad, control) = (c.get()?, pad as i64, control as i64);
+        if disable {
+            side.blocked.borrow_mut().disable(c.res.name(), pad, control, related);
+        } else {
+            side.blocked.borrow_mut().enable(c.res.name(), pad, control);
+        }
+        let native = if disable { "DisableControlAction" } else { "EnableControlAction" };
+        if c.host(native, |h| h.feature(Feature::Controls).map_err(HostError::Unsupported))?.is_some()
+            && controls::action(control).is_none()
+            && side.keys_said.borrow_mut().insert(format!("action:{control}"))
+        {
+            c.res.log(false, format!("control {control} has no known action in GTA VI: {native} hides it from scripts, but the game keeps it"));
+        }
+        Ok(())
+    })?)?;
+    let c = cx.clone();
+    n.set("disable_all_controls", lua.create_function(move |_, pad: f64| {
+        c.get()?.blocked.borrow_mut().disable_all(c.res.name(), pad as i64);
+        c.host("DisableAllControlActions", |h| h.feature(Feature::Controls).map_err(HostError::Unsupported)).map(|_| ())
     })?)?;
     let c = cx.clone();
     n.set("key_label", lua.create_function(move |_, hash: i64| Ok(c.get()?.keys.borrow().label_for_hash(hash as u32)))?)?;

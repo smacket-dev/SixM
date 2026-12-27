@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use revived_net::latent::{LatentReceiver, LatentSender};
-use revived_net::proto::netevent::{split, ChunkHead, LatentPart, SendError, MAX_EVENT_PAYLOAD};
+use revived_net::proto::netevent::{split, unpack_event, Arg, FUNC_CALL_EVENT, FUNC_REPLY_EVENT, FUNC_RESET_EVENT, ChunkHead, LatentPart, SendError, MAX_EVENT_PAYLOAD};
 use sixm_lua::LatentProgress;
 
 use crate::combat::Bucket;
@@ -111,6 +111,9 @@ pub struct Inbound {
     bytes: Bucket,
     /// Dropping the rest of an event that went over budget.
     skipping: bool,
+    /// SixM v0.4 (protocol 33): answers this player still owes to calls of its functions. They come because the server
+    /// asked, so they are outside the budgets.
+    answers: u32,
     /// SixM v0.4 (protocol 21): latent events on the way in, and their budgets.
     latent: LatentReceiver,
     latent_starts: Bucket,
@@ -119,7 +122,7 @@ pub struct Inbound {
 
 impl Default for Inbound {
     fn default() -> Self {
-        Self { rx: Default::default(), events: Bucket::new(EVENT_BURST), bytes: Bucket::new(BYTE_BURST), skipping: false, latent: LatentReceiver::from_client(), latent_starts: Bucket::new(LATENT_START_BURST), latent_bytes: Bucket::new(LATENT_BYTE_BURST) }
+        Self { rx: Default::default(), events: Bucket::new(EVENT_BURST), bytes: Bucket::new(BYTE_BURST), skipping: false, answers: 0, latent: LatentReceiver::from_client(), latent_starts: Bucket::new(LATENT_START_BURST), latent_bytes: Bucket::new(LATENT_BYTE_BURST) }
     }
 }
 
@@ -128,6 +131,7 @@ impl Inbound {
     pub fn reset(&mut self) {
         self.rx.reset();
         self.skipping = false;
+        self.answers = 0;
         self.latent.reset();
     }
 
@@ -150,7 +154,11 @@ impl Inbound {
 
     /// One chunk. Returns the whole event once it's in; counts what it drops in `stats`.
     fn push(&mut self, head: ChunkHead, data: Vec<u8>, now_us: u64, stats: &mut ScriptEventStats) -> Option<(String, Vec<u8>)> {
-        if let ChunkHead::First { total, .. } = &head {
+        let answer = matches!(&head, ChunkHead::First { name, .. } if name == FUNC_REPLY_EVENT) && self.answers > 0;
+        if answer {
+            self.skipping = false;
+            self.answers -= 1;
+        } else if let ChunkHead::First { total, .. } = &head {
             self.skipping = false;
             // The whole event's bytes are charged up front, so a big event is refused before it is buffered.
             let cost = (*total as usize).max(1) as f64;
@@ -192,12 +200,25 @@ impl Server {
             self.flag(id, crate::anticheat::Check::Events, "sent network event chunks that don't fit together".into(), now_us);
         }
         if let Some((name, payload)) = whole {
+            if name == FUNC_RESET_EVENT {
+                self.script_stats.broken += 1;
+                self.flag(id, crate::anticheat::Check::Events, format!("sent {name:?}, which only the server uses"), now_us);
+                return;
+            }
             if self.script_events.len() >= MAX_QUEUED_IN {
                 self.script_stats.rate_dropped += 1;
                 return;
             }
             self.script_stats.received += 1;
             self.script_events.push(ScriptEventIn { source: id, bucket: self.bucket_id, name, payload });
+        }
+    }
+
+    /// SixM v0.4 (protocol 33): player `id` starts a new session here: what it sent before this belongs to the last one.
+    pub(crate) fn script_session_reset(&mut self, id: u8) {
+        if let Some(p) = self.players.get_mut(&id) {
+            p.script_in.reset();
+            self.script_events.push(ScriptEventIn { source: id, bucket: self.bucket_id, name: FUNC_RESET_EVENT.into(), payload: Vec::new() });
         }
     }
 
@@ -248,9 +269,14 @@ impl Server {
     /// in [`Server::latent_progress`] and [`Server::cancel_latent`] and must be unused. Players who join later
     /// don't get it; one who leaves or starts a new session loses the rest. Returns how many players get it.
     pub fn trigger_latent_client_event(&mut self, target: EventTarget, id: u32, name: &str, payload: Vec<u8>, bps: u32) -> Result<usize, SendError> {
+        self.send_latent_client_event(target, id, name, payload, bps).map(|to| to.len())
+    }
+
+    /// [`Self::trigger_latent_client_event`], returning which players get it.
+    pub fn send_latent_client_event(&mut self, target: EventTarget, id: u32, name: &str, payload: Vec<u8>, bps: u32) -> Result<Vec<u8>, SendError> {
         LatentSender::check(name, payload.len())?;
         let payload: Arc<[u8]> = payload.into();
-        let mut queued = 0;
+        let mut queued = Vec::new();
         self.each_world(|bucket, w| {
             for p in w.players.values_mut() {
                 let meant = match target {
@@ -260,11 +286,11 @@ impl Server {
                 };
                 if meant && p.latent_out.push(id, name, payload.clone(), bps).is_ok() {
                     w.script_stats.latent_queued += 1;
-                    queued += 1;
+                    queued.push(p.id);
                 }
             }
         });
-        if queued == 0 && matches!(target, EventTarget::Player(_)) {
+        if queued.is_empty() && matches!(target, EventTarget::Player(_)) {
             return Err(SendError::NoTarget);
         }
         Ok(queued)
@@ -303,8 +329,15 @@ impl Server {
     /// there is no such player or too much is still waiting for it (for `All` and `Bucket` such players are
     /// skipped and counted in `backlog_dropped`).
     pub fn trigger_client_event(&mut self, target: EventTarget, name: &str, payload: &[u8]) -> Result<usize, SendError> {
+        self.send_client_event(target, name, payload).map(|to| to.len())
+    }
+
+    /// [`Self::trigger_client_event`], returning which players it was queued for.
+    pub fn send_client_event(&mut self, target: EventTarget, name: &str, payload: &[u8]) -> Result<Vec<u8>, SendError> {
         let chunks = split(name, payload)?;
-        let mut sent = 0;
+        // A call numbered 0 wants no answer.
+        let calls = name == FUNC_CALL_EVENT && !matches!(unpack_event(payload).as_deref(), Ok([_, Arg::Int(0), ..]));
+        let mut sent = Vec::new();
         let mut full = false;
         let root_bucket = self.bucket_id;
         let mut send = |w: &mut Server, only: Option<u8>| {
@@ -317,8 +350,11 @@ impl Server {
                 for c in &chunks {
                     p.conn.send_event(c.clone());
                 }
+                if calls {
+                    p.script_in.answers = p.script_in.answers.saturating_add(1);
+                }
                 w.script_stats.sent += 1;
-                sent += 1;
+                sent.push(p.id);
             }
         };
         match target {

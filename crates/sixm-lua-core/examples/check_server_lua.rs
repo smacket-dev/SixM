@@ -64,7 +64,8 @@ fn check(root: &Path, target: &str) -> Result<usize, String> {
 }
 
 fn compile(lua: &Lua, data: &[u8], ordinal: usize) -> Result<(), String> {
-    lua.load(data).set_name("=sixm-offline-syntax").set_mode(ChunkMode::Text)
+    let plain = sixm_lua_core::dialect::plain(data);
+    lua.load(&plain[..]).set_name("=sixm-offline-syntax").set_mode(ChunkMode::Text)
         .into_function().map(|_| ()).map_err(|error| match error {
             Error::SyntaxError { .. } => format!("Lua syntax rejected at entrypoint {ordinal}"),
             _ => format!("Lua compiler could not check entrypoint {ordinal}"),

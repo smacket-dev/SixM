@@ -124,23 +124,106 @@ exports = {}
 Citizen = {}
 ---@param fn fun()
 function Citizen.CreateThread(fn) end
+---As CreateThread, but the thread runs up to its first Wait before this returns.
+---@param fn fun()
+function Citizen.CreateThreadNow(fn) end
 ---Pauses the calling thread (0: until the next tick).
 ---@param ms number
 function Citizen.Wait(ms) end
 ---@param ms number
 ---@param fn fun()
+---@return integer id for ClearTimeout
 function Citizen.SetTimeout(ms, fn) end
+---@param id integer
+function Citizen.ClearTimeout(id) end
+---Pauses the calling thread until the promise is settled. Returns its value, or raises its reason.
+---@param p SixMPromise
+---@return any
+function Citizen.Await(p) end
 ---@param text string
 function Citizen.Trace(text) end
 
 ---@param fn fun()
 function CreateThread(fn) end
+---As CreateThread, but the thread runs up to its first Wait before this returns.
+---@param fn fun()
+function CreateThreadNow(fn) end
 ---Pauses the calling thread (0: until the next tick).
 ---@param ms number
 function Wait(ms) end
 ---@param ms number
 ---@param fn fun()
+---@return integer id for ClearTimeout
 function SetTimeout(ms, fn) end
+---@param id integer
+function ClearTimeout(id) end
+
+---A value that comes later: what calling a function of the other side gives.
+---@class SixMPromise
+---@field state integer 0 until it is settled, then 3 (resolved) or 4 (rejected)
+---@field value any
+local SixMPromise = {}
+---@param value? any
+---@return SixMPromise
+function SixMPromise:resolve(value) end
+---@param reason? any
+---@return SixMPromise
+function SixMPromise:reject(reason) end
+---@param done? fun(value: any): any
+---@param failed? fun(reason: any): any
+---@return SixMPromise
+function SixMPromise:next(done, failed) end
+
+promise = {}
+---@return SixMPromise
+function promise.new() end
+---@param list SixMPromise[]
+---@return SixMPromise
+function promise.all(list) end
+---@param list SixMPromise[]
+---@return SixMPromise
+function promise.first(list) end
+---@param list any[]
+---@param fn fun(item: any): SixMPromise
+---@return SixMPromise
+function promise.map(list, fn) end
+
+---The hash of a name, as GetHashKey. FiveM's `name` in backticks gives the same number.
+---@param name string
+---@return integer
+function joaat(name) end
+---MessagePack, as events carry it. Functions can't be packed.
+msgpack = {}
+---@param value any
+---@return string
+function msgpack.pack(value) end
+---An event's arguments, for TriggerClientEventInternal and the like.
+---@param ... any
+---@return string
+function msgpack.pack_args(...) end
+---@param data string
+---@return any
+function msgpack.unpack(data) end
+---TriggerEvent with arguments from msgpack.pack_args.
+---@param eventName string
+---@param data string
+---@param length? integer
+function TriggerEventInternal(eventName, data, length) end
+---A copy of the table and its metatable; tables in it stay shared.
+---@generic T: table
+---@param t T
+---@return T
+function table.clone(t) end
+---Empties the table.
+---@generic T: table
+---@param t T
+---@return T
+function table.wipe(t) end
+---An empty table (Lua makes room as it fills).
+---@return table
+function table.create(items, pairs) end
+---@return 'empty'|'array'|'hash'|'mixed'|nil
+function table.type(t) end
 
 ---@class SixMEventHandler
 ---@field name string

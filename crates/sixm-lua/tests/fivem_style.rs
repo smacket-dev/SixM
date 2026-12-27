@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use sixm_lua::{Limits, LuaRuntime, WorldOp};
-use sixm_resources::Manager;
+use revived_proto::netevent::{pack, unpack_event, Arg, FUNC_CALL_EVENT, FUNC_REPLY_EVENT};
+use sixm_lua::{ClientEvent, ClientEventTarget, Limits, LuaRuntime, WorldOp};
+use sixm_resources::{Manager, Runtime};
 
 /// A fresh resources folder. Each resource is (name, [(file, text)]); `fxmanifest.lua` is
 /// written from `manifest_extra`, listing every other file as a server script.
@@ -335,15 +336,13 @@ fn a_callback_may_wait_and_still_do_its_work() {
     let mut m = started(&[
         ("svc", "a.lua", "exports('run', function(cb) return cb(1) end)"),
         ("lua", "b.lua", "print('got', exports.svc:run(function(n) Wait(50) print('lua waited', n) return n end))"),
-        ("js", "c.js", "console.log('got', exports.svc.run(async (n) => { await Wait(50); console.log('js waited', n); return n; }));"),
+        ("js", "c.js", "exports.svc.run(async (n) => { await Wait(50); console.log('js waited', n); return n; }).then((n) => console.log('got', n));"),
     ]);
-    let got = log(&mut m);
-    assert_eq!(got.len(), 2, "{got:?}");
-    assert!(got[0].starts_with("lua: got") && got[1].starts_with("js: got"), "{got:?}");
+    assert_eq!(log(&mut m), Vec::<String>::new(), "everyone up to the first caller waits");
     m.runtime_mut().tick(50);
     let mut out = log(&mut m);
     out.sort();
-    assert_eq!(out, ["js: js waited 1", "lua: lua waited\t1"]);
+    assert_eq!(out, ["js: got 1", "js: js waited 1", "lua: got\t1", "lua: lua waited\t1"]);
 }
 
 #[test]
@@ -422,13 +421,357 @@ fn a_javascript_function_passed_many_times_is_one_reference() {
 }
 
 #[test]
-fn functions_still_cannot_go_over_the_network() {
+fn an_event_takes_functions_up_to_its_limit() {
     let mut m = started(&[
-        ("lua", "a.lua", "print(pcall(TriggerClientEvent, 'x', 1, function() end))"),
-        ("js", "b.js", "try { emitNet('x', 1, { cb: () => 1 }); } catch (e) { console.log(e.message); }"),
+        ("lua", "a.lua", "local function f() end print(pcall(TriggerClientEvent, 'x', 1, f, { cb = f }))\n\
+            local many = {} for i = 1, 257 do many[i] = function() return i end end print(pcall(TriggerClientEvent, 'x', 1, many))"),
+        ("js", "b.js", "emitNet('x', 1, { cb: () => 1 });\n\
+            try { emitNet('x', 1, Array.from({ length: 257 }, () => () => 1)); } catch (e) { console.log(e.message); }"),
     ]);
     let out = log(&mut m);
-    assert!(out[0].contains("false") && out[0].contains("function can't be passed"), "{out:?}");
-    assert!(out[1].contains("function can't be passed"), "{out:?}");
-    assert!(m.runtime_mut().take_client_events().is_empty());
+    assert_eq!(out[0], "lua: true");
+    assert!(out[1].contains("false") && out[1].contains("256"), "{out:?}");
+    assert!(out[2].contains("256"), "{out:?}");
+    assert_eq!(m.runtime_mut().take_client_events().len(), 2);
+}
+
+#[test]
+fn threads_await_promises_and_timeouts_are_cleared() {
+    let mut m = started(&[
+        ("lua", "a.lua", r#"
+            local kept = SetTimeout(50, function() print('kept') end)
+            local gone = Citizen.SetTimeout(50, function() print('never') end)
+            ClearTimeout(gone)
+            ClearTimeout(gone)
+            ClearTimeout(123456)
+            Citizen.ClearTimeout(nil)
+            assert(kept ~= gone and type(kept) == 'number')
+            CreateThread(function()
+                local p = promise.new()
+                SetTimeout(20, function() p:resolve({ cash = 5 }) p:resolve('twice') p:reject('no') end)
+                print('cash', Citizen.Await(p).cash, 'again', Citizen.Await(p).cash)
+                local bad = promise.new()
+                SetTimeout(10, function() bad:reject('no money') end)
+                print('failed', pcall(Citizen.Await, bad))
+                local chain = promise.new()
+                chain:resolve(2)
+                print('chain', Citizen.Await(chain:next(function(n) return n * 2 end):next(function(n) error('x' .. n, 0) end):next(nil, function(e) return e end)))
+                local function later(ms, v) local q = promise.new() SetTimeout(ms, function() q:resolve(v) end) return q end
+                local all = Citizen.Await(promise.all({ later(20, 'a'), later(5, 'b') }))
+                print('all', all[1], all[2], 'first', Citizen.Await(promise.first({ later(20, 'a'), later(5, 'b') })))
+                local mapped = Citizen.Await(promise.map({ 1, 2 }, function(n) return later(5, n * 10) end))
+                print('map', mapped[1], mapped[2])
+            end)
+            -- A thread that waits for good costs nothing, and others go on.
+            CreateThread(function() Citizen.Await(promise.new()) print('never') end)
+            print('not a promise', pcall(Citizen.Await, 5))
+        "#),
+        ("js", "b.js", r#"
+            const t = setTimeout(() => console.log('never'), 10);
+            clearTimeout(t);
+        "#),
+    ]);
+    let mut out = log(&mut m);
+    for t in 1..=300 {
+        m.runtime_mut().tick(t);
+        out.extend(log(&mut m));
+    }
+    assert!(out[0].starts_with("lua: not a promise\tfalse") && out[0].contains("Await needs a promise"), "{out:?}");
+    assert_eq!(
+        out[1..],
+        [
+            "lua: cash\t5\tagain\t5",
+            "lua: failed\tfalse\tno money",
+            "lua: chain\tx4",
+            "lua: kept",
+            "lua: all\ta\tb\tfirst\tb",
+            "lua: map\t10\t20"
+        ]
+    );
+}
+
+#[test]
+fn manifest_lines_export_global_functions() {
+    let dir = folder(&[
+        ("lua", "server_exports { 'add', 'mine', 'late', 'none' }\nexport 'clientOnly'", &[("a.lua", r#"
+            function add(a, b) return a + b, GetInvokingResource and 'x' end
+            function clientOnly() end
+            function mine() return 'global' end
+            exports('mine', function() return 'by script' end)
+            CreateThread(function() Wait(50) function late() return 'late' end end)
+            AddEventHandler('swap', function() function add(a, b) return a * b end end)
+        "#)]),
+        ("js", "server_export 'greet'", &[("b.js", "function greet(who, cb) { return cb(`hi ${who}`); }")]),
+        ("mixed", "server_exports { 'fromLua', 'fromJs' }", &[("a.lua", "function fromLua() return 1 end"), ("b.js", "function fromJs() { return 2; }")]),
+        ("user", "", &[("c.lua", r#"
+            local function try(f, ...) local r = table.pack(pcall(f, ...)) print(r[1], (tostring(r[2]):gsub('\n.*', ''))) end
+            AddEventHandler('go', function()
+                try(function() return exports.lua:add(2, 3) end)
+                try(function() return exports.lua:mine() end)
+                try(function() return exports.lua:late() end)
+                try(function() return exports.lua:clientOnly() end)
+                try(function() return exports.js:greet('Ari', function(s) return s .. '!' end) end)
+                try(function() return exports.mixed:fromLua() + exports.mixed:fromJs() end)
+            end)
+        "#)]),
+    ]);
+    let mut m = manager(&dir, fast());
+    for r in ["lua", "js", "mixed", "user"] {
+        ensure(&mut m, r);
+    }
+    assert_eq!(
+        log(&mut m),
+        ["late", "none"].map(|n| format!("lua: the manifest exports {n}, but no script has a global function {n} yet"))
+    );
+    m.runtime_mut().trigger_event("go", vec![]);
+    let out = log(&mut m);
+    assert_eq!(out[..2], ["user: true\t5", "user: true\tby script"]);
+    assert!(out[2].contains("there is no global function late"), "{out:?}");
+    assert!(out[3].contains("No such export clientOnly"), "{out:?}");
+    assert_eq!(out[4..], ["user: true\thi Ari!", "user: true\t3"]);
+    m.runtime_mut().tick(1);
+    m.runtime_mut().tick(60);
+    m.runtime_mut().trigger_event("swap", vec![]);
+    m.runtime_mut().trigger_event("go", vec![]);
+    let out = log(&mut m);
+    assert_eq!(out[..3], ["user: true\t6", "user: true\tby script", "user: true\tlate"]);
+    // They go with their resource.
+    m.run_line("stop lua").unwrap().unwrap();
+    m.runtime_mut().trigger_event("go", vec![]);
+    assert!(log(&mut m)[0].contains("No such export add"));
+}
+
+#[test]
+fn a_library_is_loaded_from_another_resource() {
+    let dir = folder(&[
+        ("lib", "server_script 'own.lua'", &[
+            ("own.lua", "exports('version', function() return 3 end)"),
+            ("imports.lua", "Lib = { v = exports.lib:version(), who = GetCurrentResourceName() }\nfunction Lib.fail() error('from lib') end"),
+            ("more.js", "globalThis.fromLib = GetCurrentResourceName();"),
+        ]),
+        ("user", "server_scripts { '@lib/imports.lua', '@lib/more.js', 'main.lua', 'main.js' }", &[
+            ("main.lua", "print(Lib.v, Lib.who) print(pcall(Lib.fail))"),
+            ("main.js", "console.log(fromLib);"),
+        ]),
+    ]);
+    let mut m = manager(&dir, fast());
+    ensure(&mut m, "lib");
+    ensure(&mut m, "user");
+    let out = log(&mut m);
+    assert!(out[0] == "user: 3\tuser" && out[1].contains("\tlib/imports.lua:2: from lib") && out[2] == "user: user", "{out:?}");
+    // A restart reads the library again.
+    std::fs::write(dir.join("lib/imports.lua"), "Lib = { v = 'new', who = 'x', fail = function() end }").unwrap();
+    let o = m.run_line("restart user").unwrap().unwrap();
+    assert!(o.ok(), "{:?}", o.events);
+    assert_eq!(log(&mut m)[0], "user: new\tx");
+}
+
+/// A function of another resource that waits holds up the thread that called it, as in FiveM: the caller gets what it
+/// returned in the end, or its error.
+#[test]
+fn calls_into_other_resources_wait_for_the_answer() {
+    let bank = r#"
+        exports('load', function(id)
+            Wait(20)
+            return 'account ' .. id, { save = function(v) Wait(20) return 'saved ' .. v, 2 end, broken = function() Wait(5) error('no ink') end }
+        end)
+        exports('never', function() while true do Wait(1000) end end)
+    "#;
+    let script = r#"
+        exports('js', async (n) => { await Wait(10); return n * 2; });
+        exports('jsFails', async () => { await Wait(10); throw new Error('js trouble'); });
+        RegisterCommand('fromjs', async () => {
+            const [name, account] = await exports.bank.load(9);
+            console.log(name, await account.save('js'));
+            try { await account.broken(); } catch (e) { console.log('caught', e.message.includes('no ink')); }
+        });
+    "#;
+    let shop = r#"
+        exports('mine', function() Wait(5) return 'my own' end)
+        RegisterCommand('go', function()
+            local name, account = exports.bank:load(7)
+            print(name, account.save('it'))
+            local ok, err = pcall(account.broken)
+            print(ok, err:find('no ink', 1, true) ~= nil)
+            print(exports.shop:mine(), select('#', exports.shop:mine()))
+            print(exports.script:js(21), pcall(function() exports.script:jsFails() end))
+        end, false)
+        RegisterCommand('hang', function() print(pcall(function() return exports.bank:never() end)) end, false)
+    "#;
+    let dir = folder(&[("bank", "", &[("server.lua", bank)]), ("script", "", &[("server.js", script)]), ("shop", "", &[("server.lua", shop)])]);
+    let mut m = manager(&dir, Limits::default());
+    for r in ["bank", "script", "shop"] {
+        ensure(&mut m, r);
+    }
+    log(&mut m);
+    m.runtime_mut().run_command(0, "go", &[], "go").unwrap();
+    assert_eq!(log(&mut m), Vec::<String>::new());
+    ticks(&mut m, 0, 200);
+    let l = log(&mut m);
+    assert_eq!(l[..3], ["shop: account 7\tsaved it\t2", "shop: false\ttrue", "shop: my own\t1"], "{l:?}");
+    assert!(l[3].starts_with("shop: 42\tfalse\t") && l[3].contains("js trouble"), "{l:?}");
+    assert_eq!(l.len(), 4, "a caller that hears about an error decides what to log: {l:?}");
+
+    m.runtime_mut().run_command(0, "fromjs", &[], "fromjs").unwrap();
+    ticks(&mut m, 200, 400);
+    assert_eq!(log(&mut m), ["script: account 9 [\"saved js\",2]", "script: caught true"]);
+
+    // The resource it waits for stops: the caller goes on with an error.
+    m.runtime_mut().run_command(0, "hang", &[], "hang").unwrap();
+    ticks(&mut m, 400, 450);
+    assert_eq!(log(&mut m), Vec::<String>::new());
+    m.run_line("stop bank").unwrap().unwrap();
+    ticks(&mut m, 450, 460);
+    let l = log(&mut m);
+    assert!(l.iter().any(|l| l.starts_with("shop: false\t") && l.contains("export bank.never failed")), "{l:?}");
+}
+
+fn ticks(m: &mut Manager<LuaRuntime>, from: u64, to: u64) {
+    for t in (from..to).step_by(5) {
+        m.runtime_mut().tick(t);
+    }
+}
+
+#[test]
+fn packed_arguments_travel_as_the_event_itself_would() {
+    let mut m = started(&[("lib", "server.lua", "exports('add', function(a, b) return a, b end)"), ("t", "server.lua", r#"
+        local data = msgpack.pack_args(1, nil, { x = vector3(1.0, 2.0, 3.0), list = { 'a', 'b' } }, nil)
+        AddEventHandler('here', function(...)
+            local a, b, c = ...
+            print(select('#', ...), a, b, c.x.y, #c.list)
+        end)
+        TriggerEventInternal('here', data .. 'junk', #data)
+        TriggerClientEventInternal('there', -1, data, #data)
+        TriggerClientEvent('there', -1, 1, nil, { x = vector3(1.0, 2.0, 3.0), list = { 'a', 'b' } }, nil)
+        print(msgpack.unpack(msgpack.pack({ 5 }))[1], msgpack.unpack(msgpack.pack('x')), #msgpack.pack(7))
+        print(pcall(msgpack.pack, print) == false, pcall(msgpack.unpack, '\xc1') == false, pcall(msgpack.unpack, '') == false)
+        print(exports.lib['add'](nil, 1, 2), exports.lib:add(3, 4), (exports.lib.add(5, 6)))
+    "#)]);
+    let l = log(&mut m);
+    assert_eq!(l[l.len() - 4..], ["t: 4\t1\tnil\t2.0\t2", "t: 5\tx\t1", "t: true\ttrue\ttrue", "t: 1\t3\t5"]);
+    let sent = m.runtime_mut().take_client_events();
+    assert_eq!(sent.len(), 2);
+    // The order of a table's names is up to Lua.
+    let args = |i: usize| revived_proto::netevent::unpack(&sent[i].payload).unwrap();
+    assert_eq!((args(0).len(), args(0)[0].clone()), (4, args(1)[0].clone()));
+    assert_eq!(sent[0].payload.len(), sent[1].payload.len());
+}
+
+#[test]
+fn objects_that_hold_themselves_cross_without_that_part() {
+    let mut m = started(&[("lib", "server.lua", r#"
+        local Point = {}
+        Point.__index = Point
+        function Point.new(x) local p = setmetatable({ x = x }, Point) p.me, p.kids = p, { { parent = p, name = 'kid' } } return p end
+        local shared = { 1, 2 }
+        exports('get', function() return { Point = Point, first = Point.new(4), a = shared, b = shared, none = json.null } end)
+    "#), ("t", "server.lua", r#"
+        local o = exports.lib:get()
+        print(o.Point.__index, o.first.x, o.first.me, o.first.kids[1].name, o.first.kids[1].parent, #o.a, #o.b, o.none)
+        print(o.Point.new(5).x)
+    "#)]);
+    assert_eq!(log(&mut m), ["t: nil\t4\tnil\tkid\tnil\t2\t2\tnil", "t: 5"]);
+}
+
+/// Hands every event that waits to `sent`, which says who got it. Returns the function calls, answers and drops among them.
+fn send(m: &mut Manager<LuaRuntime>, sent: impl Fn(&ClientEvent) -> Vec<u8>) -> Vec<(String, Vec<Arg>)> {
+    let mut out = Vec::new();
+    for e in m.runtime_mut().take_client_events() {
+        let to = sent(&e);
+        if e.out.is_internal() {
+            out.push((e.name.clone(), unpack_event(&e.payload).unwrap()));
+        }
+        m.runtime_mut().net_sent(e.out, &to);
+    }
+    out
+}
+
+#[test]
+fn a_player_who_takes_no_events_costs_no_more_with_time() {
+    let mut m = started(&[("svc", "a.lua", "RegisterNetEvent('ask', function(f) f(function() return 'here' end) end)")]);
+    let mut number = 0;
+    for second in 1..=60 {
+        for _ in 0..4 {
+            let args: Vec<Arg> = (0..256).map(|i| Arg::Func(number + i)).collect();
+            number += 256;
+            m.runtime_mut().net_args(1, &pack(&args)).unwrap();
+        }
+        m.runtime_mut().tick(second * 1001);
+        let tried = send(&mut m, |_| Vec::new());
+        assert!(tried.len() <= if second == 1 { 2 } else { 1 }, "second {second}: {} events", tried.len());
+    }
+    // Once there is room it hears about the newest: it can't have kept more itself.
+    let mut told = Vec::new();
+    for second in 61..=64 {
+        m.runtime_mut().tick(second * 1001);
+        for (_, list) in send(&mut m, |_| vec![1]) {
+            told.extend(list.chunks(2).map(|c| c[0].clone()));
+        }
+    }
+    let newest: Vec<Arg> = (number as i64 - 4096..number as i64).map(Arg::Int).collect();
+    told.sort_by_key(|a| if let Arg::Int(i) = a { *i } else { -1 });
+    assert_eq!(told, newest);
+}
+
+#[test]
+fn an_answer_that_couldnt_be_sent_fails_later_instead_of_never() {
+    let mut m = started(&[("svc", "a.lua", "RegisterNetEvent('ask', function() TriggerClientEvent('f', source, function() return 'secret' end) end)")]);
+    m.runtime_mut().trigger_net_event(1, "ask", Vec::new());
+    let events = m.runtime_mut().take_client_events();
+    let [e] = &events[..] else { panic!("{events:?}") };
+    let Some([Arg::Func(f)]) = unpack_event(&e.payload).ok().as_deref().map(|a| <&[Arg; 1]>::try_from(a).unwrap().clone()) else { panic!() };
+    m.runtime_mut().net_sent(e.out.clone(), &[1]);
+    let call = pack(&[Arg::Int(f as i64), Arg::Int(7), Arg::Array(Vec::new())]);
+    m.runtime_mut().net_function(1, FUNC_CALL_EVENT, &call).unwrap();
+    m.runtime_mut().tick(1);
+    assert_eq!(send(&mut m, |_| Vec::new()).len(), 1, "the answer, refused");
+    let failed = |m: &mut Manager<LuaRuntime>, to: &[u8]| {
+        let sent = send(m, |_| to.to_vec());
+        sent.iter().any(|(n, a)| n == FUNC_REPLY_EVENT && a[..2] == [Arg::Int(7), Arg::Bool(false)])
+    };
+    m.runtime_mut().tick(2000);
+    assert!(failed(&mut m, &[]), "tried and refused again");
+    m.runtime_mut().tick(4000);
+    assert!(failed(&mut m, &[1]));
+    m.runtime_mut().tick(6000);
+    assert!(!failed(&mut m, &[1]), "once is enough");
+}
+
+#[test]
+fn players_cant_push_out_what_resources_hold() {
+    let mut m = started_with(patient(), &[
+        ("t", "a.lua", r#"
+            exports('get', function() return function() return 'still here' end end)
+            RegisterNetEvent('ask', function() for i = 1, 100 do TriggerClientEvent('f', source, function() return i end) end end)
+        "#),
+        ("u", "b.lua", "local f = exports.t:get() AddEventHandler('check', function() print(f()) end)"),
+    ]);
+    for round in 0..10 {
+        for player in 1..=20 {
+            // Player 20 asks twice as often as it should.
+            for _ in 0..if player == 20 { 2 } else { 1 } {
+                m.runtime_mut().trigger_net_event(player, "ask", Vec::new());
+                send(&mut m, |e| if let ClientEventTarget::Player(p) = e.target { vec![p] } else { Vec::new() });
+            }
+        }
+        m.runtime_mut().tick(round * 10);
+    }
+    let kept = m.runtime().net_counts().0;
+    assert!((16_000..=16_384 + 256).contains(&kept), "{kept}");
+    m.runtime_mut().trigger_event("check", Vec::new());
+    assert_eq!(log(&mut m), ["u: still here"]);
+}
+
+#[test]
+fn a_long_list_is_mapped_without_calling_itself_deeper() {
+    let mut m = started(&[("lua", "a.lua", r#"
+        local list = {} for i = 1, 5000 do list[i] = i end
+        promise.map(list, function(v) return v * 2 end):next(function(r) print(#r, r[5000]) end)
+        promise.map({ 1, 2, 3 }, function(v)
+            local p = promise.new() SetTimeout(5, function() p:resolve(v + 1) end) return p
+        end):next(function(r) print(r[1], r[2], r[3]) end)
+        promise.map({ 1, 2 }, function(v) if v == 2 then error('two', 0) end return v end):next(nil, print)
+    "#)]);
+    ticks(&mut m, 0, 100);
+    assert_eq!(log(&mut m), ["lua: 5000\t10000", "lua: two", "lua: 2\t3\t4"]);
 }

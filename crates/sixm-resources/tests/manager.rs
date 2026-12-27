@@ -206,7 +206,7 @@ fn restart_keeps_the_last_good_deployment() {
     run(&mut m, "start app");
 
     // A copy that fails its checks is refused before anything stops.
-    r.res("base", "version '2'\nexports { 'x' }");
+    r.res("base", "version '2'\nprovide 'x'");
     run(&mut m, "refresh");
     let o = run(&mut m, "restart base");
     assert!(!o.ok());

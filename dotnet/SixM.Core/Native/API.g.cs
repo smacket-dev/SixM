@@ -30,7 +30,16 @@ namespace CitizenFX.Core.Native
         public static string GetCurrentResourceName() => Native.Invoke<string>("GetCurrentResourceName", System.Array.Empty<object?>());
         /// <remarks>From shared.d.ts: <c>GetInvokingResource(): string | null</c></remarks>
         public static string? GetInvokingResource() => Native.Invoke<string?>("GetInvokingResource", System.Array.Empty<object?>());
-        /// <remarks>From shared.d.ts: <c>GetResourceState(resourceName: string): 'started' | 'starting' | 'stopping' | 'stopped'</c></remarks>
+        /// <summary>Forgets a timeout of Lua's SetTimeout; JavaScript's own are clearTimeout's.</summary>
+        /// <remarks>From shared.d.ts: <c>ClearTimeout(id: number): void</c></remarks>
+        public static void ClearTimeout(object id) => Native.InvokeVoid("ClearTimeout", new object?[] { id });
+        /// <summary>Whether this script runs on the server.</summary>
+        /// <remarks>From shared.d.ts: <c>IsDuplicityVersion(): boolean</c></remarks>
+        public static bool IsDuplicityVersion() => Native.Invoke<bool>("IsDuplicityVersion", System.Array.Empty<object?>());
+        /// <summary>`gta6` on a client, `fxserver` on the server.</summary>
+        /// <remarks>From shared.d.ts: <c>GetGameName(): string</c></remarks>
+        public static string GetGameName() => Native.Invoke<string>("GetGameName", System.Array.Empty<object?>());
+        /// <remarks>From shared.d.ts: <c>GetResourceState(resourceName: string): 'started' | 'starting' | 'stopping' | 'stopped' | 'missing'</c></remarks>
         public static string GetResourceState(string resourceName) => Native.Invoke<string>("GetResourceState", new object?[] { resourceName });
         /// <summary>How many resources run on this side.</summary>
         /// <remarks>From shared.d.ts: <c>GetNumResources(): number</c></remarks>
@@ -95,6 +104,16 @@ namespace CitizenFX.Core.Native
         /// <summary>As `sets`: part of the server's public details. Never for secrets.</summary>
         /// <remarks>From server.d.ts: <c>SetConvarServerInfo(name: string, value: string): void</c></remarks>
         public static void SetConvarServerInfo(string name, string value) => Native.InvokeVoid("SetConvarServerInfo", new object?[] { name, value });
+        /// <summary>`sets gametype` and `sets mapname`: what the server says it plays.</summary>
+        /// <remarks>From server.d.ts: <c>SetGameType(gametypeName: string): void</c></remarks>
+        public static void SetGameType(string gametypeName) => Native.InvokeVoid("SetGameType", new object?[] { gametypeName });
+        /// <remarks>From server.d.ts: <c>SetMapName(mapName: string): void</c></remarks>
+        public static void SetMapName(string mapName) => Native.InvokeVoid("SetMapName", new object?[] { mapName });
+        /// <summary>As the console's `start` and `stop`. False if there is no such resource.</summary>
+        /// <remarks>From server.d.ts: <c>StartResource(resourceName: string): boolean</c></remarks>
+        public static bool StartResource(string resourceName) => Native.Invoke<bool>("StartResource", new object?[] { resourceName });
+        /// <remarks>From server.d.ts: <c>StopResource(resourceName: string): boolean</c></remarks>
+        public static bool StopResource(string resourceName) => Native.Invoke<bool>("StopResource", new object?[] { resourceName });
         /// <remarks>From server.d.ts: <c>GetPlayers(): string[]</c></remarks>
         public static string[] GetPlayers() => Native.Invoke<string[]>("GetPlayers", System.Array.Empty<object?>());
         /// <remarks>From server.d.ts: <c>GetPlayerIdentifiers(player: number | string): string[]</c></remarks>
@@ -105,6 +124,9 @@ namespace CitizenFX.Core.Native
         public static string? GetPlayerIdentifier(object player, object index) => Native.Invoke<string?>("GetPlayerIdentifier", new object?[] { player, index });
         /// <remarks>From server.d.ts: <c>GetPlayerIdentifierByType(player: number | string, identifierType: string): string | null</c></remarks>
         public static string? GetPlayerIdentifierByType(object player, string identifierType) => Native.Invoke<string?>("GetPlayerIdentifierByType", new object?[] { player, identifierType });
+        /// <summary>Whole seconds since the player joined.</summary>
+        /// <remarks>From server.d.ts: <c>GetPlayerTimeOnline(player: number | string): number</c></remarks>
+        public static int GetPlayerTimeOnline(object player) => Native.Invoke<int>("GetPlayerTimeOnline", new object?[] { player });
         /// <remarks>From server.d.ts: <c>DropPlayer(player: number | string, reason?: string): void</c></remarks>
         public static void DropPlayer(object player, string? reason = null) => Native.InvokeVoid("DropPlayer", new object?[] { player, reason });
         /// <summary>SixM v0.3: data scripts gave `deferrals.handover` while the player connected (docs/sixm/joining.md).</summary>
@@ -115,6 +137,13 @@ namespace CitizenFX.Core.Native
         public static bool SixMCommitResourceKvpBatch(object changes) => Native.Invoke<bool>("SixMCommitResourceKvpBatch", new object?[] { changes });
         /// <remarks>From server.d.ts: <c>GetHashKey(name: string): number</c></remarks>
         public static uint GetHashKey(string name) => Native.Invoke<uint>("GetHashKey", new object?[] { name });
+        /// <summary>Handles of the vehicles, peds (players' included) or objects the server's scripts know, not of traffic.</summary>
+        /// <remarks>From server.d.ts: <c>GetAllVehicles(): number[]</c></remarks>
+        public static dynamic GetAllVehicles() => Native.Invoke<dynamic>("GetAllVehicles", System.Array.Empty<object?>());
+        /// <remarks>From server.d.ts: <c>GetAllPeds(): number[]</c></remarks>
+        public static dynamic GetAllPeds() => Native.Invoke<dynamic>("GetAllPeds", System.Array.Empty<object?>());
+        /// <remarks>From server.d.ts: <c>GetAllObjects(): number[]</c></remarks>
+        public static dynamic GetAllObjects() => Native.Invoke<dynamic>("GetAllObjects", System.Array.Empty<object?>());
         /// <remarks>From server.d.ts: <c>CreateVehicle(model: number | string, x: number, y: number, z: number, heading: number, isNetwork: boolean, netMissionEntity: boolean): number</c></remarks>
         public static int CreateVehicle(object model, object x, object y, object z, object heading, bool isNetwork, bool netMissionEntity) => Native.Invoke<int>("CreateVehicle", new object?[] { model, x, y, z, heading, isNetwork, netMissionEntity });
         /// <remarks>From server.d.ts: <c>CreatePed(pedType: number, model: number | string, x: number, y: number, z: number, heading: number, isNetwork: boolean, bScriptHostPed: boolean): number</c></remarks>
@@ -188,6 +217,11 @@ namespace CitizenFX.Core.Native
         public static int GetPedCauseOfDeath(object ped) => Native.Invoke<int>("GetPedCauseOfDeath", new object?[] { ped });
         /// <remarks>From server.d.ts: <c>GetEntityRoutingBucket(entity: number): number</c></remarks>
         public static int GetEntityRoutingBucket(object entity) => Native.Invoke<int>("GetEntityRoutingBucket", new object?[] { entity });
+        /// <summary>What the server makes always stays until it is deleted: mode 2, KeepEntity.</summary>
+        /// <remarks>From server.d.ts: <c>SetEntityOrphanMode(entity: number, orphanMode: number): void</c></remarks>
+        public static void SetEntityOrphanMode(object entity, object orphanMode) => Native.InvokeVoid("SetEntityOrphanMode", new object?[] { entity, orphanMode });
+        /// <remarks>From server.d.ts: <c>GetEntityOrphanMode(entity: number): number</c></remarks>
+        public static int GetEntityOrphanMode(object entity) => Native.Invoke<int>("GetEntityOrphanMode", new object?[] { entity });
         /// <remarks>From server.d.ts: <c>SetEntityRoutingBucket(entity: number, bucket: number): void</c></remarks>
         public static void SetEntityRoutingBucket(object entity, object bucket) => Native.InvokeVoid("SetEntityRoutingBucket", new object?[] { entity, bucket });
         /// <remarks>From server.d.ts: <c>GetPlayerRoutingBucket(player: number | string): number</c></remarks>

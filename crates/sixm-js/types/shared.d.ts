@@ -95,7 +95,13 @@ declare function RemoveConvarChangeListener(cookie: number): void;
 // Resources.
 declare function GetCurrentResourceName(): string;
 declare function GetInvokingResource(): string | null;
-declare function GetResourceState(resourceName: string): 'started' | 'starting' | 'stopping' | 'stopped';
+/** Forgets a timeout of Lua's SetTimeout; JavaScript's own are clearTimeout's. */
+declare function ClearTimeout(id: number): void;
+/** Whether this script runs on the server. */
+declare function IsDuplicityVersion(): boolean;
+/** `gta6` on a client, `fxserver` on the server. */
+declare function GetGameName(): string;
+declare function GetResourceState(resourceName: string): 'started' | 'starting' | 'stopping' | 'stopped' | 'missing';
 /** How many resources run on this side. */
 declare function GetNumResources(): number;
 /** The name of running resource `index`, counted from 0 in the order of names. */

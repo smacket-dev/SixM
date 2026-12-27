@@ -252,10 +252,24 @@ pub enum Feature {
     PlayerControl,
     /// SixM v0.4 (protocol 31): getting into vehicles a server script made ([`GameHost::net_entity`]).
     NetVehicles,
+    /// SixM v0.4: `DisableControlAction` and its kin.
+    Controls,
+}
+
+/// SixM v0.4: the game's controls scripts turned off for a frame. Groups are the game's (0 the player, 1 the camera, 2
+/// menus), actions the `GetHashKey` of their `INPUT_` names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlockedControls {
+    /// Groups that are off as a whole.
+    pub all: Vec<i32>,
+    /// (group, action, whether related actions go too).
+    pub off: Vec<(i32, u32, bool)>,
+    /// (group, action) that stay on in a group that is off.
+    pub on: Vec<(i32, u32)>,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 46] = [
+    pub const ALL: [Feature; 47] = [
         Feature::Entities,
         Feature::Health,
         Feature::Armour,
@@ -302,6 +316,7 @@ impl Feature {
         Feature::LeaveVehicle,
         Feature::PlayerControl,
         Feature::NetVehicles,
+        Feature::Controls,
     ];
 
     pub fn name(self) -> &'static str {
@@ -352,6 +367,7 @@ impl Feature {
             Feature::LeaveVehicle => "leave-vehicle",
             Feature::PlayerControl => "player-control",
             Feature::NetVehicles => "net-vehicles",
+            Feature::Controls => "controls",
         }
     }
 }
@@ -1043,6 +1059,10 @@ pub trait GameHost {
     /// natives last one frame: the host shows these until the next call.
     fn draw(&mut self, _items: &[Draw]) {}
 
+    /// SixM v0.4: called once at the end of every tick with the controls scripts turned off in it ([`Feature::Controls`];
+    /// mostly none). The host keeps them off until the next call, and gives them back when that says so or never comes.
+    fn block_controls(&mut self, _blocked: &BlockedControls) {}
+
     /// Where a world point is on screen (0..1 each way), `None` when it's behind the camera or off screen,
     /// or the host can't tell (`GetScreenCoordFromWorldCoord`).
     fn world_to_screen(&self, _pos: [f64; 3]) -> Option<[f32; 2]> {
@@ -1376,6 +1396,8 @@ pub struct MockHost {
     pub blips: BTreeMap<Blip, BlipInfo>,
     /// What scripts drew in the last tick.
     pub drawn: Vec<Draw>,
+    /// SixM v0.4: the controls scripts turned off in the last tick.
+    pub blocked: BlockedControls,
     /// Ticks that drew anything.
     pub draw_frames: u64,
     /// `world_to_screen`: on when set; then a point projects to `((x - cam.x) / 100 + 0.5, 0.5 - (z - cam.z) / 100)`
@@ -1505,6 +1527,7 @@ impl Default for MockHost {
             subtitles: Vec::new(),
             blips: BTreeMap::new(),
             drawn: Vec::new(),
+            blocked: BlockedControls::default(),
             draw_frames: 0,
             camera: None,
             held: BTreeSet::new(),
@@ -2140,6 +2163,11 @@ impl GameHost for MockHost {
             }
         }
     }
+    fn block_controls(&mut self, blocked: &BlockedControls) {
+        if self.feature(Feature::Controls).is_ok() {
+            self.blocked.clone_from(blocked);
+        }
+    }
     fn world_to_screen(&self, pos: [f64; 3]) -> Option<[f32; 2]> {
         let c = self.camera.filter(|_| self.feature(Feature::Draw).is_ok())?;
         if pos[1] <= c[1] {
@@ -2588,6 +2616,7 @@ forward! {
     subtitle(&mut self, text: &str, ms: i32) -> HostResult<()>;
     set_blip(&mut self, id: Blip, info: &BlipInfo) -> HostResult<()>;
     remove_blip(&mut self, id: Blip) -> ();
+    block_controls(&mut self, blocked: &BlockedControls) -> ();
     draw(&mut self, items: &[Draw]) -> ();
     add_explosion(&mut self, e: &Explosion) -> HostResult<()>;
     start_fire(&mut self, pos: [f64; 3], children: u8, gas: bool) -> HostResult<u32>;

@@ -1786,6 +1786,7 @@ fn stdin_resource_drift(manager: &Manager<LuaRuntime>, name: &str) -> Vec<String
         (deployed.client_scripts != scanned.client_scripts, "Ordered client entries changed"),
         (deployed.files != scanned.files, "Resolved files changed"),
         (deployed.path != scanned.path, "Resource location changed"),
+        (deployed.borrowed != scanned.borrowed, "Location of scripts from other resources changed"),
         (active.metadata != next.metadata, "Manifest metadata or declarations changed"),
     ] {
         if changed {
