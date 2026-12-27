@@ -1,6 +1,6 @@
 # SixM changelog
 
-## Unreleased
+## 0.0.92-sixm.9 (test build) · Launcher 3.0.9
 
 - **Protocol 35.** Players, server and bots need the same version.
 - Scripts can dress players (docs/sixm/clothing.md). `SixM.SetPlayerOutfit` on the server puts GTA VI clothing items on a player:

@@ -1,6 +1,6 @@
 # SixM known issues
 
-## Unreleased
+## Experimental 0.0.92-sixm.9
 
 - **World sync.** Clients can't ask for ownership of an entity. Entities and their state bags are culled by distance only with
   [`scoped_sync`](scoped-sync.md). [Saved entities](saved-entities.md) come back after a restart without animations,
