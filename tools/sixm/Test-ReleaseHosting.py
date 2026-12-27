@@ -154,13 +154,21 @@ def bot(a, folder, to, *more, name="friend", password=PASSWORD, seconds=4, check
 
 
 def free_ports(n):
-    socks = [socket.socket() for _ in range(n)]
+    """Ports free for TCP and UDP. Windows keeps some ranges for itself, and not the same ones for both."""
+    held, ports = [], []
     try:
-        for s in socks:
-            s.bind(("127.0.0.1", 0))
-        return [s.getsockname()[1] for s in socks]
+        while len(ports) < n:
+            tcp, udp = socket.socket(), socket.socket(type=socket.SOCK_DGRAM)
+            held += [tcp, udp]
+            tcp.bind(("127.0.0.1", 0))
+            try:
+                udp.bind(("0.0.0.0", tcp.getsockname()[1]))
+            except OSError:
+                continue
+            ports.append(tcp.getsockname()[1])
+        return ports
     finally:
-        for s in socks:
+        for s in held:
             s.close()
 
 

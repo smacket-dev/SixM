@@ -101,6 +101,7 @@ fn bind_hint(e: &std::io::Error, port: u16) -> String {
     match e.kind() {
         AddrInUse => format!("another program, maybe another SixM server, uses port {port}: stop it or change port"),
         AddrNotAvailable => "this computer doesn't have that address: set bind = \"0.0.0.0\" to listen on all of its addresses".into(),
+        PermissionDenied if port > 1023 => format!("Windows or another program keeps port {port} for itself: change port, for example to 7777"),
         PermissionDenied => format!("this account may not use port {port}: pick one above 1023, such as 7777"),
         _ => "check bind and port in the configuration; bind = \"0.0.0.0\" listens on every address".into(),
     }
