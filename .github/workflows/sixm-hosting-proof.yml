@@ -155,7 +155,7 @@ jobs:
           else
             image=mcr.microsoft.com/windows/servercore:ltsc2025
             powershell -NoProfile -Command 'Set-Service docker -StartupType Manual; Start-Service docker; docker version -f "{{.Server.Version}}"'
-            MSYS_NO_PATHCONV=1 docker run -di --name clean -v 'C:\SixM\program\server:C:\program' -v "$(cygpath -w test/clean):C:\\data" -w 'C:\data' $image 'C:\program\sixm-server.exe' --supervise
+            MSYS_NO_PATHCONV=1 docker run -di --name clean -v 'C:\SixM\program\server:C:\program' -v "$(cygpath -wa test/clean):C:\data" -w 'C:\data' $image 'C:\program\sixm-server.exe' --supervise
           fi
           sleep 6; at=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' clean)
           test/bot/revived-bot* --server $at:7777 --name visitor --seconds 5 > visitor.log || true
