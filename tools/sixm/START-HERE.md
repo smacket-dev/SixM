@@ -10,7 +10,7 @@ client and server from this ZIP.
    folder containing both `vodka.exe` and `vodka-launcher.exe`, or larp's folder with `series-s.cmd`.
 3. Host a server or join one with your player name and the host's address. SixM moves conflicting
    multiplayer mods into `mods-off` and installs its DLL. Press **Play** when VODKA opens; larp starts the game at once.
-4. After a test, use **Settings > Game > Create log ZIP on Desktop**. Review the ZIP before
+4. After a test, use **Settings > Game > Create diagnostic ZIP on Desktop**. Review the ZIP before
    sharing it. The launcher does not upload it.
 
 To pick resources, a starter game type and more for your server, press **Set up in the browser** on the launcher's Host
