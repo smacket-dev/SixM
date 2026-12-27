@@ -22,9 +22,11 @@
 use std::collections::BTreeMap;
 use std::rc::Weak;
 
+mod clothes;
 mod control;
 mod pickups;
 mod saved;
+pub use clothes::ClothesInfo;
 pub use control::ControlInfo;
 pub use pickups::{PickupChange, PickupReward, PickupSpec};
 pub use saved::{MAX_SAVED, MAX_SAVED_KEY, MAX_SAVED_PER_RESOURCE};
@@ -122,6 +124,8 @@ pub enum WorldOp {
     /// SixM v0.4 (protocol 31): something for `player`'s own game to do. A warp names its vehicle by script handle in
     /// `vehicle` (0 otherwise): the host puts the network ID in.
     PlayerOrder { player: u8, resource: String, order: revived_proto::PlayerOrder, vehicle: u32 },
+    /// SixM v0.4 (protocol 35): what `player` wears from now on; `None`: its own clothes again.
+    Dress { player: u8, resource: String, items: Option<Vec<revived_proto::outfit::Item>> },
 }
 
 /// SixM v0.2 (protocol 13): an entity a server script's animation call names.
@@ -273,6 +277,9 @@ pub(crate) struct World {
     pickups: BTreeMap<u32, pickups::Held>,
     /// SixM v0.4 (protocol 31): what the server holds of players' peds for `IsEntityPositionFrozen` and others.
     control: BTreeMap<u8, ControlInfo>,
+    /// SixM v0.4 (protocol 35): what players wear, and what FiveM's clothing numbers stand for.
+    clothes: BTreeMap<u8, ClothesInfo>,
+    clothing: sixm_lua_core::clothing::Clothing,
     /// SixM v0.2 (protocol 17): players' wanted levels, and buckets' wanted rules (others have `wanted_default`).
     wanted: BTreeMap<u8, u8>,
     wanted_rules: BTreeMap<u8, WantedRules>,
@@ -335,6 +342,7 @@ impl World {
         self.players.remove(&id);
         self.combat.remove(&id);
         self.control.remove(&id);
+        self.clothes.remove(&id);
         self.wanted.remove(&id);
     }
 
@@ -419,6 +427,7 @@ impl World {
             self.ops.push(WorldOp::FireOut { handle: h });
         }
         self.release_pickups(resource); // SixM v0.2 (protocol 26)
+        self.clothing.forget(resource);
     }
 
     /// SixM v0.2 (protocol 18): the server put out the fire behind `handle` (cleared, burnt out, refused).
@@ -1187,6 +1196,7 @@ pub(crate) fn install(n: &Table, lua: &Lua, sh: Weak<Shared>, handle: &ResHandle
         Ok(())
     })?)?;
 
+    clothes::install(n, lua, handle, ctx.clone())?; // SixM v0.4 (protocol 35)
     control::install(n, lua, handle, ctx.clone())?; // SixM v0.4 (protocol 31)
     pickups::install(n, lua, handle, ctx.clone())?; // SixM v0.2 (protocol 26)
     install_map(n, lua, ctx)

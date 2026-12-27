@@ -260,6 +260,28 @@ function SetEntityVelocity(entity, x, y, z) end
 ---@param model number|string
 function SetPlayerModel(player, model) end
 
+---@param ped number
+---@param componentId number
+---@param drawableId number
+---@param textureId number
+---@param paletteId number
+function SetPedComponentVariation(ped, componentId, drawableId, textureId, paletteId) end
+
+---@param ped number
+---@param componentId number
+---@param drawableId number
+---@param textureId number
+---@param attach boolean
+function SetPedPropIndex(ped, componentId, drawableId, textureId, attach) end
+
+---@param ped number
+---@param propId number
+function ClearPedProp(ped, propId) end
+
+---Gives the player's own clothes back.
+---@param ped number
+function SetPedDefaultComponentVariation(ped) end
+
 ---@param player number|string
 ---@param bHasControl boolean
 ---@param flags number
@@ -593,6 +615,27 @@ function SetRoutingBucketPopulationEnabled(bucket, mode) end
 ---@param entity number
 ---@return number
 function GetEntityPopulationType(entity) end
+
+---SixM (protocol 35): what a player wears, null while unknown, and whether the server holds it.
+---@param player number|string
+---@return SixMOutfitItem[]|nil
+---@return boolean
+function SixM.GetPlayerOutfit(player) end
+
+---SixM (protocol 35): dresses a player (at most 64 items). The server holds it: others and late joiners see it, and it comes back after a respawn or a model change. False when the player is gone.
+---@param player number|string
+---@param outfit SixMOutfitInput
+---@return boolean
+function SixM.SetPlayerOutfit(player, outfit) end
+
+---SixM (protocol 35): lets go of it; the player gets their own clothes back.
+---@param player number|string
+---@return boolean
+function SixM.ResetPlayerOutfit(player) end
+
+---SixM: says what FiveM's component, drawable and texture numbers stand for in GTA VI. Replaces this resource's earlier entries.
+---@param entries SixMClothingEntry[]
+function SixM.RegisterClothing(entries) end
 
 ---How far a latent event of this side is: the slowest receiver's bytes, the payload's size and how many players still get it. Null once it is over (sent, cancelled or its receivers left).
 ---@param id number

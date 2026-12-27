@@ -1342,6 +1342,8 @@ mod pickups;
 mod fighter; // SixM v0.2: the server's health and weapons in the players' games
 #[path = "session/orders.rs"]
 mod orders; // SixM v0.4: what server scripts have players' games do (protocol 31)
+#[path = "session/outfits.rs"]
+mod outfits; // SixM v0.4: what players wear (protocol 35)
 #[path = "session/statebag.rs"]
 mod statebag;
 

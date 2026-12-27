@@ -104,6 +104,20 @@ function IsEntityPositionFrozen(ped)
     local frozen = N.ped_control(ped)
     return frozen
 end
+-- What players wear (docs/sixm/clothing.md). The server holds an outfit: everyone sees it until a script changes it.
+SixM.GetPlayerOutfit = N.player_outfit
+SixM.SetPlayerOutfit = N.set_player_outfit
+SixM.ResetPlayerOutfit = N.reset_player_outfit
+SixM.RegisterClothing = N.register_clothing
+-- On players' peds, by the entries of SixM.RegisterClothing.
+function SetPedComponentVariation(ped, componentId, drawableId, textureId, _paletteId)
+    N.wear('SetPedComponentVariation', ped, false, componentId or -1, drawableId, textureId)
+end
+function SetPedPropIndex(ped, componentId, drawableId, textureId, _attach)
+    N.wear('SetPedPropIndex', ped, true, componentId or -1, drawableId, textureId)
+end
+function ClearPedProp(ped, propId) N.wear('ClearPedProp', ped, true, propId or -1, -1) end
+function SetPedDefaultComponentVariation(ped) N.wear('SetPedDefaultComponentVariation', ped, false) end
 SetPlayerModel = N.player_model
 SetPlayerControl = N.player_control
 function TaskWarpPedIntoVehicle(ped, vehicle, seat) N.ped_warp('TaskWarpPedIntoVehicle', ped, vehicle, seat) end

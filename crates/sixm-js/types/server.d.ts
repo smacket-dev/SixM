@@ -75,6 +75,12 @@ declare function IsEntityPositionFrozen(entity: number): boolean;
 /** Metres a second, at most 500. */
 declare function SetEntityVelocity(entity: number, x: number, y: number, z: number): void;
 declare function SetPlayerModel(player: number | string, model: number | string): void;
+// SixM (protocol 35): on a player's ped only, by the entries of SixM.RegisterClothing (docs/sixm/clothing.md).
+declare function SetPedComponentVariation(ped: number, componentId: number, drawableId: number, textureId: number, paletteId: number): void;
+declare function SetPedPropIndex(ped: number, componentId: number, drawableId: number, textureId: number, attach: boolean): void;
+declare function ClearPedProp(ped: number, propId: number): void;
+/** Gives the player's own clothes back. */
+declare function SetPedDefaultComponentVariation(ped: number): void;
 declare function SetPlayerControl(player: number | string, bHasControl: boolean, flags: number): void;
 /** Seat -1 is the driver's, 0 the front passenger's. */
 declare function TaskWarpPedIntoVehicle(ped: number, vehicle: number, seatIndex: number): void;
@@ -208,7 +214,21 @@ interface SixMHttpResponse {
 }
 /** Serves http://127.0.0.1:<health_port>/<resource>/... when the server's http_handlers setting is on. Pass null to stop. */
 declare function SetHttpHandler(handler: ((req: SixMHttpRequest, res: SixMHttpResponse) => void) | null): void;
+/** One thing a ped wears: a GTA VI item and its variant, as hashes. */
+interface SixMOutfitItem { item: number; variant: number }
+/** An item as scripts may write it: the hash, its name, or "0x..." in hexadecimal. Without a variant it gets the item's plain one. */
+type SixMOutfitInput = Array<{ item: number | string; variant?: number | string }>;
+/** What one of FiveM's clothing numbers stands for (docs/sixm/clothing.md). Leave texture or model out for any; no items means nothing is worn there. */
+interface SixMClothingEntry { component?: number; prop?: number; drawable: number; texture?: number; model?: number | string; items: SixMOutfitInput }
 declare namespace SixM {
+    /** SixM (protocol 35): what a player wears, null while unknown, and whether the server holds it. */
+    function GetPlayerOutfit(player: number | string): [SixMOutfitItem[] | null, boolean];
+    /** SixM (protocol 35): dresses a player (at most 64 items). The server holds it: others and late joiners see it, and it comes back after a respawn or a model change. False when the player is gone. */
+    function SetPlayerOutfit(player: number | string, outfit: SixMOutfitInput): boolean;
+    /** SixM (protocol 35): lets go of it; the player gets their own clothes back. */
+    function ResetPlayerOutfit(player: number | string): boolean;
+    /** SixM: says what FiveM's component, drawable and texture numbers stand for in GTA VI. Replaces this resource's earlier entries. */
+    function RegisterClothing(entries: SixMClothingEntry[]): void;
     /** How far a latent event of this side is: the slowest receiver's bytes, the payload's size and how many players still get it. Null once it is over (sent, cancelled or its receivers left). */
     function GetLatentEventProgress(id: number): { sent: number; total: number; players: number } | null;
     /** Stops one of this resource's latent events; receivers drop what they have. False if it was already over. */

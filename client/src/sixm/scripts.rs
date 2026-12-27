@@ -13,6 +13,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
+use revived_net::proto::outfit::Item;
 use revived_net::proto::{Event, PlayerState};
 use revived_net::LinkEvent;
 use sixm_lua_client::{
@@ -59,6 +60,8 @@ struct HostState {
     teleport: Option<[f64; 3]>,
     /// SixM v0.6: entities scripts asked `FreezeEntityPosition` to hold.
     frozen: std::collections::BTreeSet<Entity>,
+    /// SixM v0.4 (protocol 35): script-made peds whose clothes the game side reads.
+    outfits_watched: std::collections::BTreeSet<Entity>,
     chat: Vec<String>,
     /// The game camera as the session last read it (for `GetScreenCoordFromWorldCoord`).
     camera: Option<Camera>,
@@ -336,6 +339,7 @@ impl GameHost for TickHost {
         let gone: Vec<Entity> = s.made.keys().copied().filter(|e| !s.snap.entities.contains_key(e) && s.snap.applied >= s.seq && !s.out.iter().any(|(_, o)| matches!(o, Op::Create { handle, .. } if handle == e))).collect();
         for e in gone {
             s.made.remove(&e);
+            s.outfits_watched.remove(&e);
         }
     }
     fn feature(&self, f: Feature) -> Result<(), String> {
@@ -440,6 +444,32 @@ impl GameHost for TickHost {
     }
     fn changing_model(&self) -> bool {
         crate::game::SCRIPT_MODEL.lock().is_ok_and(|m| m.is_some() || crate::game::SCRIPT_MODEL_BUSY.load(Relaxed))
+    }
+    fn body_id(&self) -> u64 {
+        self.0.borrow().snap.body_id
+    }
+    fn outfit(&self, ped: Entity) -> HostResult<Option<Vec<Item>>> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Clothes)?;
+        s.ped(ped)?;
+        if let Some(id) = remote_player(ped) {
+            let all = crate::game::REMOTE_OUTFITS.lock().map_err(|_| HostError::failed("the game side stopped"))?;
+            return Ok(all.get(&id).map(|o| revived_net::proto::outfit::items(o).to_vec()).filter(|o| !o.is_empty()));
+        }
+        if ped != LOCAL_PED && s.outfits_watched.insert(ped) {
+            s.send(Op::WatchOutfit(ped));
+        }
+        Ok(s.snap.outfits.get(&ped).cloned())
+    }
+    fn dress(&mut self, ped: Entity, items: &[Item]) -> HostResult<u64> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::Clothes)?;
+        s.ped(ped)?;
+        s.send(Op::Dress(ped, items.to_vec()));
+        Ok(s.seq)
+    }
+    fn dress_end(&mut self, ticket: u64) -> Option<Result<Vec<u32>, String>> {
+        self.0.borrow().snap.dress_ends.get(&ticket).cloned()
     }
     fn leave_vehicle(&mut self, ped: Entity, flags: u32) -> HostResult<()> {
         let mut s = self.0.borrow_mut();
@@ -1199,7 +1229,7 @@ impl Scripts {
                 self.rt.set_server(SERVER_KEY.lock().map_or(None, |k| *k));
                 self.rt.set_server_address(crate::sixm::uploads::SERVER.lock().map_or(None, |a| *a));
             }
-            LinkEvent::Event(Event::Health { .. } | Event::Explosion { .. } | Event::Fire { .. } | Event::FireClear { .. } | Event::Ptfx { .. } | Event::Pickup { .. } | Event::PlayerOrder { .. } | Event::NetSpawn { .. }) => self.fx_seen = true,
+            LinkEvent::Event(Event::Health { .. } | Event::Explosion { .. } | Event::Fire { .. } | Event::FireClear { .. } | Event::Ptfx { .. } | Event::Pickup { .. } | Event::PlayerOrder { .. } | Event::Dress { .. } | Event::NetSpawn { .. }) => self.fx_seen = true,
             LinkEvent::Closed(_) => {
                 self.fx_seen = false;
                 // The next session must not take this one's last reading for the game as it is then.
@@ -1284,6 +1314,7 @@ impl Scripts {
             s.interiors.clear();
             s.sets.clear();
             s.doors.clear();
+            s.outfits_watched.clear();
         }
         bridge::ACTIVE.store(active, Relaxed);
         if !ops.is_empty() {
@@ -1933,6 +1964,55 @@ pub(crate) mod tests {
         let log = s.take_log();
         assert!(log.iter().any(|l| l.ends_with("true\ttrue\ttrue\tfalse")), "{log:?}");
         assert!(log.iter().any(|l| l.contains("SetVehicleSiren") && l.contains("this player was in")), "{log:?}");
+        bridge::ACTIVE.store(false, Relaxed);
+        *bridge::SNAPSHOT.lock().unwrap() = None;
+    }
+
+    /// SixM v0.4 (protocol 35): the server's outfit reaches the game side, what came of it goes back, and a new body is
+    /// dressed again.
+    #[test]
+    fn the_servers_outfit_crosses_to_the_game_side_and_back() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let publish = |s: &bridge::Snapshot| *bridge::SNAPSHOT.lock().unwrap() = Some(Arc::new(s.clone()));
+        let dress = || bridge::OPS.lock().unwrap().drain(..).filter_map(|(n, o)| if let Op::Dress(e, items) = o { Some((n, e, items)) } else { None }).collect::<Vec<_>>();
+        dress();
+        let ped = EntityInfo { kind: EntityKind::Ped, model: 7, pos: [1.0, 2.0, 3.0], heading: 0.0, health: 150, max_health: 200, armour: 0, vehicle: 0, weapon: 0, upright: 1.0 };
+        let mut snap = bridge::Snapshot { body_id: 1, body: Some(Default::default()), ..Default::default() };
+        snap.entities.insert(LOCAL_PED, ped);
+        snap.outfits.insert(LOCAL_PED, vec![[1, 1]]);
+        publish(&snap);
+        let local = Some(PlayerState { health: 100, ..Default::default() });
+        let mut s = Scripts::new(None);
+        s.on_link_event(&LinkEvent::Joined { player_id: 3, players: vec![] });
+        s.tick(local, None, 50_000);
+        s.on_link_event(&LinkEvent::Event(Event::Dress { rev: 1, items: Some(vec![[8, 1], [9, 1]]) }));
+        let (mut out, mut asked) = (vec![], vec![]);
+        for t in 2..20 {
+            out.extend(s.tick(local, None, t * 50_000));
+            asked.extend(dress());
+        }
+        let [(ticket, LOCAL_PED, items)] = &asked[..] else { panic!("{asked:?}") };
+        assert_eq!(items, &[[8, 1], [9, 1]]);
+        assert!(!out.iter().any(|e| matches!(e, Event::Dressed { .. })), "not worn yet: {out:?}");
+        // The game took one of the two.
+        snap.dress_ends.insert(*ticket, Ok(vec![9]));
+        snap.outfits.insert(LOCAL_PED, vec![[8, 1]]);
+        publish(&snap);
+        for t in 20..24 {
+            out.extend(s.tick(local, None, t * 50_000));
+        }
+        assert!(out.iter().any(|e| matches!(e, Event::Dressed { rev: 1, why: 0, refused, .. } if refused == &[9])), "{out:?}");
+        assert!(dress().is_empty());
+        snap.body_id = 2;
+        snap.outfits.insert(LOCAL_PED, vec![[1, 1]]);
+        publish(&snap);
+        for t in 24..80 {
+            s.tick(local, None, t * 50_000);
+        }
+        assert!(matches!(&dress()[..], [(_, LOCAL_PED, items), ..] if items == &[[8, 1]]));
+        s.on_link_event(&LinkEvent::Closed(revived_net::CloseReason::Silent));
+        s.tick(None, None, 5_000_000);
+        dress();
         bridge::ACTIVE.store(false, Relaxed);
         *bridge::SNAPSHOT.lock().unwrap() = None;
     }

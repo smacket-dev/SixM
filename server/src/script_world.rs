@@ -316,6 +316,10 @@ impl ScriptWorld {
                     }
                     server.order_player(player, order, &resource, now_us); // false: the player left meanwhile
                 }
+                // SixM v0.4 (protocol 35): held by the server (dress.rs). False: the player left meanwhile.
+                WorldOp::Dress { player, resource, items } => {
+                    server.dress_player(player, items, &resource, now_us);
+                }
                 WorldOp::Lockdown { bucket, mode } => server.set_lockdown(
                     bucket,
                     match mode {
@@ -379,6 +383,10 @@ impl ScriptWorld {
         });
         sync_combat(rt, server);
         self.sync_control(rt, server);
+        for (id, _) in server.player_names() {
+            let (own, held) = server.player_outfit(id);
+            rt.world_clothes(id, own, held);
+        }
         sync_wanted(rt, server);
         rt.world_pickups(&server.all_pickups().map(|(_, id, p)| (id, p.taken_us.is_some())).collect()); // SixM v0.2 (protocol 26)
     }

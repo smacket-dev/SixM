@@ -71,14 +71,15 @@ until 10 seconds after its game took it. `SixM.ExemptPlayerMovement` isn't neede
 - **`SetPlayerControl`**: public databases have no name for GTA VI's native, so every game refuses it with that reason.
   `FreezeEntityPosition` holds a player in place meanwhile.
 - **Warps**: the vehicle must be near enough to [be in the player's game](entity-sync.md): move the player there first.
-- **No clothing.** `SetPedComponentVariation` isn't provided. GTA VI clothing is a list of item hashes without FiveM's
-  component and drawable numbers, and no native for it is named.
+- **Clothing** has [its own functions](clothing.md). `SetPedComponentVariation` works only through a list you fill in, since GTA VI
+  has no component and drawable numbers.
 - **Teleports need ground.** The place must have ground within 6 m of the given height, or the game gives up after 10
   seconds and the call is refused. Freeze the player first to put it in the air: it is then moved at once.
 - **`GetVehiclePedIsIn`** goes by place: a player's report names the model and place of its vehicle, and the server takes the
   nearest script-made vehicle of that model within 15 m. Two of the same model side by side can be mixed up. Vehicles that
   no server script made give 0.
-- `SetPlayerModel` makes a new ped, so weapons and clothing may be lost, as in FiveM. Give them again afterwards.
+- `SetPlayerModel` makes a new ped, so weapons may be lost, as in FiveM. Give them again afterwards. An outfit from
+  `SixM.SetPlayerOutfit` is put on again.
 - **A frozen player is moved without its vehicle.** Freezing is meant for players on foot.
 - **One freeze per player.** Server scripts, client scripts and the admin menu's freeze and noclip share it in the player's
   game: when one of them lets go, the player is free, though `IsEntityPositionFrozen` on the server may still say true.
