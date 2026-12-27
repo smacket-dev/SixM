@@ -30,7 +30,7 @@ pub mod api;
 pub mod wire;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -49,6 +49,8 @@ pub const DOTNET_MAJOR: u32 = 10;
 const BUDGET_ERROR: &str = "C# ran past its time budget; SixM ended this resource's .NET process (restart the resource; await Delay in long loops)";
 /// How long a process may take to answer that it collects garbage, which it does in the background.
 const COLLECT_BUDGET: Duration = Duration::from_secs(2);
+/// The least a first run gets ([`DnRes::budget`]).
+const FIRST_CALL: Duration = Duration::from_secs(2);
 
 /// Smallest managed heap a process gets, whatever the engine's memory limit (the runtime needs some).
 const MIN_HEAP: usize = 16 * 1024 * 1024;
@@ -185,6 +187,18 @@ struct Proc {
     given_as: RefCell<HashMap<u64, u64>>,
     /// Numbers of those nobody holds any more, for the next tick.
     forgotten: RefCell<Vec<u64>>,
+    /// What has run once in this process ([`DnRes::budget`]).
+    ran: RefCell<HashSet<Entry>>,
+}
+
+/// What the server has the process run.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Entry {
+    /// A handler, command or export, by the engine's id.
+    Function(u64),
+    /// Any function given to another resource: each is new, but few are new code.
+    Reference,
+    Tick,
 }
 
 impl Proc {
@@ -278,6 +292,7 @@ impl Proc {
             given: RefCell::default(),
             given_as: RefCell::default(),
             forgotten: RefCell::default(),
+            ran: RefCell::default(),
         })
     }
 
@@ -431,6 +446,12 @@ fn source_fields(out: &mut Out, source: Source) {
 }
 
 impl DnRes {
+    /// How long `entry` may run. .NET compiles code when it first runs, which takes a few hundred milliseconds on a busy
+    /// PC, and running out of time ends the process. So the first time gets longer.
+    fn budget(&self, entry: Entry, call: Duration) -> Duration {
+        if self.proc.ran.borrow_mut().insert(entry) { call.max(FIRST_CALL) } else { call }
+    }
+
     /// Sends `out` and serves the process's requests until it answers, within `budget` if nothing of
     /// this resource's C# runs yet.
     fn exchange(&self, out: Out, budget: Duration) -> Result<Vec<ScriptValue>, String> {
@@ -756,7 +777,7 @@ impl Foreign for DotNetRuntime {
         out.u64(r.host.now()).u64(func);
         source_fields(&mut out, source);
         r.put(&mut out, &args);
-        if let Err(e) = r.exchange(out, self.inner.limits.call) {
+        if let Err(e) = r.exchange(out, r.budget(Entry::Function(func), self.inner.limits.call)) {
             r.host.log(res, true, format!("{what}: {e}"));
         }
     }
@@ -777,7 +798,7 @@ impl Foreign for DotNetRuntime {
         }
         let mut out = Out::new(to::CONNECTING);
         out.u64(r.host.now()).u64(func).u32(temp).text(name).u64(token);
-        r.exchange(out, self.inner.limits.call).map(|_| ())
+        r.exchange(out, r.budget(Entry::Function(func), self.inner.limits.call)).map(|_| ())
     }
 
     fn call_export(&self, res: &str, func: u64, args: Vec<ScriptValue>) -> Result<Vec<ScriptValue>, String> {
@@ -786,7 +807,7 @@ impl Foreign for DotNetRuntime {
         out.u64(r.host.now()).u64(func);
         source_fields(&mut out, Source::None);
         r.put(&mut out, &args);
-        r.exchange(out, self.inner.limits.call)
+        r.exchange(out, r.budget(Entry::Function(func), self.inner.limits.call))
     }
 
     fn call_ref(&self, res: &str, func: u64, args: Vec<ScriptValue>) -> Result<Vec<ScriptValue>, String> {
@@ -795,7 +816,7 @@ impl Foreign for DotNetRuntime {
         let mut out = Out::new(to::CALL_REF);
         out.u64(r.host.now()).u64(n);
         r.put(&mut out, &args);
-        r.exchange(out, self.inner.limits.call)
+        r.exchange(out, r.budget(Entry::Reference, self.inner.limits.call))
     }
 
     fn forget_ref(&self, res: &str, func: u64) {
@@ -828,7 +849,7 @@ impl Foreign for DotNetRuntime {
             for n in forgotten {
                 out.u64(n);
             }
-            if let Err(e) = r.exchange(out, self.inner.limits.call) {
+            if let Err(e) = r.exchange(out, r.budget(Entry::Tick, self.inner.limits.call)) {
                 r.host.log(&r.name, true, format!("tick: {e}"));
             }
         }
