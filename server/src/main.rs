@@ -90,12 +90,29 @@ fn version() -> [u16; 3] {
     [v[0], v[1], v[2]]
 }
 
+/// Names the file the owner passed, which needn't be sixm-server.toml.
+fn config_error(file: &str, e: &revived_server::config::ConfigError) -> String {
+    format!("{file} line {}: {}", e.line, e.msg)
+}
+
+/// What to change when the game port can't be opened.
+fn bind_hint(e: &std::io::Error, port: u16) -> String {
+    use std::io::ErrorKind::{AddrInUse, AddrNotAvailable, PermissionDenied};
+    match e.kind() {
+        AddrInUse => format!("another program, maybe another SixM server, uses port {port}: stop it or change port"),
+        AddrNotAvailable => "this computer doesn't have that address: set bind = \"0.0.0.0\" to listen on all of its addresses".into(),
+        PermissionDenied if port > 1023 => format!("Windows or another program keeps port {port} for itself: change port, for example to 7777"),
+        PermissionDenied => format!("this account may not use port {port}: pick one above 1023, such as 7777"),
+        _ => "check bind and port in the configuration; bind = \"0.0.0.0\" listens on every address".into(),
+    }
+}
+
 fn load_discovered_config() -> Result<Config, String> {
     use std::io::ErrorKind::NotFound;
 
     for name in ["sixm-server.toml", "revived-server.toml"] {
         match std::fs::read_to_string(name) {
-            Ok(text) => return Config::parse(&text).map_err(|e| e.to_string()),
+            Ok(text) => return Config::parse(&text).map_err(|e| config_error(name, &e)),
             Err(e) if e.kind() == NotFound
                 && std::fs::symlink_metadata(name).is_err_and(|e| e.kind() == NotFound) =>
             {
@@ -132,7 +149,7 @@ fn load_config(args: &[String]) -> Result<Config, String> {
     let mut cfg = match &path {
         Some(p) => {
             let text = std::fs::read_to_string(p).map_err(|e| format!("can't read {p}: {e}"))?;
-            Config::parse(&text).map_err(|e| e.to_string())?
+            Config::parse(&text).map_err(|e| config_error(p, &e))?
         }
         None => load_discovered_config()?,
     };
@@ -460,7 +477,7 @@ fn main() -> ExitCode {
     let mut sock = match Socket::bind(&addr) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("can't listen on udp {addr}: {e}");
+            eprintln!("can't listen on udp {addr}: {e}\n{}", bind_hint(&e, cfg.port));
             return ExitCode::from(1);
         }
     };
@@ -528,6 +545,8 @@ fn main() -> ExitCode {
         None => {
             if !cfg.directory.is_empty() {
                 log(format!("directory: {} not contacted: lobby is \"local\" (set \"public\" to be listed, \"private\" for a join code)", cfg.directory));
+            } else if cfg.lobby != 0 {
+                log("directory: this server is not listed and has no join code: lobby needs directory = \"host:port\" too".into());
             }
             None
         }

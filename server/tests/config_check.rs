@@ -37,7 +37,7 @@ fn checks_static_config_without_startup_or_echoing_values() {
     }
     let normal = Command::new(env!("CARGO_BIN_EXE_revived-server")).current_dir(&dir.0).args(["--config", "bad.toml"]).output().unwrap();
     assert_eq!(normal.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&normal.stderr).contains("not a valid number"));
+    assert!(String::from_utf8_lossy(&normal.stderr).contains("is not a number"));
 
     let mut files: Vec<_> = fs::read_dir(&dir.0).unwrap().map(|entry| entry.unwrap().file_name()).collect();
     files.sort();

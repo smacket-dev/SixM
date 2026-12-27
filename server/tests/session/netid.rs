@@ -286,3 +286,96 @@ fn a_mismatched_protocol_version_is_refused_in_its_own_version() {
     assert!(matches!(&evs[..], [LinkEvent::Refused { reason: RefuseReason::WrongVersion, .. }]));
     assert!(matches!(link.state(), LinkState::Refused { .. }));
 }
+
+/// A server that never falls quiet: scripts create, delete and write state every tick while a player joins. The world's
+/// history may not wait for a pause that doesn't come.
+#[test]
+fn a_late_joiner_catches_up_while_the_world_keeps_changing() {
+    use revived_net::proto::{BagId, Value};
+    for loss in [0.0, 0.2] {
+        let mut w = World::new(Config::default());
+        w.loss = loss;
+        w.reorder = loss > 0.0;
+        w.add(cfg("alice", ""));
+        w.run(20);
+        let old: Vec<NetId> = (0..100).map(|i| w.server.create_entity_in(0, net_kind::OBJECT, 7, [f64::from(i), 0.0, 10.0], 0.0, w.now).unwrap()).collect();
+        for i in 0..60 {
+            w.server.set_state(0, BagId::Global, &format!("old{i}"), Some(Value::Int(i)), true).unwrap();
+        }
+        w.run(60);
+        let late = w.add(cfg("bob", ""));
+        let busy = |w: &mut World, ticks: i64| {
+            for t in 0..ticks {
+                for k in 0..5 {
+                    w.server.set_state(0, BagId::Global, &format!("live{k}"), Some(Value::Int(t)), true).unwrap();
+                }
+                let gone = w.server.create_entity_in(0, net_kind::OBJECT, 8, [0.0, 0.0, 10.0], 0.0, w.now).unwrap();
+                w.run(1);
+                assert!(w.server.delete_entity_in(0, gone, w.now), "tick {t}");
+            }
+        };
+        busy(&mut w, 400);
+        let depth = w.server.queue_depth();
+        assert_eq!(depth.replay_total, 0, "loss {loss}: still waiting for the world after 20 s");
+        assert!(depth.reliable_max_one < 100, "loss {loss}: {} events wait", depth.reliable_max_one);
+        let seen = view(&w.clients[late]);
+        assert!(old.iter().all(|id| seen.get(*id).is_some()), "loss {loss}: an object is missing");
+        w.run(60);
+        let mut there = owners_on_server(&w);
+        let mut here = owners_seen(&w, late);
+        there.sort();
+        here.sort();
+        assert_eq!(here, there, "loss {loss}");
+    }
+}
+
+/// More changes than a link carries: the newest values wait for it, not every one there was.
+#[test]
+fn changes_do_not_pile_up_for_a_player_whose_link_is_too_slow() {
+    use revived_net::proto::{BagId, Value};
+    let mut w = World::new(Config::default());
+    w.add(cfg("alice", "")); // who owns the entities, and hears of moves until it repeats them
+    let a = w.add(cfg("bob", ""));
+    w.run(40);
+    let mut made = std::collections::VecDeque::new();
+    let mut moved = Vec::new();
+    for t in 0..400i64 {
+        for k in 0..60 {
+            w.server.set_state(0, BagId::Global, &format!("k{k}"), Some(Value::Int(t)), true).unwrap();
+        }
+        made.push_back(w.server.create_entity_in(0, net_kind::OBJECT, 8, [0.0, 0.0, 10.0], 0.0, w.now).unwrap());
+        if made.len() > 5 {
+            assert!(w.server.delete_entity_in(0, made.pop_front().unwrap(), w.now));
+        }
+        if (100..140).contains(&t) {
+            let id = w.server.create_entity_in(0, net_kind::OBJECT, 9, [0.0, 0.0, 10.0], 0.0, w.now).unwrap();
+            moved.push((id, t));
+        }
+        // Moved while the spawn waits, and never again.
+        if let Some((id, at)) = moved.iter().find(|(_, at)| *at == t) {
+            assert!(w.server.move_entity_in(0, *id, Some([*at as f64, 50.0, 10.0]), Some(90.0), w.now));
+        }
+        w.run(1);
+        let depth = w.server.queue_depth();
+        assert!(depth.reliable_max_one < 256 && depth.replay_max_one < 100, "tick {t}: {depth:?}");
+    }
+    // Still too much to carry, so what lies still has to be repaired meanwhile.
+    let seen = view(&w.clients[a]);
+    for (id, at) in &moved {
+        let there = seen.get(*id).expect("the object");
+        assert_eq!(there.pos[..2], [*at as f64, 50.0], "{id:?}");
+        assert!(there.last.is_some(), "{id:?} has no heading");
+    }
+    w.run(60);
+    for k in 0..60 {
+        let got = w.clients[a].events.iter().rev().find_map(|e| match e {
+            revived_net::LinkEvent::Event(Event::StateSet { key, value, .. }) if *key == format!("k{k}") => Some(value.clone()),
+            _ => None,
+        });
+        assert_eq!(got, Some(Some(Value::Int(399))), "k{k}");
+    }
+    let (mut there, mut here) = (owners_on_server(&w), owners_seen(&w, a));
+    there.sort();
+    here.sort();
+    assert_eq!(here, there);
+}

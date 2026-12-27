@@ -259,15 +259,15 @@ fn clients_cannot_make_or_take_pickups_and_bad_values_are_refused() {
 #[test]
 fn a_population_switch_during_a_join_loses_no_pickups() {
     let mut w = World::new(Config::default());
-    for i in 1..=60 {
+    for i in 1..=200 {
         put(&mut w, 0, i, spec(5000.0, PickupReward::Custom));
     }
     let a = w.add(cfg("A", ""));
     stand(&mut w, &[Some(0.0)], 6);
-    assert!(ids(&w.clients[a]).len() < 60, "still on their way");
+    assert!(ids(&w.clients[a]).len() < 200, "still on their way");
     assert!(w.server.set_population(0, false) && w.server.set_population(0, true));
     stand(&mut w, &[Some(0.0)], 100);
-    assert_eq!(ids(&w.clients[a]).len(), 60);
+    assert_eq!(ids(&w.clients[a]).len(), 200);
 }
 
 /// Standing in a pile claims a few at a time, and gets them all.
