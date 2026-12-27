@@ -19,6 +19,8 @@ use super::*;
 use crate::sixm::game_bridge::{self as bridge, ModelIndex, Op, Snapshot};
 use sixm_lua_client::{remote_player, AnimPlay, BlockedControls, Blip, BlipAt, BlipInfo, Entity, EntityInfo, EntityKind, Feature, LocalBody, Weather, BONE_TAG, LOCAL_PED};
 use viper_rt::engine::gameui as ui;
+use viper_rt::hash::joaat;
+use crate::sixm::anim_clip;
 use std::sync::Arc;
 
 /// Armour, one of the ped's vitals: `(ped, i32 slot) -> f32`, the same for its maximum, and `(ped, f32, i32 slot)`,
@@ -36,16 +38,24 @@ const N_ADD_EXPLOSION: u64 = 0x6256_DACF_8290_A709;
 const N_ADD_OWNED_EXPLOSION: u64 = 0x9B2B_2FE9_27B5_6E85;
 pub(super) const N_STOP_FIRE_IN_RANGE: u64 = 0x42BD_E8F7_24C7_0DB8;
 
-/// SixM v0.2 (protocol 13): SHVI names (tools/shvi) for animations, scenarios and attachments, found in the
-/// running game by name hash like the armour pair and called with GTA V's argument layouts (entity handles as the
-/// game's 16-byte handles, strings as NUL-terminated pointers that outlive the call). NOT verified in game.
+/// SixM v0.2 (protocol 13): animations, scenarios and attachments, found in the running game by name hash like the armour
+/// pair. The arguments are GTA VI's own, not GTA V's: names go as their joaat hash, places and turns as vectors, angles in
+/// radians. From the NativeDB (crates/sixm-natives/data) and ViceHook (https://github.com/0x000NULL/vicehook, commit
+/// bcca2d1, MIT, Copyright (c) 2026 Ethan Aldrich), which plays clips and scenarios with them. NOT verified in game with SixM:
+/// - `REQUEST_ANIM_DICT(u32)`, `HAS_ANIM_DICT_LOADED(u32) -> bool`, `REMOVE_ANIM_DICT(u32)`, `DOES_ANIM_DICT_EXIST(u32) -> bool`
+/// - `PLAY_ENTITY_SCRIPTED_ANIM(ped, block)` (`sixm::anim_clip`), `STOP_ANIM_TASK(ped, u32 dict, u32 clip, float)`
+/// - `CLEAR_PED_TASKS(ped, bool, bool)`, `CLEAR_PED_TASKS_IMMEDIATELY(ped, bool, bool)`
+/// - `TASK_START_SCENARIO_IN_PLACE_HASH(ped, u32, int ms, bool enter, u32, float heading, bool)`
+/// - `ATTACH_ENTITY_TO_ENTITY(entity, to, int bone, vector3, vector3, bool, bool pinned, bool collision, bool is_ped, int order)`
 const N_REQUEST_ANIM_DICT: u64 = 0xCDE0_6B4B_579D_5D52;
 const N_HAS_ANIM_DICT_LOADED: u64 = 0xFF64_BF35_D800_9017;
 const N_REMOVE_ANIM_DICT: u64 = 0xAC5C_C2B9_B89C_EBAF;
+const N_DOES_ANIM_DICT_EXIST: u64 = 0xF280_EAF2_AC80_BB34;
+const N_PLAY_ENTITY_SCRIPTED_ANIM: u64 = 0xB818_030E_885E_113A;
 const N_STOP_ANIM_TASK: u64 = 0x2BF1_5FF5_6800_C95E;
 const N_CLEAR_PED_TASKS: u64 = 0xE950_0D32_1E10_C3ED;
-const N_CLEAR_PED_TASKS_IMMEDIATELY: u64 = 0x8A09_47B3_918C_D635;
-const N_TASK_START_SCENARIO_IN_PLACE: u64 = 0xEDD6_EAB0_ADB4_ABC9;
+const N_CLEAR_PED_TASKS_IMMEDIATELY: u64 = 0x834C_DF67_555C_B075;
+const N_TASK_START_SCENARIO_IN_PLACE_HASH: u64 = 0xEDD6_EAB0_ADB4_ABC9;
 const N_ATTACH_ENTITY_TO_ENTITY: u64 = 0x54F8_6920_9464_42C7;
 const N_DETACH_ENTITY: u64 = 0x4071_352C_9B32_1629;
 const N_GET_PED_BONE_INDEX: u64 = 0x41A5_51CE_C0BD_72F7;
@@ -53,23 +63,11 @@ const N_GET_PED_BONE_INDEX: u64 = 0x41A5_51CE_C0BD_72F7;
 const TYPE_OBJECT: u8 = 1;
 /// How long an animation waits for its dictionary before it is dropped.
 const DICT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Unknown dictionaries remembered, so that each is said once.
+const MAX_UNKNOWN_DICTS: usize = 256;
 
-/// `(Handle ped, float degrees)`.
+/// `(ped, float radians)`: headings are radians in this game (ViceHook, seen in the game).
 const N_SET_PED_DESIRED_HEADING: u64 = 0xD557_018F_55A5_8131;
-/// TASK_PLAY_ANIM's name hash in this game. The SHVI list for GTA VI doesn't name it (task A91), so SixM only
-/// plays animations once a tester sets `SIXM_NATIVE_TASK_PLAY_ANIM` to the hash (hex) they found.
-fn task_play_anim_hash() -> Option<u64> {
-    static HASH: OnceLock<Option<u64>> = OnceLock::new();
-    *HASH.get_or_init(|| {
-        let v = std::env::var("SIXM_NATIVE_TASK_PLAY_ANIM").ok()?;
-        u64::from_str_radix(v.trim().trim_start_matches("0x").trim_start_matches("0X"), 16).ok()
-    })
-}
-
-/// A NUL-terminated copy of a name for a game command (names are checked ASCII without NUL already).
-fn cstr(s: &str) -> std::ffi::CString {
-    std::ffi::CString::new(s.replace('\0', "")).unwrap_or_default()
-}
 
 /// SixM v0.4 (protocol 31): `SET_ENTITY_VELOCITY(entity, vector3)`, as both native databases have it. NOT verified in
 /// game.
@@ -260,6 +258,8 @@ pub(super) struct ScriptGame {
     /// plays (for `ClearPedSecondaryTask`, which SHVI doesn't name).
     dicts_wanted: BTreeSet<String>,
     dicts_loaded: BTreeSet<String>,
+    /// Asked for, and not in this game.
+    dicts_unknown: BTreeSet<String>,
     anims_waiting: Vec<(Entity, AnimPlay, Instant)>,
     pub(super) playing: BTreeMap<Entity, Vec<AnimPlay>>,
     /// SixM v0.4 (protocol 35): outfits on their way, and what the player and script-made peds wear.
@@ -336,23 +336,14 @@ impl World {
         }
         // SixM v0.2 (protocol 13): each group needs its natives in this game.
         let missing = |w: &mut World, list: &[(u64, &str)]| list.iter().find(|(h, _)| w.native(*h).is_none()).map(|(_, n)| format!("{n} isn't in this game"));
-        let anim = [(N_REQUEST_ANIM_DICT, "REQUEST_ANIM_DICT"), (N_HAS_ANIM_DICT_LOADED, "HAS_ANIM_DICT_LOADED"), (N_STOP_ANIM_TASK, "STOP_ANIM_TASK"), (N_CLEAR_PED_TASKS, "CLEAR_PED_TASKS"), (N_CLEAR_PED_TASKS_IMMEDIATELY, "CLEAR_PED_TASKS_IMMEDIATELY")];
-        match (missing(self, &anim), task_play_anim_hash()) {
-            (Some(why), _) => {
-                off.insert(Feature::Animations, why);
-            }
-            (None, None) => {
-                off.insert(Feature::Animations, "TASK_PLAY_ANIM isn't named for GTA VI yet (set SIXM_NATIVE_TASK_PLAY_ANIM to its hash)".into());
-            }
-            (None, Some(h)) if self.native(h).is_none() => {
-                off.insert(Feature::Animations, format!("SIXM_NATIVE_TASK_PLAY_ANIM {h:#018x} isn't in this game"));
-            }
-            _ => {}
+        let anim = [(N_REQUEST_ANIM_DICT, "REQUEST_ANIM_DICT"), (N_HAS_ANIM_DICT_LOADED, "HAS_ANIM_DICT_LOADED"), (N_DOES_ANIM_DICT_EXIST, "DOES_ANIM_DICT_EXIST"), (N_PLAY_ENTITY_SCRIPTED_ANIM, "PLAY_ENTITY_SCRIPTED_ANIM"), (N_STOP_ANIM_TASK, "STOP_ANIM_TASK"), (N_CLEAR_PED_TASKS, "CLEAR_PED_TASKS"), (N_CLEAR_PED_TASKS_IMMEDIATELY, "CLEAR_PED_TASKS_IMMEDIATELY")];
+        if let Some(why) = missing(self, &anim) {
+            off.insert(Feature::Animations, why);
         }
         if let Some(why) = missing(self, &[(N_TASK_ENTER_VEHICLE, "TASK_ENTER_VEHICLE")]) {
             off.insert(Feature::EnterVehicle, why);
         }
-        if let Some(why) = missing(self, &[(N_TASK_START_SCENARIO_IN_PLACE, "TASK_START_SCENARIO_IN_PLACE")]) {
+        if let Some(why) = missing(self, &[(N_TASK_START_SCENARIO_IN_PLACE_HASH, "TASK_START_SCENARIO_IN_PLACE_HASH")]) {
             off.insert(Feature::ScenarioTasks, why);
         }
         if let Some(why) = missing(self, &[(N_ATTACH_ENTITY_TO_ENTITY, "ATTACH_ENTITY_TO_ENTITY"), (N_DETACH_ENTITY, "DETACH_ENTITY"), (N_GET_PED_BONE_INDEX, "GET_PED_BONE_INDEX")]) {
@@ -569,12 +560,12 @@ impl World {
         self.script.borrowed.clear();
         for d in std::mem::take(&mut self.script.dicts_wanted) {
             if let Some(n) = self.native(N_REMOVE_ANIM_DICT) {
-                let c = cstr(&d);
-                // SAFETY: the game thread; the string outlives the call.
-                unsafe { cmd::invoke(n, Args::new().ptr(c.as_ptr()), 0) };
+                // SAFETY: the game thread; a dictionary this game asked for, by its hash.
+                unsafe { cmd::invoke(n, Args::new().u32(joaat(&d)), 0) };
             }
         }
         self.script.dicts_loaded.clear();
+        self.script.dicts_unknown.clear();
         self.script.anims_waiting.clear();
         self.script.playing.clear();
         // SAFETY: the game thread, inside the tick hook.
@@ -674,7 +665,7 @@ impl World {
                     engine::set_ped_heading(ptr, rad);
                     // A standing ped turns back to the way it wanted to face (seen in the game on 2026-12-27).
                     if let Some(n) = self.native(N_SET_PED_DESIRED_HEADING) {
-                        cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).f32(*deg as f32), 0);
+                        cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).f32(rad), 0);
                     }
                 } else {
                     engine::set_entity_heading(ptr, rad);
@@ -816,18 +807,27 @@ impl World {
             Op::Delete(e) => self.script_delete(*e)?,
             // SixM v0.2 (protocol 13): animations, scenarios and attachments.
             Op::RequestAnimDict(d) => {
-                if self.script.dicts_wanted.insert(d.clone()) {
+                if !self.script.dicts_wanted.contains(d) && !self.script.dicts_unknown.contains(d) {
+                    let there = self.native(N_DOES_ANIM_DICT_EXIST).ok_or("DOES_ANIM_DICT_EXIST missing")?;
                     let n = self.native(N_REQUEST_ANIM_DICT).ok_or("REQUEST_ANIM_DICT missing")?;
-                    let c = cstr(d);
-                    cmd::invoke(n, Args::new().ptr(c.as_ptr()), 0);
+                    let hash = joaat(d);
+                    // GTA V's dictionaries aren't in this game. One it doesn't have is never asked for, and said once.
+                    if !cmd::invoke(there, Args::new().u32(hash), 1).bool() {
+                        if self.script.dicts_unknown.len() >= MAX_UNKNOWN_DICTS {
+                            self.script.dicts_unknown.clear();
+                        }
+                        self.script.dicts_unknown.insert(d.clone());
+                        return Err(format!("this game has no animation dictionary {d}"));
+                    }
+                    cmd::invoke(n, Args::new().u32(hash), 0);
+                    self.script.dicts_wanted.insert(d.clone());
                 }
             }
             Op::RemoveAnimDict(d) => {
                 if self.script.dicts_wanted.remove(d) {
                     self.script.dicts_loaded.remove(d);
                     let n = self.native(N_REMOVE_ANIM_DICT).ok_or("REMOVE_ANIM_DICT missing")?;
-                    let c = cstr(d);
-                    cmd::invoke(n, Args::new().ptr(c.as_ptr()), 0);
+                    cmd::invoke(n, Args::new().u32(joaat(d)), 0);
                 }
             }
             Op::PlayAnim(e, a) => {
@@ -835,6 +835,9 @@ impl World {
                 // Played once its dictionary is in (other players' animations arrive unrequested).
                 if !self.script.dicts_wanted.contains(&a.dict) {
                     self.script_apply(local, Op::RequestAnimDict(a.dict.clone()))?;
+                    if !self.script.dicts_wanted.contains(&a.dict) {
+                        return Ok(()); // not in this game: said already
+                    }
                 }
                 self.script.anims_waiting.retain(|(w, p, _)| !(w == e && p.dict == a.dict && p.name == a.name));
                 self.script.anims_waiting.push((*e, a.clone(), Instant::now()));
@@ -846,8 +849,7 @@ impl World {
                 }
                 let (ptr, _) = ent(self, *ped)?;
                 let n = self.native(N_STOP_ANIM_TASK).ok_or("STOP_ANIM_TASK missing")?;
-                let (d, c) = (cstr(dict), cstr(name));
-                cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).ptr(d.as_ptr()).ptr(c.as_ptr()).f32(*blend_out), 0);
+                cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).u32(joaat(dict)).u32(joaat(name)).f32(*blend_out), 0);
             }
             Op::ClearTasks(e, how) => {
                 let (ptr, _) = ent(self, *e)?;
@@ -861,7 +863,8 @@ impl World {
                     self.script.anims_waiting.retain(|(w, ..)| w != e);
                     self.script.playing.remove(e);
                     let n = self.native(if *how == 1 { N_CLEAR_PED_TASKS_IMMEDIATELY } else { N_CLEAR_PED_TASKS }).ok_or("CLEAR_PED_TASKS missing")?;
-                    cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))), 0);
+                    // The first flag as ViceHook ends a clip with it.
+                    cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).bool(*how == 0).bool(false), 0);
                 }
             }
             Op::Scenario(e, sc) => {
@@ -875,9 +878,9 @@ impl World {
                 if ptr == local {
                     self.stance.sit.script_started(); // relayed as the script's scenario already
                 }
-                let n = self.native(N_TASK_START_SCENARIO_IN_PLACE).ok_or("TASK_START_SCENARIO_IN_PLACE missing")?;
-                let c = cstr(&sc.name);
-                cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).ptr(c.as_ptr()).i32(0).bool(sc.play_enter), 0);
+                let n = self.native(N_TASK_START_SCENARIO_IN_PLACE_HASH).ok_or("TASK_START_SCENARIO_IN_PLACE_HASH missing")?;
+                // Until stopped, and facing as the ped does, as dedicated.rs starts the scenarios of NPCs.
+                cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).u32(joaat(&sc.name)).i32(-1).bool(sc.play_enter).u32(0).f32(-1.0).bool(false), 0);
             }
             Op::Attach(e, a) => {
                 let (ptr, _) = ent(self, *e)?;
@@ -901,19 +904,13 @@ impl World {
                         .handle(Handle(engine::script_handle(ptr)))
                         .handle(Handle(engine::script_handle(to)))
                         .i32(bone)
-                        .f32(a.offset[0])
-                        .f32(a.offset[1])
-                        .f32(a.offset[2])
-                        .f32(a.rot[0])
-                        .f32(a.rot[1])
-                        .f32(a.rot[2])
+                        .vec3(Vec3::new(a.offset[0], a.offset[1], a.offset[2]))
+                        .vec3(Vec3::new(a.rot[0].to_radians(), a.rot[1].to_radians(), a.rot[2].to_radians()))
                         .bool(false)
                         .bool(f(1))
                         .bool(f(2))
                         .bool(f(4))
-                        .i32(2)
-                        .bool(f(8))
-                        .i32(2),
+                        .i32(2), // rotation order; GTA V's "fixed rotation" has no argument here
                     0,
                 );
             }
@@ -1236,8 +1233,7 @@ impl World {
             if let Some(n) = self.native(N_HAS_ANIM_DICT_LOADED) {
                 let waiting: Vec<String> = self.script.dicts_wanted.difference(&self.script.dicts_loaded).take(8).cloned().collect();
                 for d in waiting {
-                    let c = cstr(&d);
-                    if cmd::invoke(n, Args::new().ptr(c.as_ptr()), 1).bool() {
+                    if cmd::invoke(n, Args::new().u32(joaat(&d)), 1).bool() {
                         self.script.dicts_loaded.insert(d);
                     }
                 }
@@ -1246,7 +1242,7 @@ impl World {
         if self.script.anims_waiting.is_empty() {
             return;
         }
-        let Some(play) = task_play_anim_hash().and_then(|h| self.native(h)) else {
+        let Some(play) = self.native(N_PLAY_ENTITY_SCRIPTED_ANIM) else {
             self.script.anims_waiting.clear();
             return;
         };
@@ -1261,23 +1257,16 @@ impl World {
                 continue;
             }
             let Some((ptr, _)) = self.script_ent(local, e) else { continue };
-            let (d, c) = (cstr(&a.dict), cstr(&a.name));
-            cmd::invoke(
-                play,
-                Args::new()
-                    .handle(Handle(engine::script_handle(ptr)))
-                    .ptr(d.as_ptr())
-                    .ptr(c.as_ptr())
-                    .f32(a.blend_in)
-                    .f32(a.blend_out)
-                    .i32(a.duration_ms)
-                    .i32(a.flags as i32)
-                    .f32(a.rate)
-                    .bool(false)
-                    .bool(false)
-                    .bool(false),
-                0,
-            );
+            let ped = Handle(engine::script_handle(ptr));
+            // A clip on the whole body takes the place of what the ped does, as in ViceHook; one on the upper body goes over it.
+            if a.flags & 16 == 0 {
+                if let Some(n) = self.native(N_CLEAR_PED_TASKS) {
+                    cmd::invoke(n, Args::new().handle(ped).bool(true).bool(false), 0);
+                }
+            }
+            let block = anim_clip::block(&a);
+            // The game copies the block into a task of its own (VI:MP, read in this build).
+            cmd::invoke(play, Args::new().handle(ped).ptr(block.0.as_ptr()), 0);
             let l = self.script.playing.entry(e).or_default();
             if a.flags & 16 == 0 {
                 l.retain(|p| p.flags & 16 != 0);
