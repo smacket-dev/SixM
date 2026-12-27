@@ -30,9 +30,10 @@ const N_VI_GET_PED_VITAL: u64 = 0x8A0D_0444_46E8_FB87;
 pub(super) const N_VI_GET_PED_VITAL_MAX: u64 = 0x9B2B_5774_6024_69A3;
 pub(super) const N_VI_SET_PED_VITAL: u64 = 0xC335_7AF4_A6E5_DEC9;
 pub(super) const ARMOUR_SLOT: i32 = 0;
-/// SixM v0.2 (protocol 18): SHVI names (tools/shvi), signatures as GTA V's: `ADD_EXPLOSION(x, y, z, type, scale,
-/// audible, invisible, shake, noDamage)`, `ADD_OWNED_EXPLOSION(ped, x, y, z, type, scale, audible, invisible,
-/// shake)`, `STOP_FIRE_IN_RANGE(x, y, z, radius)`. Not verified in game: the groups are off when a name isn't
+/// SixM v0.2 (protocol 18): SHVI names (tools/shvi), signatures as both native databases have them:
+/// `ADD_EXPLOSION(vector3, type, scale, audible, invisible, shake)` (without GTA V's last argument, "no damage": see
+/// `boom_game.rs`), `ADD_OWNED_EXPLOSION(ped, vector3, type, scale, audible, invisible, shake)`,
+/// `STOP_FIRE_IN_RANGE(x, y, z, radius)`. Not verified in game: the groups are off when a name isn't
 /// in the running game. Script fires, particle effects and the map (IPLs, interiors, doors) are in `map_fx.rs`.
 const N_ADD_EXPLOSION: u64 = 0x6256_DACF_8290_A709;
 const N_ADD_OWNED_EXPLOSION: u64 = 0x9B2B_2FE9_27B5_6E85;
@@ -78,9 +79,9 @@ const N_SET_ENTITY_VELOCITY: u64 = 0x9169_2E90_E366_4484;
 const N_GET_CURRENT_LANGUAGE: u64 = 0x397C_A033_246E_825A;
 
 /// joaat("WEAPON_UNARMED").
-const WEAPON_UNARMED: u32 = 0xA271_9263;
+pub(super) const WEAPON_UNARMED: u32 = 0xA271_9263;
 /// What the game holds when nothing is: no weapon either.
-const NO_WEAPON: u32 = 0x5595_784F;
+pub(super) const NO_WEAPON: u32 = 0x5595_784F;
 /// How often the local player's ammo is read again when nothing else changed.
 const ARMS_EVERY: Duration = Duration::from_millis(250);
 
@@ -684,13 +685,15 @@ impl World {
             Op::Explosion(e) => {
                 let at = Vec3::new(e.pos[0] as f32, e.pos[1] as f32, e.pos[2] as f32);
                 let owner = e.owner.and_then(|o| ent(self, o).ok()).map(|(ptr, _)| ptr);
+                // Neither native takes GTA V's "no damage": whoever is near is kept from it instead (boom_game.rs).
+                let scale = self.boom_making(at, e.scale, e.no_damage);
                 match (owner, self.native(N_ADD_OWNED_EXPLOSION)) {
                     (Some(ptr), Some(n)) if !e.no_damage => {
-                        cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).vec3(at).i32(i32::from(e.kind)).f32(e.scale).bool(e.audible).bool(e.invisible).f32(e.shake), 0);
+                        cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).vec3(at).i32(i32::from(e.kind)).f32(scale).bool(e.audible).bool(e.invisible).f32(e.shake), 0);
                     }
                     _ => {
                         let n = self.native(N_ADD_EXPLOSION).ok_or("ADD_EXPLOSION missing")?;
-                        cmd::invoke(n, Args::new().vec3(at).i32(i32::from(e.kind)).f32(e.scale).bool(e.audible).bool(e.invisible).f32(e.shake).bool(e.no_damage), 0);
+                        cmd::invoke(n, Args::new().vec3(at).i32(i32::from(e.kind)).f32(scale).bool(e.audible).bool(e.invisible).f32(e.shake), 0);
                     }
                 }
             }

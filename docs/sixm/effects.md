@@ -5,7 +5,9 @@ and fires), [weapons.rs](../../server/src/weapons.rs) (players' explosions, `exp
 [natives.lua](../../crates/sixm-lua/src/natives.lua) (server Lua),
 [effects.rs](../../crates/sixm-lua-client/src/effects.rs) and [client.lua](../../crates/sixm-lua-client/src/client.lua)
 (client scripts), [script_game.rs](../../client/src/game/script_game.rs) and
-[map_fx.rs](../../client/src/game/map_fx.rs) (the game side). Wire format:
+[map_fx.rs](../../client/src/game/map_fx.rs) (the game side),
+[boom.rs](../../client/src/sixm/boom.rs) and [boom_game.rs](../../client/src/game/boom_game.rs) (the game's own explosions,
+ported from VI:MP). Wire format:
 [protocol.md](../protocol.md#explosions-fire-and-effects-sixm-v02-protocol-18-serversrceffectsrs-docssixmeffectsmd).
 
 Behaviour follows FiveM's public documentation (the server events page, the OneSync game events cookbook and the
@@ -16,7 +18,7 @@ hashed like `GetHashKey`.
 
 | | Who decides | Notes |
 | --- | --- | --- |
-| A player's explosion | Its game, checked by the server | Range (1000 m), rate (10/s, burst 30), `ac_blocked_explosions`, then `explosionEvent`, then to players within 400 m, who show it without damage (the causing game deals and reports it). The server strips the server flag from players' explosions, and games honour it only on explosions from player id 0. |
+| A player's explosion | Its game, checked by the server | Range (1000 m), rate (10/s, burst 30), `ac_blocked_explosions`, then `explosionEvent`, then to players within 400 m, who show it without damage (the causing game deals and reports it). One that another player reported within 4 m and 1.5 s before is the same one and is dropped. The server strips the server flag from players' explosions, and games honour it only on explosions from player id 0. |
 | A server script's explosion | Server | `AddExplosion` and `AddOwnedExplosion` on the server go to players within 400 m; every game deals its damage itself, as for a fall. |
 | Fires | Server | Every fire has the world's number. A player's fire is checked (300 m, 2/s burst 8, 16 a player, 128 a world), waits for `fireEvent`, then burns for everyone in the routing bucket, also players who arrive later. A refused fire goes out in its starter's game. It goes out when removed, cleared, its starter leaves the world (a player moving to another bucket hears its own fires go out too), its resource stops, or after 10 minutes. A player's `StopFireInRange` puts out only its own fires for the others; a server script's clears every fire in range for everyone. |
 | Networked particle effects | Starter's game, checked by the server | Range (500 m, or a 50 m offset on the player's own ped: effects on other entities are refused), scale at most 10, rate (10/s burst 30), looped caps (32 a player, 256 a world, checked again after `ptFxEvent`), then `ptFxEvent`. One-shots go to players within 400 m; looped ones to the whole world and to arrivals, until stopped or their owner leaves. |
@@ -88,8 +90,19 @@ FiveM's natives: `AddExplosion` (with `noDamage`), `AddOwnedExplosion`, `StartSc
 
 ## The game (Windows client)
 
-- Explosions use the game's `ADD_EXPLOSION` and `ADD_OWNED_EXPLOSION`, found by name hash (the SHVI list) with GTA V's
-  argument layout. The group is off when its native isn't in the running game.
+- Explosions use the game's `ADD_EXPLOSION` and `ADD_OWNED_EXPLOSION`, found by name hash, with the arguments both native
+  databases list. The group is off when its native isn't in the running game.
+- **Shown without damage.** GTA VI's `ADD_EXPLOSION` has no "no damage" argument, unlike GTA V's. For another player's
+  explosion, or a script's with `noDamage`, the client makes the people and vehicles within 30 m explosion proof for half
+  a second (at least 28 frames), then takes that back. What a script or the game made proof stays proof. If the proof
+  commands are missing or don't work, such explosions are made at damage scale 0: they harm nobody and are hardly seen.
+- **The game's own explosions** (a grenade, a rocket, a car) are found by asking the game every frame for explosions within
+  250 m of the player, and told to the server once each, with scale and shake 1. Ones made here for another player, a script
+  or the server aren't told. At most 5 a second (15 at once) are, so that a chain of cars isn't a cheat finding.
+- GTA VI doesn't tell scripts who caused an explosion. If two games both have the same one, such as a car of the traffic they
+  share, both report it and the server passes on the first. `explosionEvent` then names whichever game was first.
+- Since games now report their own explosions, a type listed in `ac_blocked_explosions` is a finding for every player whose
+  game has one, whatever caused it.
 - **Script fires** use the game's own world fires. Its fire pool holds 32, so the 24 script fires nearest the player
   within 150 m burn, and one the game lets go out is lit again 2 s later (one that never shows, less and less often). Removing a fire or `StopFireInRange` puts out
   the pool's fires there. `maxChildren` and `isGasFire` are ignored: what `START_SCRIPT_FIRE` takes isn't clear.
@@ -111,9 +124,15 @@ and cleanup when the resource stops. [crates/sixm-lua-client/tests/effects.rs](.
 the client natives against the mock game, what they send, what others' events do, cleanup, turned-off groups and
 JavaScript.
 
+[boom.rs](../../client/src/sixm/boom.rs) tests the shield's timing and which explosions are told, against a mock of the game's
+two questions. [Session test](../../server/tests/session/weapons.rs): an explosion two games report reaches a third once.
+
 ## Not yet
 
 - Verified in game: the native signatures above, how far explosions and fires carry, and that remote explosions
-  deal no damage; that script fires burn, stay lit and go out, and that looped effects show and stop.
+  deal no damage (VI:MP measured the shield in the game, SixM hasn't); that a grenade, a rocket and a burning car are each told
+  once, with the right type; that script fires burn, stay lit and go out, and that looped effects show and stop.
 - Fire children and gas fires, effect colours, mirrored axes, bones, and networked effects on vehicles and objects.
-- The game's own explosions and fires (a grenade, a burning car) reported by the game client; wreckage sync.
+- The game's own fires (a burning car) reported by the game client; wreckage sync.
+- Another player's explosion does nothing to your car: everyone near is shielded, and the message doesn't say whether its
+  player may harm you. It doesn't throw your character about either. Damage to players comes from the causing game.

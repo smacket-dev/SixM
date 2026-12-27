@@ -47,6 +47,12 @@ pub const EXPLOSION_RATE: f64 = 10.0;
 pub const EXPLOSION_BURST: f64 = 30.0;
 /// An explosion may be this far from the player who caused it (a rocket's range).
 pub const EXPLOSION_RANGE_M: f64 = 1000.0;
+/// SixM v0.4: the game doesn't say who caused an explosion, so two games that both had the same one (a car of the traffic
+/// they share) both report it. One reported by another player this near and this soon after is the same: only the first
+/// goes on, to scripts too. As VI:MP's server has it (https://github.com/VI-MP/VI-MP, commit 20f8e41,
+/// `server/src/world.rs`, GPL-3.0-or-later, Copyright (c) the VI:MP contributors); there it holds for one player's too.
+pub const EXPLOSION_SAME_M: f64 = 4.0;
+pub const EXPLOSION_SAME_US: u64 = 1_500_000;
 /// Players farther than this from a projectile's start or an explosion don't get it.
 pub const BLAST_RELAY_M: f64 = 400.0;
 /// A projectile faster than this (m/s) is refused (rockets fly ~100 m/s).
@@ -435,6 +441,22 @@ impl GameEvent {
     }
 }
 
+/// SixM v0.4: the explosions players reported lately in one world, to tell each only once.
+#[derive(Debug, Default)]
+pub(crate) struct RecentExplosions(Vec<(u64, u8, [f64; 3])>);
+
+impl RecentExplosions {
+    /// Whether `sender`'s explosion is new, and not one another player reported.
+    fn take(&mut self, sender: u8, pos: [f64; 3], now_us: u64) -> bool {
+        self.0.retain(|(at, ..)| now_us.saturating_sub(*at) < EXPLOSION_SAME_US);
+        let new = !self.0.iter().any(|(_, by, p)| *by != sender && dist(*p, pos) < EXPLOSION_SAME_M);
+        if new {
+            self.0.push((now_us, sender, pos));
+        }
+        new
+    }
+}
+
 /// Counters for logs and tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WeaponStats {
@@ -456,6 +478,8 @@ pub struct WeaponStats {
     pub projectiles_dropped: u64,
     pub explosions_relayed: u64,
     pub explosions_dropped: u64,
+    /// SixM v0.4: explosions another player had reported already.
+    pub explosions_same: u64,
     /// Game events refused because too many waited for the scripts.
     pub pending_full: u64,
 }
@@ -476,6 +500,7 @@ impl WeaponStats {
         self.projectiles_dropped += o.projectiles_dropped;
         self.explosions_relayed += o.explosions_relayed;
         self.explosions_dropped += o.explosions_dropped;
+        self.explosions_same += o.explosions_same;
         self.pending_full += o.pending_full;
     }
 }
@@ -786,7 +811,7 @@ impl Server {
         let sane = pos.iter().all(|c| c.is_finite()) && scale.is_finite() && shake.is_finite();
         // SixM v0.2 (protocol 18): explosion types the server refuses from players (`ac_blocked_explosions`).
         let blocked = self.cfg.anticheat.on && self.cfg.anticheat.blocked_explosions.contains(kind);
-        let kind = *kind;
+        let (kind, pos) = (*kind, *pos);
         let ok = sane && near && !blocked && self.players.get_mut(&id).is_some_and(|p| p.explosions.take(now_us, EXPLOSION_RATE, EXPLOSION_BURST));
         if !ok {
             self.weapons.explosions_dropped += 1;
@@ -803,6 +828,10 @@ impl Server {
                 };
                 self.flag(id, crate::anticheat::Check::Explosions, why, now_us);
             }
+            return;
+        }
+        if !self.recent_explosions.take(id, pos, now_us) {
+            self.weapons.explosions_same += 1;
             return;
         }
         self.gate(ev, now_us);
@@ -1150,5 +1179,15 @@ mod tests {
         c.remove_all();
         assert_eq!(c.loadout, Some(Loadout::default()));
         assert_eq!(c.loadout_rev, 5);
+    }
+
+    #[test]
+    fn one_explosion_two_games_had_is_told_once() {
+        let mut r = RecentExplosions::default();
+        assert!(r.take(1, [10.0, 0.0, 5.0], S));
+        assert!(!r.take(2, [12.0, 1.0, 5.0], S + 200_000), "the other game had it too");
+        assert!(r.take(1, [12.0, 1.0, 5.0], S + 200_000), "a player's own next one is another");
+        assert!(r.take(2, [20.0, 0.0, 5.0], S + 200_000), "elsewhere");
+        assert!(r.take(2, [10.0, 0.0, 5.0], 3 * S), "later");
     }
 }

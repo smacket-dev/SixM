@@ -19,6 +19,12 @@
   function, and headings and the tilt of server-made vehicles and props are in radians. Not verified in game.
 - The [natives list](docs/sixm/natives.md) names about 4,100 of the game's 6,829 script functions, up from about 2,200, from ViceHook
   and VI:MP.
+- **New:** other players see your grenades and rockets fly and your explosions go off, cars you blow up among them
+  (docs/sixm/effects.md, docs/sixm/weapons.md). `explosionEvent` and `startProjectileEvent` run for them. A type in
+  `ac_blocked_explosions` now also counts when a player's game has such an explosion by itself. Ported from
+  [VI:MP](https://github.com/VI-MP/VI-MP). Not verified in game.
+- **Fixed:** other players' explosions, and a script's with `noDamage`, could do their damage a second time, because GTA VI's
+  `ADD_EXPLOSION` has no "no damage" argument. Everyone near is now explosion proof while one is shown. Not verified in game.
 - Scripts can dress players (docs/sixm/clothing.md). `SixM.SetPlayerOutfit` on the server puts GTA VI clothing items on a player:
   everyone sees them, late joiners too, and they come back after a respawn or a model change. Client scripts read, change and undo
   what the player's ped and script-made peds wear. Not verified in game.
