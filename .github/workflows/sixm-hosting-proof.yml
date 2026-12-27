@@ -157,7 +157,7 @@ jobs:
             powershell -NoProfile -Command 'Set-Service docker -StartupType Manual; Start-Service docker; docker version -f "{{.Server.Version}}"'
             MSYS_NO_PATHCONV=1 docker run -di --name clean -v 'C:\SixM\program\server:C:\program' -v "$(cygpath -wa test/clean):C:\data" -w 'C:\data' $image 'C:\program\sixm-server.exe' --supervise
           fi
-          sleep 6; at=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' clean)
+          sleep 6; docker ps -a --format '{{.Status}}'; at=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' clean)
           test/bot/revived-bot* --server $at:7777 --name visitor --seconds 5 > visitor.log || true
           docker logs clean 2>&1 | grep -E 'listening|join  |leave|error|failed' | sed -E 's/[0-9a-f]{40}/<hex>/g' || true
           docker rm -f clean >/dev/null; grep 'joined as' visitor.log; echo "PASS a player joined the server in an empty $image"

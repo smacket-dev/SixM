@@ -8,6 +8,7 @@
   be opened, and that `lobby` does nothing without a `directory`.
 - Fixed: a caller who sent a script's HTTP endpoint too large a body through a reverse proxy got a 502 instead of the 413.
 - Fixed: the Linux server archive and Docker image didn't build.
+- Fixed: the Windows server and launcher didn't start on a clean Windows without Microsoft's Visual C++ runtime.
 - Fixed: on a busy server or a slow connection, a player who joined late could wait for the rest of the world for as long as
   things kept changing. The world now arrives while it changes.
 - Fixed: when a server's scripts changed the world faster than a player's connection could carry, the changes piled up for that

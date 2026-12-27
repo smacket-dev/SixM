@@ -52,6 +52,8 @@ asks up to three times.
 ## What went wrong and was fixed
 
 - The Linux archive didn't build on `main`: its Docker build left out the pictures the dashboard shows.
+- The Windows server needed `VCRUNTIME140.dll`, which a clean Windows doesn't have, and ended without a word. The release
+  build now has it built in and checks that no program asks for it.
 - The guide's Windows task couldn't read `sixm-server.key`, which only the account that did the setup may read. The guide now
   gives the task's account that right.
 - Through a reverse proxy, a body over the limit was answered 502 instead of 413.
