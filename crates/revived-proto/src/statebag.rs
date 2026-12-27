@@ -107,7 +107,16 @@ fn finite(a: &Arg) -> bool {
         Arg::Vec(v) => v.is_finite(),
         Arg::Array(v) => v.iter().all(finite),
         Arg::Map(v) => v.iter().all(|(k, x)| finite(k) && finite(x)),
-        Arg::Nil | Arg::Bool(_) | Arg::Int(_) | Arg::Str(_) => true,
+        Arg::Nil | Arg::Bool(_) | Arg::Int(_) | Arg::Str(_) | Arg::Func(_) => true,
+    }
+}
+
+fn holds_function(a: &Arg) -> bool {
+    match a {
+        Arg::Func(_) => true,
+        Arg::Array(v) => v.iter().any(holds_function),
+        Arg::Map(v) => v.iter().any(|(k, x)| holds_function(k) || holds_function(x)),
+        _ => false,
     }
 }
 
@@ -117,6 +126,9 @@ impl Value {
     pub fn packed(mut arg: Arg) -> std::result::Result<Self, String> {
         if !finite(&arg) {
             return Err("state bag values can't hold infinite numbers or NaN".into());
+        }
+        if holds_function(&arg) {
+            return Err("state bag values can't hold functions".into());
         }
         sort_maps(&mut arg);
         let bytes = pack(&[arg]);
@@ -321,7 +333,7 @@ mod tests {
         assert_eq!(round(Some(pa.clone())), Some(pa.clone()));
         let Value::Packed(bytes) = &pa else { panic!() };
         assert_eq!(Value::unpack(bytes).unwrap(), sorted);
-        for bad in [Arg::Array(vec![Arg::Float(f64::NAN)]), s(&"x".repeat(MAX_STATE_PACKED)), Arg::Vec(crate::netevent::Vector::V2([1.0, f64::INFINITY]))] {
+        for bad in [Arg::Array(vec![Arg::Float(f64::NAN)]), Arg::Array(vec![Arg::Func(1)]), s(&"x".repeat(MAX_STATE_PACKED)), Arg::Vec(crate::netevent::Vector::V2([1.0, f64::INFINITY]))] {
             assert!(Value::packed(bad).is_err());
         }
         assert!(!Value::Packed(pack(&[Arg::Int(1), Arg::Int(2)])).is_valid(), "two values");

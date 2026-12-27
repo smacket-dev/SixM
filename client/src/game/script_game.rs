@@ -17,7 +17,7 @@
 //! GPS routes to blips aren't mapped for this build: `SetBlipRoute` is off with that reason.
 use super::*;
 use crate::sixm::game_bridge::{self as bridge, ModelIndex, Op, Snapshot};
-use sixm_lua_client::{remote_player, AnimPlay, Blip, BlipAt, BlipInfo, Entity, EntityInfo, EntityKind, Feature, LocalBody, Weather, BONE_TAG, LOCAL_PED};
+use sixm_lua_client::{remote_player, AnimPlay, BlockedControls, Blip, BlipAt, BlipInfo, Entity, EntityInfo, EntityKind, Feature, LocalBody, Weather, BONE_TAG, LOCAL_PED};
 use viper_rt::engine::gameui as ui;
 use std::sync::Arc;
 
@@ -117,6 +117,13 @@ fn armour_reading(value: f32, max: f32, health: (f32, f32)) -> Armour {
 const ENTER_TIMEOUT: Duration = Duration::from_secs(8);
 const ARM_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// `DISABLE_CONTROL_ACTION(group, action, related)`, `ENABLE_CONTROL_ACTION(group, action, related)` (graded verified by
+/// the NativeDB, crates/sixm-natives/data) and `DISABLE_ALL_CONTROL_ACTIONS(group)` (the SDK's name). SixM v0.4: called
+/// for client scripts; not checked in the game yet.
+const N_DISABLE_CONTROL_ACTION: u64 = 0xF863_0943_0166_4992;
+const N_ENABLE_CONTROL_ACTION: u64 = 0xA29B_3EAA_CAED_DFDA;
+const N_DISABLE_ALL_CONTROL_ACTIONS: u64 = 0xEF83_5089_D654_67A5;
+
 /// Groups turned off at install, with the reason.
 static OFF: OnceLock<BTreeMap<Feature, String>> = OnceLock::new();
 /// The game's subtitle line matched at install (else subtitles show in SixM's text box).
@@ -208,6 +215,8 @@ pub(super) struct ScriptGame {
     blips: BTreeMap<Blip, SBlip>,
     /// The blip types the game defines (read once).
     blip_types: Option<BTreeSet<u32>>,
+    /// SixM v0.4: the controls turned off on the last frame.
+    blocked: BlockedControls,
     /// The game subtitle up now, to take down when another replaces it.
     subtitle: Option<u32>,
     pub(super) ents: BTreeMap<Entity, Ent>,
@@ -294,6 +303,10 @@ impl World {
             off.insert(Feature::Armour, "VI_GET_PED_VITAL, VI_GET_PED_VITAL_MAX or VI_SET_PED_VITAL isn't in this game".into());
         } else if self.script.armour_wrong {
             off.insert(Feature::Armour, "what this game's armour commands read is no armour".into());
+        }
+        // SixM v0.4: all three, so what is turned off can always be given back.
+        if [N_DISABLE_CONTROL_ACTION, N_ENABLE_CONTROL_ACTION, N_DISABLE_ALL_CONTROL_ACTIONS].iter().any(|h| self.native(*h).is_none()) {
+            off.insert(Feature::Controls, "a control native isn't in this game".into());
         }
         if self.native(N_SET_ENTITY_VELOCITY).is_none() {
             off.insert(Feature::Velocity, "SET_ENTITY_VELOCITY isn't in this game".into());
@@ -390,12 +403,48 @@ impl World {
             self.script_hold_step(local);
             self.script_anim_step(local);
         }
+        self.script_controls_step(&off);
         self.script_blips_step(local);
         self.map_fx_look(local);
         let snap = self.script_snapshot(local, off);
         if let Ok(mut s) = bridge::SNAPSHOT.lock() {
             *s = Some(Arc::new(snap));
         }
+    }
+
+    /// SixM v0.4: turns off, for this frame, the controls scripts turned off in their last tick. The game's own turn
+    /// lasts one frame, so a control comes back by leaving it out; what was off a frame ago is also enabled once, in
+    /// case this build keeps it.
+    fn script_controls_step(&mut self, off: &BTreeMap<Feature, String>) {
+        let want = if off.contains_key(&Feature::Controls) { None } else { bridge::blocked(Instant::now()) }.unwrap_or_default();
+        self.script_block(want);
+    }
+
+    fn script_block(&mut self, want: BlockedControls) {
+        let was = std::mem::take(&mut self.script.blocked);
+        if want == BlockedControls::default() && was == want {
+            return;
+        }
+        let natives = [N_DISABLE_ALL_CONTROL_ACTIONS, N_DISABLE_CONTROL_ACTION, N_ENABLE_CONTROL_ACTION].map(|h| self.native(h));
+        let [Some(all), Some(disable), Some(enable)] = natives else { return };
+        // SAFETY: the game thread, inside the tick hook. The commands take a group (0 to 2, `controls::group`), an action
+        // hash, which the game looks up in its own table (one it doesn't have does nothing), and a flag. They return
+        // nothing and keep no pointer.
+        unsafe {
+            for (g, a, _) in was.off.iter().filter(|(g, a, _)| !want.off.iter().any(|(wg, wa, _)| (wg, wa) == (g, a))) {
+                cmd::invoke(enable, Args::new().i32(*g).u32(*a).bool(true), 0);
+            }
+            for g in &want.all {
+                cmd::invoke(all, Args::new().i32(*g), 0);
+            }
+            for (g, a) in &want.on {
+                cmd::invoke(enable, Args::new().i32(*g).u32(*a).bool(true), 0);
+            }
+            for (g, a, related) in &want.off {
+                cmd::invoke(disable, Args::new().i32(*g).u32(*a).bool(*related), 0);
+            }
+        }
+        self.script.blocked = want;
     }
 
     /// Reads the model, weapon and weather lists once (a few ms, the first time scripts run).
@@ -455,6 +504,10 @@ impl World {
         if let Ok(mut d) = bridge::DRAWS.lock() {
             d.clear();
         }
+        if let Ok(mut b) = bridge::BLOCKED.lock() {
+            *b = None;
+        }
+        self.script_block(BlockedControls::default());
         bridge::CLOCK_HELD.store(false, Relaxed);
         if bridge::WEATHER_HELD.swap(false, Relaxed) {
             engine::clear_weather();

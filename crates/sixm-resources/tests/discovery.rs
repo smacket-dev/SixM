@@ -211,3 +211,34 @@ fn links_outside_are_refused() {
     assert!(has(&d, "res_again: is a link to a folder that was already loaded"), "{m:?}");
     assert_eq!(d.resources.len(), 1);
 }
+
+#[test]
+fn scripts_are_borrowed_from_other_resources() {
+    let r = Root::new();
+    r.res("[libs]/lib", "").file("[libs]/lib/imports.lua", "x = 1").file("[libs]/lib/dir.lua/y.txt", "");
+    r.res("zeta", "shared_script '@lib/imports.lua'\nserver_scripts { '@lib/imports.lua', 'own.lua' }").file("zeta/own.lua", "y = 1");
+    r.res("gone", "server_script '@nowhere/a.lua'");
+    r.res("missing", "server_script '@lib/b.lua'");
+    r.res("folder", "server_script '@lib/dir.lua'");
+    let d = r.discover();
+    let z = d.get("zeta").unwrap();
+    assert!(!z.has_errors, "{:?}", messages(&d));
+    assert_eq!((z.shared_scripts.as_slice(), z.server_scripts.as_slice()), (&["@lib/imports.lua".to_string()][..], &["@lib/imports.lua".to_string(), "own.lua".into()][..]));
+    assert_eq!(z.read_script(&r.0, "@lib/imports.lua", 100).unwrap(), b"x = 1");
+    assert_eq!(z.read_script(&r.0, "own.lua", 100).unwrap(), b"y = 1");
+    assert!(z.read_script(&r.0, "@lib/fxmanifest.lua", 100).is_err() && z.read_script(&r.0, "../lib/imports.lua", 100).is_err());
+    let m = messages(&d);
+    for (name, why) in [("gone", "there is no resource `nowhere`"), ("missing", "`@lib/b.lua` does not exist"), ("folder", "`@lib/dir.lua` does not exist")] {
+        assert!(d.get(name).unwrap().has_errors);
+        assert!(m.iter().any(|l| l.contains(name) && l.contains(why)), "{m:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_borrowed_script_cant_link_out_of_its_resource() {
+    let r = Root::new();
+    r.res("lib", "").res("user", "server_script '@lib/out.lua'").file("secret/x.lua", "");
+    std::os::unix::fs::symlink(r.0.join("secret/x.lua"), r.0.join("lib/out.lua")).unwrap();
+    assert!(r.discover().get("user").unwrap().has_errors);
+}

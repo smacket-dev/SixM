@@ -291,7 +291,7 @@ fn scripts_drop_players_with_drop_player() {
     h.run(10);
     let ia = h.id(a);
     h.chat(a, "/leaveme");
-    let reason = format!("asked to leave as {} (2 ids, first {})", sixm("Ari"), sixm("Ari"));
+    let reason = format!("asked to leave as {} (3 ids, first {})", sixm("Ari"), sixm("Ari"));
     assert_eq!(chat(&h.w.clients[a]).last().unwrap().1, format!("You were removed from the server: {reason}"));
     assert!(closed_removed(&h.w.clients[a]));
     assert!(h.log.contains(&format!("left #{ia} Ari: dropped by a script: {reason}")), "{:?}", h.log);

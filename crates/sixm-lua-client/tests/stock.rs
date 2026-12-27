@@ -19,7 +19,7 @@ const VEHICLES: &str = include_str!("../../../resources/[sixm]/vehiclecontrols/c
 fn deliver(c: &mut ClientScripts, name: &str, src: &str) {
     let files = vec![("client.lua".to_string(), src.as_bytes().to_vec())];
     let list = FileList::of(&files).encode();
-    c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: name.into(), list: resource::digest(&list), size: list.len() as u32 }));
+    c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: name.into(), list: resource::digest(&list), size: list.len() as u32, more: false }));
     for blob in [&list, &files[0].1] {
         for ev in resource::split(blob) {
             c.on_link_event(&LinkEvent::Event(ev));

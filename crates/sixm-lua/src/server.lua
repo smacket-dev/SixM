@@ -16,6 +16,14 @@ function TriggerLatentClientEvent(name, target, bps, ...)
     return N.trigger_latent_client(tostring(name), target, bps, ...)
 end
 
+-- The same with arguments packed before (msgpack.pack_args).
+function TriggerClientEventInternal(name, target, data, length)
+    N.trigger_client(tostring(name), target, H.packed(data, length))
+end
+function TriggerLatentClientEventInternal(name, target, data, length, bps)
+    return N.trigger_latent_client(tostring(name), target, bps, H.packed(data, length))
+end
+
 -- Players.
 GetPlayers = N.players
 GetPlayerName = N.player_name
@@ -33,6 +41,8 @@ function GetPlayerIdentifierByType(src, kind)
     end
     return nil
 end
+-- Whole seconds since the player joined; 0 for nobody.
+function GetPlayerTimeOnline(src) return N.player_online(src) end
 function DropPlayer(src, reason)
     N.drop(src, reason ~= nil and tostring(reason) or nil)
 end
@@ -212,3 +222,32 @@ end
 -- SixM's own: the data scripts handed over with deferrals.handover while player `src` connected (FiveM gives it
 -- to the loading screen, which SixM does not have yet).
 GetPlayerHandoverData = N.player_handover
+
+-- Which side a shared script runs on, and the game's name there, with FiveM's answers.
+function IsDuplicityVersion() return true end
+function GetGameName() return 'fxserver' end
+
+-- What the server says it plays: public details, as `sets gametype` and `sets mapname`.
+function SetGameType(name) SetConvarServerInfo('gametype', tostring(name)) end
+function SetMapName(name) SetConvarServerInfo('mapname', tostring(name)) end
+
+-- What a server script makes stays until something deletes it: FiveM's KeepEntity (2).
+do
+    local told = false
+    function SetEntityOrphanMode(_entity, mode)
+        if mode == 2 or told then return end
+        told = true
+        print('SetEntityOrphanMode: in SixM an entity made by the server always stays until it is deleted (mode 2)')
+    end
+    function GetEntityOrphanMode(_entity) return 2 end
+end
+
+-- As the console's `start` and `stop`, right after the script yields. False for what is no resource.
+local function resource_command(verb, name)
+    name = tostring(name)
+    if not name:find('^[%w_%-%.]+$') or GetResourceState(name) == 'missing' then return false end
+    ExecuteCommand(verb .. ' ' .. name)
+    return true
+end
+function StartResource(name) return resource_command('start', name) end
+function StopResource(name) return resource_command('stop', name) end

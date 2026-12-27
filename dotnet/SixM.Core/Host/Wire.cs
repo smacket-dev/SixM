@@ -13,7 +13,7 @@ namespace CitizenFX.Core.Host
 {
     internal static class Kind
     {
-        public const byte Init = 1, Load = 2, Call = 3, Tick = 4, Reply = 5, Connecting = 6, Stop = 7, Collect = 8, CallRef = 9;
+        public const byte Init = 1, Load = 2, Call = 3, Tick = 4, Reply = 5, Connecting = 6, Stop = 7, Collect = 8, CallRef = 9, CallNet = 10;
         public const byte Done = 20, Fail = 21, Request = 22, Log = 23;
     }
 
@@ -21,7 +21,7 @@ namespace CitizenFX.Core.Host
     {
         public const byte On = 1, Off = 2, RegisterNet = 3, Emit = 4, Export = 5, CallExport = 6, RegisterCommand = 7,
             StateGet = 8, StateSet = 9, AddStateHandler = 10, Natives = 11, Native = 12, OnConnecting = 13,
-            ConnectingAction = 14, LoadFile = 15, AddConvarHandler = 16, CallRef = 17;
+            ConnectingAction = 14, LoadFile = 15, AddConvarHandler = 16, CallRef = 17, CallRemote = 18, Answer = 19, Await = 20;
     }
 
     /// <summary>Writes one frame body.</summary>
@@ -300,7 +300,12 @@ namespace CitizenFX.Core.Host
                             default: throw new InvalidDataException("unknown vector kind");
                         }
                     }
-                case 8: return U8() == 0 ? Functions.Own(U64()) : Functions.Hold(U64());
+                case 8:
+                    {
+                        byte whose = U8();
+                        ulong id = U64();
+                        return whose == 0 ? Functions.Own(id) : Functions.Hold(id, remote: whose == 2);
+                    }
                 default: throw new InvalidDataException("unknown value tag");
             }
         }

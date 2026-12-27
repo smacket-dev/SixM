@@ -22,6 +22,8 @@ pub(crate) mod anim; // SixM v0.2 (protocol 13): animations, scenarios, props an
 mod map; // SixM v0.2 (protocol 12)
 pub(crate) mod pickup; // SixM v0.2 (protocol 26): props of the server's pickups
 mod screen;
+mod fade; // SixM v0.4
+pub(crate) use fade::Fade;
 pub(crate) mod sound; // SixM v0.2 (protocol 15): game sounds, networked ones too
 mod population; // SixM v0.2
 pub(crate) use population::take_density;
@@ -33,16 +35,7 @@ const MAX_NOTES: usize = 64;
 /// Jenkins one-at-a-time over lowercase ASCII: GTA's name hash (`GetHashKey`), as a signed 32-bit number the
 /// way FiveM's Lua returns it.
 pub fn hash_key(s: &[u8]) -> i32 {
-    let mut h: u32 = 0;
-    for &b in s {
-        h = h.wrapping_add(u32::from(b.to_ascii_lowercase()));
-        h = h.wrapping_add(h << 10);
-        h ^= h >> 6;
-    }
-    h = h.wrapping_add(h << 3);
-    h ^= h >> 11;
-    h = h.wrapping_add(h << 15);
-    h as i32
+    sixm_lua_core::dialect::joaat(s)
 }
 
 /// An entity argument: an integer or an integral float. Anything else is no entity (0).
@@ -487,6 +480,13 @@ pub(crate) fn natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Tab
         Ok(c.host("HasPedGotWeapon", |h| h.has_weapon(entity(&e), w))?.unwrap_or(false))
     })?)?;
     let c = cx.clone();
+    n.set("ammo", lua.create_function(move |_, (e, w): (Value, Value)| {
+        let side = c.get()?;
+        let (LOCAL_PED, Some(w)) = (entity(&e), hash32(&w)) else { return Ok(0) }; // other peds' aren't known
+        let body = side.host.borrow().local_body();
+        Ok(body.and_then(|b| b.weapons).and_then(|all| all.get(&w).copied()).unwrap_or(0))
+    })?)?;
+    let c = cx.clone();
     n.set("select_weapon", lua.create_function(move |_, (e, w): (Value, Value)| {
         let w = hash32(&w).ok_or_else(|| lua_err("SetCurrentPedWeapon: the weapon must be a hash or a name"))?;
         let w = if w == hash_key(b"WEAPON_UNARMED") as u32 { 0 } else { w };
@@ -681,6 +681,7 @@ pub(crate) fn natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Tab
     let c = cx.clone();
     n.set("notify", lua.create_function(move |_, text: String| Ok(c.host("EndTextCommandThefeedPostTicker", |h| h.notify(&text))?.is_some()))?)?;
     screen::natives(&cx, lua, n)?;
+    fade::install(lua, n, &cx)?;
     sound::natives(&cx, lua, n)?;
     anim::natives(&cx, lua, n)?;
     map::natives(&cx, lua, n)?; // SixM v0.2 (protocol 12)
@@ -713,6 +714,8 @@ pub(crate) fn cleanup(side: &ClientSide, resource: &str) -> Cleanup {
     let blips: Vec<crate::host::Blip> = side.blips.borrow().iter().filter(|(_, (r, _))| r == resource).map(|(id, _)| *id).collect();
     side.blips.borrow_mut().retain(|_, (r, _)| r != resource);
     side.keys.borrow_mut().forget(resource);
+    side.blocked.borrow_mut().forget(resource);
+    side.fade.borrow_mut().forget(resource);
     sound::cleanup(side, resource);
     let mut host = side.host.borrow_mut();
     let mut hidden = side.back_hidden.borrow_mut();

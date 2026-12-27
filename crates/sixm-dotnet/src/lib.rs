@@ -39,7 +39,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sixm_lua_core::{ConnectingAction, ConnectingScope, Foreign, FuncRef, Host, Limits, ScriptValue, Side, Source};
+use sixm_lua_core::{Called, ConnectingAction, ConnectingScope, Foreign, FuncRef, Host, Limits, Reply, ScriptValue, Side, Source, Waiting};
 use wire::{from, op, to, In, Out};
 
 /// The managed host the server starts for each C# resource.
@@ -178,6 +178,10 @@ struct Proc {
     last_tick: Cell<u64>,
     overruns: Cell<u64>,
     connecting: RefCell<BTreeMap<u64, ConnectingScope>>,
+    /// Calls from the other side of the network whose function hasn't finished.
+    answers: RefCell<BTreeMap<u64, Reply>>,
+    /// Its calls into other resources that wait, until it says what takes the answer.
+    waiting: RefCell<BTreeMap<u64, Waiting>>,
     next_token: Cell<u64>,
     /// Other resources' functions the process holds, by the engine's id, and how often it was given each.
     held: RefCell<HashMap<u64, (FuncRef, u32)>>,
@@ -287,6 +291,8 @@ impl Proc {
             last_tick: Cell::new(0),
             overruns: Cell::new(0),
             connecting: RefCell::default(),
+            answers: RefCell::default(),
+            waiting: RefCell::default(),
             next_token: Cell::new(0),
             held: RefCell::default(),
             given: RefCell::default(),
@@ -338,6 +344,8 @@ impl Proc {
             });
         }
         self.connecting.borrow_mut().clear();
+        let answers = self.answers.take();
+        drop(answers);
         let held = self.held.take();
         drop(held);
         self.given.borrow_mut().clear();
@@ -553,7 +561,7 @@ impl DnRes {
                 return Some((wire::func::PROCESS, n));
             }
             self.proc.held.borrow_mut().entry(f.id()).or_insert_with(|| (f.clone(), 0)).1 += 1;
-            Some((wire::func::HOST, f.id()))
+            Some((if f.is_remote() { wire::func::REMOTE } else { wire::func::HOST }, f.id()))
         })
     }
 
@@ -585,6 +593,20 @@ impl DnRes {
         }
     }
 
+    /// How a call into another resource stands: `true` and its results, or `false` and the number to wait under
+    /// ([`op::AWAIT`]).
+    fn called(&self, called: Called) -> Vec<ScriptValue> {
+        match called {
+            Called::Done(results) => std::iter::once(ScriptValue::Bool(true)).chain(results).collect(),
+            Called::Waits(w) => {
+                let token = self.proc.next_token.get() + 1;
+                self.proc.next_token.set(token);
+                self.proc.waiting.borrow_mut().insert(token, w);
+                vec![ScriptValue::Bool(false), ScriptValue::Int(token as i64)]
+            }
+        }
+    }
+
     /// Serves one request of the resource's C#.
     fn request(&self, code: u8, args: Vec<ScriptValue>) -> Result<Vec<ScriptValue>, String> {
         let h = &self.host;
@@ -610,12 +632,34 @@ impl DnRes {
                 let target = as_text(next().as_ref(), "the resource name")?;
                 let name = as_text(next().as_ref(), "the export name")?;
                 let rest: Vec<ScriptValue> = std::iter::from_fn(&mut next).collect();
-                h.call_export(&target, &name, rest)
+                Ok(self.called(h.start_export(&target, &name, rest)?))
             }
             op::CALL_REF => {
                 let Some(ScriptValue::Func(f)) = next() else { return Err("expected a function".into()) };
                 let rest: Vec<ScriptValue> = std::iter::from_fn(&mut next).collect();
-                h.call_ref(&f, rest)
+                Ok(self.called(h.start_ref(&f, rest)?))
+            }
+            op::AWAIT => {
+                let token = as_id(next().as_ref())?;
+                let Some(ScriptValue::Func(settle)) = next() else { return Err("expected a function".into()) };
+                let waiting = self.proc.waiting.borrow_mut().remove(&token).ok_or("nothing waits under that number")?;
+                waiting.settle(settle);
+                Ok(vec![])
+            }
+            op::CALL_REMOTE => {
+                let (Some(ScriptValue::Func(f)), Some(ScriptValue::Func(settle))) = (next(), next()) else { return Err("expected two functions".into()) };
+                let rest: Vec<ScriptValue> = std::iter::from_fn(&mut next).collect();
+                h.call_remote(me, &f, &rest, settle).map(|_| vec![])
+            }
+            op::ANSWER => {
+                let token = as_id(next().as_ref())?;
+                let worked = matches!(next(), Some(ScriptValue::Bool(true)));
+                let value = next().filter(|v| *v != ScriptValue::Nil);
+                let reply = self.proc.answers.borrow_mut().remove(&token);
+                if let Some(reply) = reply {
+                    reply.answer(if worked { Ok(value.into_iter().collect()) } else { Err(opt_text(value.as_ref()).unwrap_or_default()) });
+                }
+                Ok(vec![])
             }
             op::REGISTER_COMMAND => {
                 let name = as_text(next().as_ref(), "the command name")?;
@@ -645,7 +689,7 @@ impl DnRes {
                 let path = as_text(next().as_ref(), "the native name")?;
                 let top = path.split('.').next().unwrap_or_default();
                 // These take Lua callbacks or coroutines; C# has its own forms (BaseScript, Delay).
-                if matches!(top, "Citizen" | "CreateThread" | "SetTimeout" | "Wait") {
+                if matches!(top, "Citizen" | "CreateThread" | "SetTimeout" | "ClearTimeout" | "Wait") {
                     return Err(format!("{path} takes Lua functions; C# scripts use BaseScript's Tick and Delay instead"));
                 }
                 let rest: Vec<ScriptValue> = std::iter::from_fn(&mut next).collect();
@@ -817,6 +861,39 @@ impl Foreign for DotNetRuntime {
         out.u64(r.host.now()).u64(n);
         r.put(&mut out, &args);
         r.exchange(out, r.budget(Entry::Reference, self.inner.limits.call))
+    }
+
+    fn call_net(&self, res: &str, func: u64, args: Vec<ScriptValue>, source: Source, reply: Reply) {
+        let Some(r) = self.inner.get(res) else { return reply.answer(Err("its resource stopped".into())) };
+        let Some(n) = r.proc.given.borrow().get(&func).copied() else { return reply.answer(Err("it was let go".into())) };
+        let token = r.proc.next_token.get() + 1;
+        r.proc.next_token.set(token);
+        r.proc.answers.borrow_mut().insert(token, reply);
+        let mut out = Out::new(to::CALL_NET);
+        out.u64(r.host.now()).u64(n);
+        source_fields(&mut out, source);
+        out.u64(token);
+        r.put(&mut out, &args);
+        let result = match r.exchange(out, r.budget(Entry::Reference, self.inner.limits.call)) {
+            Ok(v) if v.first() == Some(&ScriptValue::Bool(false)) => return, // op::ANSWER follows
+            Ok(v) => Ok(v.into_iter().skip(1).filter(|v| *v != ScriptValue::Nil).collect()),
+            Err(e) => Err(e),
+        };
+        let reply = r.proc.answers.borrow_mut().remove(&token);
+        if let Some(reply) = reply {
+            reply.answer(result);
+        } else if let Err(e) = result {
+            r.host.log(res, true, format!("function called from elsewhere: {e}"));
+        }
+    }
+
+    fn call_waiting(&self, res: &str, func: u64, args: Vec<ScriptValue>, export: bool, reply: Reply) {
+        if export {
+            // An export's Task isn't awaited: Calls.cs says so.
+            reply.answer(self.call_export(res, func, args));
+        } else {
+            self.call_net(res, func, args, Source::None, reply);
+        }
     }
 
     fn forget_ref(&self, res: &str, func: u64) {

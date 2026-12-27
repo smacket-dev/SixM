@@ -110,7 +110,7 @@ impl Game {
     fn script(&mut self, name: &str, file: &str, code: &str) {
         let files = [(file.to_string(), code.as_bytes().to_vec())];
         let list = FileList::of(&files).encode();
-        self.ev(Event::ResourceStart { name: name.into(), list: resource::digest(&list), size: list.len() as u32 });
+        self.ev(Event::ResourceStart { name: name.into(), list: resource::digest(&list), size: list.len() as u32, more: false });
         for blob in [&list, &files[0].1] {
             for ev in resource::split(blob) {
                 self.ev(ev);

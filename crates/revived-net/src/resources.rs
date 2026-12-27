@@ -22,7 +22,12 @@ use crate::LinkEvent;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResourceAction {
     /// Run these scripts (`(path, contents)`, in order) as resource `name`.
-    Start { name: String, files: Vec<(String, Vec<u8>)> },
+    Start {
+        name: String,
+        files: Vec<(String, Vec<u8>)>,
+        /// The manifest's `export` lines.
+        exports: Vec<String>,
+    },
     /// Stop resource `name` and drop all it made.
     Stop { name: String },
 }
@@ -60,6 +65,10 @@ pub struct ClientResources {
     asked: BTreeSet<Digest>,
     to_ask: Vec<Digest>,
     assembly: BlobAssembly,
+    /// Nothing starts for now ([`ClientResources::hold`]).
+    held: bool,
+    /// Another resource is announced next: none starts before all are known.
+    more: bool,
     log: Vec<String>,
     pub stats: DeliveryStats,
 }
@@ -100,13 +109,15 @@ impl ClientResources {
                     out.push(ResourceAction::Stop { name });
                 }
                 self.pending.clear();
+                self.more = false;
                 self.asked.clear();
                 self.to_ask.clear();
                 self.assembly.reset();
                 return out;
             }
-            LinkEvent::Event(Event::ResourceStart { name, list, .. }) => {
+            LinkEvent::Event(Event::ResourceStart { name, list, more, .. }) => {
                 self.withdraw(name, &mut out);
+                self.more = *more;
                 self.pending.push(Pending { name: name.clone(), list: *list, files: None, broken: false });
             }
             LinkEvent::Event(Event::ResourceStop { name }) => self.withdraw(name, &mut out),
@@ -121,6 +132,26 @@ impl ClientResources {
         }
         self.progress(&mut out);
         out
+    }
+
+    /// Every resource the server has announced, started or not.
+    pub fn announced(&self) -> impl Iterator<Item = &str> {
+        self.started.iter().map(|(n, _)| n.as_str()).chain(self.pending.iter().map(|p| p.name.as_str()))
+    }
+
+    /// With `held`, resources are still downloaded but none starts, until it is called without: that starts those
+    /// ready by then.
+    pub fn hold(&mut self, held: bool) -> Vec<ResourceAction> {
+        let mut out = Vec::new();
+        self.held = held;
+        if !held {
+            self.progress(&mut out);
+        }
+        out
+    }
+
+    pub fn held(&self) -> bool {
+        self.held
     }
 
     /// `ResourceWant` events for blobs still missing, to send to the server.
@@ -205,7 +236,7 @@ impl ClientResources {
             }
         }
         // Start from the front, in order, while everything is here.
-        while let Some(p) = self.pending.first() {
+        while let Some(p) = self.pending.first().filter(|_| !self.held && !self.more) {
             if p.broken {
                 self.pending.remove(0);
                 continue;
@@ -220,7 +251,7 @@ impl ClientResources {
             let mut used: Vec<Digest> = list.files.iter().map(|f| f.digest).collect();
             used.push(p.list);
             self.started.push((p.name.clone(), used));
-            out.push(ResourceAction::Start { name: p.name, files });
+            out.push(ResourceAction::Start { name: p.name, files, exports: list.exports });
         }
         self.forget_unused();
     }
@@ -250,7 +281,7 @@ mod tests {
     fn start(name: &str, files: &[(&str, &str)]) -> (Event, Vec<u8>, Vec<(String, Vec<u8>)>) {
         let files: Vec<(String, Vec<u8>)> = files.iter().map(|(p, b)| (p.to_string(), b.as_bytes().to_vec())).collect();
         let list = FileList::of(&files).encode();
-        (Event::ResourceStart { name: name.into(), list: resource::digest(&list), size: list.len() as u32 }, list, files)
+        (Event::ResourceStart { name: name.into(), list: resource::digest(&list), size: list.len() as u32, more: false }, list, files)
     }
 
     fn feed(c: &mut ClientResources, blob: &[u8]) -> Vec<ResourceAction> {
@@ -266,6 +297,35 @@ mod tests {
             Event::ResourceWant { digests } => digests,
             _ => panic!(),
         }).collect()
+    }
+
+    #[test]
+    fn nothing_starts_until_every_resource_is_announced() {
+        let mut c = ClientResources::new();
+        let (a, alist, afiles) = start("a", &[("a.lua", "print('a')")]);
+        let Event::ResourceStart { name, list, size, .. } = a else { panic!() };
+        c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name, list, size, more: true }));
+        assert!(feed(&mut c, &alist).is_empty() && feed(&mut c, &afiles[0].1).is_empty());
+        let (b, ..) = start("b", &[("b.lua", "print('b')")]);
+        let out = c.on_link_event(&LinkEvent::Event(b));
+        assert!(matches!(&out[..], [ResourceAction::Start { name, .. }] if name == "a"), "{out:?}");
+        assert_eq!(c.announced().collect::<Vec<_>>(), ["a", "b"]);
+    }
+
+    #[test]
+    fn held_resources_download_and_start_together_later() {
+        let mut c = ClientResources::new();
+        assert!(c.hold(true).is_empty());
+        let (a, list, files) = start("a", &[("a.lua", "print('a')")]);
+        assert!(c.on_link_event(&LinkEvent::Event(a)).is_empty());
+        assert_eq!(c.announced().collect::<Vec<_>>(), ["a"]);
+        assert!(feed(&mut c, &list).is_empty() && feed(&mut c, &files[0].1).is_empty());
+        assert_eq!((c.waiting(), c.started()), (vec!["a"], vec![]));
+        assert_eq!(c.hold(false), vec![ResourceAction::Start { name: "a".into(), files, exports: vec![] }]);
+        assert!(c.hold(true).is_empty() && c.hold(false).is_empty());
+        // A stop isn't held.
+        c.hold(true);
+        assert_eq!(c.on_link_event(&LinkEvent::Event(Event::ResourceStop { name: "a".into() })).len(), 1);
     }
 
     #[test]
@@ -285,7 +345,7 @@ mod tests {
         assert_eq!(wanted(&mut c).len(), 2);
         assert!(feed(&mut c, &afiles[0].1).is_empty());
         let out = feed(&mut c, &afiles[1].1);
-        assert_eq!(out, vec![ResourceAction::Start { name: "a".into(), files: afiles }, ResourceAction::Start { name: "b".into(), files: bfiles }]);
+        assert_eq!(out, vec![ResourceAction::Start { name: "a".into(), files: afiles, exports: vec![] }, ResourceAction::Start { name: "b".into(), files: bfiles, exports: vec![] }]);
         assert_eq!(c.started(), vec!["a", "b"]);
         // A stop, a restart (announced again), and a new session stopping everything.
         assert_eq!(c.on_link_event(&LinkEvent::Event(Event::ResourceStop { name: "b".into() })), vec![ResourceAction::Stop { name: "b".into() }]);
@@ -309,7 +369,7 @@ mod tests {
         w.u32(1);
         w.bytes(&[0; 32]);
         let list = w.buf;
-        c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "evil".into(), list: resource::digest(&list), size: list.len() as u32 }));
+        c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "evil".into(), list: resource::digest(&list), size: list.len() as u32, more: false }));
         let (ok, oklist, okfiles) = start("ok", &[("a.lua", "print(1)")]);
         c.on_link_event(&LinkEvent::Event(ok));
         assert!(feed(&mut c, &list).is_empty());
@@ -324,7 +384,7 @@ mod tests {
             assert!(c.on_link_event(&LinkEvent::Event(ev)).is_empty());
         }
         let out = feed(&mut c, &okfiles[0].1);
-        assert_eq!(out, vec![ResourceAction::Start { name: "ok".into(), files: okfiles }]);
+        assert_eq!(out, vec![ResourceAction::Start { name: "ok".into(), files: okfiles, exports: vec![] }]);
     }
 
     #[test]
@@ -341,7 +401,7 @@ mod tests {
         // A fresh client (a restarted game) finds both blobs in the folder.
         let mut c = ClientResources::with_cache(dir.clone());
         let out = c.on_link_event(&LinkEvent::Event(a));
-        assert_eq!(out, vec![ResourceAction::Start { name: "a".into(), files: afiles }]);
+        assert_eq!(out, vec![ResourceAction::Start { name: "a".into(), files: afiles, exports: vec![] }]);
         assert!(wanted(&mut c).is_empty());
         assert_eq!(c.stats.from_cache, 2);
         let _ = std::fs::remove_dir_all(&dir);

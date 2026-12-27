@@ -41,7 +41,7 @@ const BOTH: [(&str, &str); 2] = [("c.lua", LUA), ("c.js", JS)];
 fn start(c: &mut ClientScripts, name: &str, file: &str, src: &str) {
     let files = vec![(file.to_string(), src.as_bytes().to_vec())];
     let list = FileList::of(&files).encode();
-    c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: name.into(), list: resource::digest(&list), size: list.len() as u32 }));
+    c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: name.into(), list: resource::digest(&list), size: list.len() as u32, more: false }));
     for blob in [&list, &files[0].1] {
         for ev in resource::split(blob) {
             c.on_link_event(&LinkEvent::Event(ev));
@@ -270,7 +270,7 @@ fn the_localization_resource_speaks_the_players_language_or_english() {
     let files: Vec<(String, Vec<u8>)> = ["shared.lua", "client.lua"].iter().map(|f| (f.to_string(), std::fs::read(dir.join(f)).unwrap())).collect();
     let list = FileList::of(&files).encode();
     let mut b = Bench::new();
-    b.c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "localization".into(), list: resource::digest(&list), size: list.len() as u32 }));
+    b.c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "localization".into(), list: resource::digest(&list), size: list.len() as u32, more: false }));
     for blob in [&list, &files[0].1, &files[1].1] {
         for ev in resource::split(blob) {
             b.c.on_link_event(&LinkEvent::Event(ev));

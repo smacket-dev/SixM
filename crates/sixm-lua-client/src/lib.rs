@@ -26,16 +26,19 @@ use std::rc::Rc;
 use std::sync::mpsc;
 
 use revived_net::latent::{LatentReceiver, LatentSender};
-use revived_net::proto::netevent::{pack, split, unpack, Arg, Reassembly, AMBIENT_REMOVE_EVENT, MAX_EVENT_PAYLOAD};
+use revived_net::proto::netevent::{pack, split, unpack, Arg, Reassembly, AMBIENT_REMOVE_EVENT, FUNC_CALL_EVENT, FUNC_DROP_EVENT, FUNC_REPLY_EVENT, MAX_EVENT_PAYLOAD};
 use revived_net::proto::convar::ConvarView;
 use revived_net::proto::{BagId, EntityWrite, Event, NetId, PlayerState};
 use revived_net::resources::{ClientResources, ResourceAction};
 use revived_net::statebag::{StateChange, StateView};
 use revived_net::LinkEvent;
 use sixm_lua_core::mlua::{self, Lua, MultiValue, Table, Value};
-use sixm_lua_core::{latent, script_error as lua_err, Bag, Engine, Extension, ResHandle, ScriptValue, Side, SERVER_SOURCE};
+use sixm_lua_core::{latent, script_error as lua_err, Bag, Engine, Extension, NetOut, ResHandle, ScriptValue, Side, SERVER_SOURCE};
 
 pub use sixm_lua_core::{FileSource, Limits, LogLine, ResourceStats};
+
+/// The server, among the peers whose functions scripts here may hold ([`Engine::net_args`]).
+const SERVER_PEER: u8 = 0;
 
 const CLIENT_PRELUDE: &str = include_str!("client.lua");
 
@@ -62,7 +65,7 @@ pub use nui::{CALLBACK_EVENT_PREFIX, NUI_JSON};
 pub use sixm_nui;
 pub use host::{
     remote_ped, remote_player, AnimPlay, AttachTo, ScenarioPlay, BONE_TAG, REMOTE_PED_BASE,
-    Align, Anchor, Blip, BlipAt, BlipInfo, ClearArea, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, Frame, FxAt, GameHost, HostError, HostResult, Key, LocalBody, Mapper, Marker,
+    Align, Anchor, Blip, BlipAt, BlipInfo, BlockedControls, ClearArea, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, Frame, FxAt, GameHost, HostError, HostResult, Key, LocalBody, Mapper, Marker,
     MockArms, MockHost, ModelInfo, Motion, Ptfx, SoundHandle, SoundSource, SoundSpec, TextBoxEnd, TextBoxSpec, TextStyle, VehicleControl, Weather, FIRST_BLIP, LOCAL_PED,
 };
 pub use keys::{Device, KeyMapping, Rebind};
@@ -82,11 +85,11 @@ pub(crate) struct ClientSide {
     me: Cell<Option<u8>>,
     /// Players this client knows (itself included), by server ID.
     players: RefCell<BTreeMap<u8, String>>,
-    /// `TriggerServerEvent` calls: (resource, name, packed arguments).
-    server_events: RefCell<Vec<(String, String, Vec<u8>)>>,
-    /// SixM v0.4 (protocol 21): `TriggerLatentServerEvent` calls (id, name, bytes a second, packed arguments), and
-    /// the latent events on their way.
-    latent_events: RefCell<Vec<(u32, String, u32, Vec<u8>)>>,
+    /// `TriggerServerEvent` calls: (resource, name, packed arguments, the functions in them).
+    server_events: RefCell<Vec<(String, String, Vec<u8>, NetOut)>>,
+    /// SixM v0.4 (protocol 21): `TriggerLatentServerEvent` calls (id, name, bytes a second, packed arguments, the
+    /// functions in them), and the latent events on their way.
+    latent_events: RefCell<Vec<(u32, String, u32, Vec<u8>, NetOut)>>,
     latent: Rc<RefCell<latent::Book>>,
     /// Entities each resource created (deleted when it stops).
     owned: RefCell<BTreeMap<String, BTreeSet<Entity>>>,
@@ -107,6 +110,10 @@ pub(crate) struct ClientSide {
     keys: RefCell<keys::Keys>,
     /// `IsControlJustPressed` and the like.
     controls: RefCell<controls::Controls>,
+    /// SixM v0.4: the controls scripts turned off in this frame.
+    blocked: RefCell<controls::Blocked>,
+    /// SixM v0.4: the screen fade.
+    fade: RefCell<game::Fade>,
     /// Keys whose "can't read" reason was logged.
     keys_said: RefCell<BTreeSet<String>>,
     /// SixM v0.3: voice controls, shared with the voice engine (voice.rs).
@@ -184,6 +191,9 @@ impl Extension for ClientExt {
             }
         }
     }
+    fn send_net(&self, _peer: u8, resource: &str, name: &str, payload: Vec<u8>, out: NetOut) {
+        self.0.server_events.borrow_mut().push((resource.into(), name.into(), payload, out));
+    }
     fn can_read_entity_state(&self, handle: u32) -> bool {
         NetId::from_script(i64::from(handle)).is_some_and(|id| self.0.net.borrow().view().get(id).is_some())
     }
@@ -215,8 +225,8 @@ fn client_natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Table) 
     let c = ctx.clone();
     n.set("trigger_server", lua.create_function(move |_, (event, args): (String, MultiValue)| {
         let (side, res) = c()?;
-        let payload = sixm_lua_core::pack_event(&event, &args).map_err(|e| lua_err(format!("TriggerServerEvent {event}: {e}")))?;
-        side.server_events.borrow_mut().push((res.name().to_string(), event, payload));
+        let (payload, out) = res.pack_event(&event, &args).map_err(|e| lua_err(format!("TriggerServerEvent {event}: {e}")))?;
+        side.server_events.borrow_mut().push((res.name().to_string(), event, payload, out));
         Ok(())
     })?)?;
 
@@ -227,9 +237,9 @@ fn client_natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Table) 
         let (side, res) = c()?;
         let what = |e: String| lua_err(format!("TriggerLatentServerEvent {event}: {e}"));
         let bps = latent::rate_arg(&bps).map_err(what)?;
-        let payload = sixm_lua_core::pack_latent_event(&event, &args).map_err(what)?;
+        let (payload, out) = res.pack_latent_event(&event, &args).map_err(what)?;
         let id = side.latent.borrow_mut().start(res.name(), payload.len()).map_err(what)?;
-        side.latent_events.borrow_mut().push((id, event, bps, payload));
+        side.latent_events.borrow_mut().push((id, event, bps, payload, out));
         Ok(id)
     })?)?;
 
@@ -296,6 +306,8 @@ fn client_natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Table) 
 /// together.
 pub const MAX_LATENT_EVENTS: usize = 64;
 pub const MAX_LATENT_BYTES: usize = 16 << 20;
+/// Scripts waiting for the resources' other files start without them when nothing arrived for this long.
+pub const FILES_QUIET_MS: u64 = 30_000;
 
 /// The most a screenshot may be, whatever the server says (`sixm_assets::upload::HARD_MAX`).
 const MAX_UPLOAD: usize = 16 << 20;
@@ -320,6 +332,11 @@ pub struct ClientScripts {
     engine: Engine,
     side: Rc<ClientSide>,
     downloads: ClientResources,
+    /// The resources' other files are still on their way ([`ClientScripts::files_coming`]).
+    files_coming: bool,
+    /// When scripts began to wait for those files, or last saw more of them arrive.
+    files_heard: Option<u64>,
+    files_seen: f64,
     reassembly: Reassembly,
     /// SixM v0.4 (protocol 21): latent events both ways, and how many parts the connection has room for.
     latent_in: LatentReceiver,
@@ -369,6 +386,8 @@ impl ClientScripts {
             draws: RefCell::default(),
             keys: RefCell::default(),
             controls: RefCell::default(),
+            blocked: RefCell::default(),
+            fade: RefCell::default(),
             keys_said: RefCell::default(),
             voice: RefCell::default(),
             nui: RefCell::new(sixm_nui::Nui::new()),
@@ -405,6 +424,9 @@ impl ClientScripts {
             engine,
             side,
             downloads,
+            files_coming: false,
+            files_heard: None,
+            files_seen: 0.0,
             reassembly: Reassembly::default(),
             latent_in: LatentReceiver::default(),
             latent_out: LatentSender::client(),
@@ -435,7 +457,7 @@ impl ClientScripts {
 
     /// A runtime-owned event to the server.
     fn internal_to_server(&mut self, name: &str, args: &[Arg]) {
-        self.side.server_events.borrow_mut().push(("sixm".into(), name.to_string(), pack(args)));
+        self.side.server_events.borrow_mut().push(("sixm".into(), name.to_string(), pack(args), NetOut::default()));
     }
 
     /// A line in the player's chat, and the log.
@@ -655,6 +677,7 @@ impl ClientScripts {
                 self.state.me = Some(*player_id);
                 self.reassembly.reset();
                 self.latent_reset();
+                self.functions_reset();
                 textbox::reset(&self.side);
                 effects::reset(&self.side); // SixM v0.2 (protocol 18)
                 self.crash_on_join();
@@ -665,6 +688,7 @@ impl ClientScripts {
             }
             LinkEvent::Closed(_) => {
                 self.latent_reset();
+                self.functions_reset();
                 entities::reset(&self.side);
                 self.state.clear();
                 self.engine.clear_entity_bags();
@@ -740,13 +764,32 @@ impl ClientScripts {
             }
             _ => {}
         }
-        for action in self.downloads.on_link_event(ev) {
+        let actions = self.downloads.on_link_event(ev);
+        self.run_resources(actions);
+        // After the last session's resources stopped, so no listener runs for settings that merely ended.
+        if matches!(ev, LinkEvent::Joined { .. } | LinkEvent::Closed(_)) {
+            self.convars.clear();
+            self.engine.clear_convars();
+            // Half the key is plenty to tell servers apart, and keeps the path short.
+            let dir = self.kvp.as_ref().zip(self.server.filter(|_| matches!(ev, LinkEvent::Joined { .. })));
+            self.engine.set_kvp_dir(dir.map(|(base, key)| base.join(&revived_net::proto::hex32(&key)[..32])));
+        }
+        self.outbox.extend(self.downloads.wants());
+        self.flush();
+    }
+
+    fn run_resources(&mut self, actions: Vec<ResourceAction>) {
+        if !actions.is_empty() {
+            // So `GetResourceState` tells one that starts later from one the server doesn't run.
+            self.engine.set_known_resources(self.downloads.announced().map(str::to_string).collect());
+        }
+        for action in actions {
             self.drain_log();
             match action {
-                ResourceAction::Start { name, files } => {
+                ResourceAction::Start { name, files, exports } => {
                     // The page opens first, so messages sent while the scripts start wait for it.
                     self.side.nui.borrow_mut().resource_started(&name);
-                    if let Err(e) = self.engine.start_sources(&name, files) {
+                    if let Err(e) = self.engine.start_sources_with(&name, files, &exports) {
                         self.side.nui.borrow_mut().resource_stopped(&name);
                         self.log.push(format!("[{name}] couldn't start: {e}"));
                     } else {
@@ -776,16 +819,6 @@ impl ClientScripts {
                 }
             }
         }
-        // After the last session's resources stopped, so no listener runs for settings that merely ended.
-        if matches!(ev, LinkEvent::Joined { .. } | LinkEvent::Closed(_)) {
-            self.convars.clear();
-            self.engine.clear_convars();
-            // Half the key is plenty to tell servers apart, and keeps the path short.
-            let dir = self.kvp.as_ref().zip(self.server.filter(|_| matches!(ev, LinkEvent::Joined { .. })));
-            self.engine.set_kvp_dir(dir.map(|(base, key)| base.join(&revived_net::proto::hex32(&key)[..32])));
-        }
-        self.outbox.extend(self.downloads.wants());
-        self.flush();
     }
 
     fn server_event(&mut self, name: &str, payload: &[u8]) {
@@ -805,6 +838,14 @@ impl ClientScripts {
             }
             return;
         }
+        // SixM v0.4 (protocol 33): functions that crossed the network, called, answered and let go.
+        if [FUNC_CALL_EVENT, FUNC_REPLY_EVENT, FUNC_DROP_EVENT].contains(&name) {
+            if let Err(why) = self.engine.net_function(SERVER_PEER, name, payload) {
+                self.stats.malformed_events += 1;
+                self.log.push(format!("a function call or answer from the server was refused: {why}"));
+            }
+            return;
+        }
         // SixM v0.6: the runtime's own events never reach scripts.
         if name.starts_with(sixm_lua_core::INTERNAL_EVENT_PREFIX) {
             let Ok(args) = unpack(payload) else {
@@ -819,13 +860,15 @@ impl ClientScripts {
             self.flush();
             return;
         }
+        // Read all the same if nobody handles it: the server is told that nobody here holds the functions in it.
+        let args = self.engine.net_args(SERVER_PEER, payload);
         if !self.engine.is_net_event(name) {
             self.stats.unregistered_events += 1;
             return;
         }
-        match unpack(payload) {
+        match args {
             Ok(args) => {
-                self.engine.trigger_net_event(SERVER_SOURCE, name, args.iter().map(ScriptValue::from_arg).collect());
+                self.engine.trigger_net_event(SERVER_SOURCE, name, args);
             }
             Err(why) => {
                 self.stats.malformed_events += 1;
@@ -903,6 +946,8 @@ impl ClientScripts {
         self.log.append(&mut self.side.pickups.borrow_mut().log);
         entities::tick(&self.side, now_ms);
         self.log.append(&mut self.side.net.borrow_mut().log);
+        self.side.fade.borrow_mut().tick(now_ms);
+        self.start_held(now_ms);
         // Draws made since the last tick (also by events and commands between ticks) belong to this frame.
         self.poll_keys();
         self.text_box_tick();
@@ -915,8 +960,11 @@ impl ClientScripts {
         if let Some(d) = game::take_density(&self.side) {
             let _ = self.side.host.borrow_mut().set_density(d);
         }
-        let draws = std::mem::take(&mut *self.side.draws.borrow_mut());
+        let mut draws = std::mem::take(&mut *self.side.draws.borrow_mut());
+        draws.extend(self.side.fade.borrow().draw());
         self.side.host.borrow_mut().draw(&draws);
+        let blocked = self.side.blocked.borrow_mut().take();
+        self.side.host.borrow_mut().block_controls(&blocked);
         self.latent_tick(now_ms);
         std::mem::take(&mut self.outbox)
     }
@@ -937,10 +985,14 @@ impl ClientScripts {
         if self.side.me.get().is_none() {
             return;
         }
-        for (id, name, bps, payload) in std::mem::take(&mut *self.side.latent_events.borrow_mut()) {
+        let queued = std::mem::take(&mut *self.side.latent_events.borrow_mut());
+        for (id, name, bps, payload, out) in queued {
             self.side.latent.borrow_mut().taken(id);
             match self.latent_out.push(id, &name, payload.into(), bps) {
-                Ok(()) => self.stats.latent_events += 1,
+                Ok(()) => {
+                    self.engine.net_sent(out, &[SERVER_PEER]);
+                    self.stats.latent_events += 1;
+                }
                 Err(e) => self.log.push(format!("TriggerLatentServerEvent {name}: {e}")),
             }
         }
@@ -954,6 +1006,18 @@ impl ClientScripts {
         if !book.is_empty() {
             book.sync(&self.latent_out.progress().map(|(id, sent, _)| (id, latent::Progress { sent, receivers: 1 })).collect());
         }
+    }
+
+    /// SixM v0.4 (protocol 33), for tests and diagnostics: functions of client scripts the server has, functions of the
+    /// server's held here, and calls waiting for its answer.
+    pub fn function_counts(&self) -> (usize, usize, usize) {
+        self.engine.net_counts()
+    }
+
+    /// The session ended or started over: neither side has the other's functions any more, and nothing about them is sent.
+    fn functions_reset(&mut self) {
+        self.side.server_events.borrow_mut().retain(|(.., out)| !out.is_internal());
+        self.engine.net_reset(SERVER_PEER);
     }
 
     /// The session ended or started over: latent events of the last one are gone, both ways.
@@ -1075,8 +1139,41 @@ impl ClientScripts {
         self.side.assets_ready.set(ready);
     }
 
+    /// Whether the resources' other files (`files` in the manifest) are still being fetched. Until they are here no
+    /// resource starts, so its scripts find them with `LoadResourceFile` from their first line, as in FiveM. If
+    /// nothing more arrives for [`FILES_QUIET_MS`], scripts start without them.
+    pub fn files_coming(&mut self, coming: bool) {
+        if coming && !self.files_coming {
+            self.files_heard = None;
+            let held = self.downloads.hold(true);
+            debug_assert!(held.is_empty());
+        }
+        self.files_coming = coming;
+    }
+
+    fn start_held(&mut self, now_ms: u64) {
+        if !self.downloads.held() {
+            return;
+        }
+        if self.files_coming && !self.downloads.waiting().is_empty() {
+            let heard = *self.files_heard.get_or_insert(now_ms);
+            if now_ms.saturating_sub(heard) < FILES_QUIET_MS {
+                return;
+            }
+            self.log.push("the resources' files haven't arrived: client scripts start without them, and LoadResourceFile may find nothing".into());
+        } else if self.files_coming {
+            return;
+        }
+        let actions = self.downloads.hold(false);
+        self.run_resources(actions);
+    }
+
     /// SixM v0.5: download progress for the loading screen (0..1).
     pub fn loading_progress(&mut self, fraction: f64) {
+        if fraction != self.files_seen {
+            self.files_seen = fraction;
+            self.files_heard = None;
+        }
         self.side.nui.borrow_mut().loading_progress(fraction);
     }
 
@@ -1167,13 +1264,15 @@ impl ClientScripts {
             let anims = game::anim::take_out(&self.side);
             busy |= !anims.is_empty();
             self.outbox.extend(anims);
-            for (res, name, payload) in std::mem::take(&mut *self.side.server_events.borrow_mut()) {
+            let events = std::mem::take(&mut *self.side.server_events.borrow_mut());
+            for (res, name, payload, out) in events {
                 busy = true;
                 debug_assert!(payload.len() <= MAX_EVENT_PAYLOAD);
                 match split(&name, &payload) {
                     Ok(chunks) => {
                         self.stats.sent_events += 1;
                         self.outbox.extend(chunks);
+                        self.engine.net_sent(out, &[SERVER_PEER]);
                     }
                     Err(e) => self.log.push(format!("[{res}] TriggerServerEvent {name}: {e}")),
                 }

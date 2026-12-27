@@ -123,13 +123,13 @@ namespace CitizenFX.Core
             _mine.Clear();
         }
 
-        /// <summary>Calls export <paramref name="name"/> of <paramref name="resource"/>; its first result (or null).</summary>
+        /// <summary>Calls export <paramref name="name"/> of <paramref name="resource"/>; its first result (or null), or a
+        /// Task of it if the export waits.</summary>
         public static object? Call(string resource, string name, params object?[] args)
         {
             var all = new List<object?> { resource, name };
             all.AddRange(args);
-            var r = Runtime.Request(Op.CallExport, all);
-            return r.Count > 0 ? r[0] : null;
+            return Functions.Called(Runtime.Request(Op.CallExport, all));
         }
 
         private sealed class ResourceExports : DynamicObject

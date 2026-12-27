@@ -43,6 +43,12 @@ CreateObjectNoOffset = CreateObject
 DeleteEntity = N.delete
 DoesEntityExist = N.exists
 
+-- Every vehicle, ped (players' included) or object the server's scripts know. Traffic and pedestrians that players'
+-- games make are not among them.
+function GetAllVehicles() return N.all(VEHICLE) end
+function GetAllPeds() return N.all(PED) end
+function GetAllObjects() return N.all(OBJECT) end
+
 -- Reads. An unknown handle reads as FiveM's defaults (zeros).
 function GetEntityCoords(e)
     local _, _, x, y, z = N.info(e)

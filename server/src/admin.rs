@@ -98,9 +98,12 @@ pub fn parse_duration(s: &str) -> Result<Option<u64>, String> {
     }
 }
 
-/// Checks and normalizes an identifier a ban or the allowlist can name.
+/// Checks and normalizes an identifier a ban or the allowlist can name. A `license:` is stored as the `sixm:` it is.
 pub fn parse_identifier(s: &str) -> Result<String, String> {
-    let lower = s.trim().to_ascii_lowercase();
+    let mut lower = s.trim().to_ascii_lowercase();
+    if let Some(hex) = lower.strip_prefix("license:") {
+        lower = format!("sixm:{hex}");
+    }
     if let Some(hex) = lower.strip_prefix("sixm:") {
         if hex.len() == 40 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Ok(lower);
@@ -374,7 +377,8 @@ mod tests {
         assert_eq!(parse_identifier(&A.to_uppercase().replace("SIXM", "sixm")).unwrap(), A);
         assert_eq!(parse_identifier("ip:25.1.2.3").unwrap(), "ip:25.1.2.3");
         assert_eq!(parse_identifier("IP:::1").unwrap(), "ip:::1");
-        for bad in ["sixm:123", "sixm:zz23456789abcdef0123456789abcdef01234567", "ip:nope", "steam:1", "name.kim", ""] {
+        assert_eq!(parse_identifier(&A.replace("sixm:", "license:")).unwrap(), A);
+        for bad in ["sixm:123", "sixm:zz23456789abcdef0123456789abcdef01234567", "ip:nope", "steam:1", "license:123", "name.kim", ""] {
             assert!(parse_identifier(bad).is_err(), "{bad}");
         }
         assert_eq!(clean_reason(" cheat\ting\nagain "), "cheat ing again");

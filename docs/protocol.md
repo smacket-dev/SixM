@@ -4,7 +4,12 @@ Implemented in `crates/revived-proto` (encoding) and `crates/revived-net` (acks,
 clock sync, interpolation). Any wire change bumps `PROTO` (`revived_proto::PROTO`) in the same commit
 as this file. Client and server refuse a different `PROTO`.
 
-**SixM protocol 32 (v0.4 script values):** `PROTO` is 32. Adds event 115 (StateChunk) and state value type 7 (packed: tables,
+**SixM protocol 33 (v0.4 functions in script events):** `PROTO` is 33. Script events may carry functions as MessagePack
+extension type 6, with three events of the runtime's own to call, answer and let go of them (below, "Network events").
+A resource's file list ends with its manifest's exports, and ResourceStart (event 34) says whether another follows
+(below, "Client resources"). Older builds (protocols 0-32) are refused with WrongVersion in their own version.
+
+**SixM protocol 32 (v0.4 script values):** `PROTO` was 32. Adds event 115 (StateChunk) and state value type 7 (packed: tables,
 vectors other than vec3 and strings past 512 bytes; below, "State bags"), and vectors in script events as MessagePack
 extension types 2 to 5 (below, "Network events"). Older builds (protocols 0-31) are refused with WrongVersion in their own
 version.
@@ -242,7 +247,7 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 31 | StreamOut | id u8. s→c: player `id` left the receiver's interest radius but is still in the session; it is now sampled every `interval_ms` of the policy, or never (protocol 4) |
 | 32 | StreamPolicy | enter_m u16, exit_m u16, interval_ms u16. s→c, once after the Welcome when the server runs `scoped_sync`: the receiver's world's radii and distant sample interval (protocol 4) |
 | 33 | ScriptEvent | part u8 (0 first, 1 more); first: name str ≤ 128, total u32 (≤ 16384); then len u16 (≤ 480) + bytes. Both ways: one chunk of a script network event (protocol 5; below, "Network events") |
-| 34 | ResourceStart | name str ≤ 64, list [u8; 32], size u32 (≤ 4 MiB). s→c: resource `name` has client scripts; `list` is the SHA-256 of its file list and `size` its length (protocol 6; below, "Client resources") |
+| 34 | ResourceStart | name str ≤ 64, list [u8; 32], size u32 (≤ 4 MiB), more u8 (0/1; protocol 33). s→c: resource `name` has client scripts; `list` is the SHA-256 of its file list and `size` its length; `more`: another ResourceStart follows, and no resource starts before the last of them (protocol 6; below, "Client resources") |
 | 35 | ResourceStop | name str ≤ 64. s→c: resource `name` stopped (protocol 6) |
 | 36 | ResourceWant | n u8 (1-16), then n × [u8; 32]. c→s: send these blobs, by SHA-256 (protocol 6) |
 | 37 | ResourceData | part u8 (0 first, 1 more); first: digest [u8; 32], size u32 (≤ 4 MiB); then len u16 (≤ 1120) + bytes. s→c, in the bulk lane: one chunk of a wanted blob (protocol 6) |
@@ -375,7 +380,7 @@ Behaviour follows FiveM's public documentation of network events (`TriggerClient
 - **Payload.** An event is a name (1-128 bytes of UTF-8, no control characters) and its arguments packed as one
   MessagePack array (nil, booleans, integers, floats, strings or bin, arrays, maps; vectors as `ext 8` of type 2, 3 or 4 for
   that many components and 5 for a quaternion (x, y, z, w), big-endian f32s, or f64s where an f32 would lose something
-  (protocol 32); no other extension types, no nil or NaN
+  (protocol 32); functions as `ext 8` of type 6 (protocol 33); no other extension types, no nil or NaN
   map keys, at most 32 levels within an argument and 131,072 values in all). At most 16 KiB; senders refuse more (a Lua error in the caller).
 - **Chunks.** A payload goes as consecutive ScriptEvent chunks of up to 480 bytes: the first names the event and its
   total size, the rest carry bytes only. Script events are never urgent, so they keep their order among themselves;
@@ -392,7 +397,19 @@ Behaviour follows FiveM's public documentation of network events (`TriggerClient
   (`EventTarget::Bucket`). A player with 512 or more reliable events waiting is skipped (counted; for one player,
   the script's log says so). A client delivers only events its scripts registered and counts the rest. A client
   sends at most 256 waiting reliable events' worth of script events.
-- **Not yet:** typed arguments (vectors travel as tables) and function references. Client scripts send and receive these events since
+- **Functions (protocol 33).** The extension holds a big-endian u64, the number the sender gave its function; at most 256 in
+  one event. It is good only between the sender and the peer it went to. Three events, which only the runtimes send and
+  no script can send or handle, go with it, both ways and in the same budgets, except that a client's answers to the
+  server's calls are free:
+  - `__sixm_internal:funcCall` `(function, call, [arguments])`. `call` is the caller's number for the answer, 0 for none.
+  - `__sixm_internal:funcReply` `(call, true, [results])` or `(call, false, reason)`. The server gives players no reason
+    from its scripts' errors.
+  - `__sixm_internal:funcDrop` `(function, times, function, times, ...)`: the receiver holds these no more, having got each
+    `times` times since it last said so. A function sent again meanwhile stays.
+  The owner refuses a call for a function it did not send to that peer, or took back. Everything between two peers ends
+  with the session, and a resource's functions with the resource. The server holds at most 1,024 functions of a player's and
+  keeps 1,024 for one; a client keeps 4,096 for the server. An event past what a receiver may hold is dropped.
+- Client scripts send and receive these events since
   protocol 6 (below); the bot's `--net-event` and `--listen` send and log them too.
 
 ## Bulk lane (SixM v0.4, protocol 23; `revived_proto::bulk`, `revived_net::bulk`)
@@ -469,7 +486,9 @@ content. SixM does that over the game connection:
   ResourceStart: the name and the SHA-256 and size of its *file list*. A file list is `n u16`, then for each file
   `path str ≤ 200, size u32, sha256 [u8; 32]`: the shared scripts, then the client scripts, in manifest order, at most
   256 files, 4 MiB each and 16 MiB in all. Paths are relative and `/`-separated, with no `..`, `.`, empty parts, `\`
-  or `:`. A new player, or a new session of a player, gets every ResourceStart right after the Welcome; a start,
+  or `:`. After the files (protocol 33) come the manifest's `export` lines: `n u16` (≤ 256), then `n` names `str ≤ 128`.
+  ResourceStart's `more` is 1 while another one follows at once, as in the row a new player gets. The client starts none of
+  a row before its last one is there, so scripts can tell a resource that is coming from one that isn't. A new player, or a new session of a player, gets every ResourceStart right after the Welcome; a start,
   restart (always announced again, even with the same files) or stop later goes to everyone. Server scripts are
   never sent.
 - **Ask.** The client asks for each blob (a list, then the files it names) it doesn't hold, by SHA-256, at most 16 per

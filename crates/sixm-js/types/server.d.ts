@@ -27,6 +27,12 @@ declare function SetConvar(name: string, value: string): void;
 declare function SetConvarReplicated(name: string, value: string): void;
 /** As `sets`: part of the server's public details. Never for secrets. */
 declare function SetConvarServerInfo(name: string, value: string): void;
+/** `sets gametype` and `sets mapname`: what the server says it plays. */
+declare function SetGameType(gametypeName: string): void;
+declare function SetMapName(mapName: string): void;
+/** As the console's `start` and `stop`. False if there is no such resource. */
+declare function StartResource(resourceName: string): boolean;
+declare function StopResource(resourceName: string): boolean;
 
 // Players.
 /** Connected players' server IDs, as strings. */
@@ -36,6 +42,8 @@ declare function GetPlayerIdentifiers(player: number | string): string[];
 declare function GetNumPlayerIdentifiers(player: number | string): number;
 declare function GetPlayerIdentifier(player: number | string, index: number): string | null;
 declare function GetPlayerIdentifierByType(player: number | string, identifierType: string): string | null;
+/** Whole seconds since the player joined. */
+declare function GetPlayerTimeOnline(player: number | string): number;
 declare function DropPlayer(player: number | string, reason?: string): void;
 /** SixM v0.3: data scripts gave `deferrals.handover` while the player connected (docs/sixm/joining.md). */
 declare function GetPlayerHandoverData(player: number | string): Record<string, unknown>;
@@ -45,6 +53,10 @@ declare function SixMCommitResourceKvpBatch(changes: readonly (readonly [key: st
 
 // Entities, routing buckets.
 declare function GetHashKey(name: string): number;
+/** Handles of the vehicles, peds (players' included) or objects the server's scripts know, not of traffic. */
+declare function GetAllVehicles(): number[];
+declare function GetAllPeds(): number[];
+declare function GetAllObjects(): number[];
 declare function CreateVehicle(model: number | string, x: number, y: number, z: number, heading: number, isNetwork: boolean, netMissionEntity: boolean): number;
 declare function CreatePed(pedType: number, model: number | string, x: number, y: number, z: number, heading: number, isNetwork: boolean, bScriptHostPed: boolean): number;
 declare function CreateObject(model: number | string, x: number, y: number, z: number, isNetwork: boolean, netMissionEntity: boolean, doorFlag: boolean): number;
@@ -90,6 +102,9 @@ declare function SetPedAmmo(ped: number, weapon: number | string, ammo: number):
 declare function GetPedSourceOfDeath(ped: number): number;
 declare function GetPedCauseOfDeath(ped: number): number;
 declare function GetEntityRoutingBucket(entity: number): number;
+/** What the server makes always stays until it is deleted: mode 2, KeepEntity. */
+declare function SetEntityOrphanMode(entity: number, orphanMode: number): void;
+declare function GetEntityOrphanMode(entity: number): number;
 declare function SetEntityRoutingBucket(entity: number, bucket: number): void;
 declare function GetPlayerRoutingBucket(player: number | string): number;
 declare function SetPlayerRoutingBucket(player: number | string, bucket: number): void;

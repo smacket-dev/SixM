@@ -12,7 +12,7 @@
 //!   nothing else. Stopping a resource drops its state: its handlers, threads, timeouts,
 //!   exports, commands and state bag handlers go with it.
 //! - The state only has the `coroutine`, `table`, `string`, `utf8`, `math` and a reduced `os`
-//!   library (time, clock, date, difftime). There is no `io`, `debug`, `package`/`require`,
+//!   library (time, clock, date, difftime). `debug` has `getinfo` and `traceback` only. There is no `io`, `package`/`require`,
 //!   `dofile`, `loadfile` or `string.dump`, and `load` only takes text.
 //! - A resource's state may hold at most [`Limits::memory`] bytes, or what [`Engine::change_budget`] set. Running past the limit is a Lua
 //!   memory error in that resource only.
@@ -31,6 +31,9 @@ mod convar; // SixM v0.4: convars as scripts see them
 pub mod json; // SixM v0.5: shared by server and client scripts
 pub mod kvp;
 pub mod latent; // SixM v0.4: latent events' ids, progress and cancelling
+mod debuglib;
+pub mod dialect;
+mod netref; // SixM v0.4 (protocol 33): functions sent to the other side
 mod pattern;
 mod refs; // SixM: functions passed between resources
 mod value;
@@ -50,6 +53,7 @@ use sixm_resources::{Resource, Runtime, ScriptKind};
 pub use mlua;
 pub use convar::{ConsoleCall, ConvarKind, MAX_PENDING_WRITES};
 pub use kvp::{KvpLimits, KvpValue};
+pub use netref::{Called, NetOut, Reply, Waiting, MAX_GIVEN, MAX_HELD, MAX_PEER_CALLS};
 pub use refs::{FuncRef, MAX_REFS};
 
 /// Registry table (weak keys) from each function that calls a [`FuncRef`] to that reference.
@@ -74,6 +78,21 @@ end
 
 /// `_NO_SYNC` KVP writes reach the disk at least this often (milliseconds of the host clock).
 pub const KVP_FLUSH_MS: u64 = 1000;
+/// Offers the global function named by its argument as an export ([`Engine::offer_globals`]).
+const OFFER_GLOBAL: &str = r#"
+local name, globals = ..., _G
+exports(name, function(...)
+    local f = rawget(globals, name)
+    if type(f) ~= 'function' then error('there is no global function ' .. name, 0) end
+    return f(...)
+end)
+"#;
+
+/// What errors call script `file` of `resource`: `resource/file`, or the other resource's for a borrowed one.
+pub fn chunk_name(resource: &str, file: &str) -> String {
+    if file.starts_with('@') { file.to_string() } else { format!("@{resource}/{file}") }
+}
+
 /// Calls between resources (events, exports) may nest this deep.
 pub const MAX_NESTING: usize = 32;
 /// Instructions between two time checks.
@@ -371,6 +390,9 @@ struct Res {
     foreign_slots: RefCell<Vec<usize>>,
     /// SixM: functions this resource passed to other resources' exports (function references).
     refs: RefCell<RefTable>,
+    /// Threads another resource's code waits for, by address, with who gets their results. An entry's thread is
+    /// always among the sleepers, or running.
+    replies: RefCell<HashMap<usize, Reply>>,
     // Last: everything above refers into it.
     lua: Lua,
 }
@@ -385,6 +407,22 @@ impl Res {
         self.foreign_ids.borrow_mut().remove(&id);
     }
 }
+
+/// What happens when a function called from another resource waits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    /// That is an error, and the function goes no further.
+    Refuse,
+    /// It carries on by itself, and its caller gets nothing.
+    Abandon,
+    /// Its caller gets the answer later.
+    Answer,
+}
+
+/// How a call into another resource stands, for the prelude's `finish`.
+const CALL_DONE: i64 = 0;
+const CALL_WAITS: i64 = 1;
+const CALL_OWN: i64 = 2;
 
 /// A registered function: in the resource's Lua state, or in the [`Foreign`] runtime.
 enum Callee {
@@ -499,6 +537,9 @@ struct Shared {
     reg: RefCell<Registry>,
     /// Resources executing now, outermost first.
     stack: RefCell<Vec<String>>,
+    /// Resources that aren't running but exist: the host's list, and those that ran once.
+    known: RefCell<BTreeSet<String>>,
+    ran: RefCell<BTreeSet<String>>,
     cancel: Cancellation,
     log: RefCell<Vec<LogLine>>,
     capture: RefCell<Option<Capture>>,
@@ -528,6 +569,8 @@ struct Shared {
     this: std::rc::Weak<Shared>,
     /// SixM: function references nobody holds any more.
     released: Released,
+    /// SixM v0.4 (protocol 33): functions the other side has, and those of it held here.
+    net: RefCell<netref::Net>,
 }
 
 /// SixM v0.4: where a resource's files come from.
@@ -681,21 +724,27 @@ impl Shared {
         Ok(Entered { sh: self, res: res.clone(), set_deadline, measured_at })
     }
 
-    fn schedule(&self, res: &Res, thread: Thread, wait_ms: u64) -> mlua::Result<()> {
+    /// Has `thread` run in `wait_ms`. Returns what [`Self::wake`] and `ClearTimeout` find it by.
+    fn schedule(&self, res: &Res, thread: Thread, wait_ms: u64) -> mlua::Result<u64> {
         let mut s = res.sleepers.borrow_mut();
         if s.len() >= self.limits.threads {
             return Err(lua_err(format!("more than {} threads and timeouts are waiting", self.limits.threads)));
         }
         let seq = self.next_id();
         s.push(Sleeper { wake: self.now().saturating_add(wait_ms), seq, thread });
-        Ok(())
+        Ok(seq)
     }
 
     /// Resumes a thread of `res`, logging its error or scheduling it again if it waits.
     fn resume(&self, res: &Rc<Res>, thread: Thread, args: MultiValue, from: Option<From>, budget: Duration, what: &str) {
+        let waited_for = if res.replies.borrow().is_empty() { None } else { res.replies.borrow_mut().remove(&(thread.to_pointer() as usize)) };
+        let failed = |reply: Option<Reply>, e: String| match reply {
+            Some(r) => r.answer(Err(e)),
+            None => self.say(&res.name, true, format!("{what}: {e}")),
+        };
         let entered = match self.enter(res, budget) {
             Ok(e) => e,
-            Err(e) => return self.say(&res.name, true, format!("{what}: {}", describe(&e))),
+            Err(e) => return failed(waited_for, describe(&e)),
         };
         let globals = res.lua.globals();
         if let Some(from) = from {
@@ -717,19 +766,29 @@ impl Shared {
         match r {
             // Suspended by the time budget (it escapes pcall that way): the thread ends here.
             Ok(_) if tripped && thread.status() == ThreadStatus::Resumable => {
-                self.say(&res.name, true, format!("{what}: {BUDGET_ERROR}"));
+                failed(waited_for, BUDGET_ERROR.into());
             }
             Ok(vals) if thread.status() == ThreadStatus::Resumable => {
-                if let Err(e) = self.schedule(res, thread, wait_ms(&vals)) {
-                    self.say(&res.name, true, format!("{what}: {}", describe(&e)));
+                let at = thread.to_pointer() as usize;
+                match self.schedule(res, thread, wait_ms(&vals)) {
+                    Ok(_) => {
+                        if let Some(reply) = waited_for {
+                            res.replies.borrow_mut().insert(at, reply);
+                        }
+                    }
+                    Err(e) => failed(waited_for, describe(&e)),
                 }
             }
-            Ok(_) => {}
+            Ok(vals) => {
+                if let Some(reply) = waited_for {
+                    reply.answer(self.results_of(res, &vals));
+                }
+            }
             Err(e) => {
                 if out_of_memory(&e) {
                     res.meter.memory_refused();
                 }
-                self.say(&res.name, true, format!("{what}: {}", describe(&e)));
+                failed(waited_for, describe(&e));
             }
         }
     }
@@ -814,13 +873,18 @@ impl Shared {
         Ok(cancellation.canceled())
     }
 
-    fn call_export(&self, caller: &Rc<Res>, target: &str, name: &str, args: MultiValue) -> mlua::Result<MultiValue> {
+    /// `exports.<target>:<name>(...)` in `caller`. Returns what the prelude's `finish` takes: how the call stands,
+    /// then its results, a box to wait on, or the function to call with the arguments.
+    fn call_export(&self, caller: &Rc<Res>, target: &str, name: &str, can_wait: bool, args: MultiValue) -> mlua::Result<MultiValue> {
         let missing = || lua_err(format!("No such export {name} in resource {target}"));
         let res = self.get(target).ok_or_else(missing)?;
         let id = *self.reg.borrow().exports.get(&(target.to_string(), name.to_string())).ok_or_else(missing)?;
         if Rc::ptr_eq(caller, &res) {
             if let Some(f) = res.func(id) {
-                return f.call(args);
+                let mut out = args;
+                out.push_front(Value::Function(f));
+                out.push_front(Value::Integer(CALL_OWN));
+                return Ok(out);
             }
         }
         let copied: Vec<ScriptValue> = args
@@ -828,27 +892,57 @@ impl Shared {
             .enumerate()
             .map(|(i, v)| self.copy_with_refs(caller, v).map_err(|e| lua_err(format!("export {target}.{name}: argument {}: {e}", i + 1))))
             .collect::<mlua::Result<_>>()?;
-        let results = self.call_export_copied(target, name, copied).map_err(lua_err)?;
-        Ok(MultiValue::from_iter(results.iter().map(|v| self.to_lua_with_refs(caller, v)).collect::<mlua::Result<Vec<_>>>()?))
+        let wait = if can_wait { Wait::Answer } else { Wait::Refuse };
+        let called = self.call_export_copied(target, name, copied, wait).map_err(lua_err)?;
+        self.called_in_lua(caller, called)
+    }
+
+    /// How a call into another resource stands, as the prelude's `finish` takes it.
+    fn called_in_lua(&self, caller: &Rc<Res>, called: Called) -> mlua::Result<MultiValue> {
+        let mut out = match called {
+            Called::Done(results) => {
+                let mut out = results.iter().map(|v| self.to_lua_with_refs(caller, v)).collect::<mlua::Result<MultiValue>>()?;
+                out.push_front(Value::Integer(CALL_DONE));
+                return Ok(out);
+            }
+            Called::Waits(w) => {
+                let helpers: Table = caller.lua.named_registry_value(netref::REMOTE_HELPERS)?;
+                let (waiting, settle): (Value, Function) = helpers.raw_get::<Function>("waiting")?.call(())?;
+                let ScriptValue::Func(settle) = self.reference_to(caller, &settle) else {
+                    return Err(lua_err("no function to answer to"));
+                };
+                w.settle(settle);
+                MultiValue::from_iter([waiting])
+            }
+        };
+        out.push_front(Value::Integer(CALL_WAITS));
+        Ok(out)
     }
 
     /// SixM: copies `v` out of `owner`'s state, turning each function into a reference others can call while
     /// `owner` runs (FiveM's function references: `exports.spawnmanager:spawnPlayer(idx, cb)`,
     /// `TriggerEvent('shop:getObject', function(obj) .. end)`).
     fn copy_with_refs(&self, owner: &Rc<Res>, v: &Value) -> Result<ScriptValue, String> {
-        ScriptValue::from_lua_with(v, &mut |f| {
-            // Another resource's function goes on as that, not as one of this resource's that calls it.
-            if let Some(r) = Self::reference_behind(&owner.lua, f) {
-                return Ok(ScriptValue::Func(r));
-            }
-            let ptr = f.to_pointer() as usize;
-            if let Some(r) = owner.refs.borrow().of_function(ptr) {
-                return Ok(ScriptValue::Func(r));
-            }
-            let id = self.next_id();
-            owner.funcs.borrow_mut().insert(id, f.clone());
-            Ok(ScriptValue::Func(self.give_ref(owner, id, Some(ptr))))
-        })
+        ScriptValue::from_lua_with(v, &mut |f| Ok(self.reference_to(owner, f)))
+    }
+
+    /// [`Self::copy_with_refs`], taking its entries and bytes from `budget`.
+    fn copy_within(&self, owner: &Rc<Res>, v: &Value, budget: &mut CopyBudget) -> Result<ScriptValue, String> {
+        ScriptValue::from_lua_within(v, budget, &mut |f| Ok(self.reference_to(owner, f)))
+    }
+
+    fn reference_to(&self, owner: &Rc<Res>, f: &Function) -> ScriptValue {
+        // Another resource's function goes on as that, not as one of this resource's that calls it.
+        if let Some(r) = Self::reference_behind(&owner.lua, f) {
+            return ScriptValue::Func(r);
+        }
+        let ptr = f.to_pointer() as usize;
+        if let Some(r) = owner.refs.borrow().of_function(ptr) {
+            return ScriptValue::Func(r);
+        }
+        let id = self.next_id();
+        owner.funcs.borrow_mut().insert(id, f.clone());
+        ScriptValue::Func(self.give_ref(owner, id, Some(ptr)))
     }
 
     /// The reference `f` calls, if [`Self::to_lua_with_refs`] made it.
@@ -879,27 +973,46 @@ impl Shared {
         self.free_released();
         let r = FuncRef::new(&owner.name, owner.incarnation, id, &self.released);
         owner.refs.borrow_mut().insert(&r, ptr);
-        if owner.refs.borrow().len() > MAX_REFS + refs::REFS_SLACK {
+        if owner.refs.borrow_mut().grown() {
+            self.make_room(owner);
+        }
+        r
+    }
+
+    /// `owner` gave out many functions: lets go of what is past the limits, those only players have apart from the rest,
+    /// so players can't push out what resources here hold.
+    fn make_room(&self, owner: &Rc<Res>) {
+        let mut given = self.only_given(&owner.name);
+        if owner.refs.borrow().len() - given.len() > MAX_REFS + refs::REFS_SLACK {
             // Holders in Lua let go only when Lua collects.
             let all: Vec<Rc<Res>> = self.resources.borrow().values().cloned().collect();
             for res in all {
                 let _ = res.lua.gc_collect();
             }
             self.free_released();
-            while owner.refs.borrow().len() > MAX_REFS {
-                let Some(old) = owner.refs.borrow().oldest() else { break };
-                self.forget_ref(owner, old);
+            given = self.only_given(&owner.name);
+            let over = (owner.refs.borrow().len() - given.len()).saturating_sub(MAX_REFS);
+            let old = owner.refs.borrow().oldest(over, &given);
+            for id in old {
+                self.forget_ref(owner, id);
             }
         }
-        r
+        if given.len() > netref::MAX_GIVEN_RESOURCE {
+            self.take_back(&given, netref::MAX_GIVEN_RESOURCE);
+            self.free_released();
+        }
     }
 
     /// Lets go of the functions whose references nobody holds any more.
     fn free_released(&self) {
-        for (owner, id) in self.released.take() {
+        let notes = self.released.take();
+        for (owner, id) in notes.local {
             if let Some(res) = self.get(&owner) {
                 self.forget_ref(&res, id);
             }
+        }
+        if !notes.remote.is_empty() {
+            self.remote_released(notes.remote);
         }
     }
 
@@ -925,39 +1038,63 @@ impl Shared {
                     return Ok(Value::Function(f));
                 }
             }
+            if r.is_remote() {
+                let f = self.remote_caller(res, r)?;
+                Self::note_reference(&res.lua, &f, r)?;
+                return Ok(Value::Function(f));
+            }
             let (this, called, holder) = (self.this.clone(), r.clone(), Rc::downgrade(res));
-            let f = res.lua.create_function(move |_, args: MultiValue| {
+            let call = res.lua.create_function(move |_, (can_wait, args): (bool, MultiValue)| {
                 let sh = this.upgrade().ok_or_else(|| lua_err("the script runtime has shut down"))?;
                 let holder = holder.upgrade().ok_or_else(|| lua_err("this resource has stopped"))?;
                 let copied = args.iter().enumerate()
                     .map(|(i, v)| sh.copy_with_refs(&holder, v).map_err(|e| lua_err(format!("function of {}: argument {}: {e}", called.owner(), i + 1))))
                     .collect::<mlua::Result<Vec<_>>>()?;
-                let out = sh.call_ref_copied(&called, copied).map_err(lua_err)?;
-                Ok(MultiValue::from_iter(out.iter().map(|v| sh.to_lua_with_refs(&holder, v)).collect::<mlua::Result<Vec<_>>>()?))
+                let out = sh.call_ref_copied(&called, copied, if can_wait { Wait::Answer } else { Wait::Abandon }).map_err(lua_err)?;
+                sh.called_in_lua(&holder, out)
             })?;
+            let helpers: Table = res.lua.named_registry_value(netref::REMOTE_HELPERS)?;
+            let f: Function = helpers.raw_get::<Function>("caller")?.call(call)?;
             Self::note_reference(&res.lua, &f, r)?;
             Ok(Value::Function(f))
         })
     }
 
-    /// Calls a function reference with copied arguments, in whichever runtime its function is. One that waits
-    /// carries on by itself, and the caller gets nothing back.
-    fn call_ref_copied(&self, r: &FuncRef, copied: Vec<ScriptValue>) -> Result<Vec<ScriptValue>, String> {
+    /// Calls a function reference with copied arguments, in whichever runtime its function is.
+    fn call_ref_copied(&self, r: &FuncRef, copied: Vec<ScriptValue>, wait: Wait) -> Result<Called, String> {
         let owner = r.owner();
+        if r.is_remote() {
+            return Err(format!("a function of {owner} answers later, so it can't be called here"));
+        }
         let gone = || format!("function reference into {owner}: that resource has stopped or restarted since");
         let res = self.get(owner).filter(|o| o.incarnation == r.incarnation()).ok_or_else(gone)?;
         if !res.refs.borrow().holds(r.id()) {
             return Err(format!("function reference into {owner}: it was let go (a resource keeps its newest {MAX_REFS})"));
         }
         match self.callee(&res, r.id()).ok_or_else(gone)? {
-            Callee::Lua(f) => self.run_copied(&res, f, &format!("function of {owner}"), copied, true),
-            Callee::Foreign(rt) => rt.call_ref(owner, r.id(), copied).map_err(|e| format!("function of {owner} failed: {e}")),
+            Callee::Lua(f) => self.run_copied(&res, f, &format!("function of {owner}"), copied, wait),
+            Callee::Foreign(rt) if wait == Wait::Answer => {
+                Ok(self.answered(&res, &format!("function of {owner}"), |reply| rt.call_waiting(owner, r.id(), copied, false, reply))?)
+            }
+            Callee::Foreign(rt) => rt.call_ref(owner, r.id(), copied).map(Called::Done).map_err(|e| format!("function of {owner} failed: {e}")),
         }
     }
 
-    /// Runs `f` of `res` as a thread with copied arguments and copies its results out. If it waits, that is an
-    /// error, or with `may_wait` it goes on as any thread and returns nothing.
-    fn run_copied(&self, res: &Rc<Res>, f: Function, label: &str, copied: Vec<ScriptValue>, may_wait: bool) -> Result<Vec<ScriptValue>, String> {
+    /// Makes a call of a [`Foreign`] runtime's function that may answer at once or later.
+    fn answered(&self, res: &Rc<Res>, label: &str, call: impl FnOnce(Reply)) -> Result<Called, String> {
+        let (reply, waiting) = self.local_reply(res, label);
+        call(reply);
+        waiting.stands()
+    }
+
+    /// What a function of `res` returned, copied.
+    fn results_of(&self, res: &Rc<Res>, out: &MultiValue) -> Result<Vec<ScriptValue>, String> {
+        out.iter().map(|v| self.copy_with_refs(res, v).map_err(|e| format!("result: {e}"))).collect()
+    }
+
+    /// Runs `f` of `res` as a thread with copied arguments and copies its results out. `wait` says what happens if it
+    /// waits.
+    fn run_copied(&self, res: &Rc<Res>, f: Function, label: &str, copied: Vec<ScriptValue>, wait: Wait) -> Result<Called, String> {
         let _entered = self.enter(res, self.limits.call).map_err(|e| describe(&e))?;
         let vals = copied.iter().map(|v| self.to_lua_with_refs(res, v)).collect::<mlua::Result<Vec<_>>>().map_err(|e| describe(&e))?;
         // A thread, so the time budget can end it even inside pcall.
@@ -974,29 +1111,36 @@ impl Shared {
             if res.tripped.get() > 0 {
                 return Err(format!("{label} failed: {BUDGET_ERROR}"));
             }
-            if !may_wait {
-                return Err(format!("{label} called Wait; exports must return without waiting"));
+            if wait == Wait::Refuse {
+                return Err(format!("{label} called Wait or Citizen.Await, and its caller can't wait: call it from a thread"));
             }
+            let at = thread.to_pointer() as usize;
             self.schedule(res, thread, wait_ms(&out)).map_err(|e| format!("{label}: {}", describe(&e)))?;
-            return Ok(Vec::new());
+            if wait == Wait::Abandon {
+                return Ok(Called::Done(Vec::new()));
+            }
+            let (reply, waiting) = self.local_reply(res, label);
+            res.replies.borrow_mut().insert(at, reply);
+            return Ok(Called::Waits(waiting));
         }
-        out.iter()
-            .map(|v| self.copy_with_refs(res, v).map_err(|e| format!("{label}: result: {e}")))
-            .collect()
+        self.results_of(res, &out).map(Called::Done).map_err(|e| format!("{label}: {e}"))
     }
 
     /// Calls an export with copied arguments, in whichever runtime holds it.
-    fn call_export_copied(&self, target: &str, name: &str, copied: Vec<ScriptValue>) -> Result<Vec<ScriptValue>, String> {
+    fn call_export_copied(&self, target: &str, name: &str, copied: Vec<ScriptValue>, wait: Wait) -> Result<Called, String> {
         let missing = || format!("No such export {name} in resource {target}");
         let res = self.get(target).ok_or_else(missing)?;
         let id = *self.reg.borrow().exports.get(&(target.to_string(), name.to_string())).ok_or_else(missing)?;
         let f = match self.callee(&res, id).ok_or_else(missing)? {
             Callee::Lua(f) => f,
+            Callee::Foreign(rt) if wait == Wait::Answer => {
+                return self.answered(&res, &format!("export {target}.{name}"), |reply| rt.call_waiting(&res.name, id, copied, true, reply));
+            }
             Callee::Foreign(rt) => {
-                return rt.call_export(&res.name, id, copied).map_err(|e| format!("export {target}.{name} failed: {e}"));
+                return rt.call_export(&res.name, id, copied).map(Called::Done).map_err(|e| format!("export {target}.{name} failed: {e}"));
             }
         };
-        self.run_copied(&res, f, &format!("export {target}.{name}"), copied, false)
+        self.run_copied(&res, f, &format!("export {target}.{name}"), copied, wait)
     }
 
     fn state_set(&self, res: &str, bag: &str, key: String, value: Value, replicated: bool) -> mlua::Result<()> {
@@ -1097,6 +1241,7 @@ impl Shared {
 
     fn remove(&self, name: &str) -> Option<Rc<Res>> {
         self.reg.borrow_mut().forget(name);
+        self.forget_net(name);
         let res = self.resources.borrow_mut().remove(name)?;
         if res.owned_entity_pending.get() != 0 {
             self.state_writes.borrow_mut().retain(|w| {
@@ -1113,6 +1258,7 @@ impl Shared {
         res.sleepers.borrow_mut().clear();
         res.funcs.borrow_mut().clear();
         res.foreign_ids.borrow_mut().clear();
+        drop(res.replies.take());
         res.finds.borrow_mut().clear();
         self.close_kvp(name);
         Some(res)
@@ -1189,12 +1335,85 @@ fn natives(sh: &Rc<Shared>, lua: &Lua, me: &str) -> mlua::Result<Table> {
         Ok(())
     })?)?;
 
+    n.set("plain", lua.create_function(|lua, src: mlua::LuaString| {
+        let bytes = src.as_bytes();
+        match dialect::plain(&bytes) {
+            std::borrow::Cow::Borrowed(_) => Ok(src.clone()),
+            std::borrow::Cow::Owned(text) => lua.create_string(&text),
+        }
+    })?)?;
+    // SixM v0.4: `msgpack`: the bytes of an event's arguments, or of one value.
+    n.set("pack", lua.create_function(|lua, (one, args): (bool, MultiValue)| {
+        use revived_proto::netevent::{self, MAX_LATENT_PAYLOAD};
+        let mut budget = value::CopyBudget::new(MAX_LATENT_PAYLOAD);
+        let args = args.iter().map(|v| {
+            ScriptValue::from_lua_within(v, &mut budget, &mut |_| Err("a function can't be packed: send it with an event".into())).map(|v| v.to_arg())
+        }).collect::<Result<Vec<_>, String>>().map_err(lua_err)?;
+        let packed = netevent::pack(&args);
+        if packed.len() > MAX_LATENT_PAYLOAD {
+            return Err(lua_err(format!("msgpack: over {MAX_LATENT_PAYLOAD} bytes")));
+        }
+        lua.create_string(if one { &packed[1..] } else { &packed[..] })
+    })?)?;
+    n.set("unpack", lua.create_function(|lua, (one, packed): (bool, mlua::LuaString)| {
+        let packed = packed.as_bytes();
+        if packed.len() > revived_proto::netevent::MAX_LATENT_PAYLOAD {
+            return Err(lua_err("msgpack: too long"));
+        }
+        let args = if one {
+            let mut list = vec![0x91];
+            list.extend_from_slice(&packed);
+            revived_proto::netevent::unpack(&list)
+        } else {
+            revived_proto::netevent::unpack(&packed)
+        };
+        let args = args.map_err(|e| lua_err(format!("msgpack: {e}")))?;
+        args.iter().map(|a| ScriptValue::from_arg(a).to_lua(lua)).collect::<mlua::Result<MultiValue>>()
+    })?)?;
+    n.set("joaat", lua.create_function(|_, s: mlua::LuaString| Ok(dialect::joaat(&s.as_bytes())))?)?;
+
     let c = ctx.clone();
     n.set("schedule", lua.create_function(move |_, (f, ms): (Function, f64)| {
         let (sh, res) = c()?;
         let t = res.lua.create_thread(f)?;
         let ms = if ms.is_finite() && ms > 0.0 { ms as u64 } else { 0 };
         sh.schedule(&res, t, ms)
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("run_now", lua.create_function(move |_, f: Function| {
+        let (sh, res) = c()?;
+        sh.spawn(&res, f, MultiValue::new(), None, sh.limits.call, "thread");
+        Ok(())
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("unschedule", lua.create_function(move |_, id: u64| {
+        let (_, res) = c()?;
+        let gone: Vec<Sleeper> = res.sleepers.borrow_mut().extract_if(.., |s| s.seq == id).collect();
+        for s in &gone {
+            let waited_for = res.replies.borrow_mut().remove(&(s.thread.to_pointer() as usize));
+            drop(waited_for);
+        }
+        drop(gone);
+        Ok(())
+    })?)?;
+
+    // Goes on with a waiting thread at once, however long it still had to wait (Citizen.Await): what settles a promise
+    // finds the waiting thread's work done when it goes on itself. Calls that nest deep leave it to the next tick.
+    let c = ctx.clone();
+    n.set("wake", lua.create_function(move |_, thread: Thread| {
+        let (sh, res) = c()?;
+        let mut waiting = res.sleepers.borrow_mut();
+        let Some(at) = waiting.iter().position(|s| s.thread == thread) else { return Ok(()) };
+        if sh.stack.borrow().len() >= MAX_NESTING / 2 {
+            waiting[at].wake = 0;
+            return Ok(());
+        }
+        let s = waiting.remove(at);
+        drop(waiting);
+        sh.resume(&res, s.thread, MultiValue::new(), None, sh.limits.call, "thread");
+        Ok(())
     })?)?;
 
     let c = ctx.clone();
@@ -1270,9 +1489,9 @@ fn natives(sh: &Rc<Shared>, lua: &Lua, me: &str) -> mlua::Result<Table> {
     })?)?;
 
     let c = ctx.clone();
-    n.set("call_export", lua.create_function(move |_, (target, name, args): (String, String, MultiValue)| {
+    n.set("call_export", lua.create_function(move |_, (target, name, can_wait, args): (String, String, bool, MultiValue)| {
         let (sh, res) = c()?;
-        sh.call_export(&res, &target, &name, args)
+        sh.call_export(&res, &target, &name, can_wait, args)
     })?)?;
 
     let c = ctx.clone();
@@ -1329,7 +1548,8 @@ fn natives(sh: &Rc<Shared>, lua: &Lua, me: &str) -> mlua::Result<Table> {
             Some(Phase::Starting) => "starting",
             Some(Phase::Started) => "started",
             Some(Phase::Stopping) => "stopping",
-            None => "stopped",
+            None if sh.known.borrow().contains(&name) || sh.ran.borrow().contains(&name) => "stopped",
+            None => "missing",
         })
     })?)?;
 
@@ -1612,6 +1832,43 @@ impl ResHandle {
     pub fn now(&self) -> u64 {
         self.sh.upgrade().map_or(0, |sh| sh.now())
     }
+
+    /// SixM v0.4: copies and packs a network event's arguments (`TriggerClientEvent`, `TriggerServerEvent`).
+    /// The error names what is wrong: the event name, an argument that can't cross, or a payload over
+    /// [`revived_proto::netevent::MAX_EVENT_PAYLOAD`]. The host gives the [`NetOut`] back to
+    /// [`Engine::net_sent`] once the event is on its way.
+    pub fn pack_event(&self, event: &str, args: &MultiValue) -> Result<(Vec<u8>, NetOut), String> {
+        use revived_proto::netevent::{SendError, MAX_EVENT_PAYLOAD};
+        let (payload, out) = self.pack_args(event, args, usize::MAX)?;
+        if payload.len() > MAX_EVENT_PAYLOAD {
+            return Err(SendError::TooLarge(payload.len()).to_string());
+        }
+        Ok((payload, out))
+    }
+
+    /// SixM v0.4 (protocol 21): [`Self::pack_event`] for latent events, which carry up to
+    /// [`revived_proto::netevent::MAX_LATENT_PAYLOAD`] bytes.
+    pub fn pack_latent_event(&self, event: &str, args: &MultiValue) -> Result<(Vec<u8>, NetOut), String> {
+        use revived_proto::netevent::{SendError, MAX_LATENT_PAYLOAD};
+        let (payload, out) = self.pack_args(event, args, MAX_LATENT_PAYLOAD)?;
+        if payload.len() > MAX_LATENT_PAYLOAD {
+            return Err(SendError::LatentSize(payload.len()).to_string());
+        }
+        Ok((payload, out))
+    }
+
+    fn pack_args(&self, event: &str, args: &MultiValue, limit: usize) -> Result<(Vec<u8>, NetOut), String> {
+        use revived_proto::netevent::{valid_event_name, MAX_EVENT_NAME};
+        if !valid_event_name(event) {
+            return Err(format!("event names are 1 to {MAX_EVENT_NAME} bytes without control characters"));
+        }
+        if event.starts_with(INTERNAL_EVENT_PREFIX) {
+            return Err(format!("names starting {INTERNAL_EVENT_PREFIX} belong to SixM"));
+        }
+        let sh = self.sh.upgrade().ok_or("the script runtime has shut down")?;
+        let res = sh.get(&self.name).ok_or("this resource has stopped")?;
+        sh.pack_args(&res, args, limit)
+    }
 }
 
 /// Operations on a server-issued connection scope. Not addressable by a script-supplied ID.
@@ -1665,6 +1922,10 @@ pub trait Extension {
     /// Whether this exact author still holds an accepted entity it created.
     fn can_write_owned_entity_state(&self, _author: &str, _handle: u32) -> bool { false }
 
+    /// SixM v0.4 (protocol 33): sends one of the runtime's own events to `peer` (a player; 0 on a client: the server),
+    /// in order with what scripts send, then calls [`Engine::net_sent`]. `resource` is for the log.
+    fn send_net(&self, _peer: u8, _resource: &str, _name: &str, _payload: Vec<u8>, _out: NetOut) {}
+
     /// Binds host operations to the current incarnation of an already pending connection.
     fn bind_connecting(&self, _temp: u32, _owner: &str) -> Option<ConnectingEffect> { None }
 }
@@ -1695,8 +1956,23 @@ pub trait Foreign {
     fn call_ref(&self, res: &str, func: u64, args: Vec<ScriptValue>) -> Result<Vec<ScriptValue>, String> {
         self.call_export(res, func, args)
     }
+    /// SixM v0.4 (protocol 33): the other side calls function `func` of `res`. `reply` takes what it returns, whenever
+    /// that is ready.
+    fn call_net(&self, res: &str, func: u64, args: Vec<ScriptValue>, _source: Source, reply: Reply) {
+        reply.answer(self.call_ref(res, func, args));
+    }
+    /// Calls function `func` of `res` for another resource that can wait for the answer: an `export`, or one it holds
+    /// a reference to. A runtime whose functions may finish later overrides this and answers then.
+    fn call_waiting(&self, res: &str, func: u64, args: Vec<ScriptValue>, export: bool, reply: Reply) {
+        reply.answer(if export { self.call_export(res, func, args) } else { self.call_ref(res, func, args) });
+    }
     /// SixM: nobody holds a reference to function `func` of `res` any more.
     fn forget_ref(&self, _res: &str, _func: u64) {}
+    /// SixM v0.4: offers `res`'s global function `name` as an export (a manifest's `export` line), looked up on every
+    /// call. False if there is no such function.
+    fn offer_global(&self, _res: &str, _name: &str) -> bool {
+        false
+    }
     /// Runs the timers due at `now` (the engine's clock, in milliseconds).
     fn tick(&self, now: u64);
     /// Drops `res`'s context and everything in it.
@@ -1933,9 +2209,14 @@ impl Host {
         Ok(id)
     }
 
-    /// Calls export `name` of resource `target`, in whichever runtime offers it.
+    /// Calls export `name` of resource `target`, in whichever runtime offers it. One that waits is an error.
     pub fn call_export(&self, target: &str, name: &str, args: Vec<ScriptValue>) -> Result<Vec<ScriptValue>, String> {
-        self.sh()?.call_export_copied(target, name, args)
+        self.sh()?.call_export_copied(target, name, args, Wait::Refuse).map(Called::now)
+    }
+
+    /// [`Self::call_export`] for a caller that can wait for the answer.
+    pub fn start_export(&self, target: &str, name: &str, args: Vec<ScriptValue>) -> Result<Called, String> {
+        self.sh()?.call_export_copied(target, name, args, Wait::Answer)
     }
 
     /// SixM: a reference to a function of `res`, for another resource to call; the engine calls it through
@@ -1955,14 +2236,29 @@ impl Host {
 
     /// SixM: the reference with this owner and id, while somebody holds it.
     pub fn held_ref(&self, owner: &str, id: u64) -> Option<FuncRef> {
+        if let Some(f) = self.sh().ok()?.remote_ref(id) {
+            return Some(f);
+        }
         let (_, r) = self.res(owner).ok()?;
         let f = r.refs.borrow().get(id);
         f
     }
 
-    /// SixM: calls a function reference.
+    /// SixM v0.4 (protocol 33): calls a function of the other side for `res`. `settle`, one of `res`'s own
+    /// ([`Self::new_ref`]), is called with `true` and the results, or `false` and why it failed.
+    pub fn call_remote(&self, res: &str, f: &FuncRef, args: &[ScriptValue], settle: FuncRef) -> Result<(), String> {
+        let (sh, r) = self.res(res)?;
+        sh.call_remote(&r, f, args, settle)
+    }
+
+    /// SixM: calls a function reference. One that waits carries on by itself, and nothing comes back.
     pub fn call_ref(&self, f: &FuncRef, args: Vec<ScriptValue>) -> Result<Vec<ScriptValue>, String> {
-        self.sh()?.call_ref_copied(f, args)
+        self.sh()?.call_ref_copied(f, args, Wait::Abandon).map(Called::now)
+    }
+
+    /// [`Self::call_ref`] for a caller that can wait for the answer.
+    pub fn start_ref(&self, f: &FuncRef, args: Vec<ScriptValue>) -> Result<Called, String> {
+        self.sh()?.call_ref_copied(f, args, Wait::Answer)
     }
 
     /// `RegisterCommand` for `res`; the engine calls it through [`Foreign::call`] with
@@ -2038,7 +2334,7 @@ impl Host {
         for pair in r.lua.globals().pairs::<Value, Value>() {
             let Ok((Value::String(k), v)) = pair else { continue };
             let Ok(k) = k.to_str().map(|k| k.to_string()) else { continue };
-            if k == "Entity" || !capital(&k) {
+            if LUA_ONLY.contains(&k.as_str()) || !capital(&k) {
                 continue;
             }
             match v {
@@ -2062,18 +2358,34 @@ impl Host {
 
     /// Calls native `path` (from [`Host::natives`]) in `res`'s Lua state with copied values.
     pub fn call_native(&self, res: &str, path: &str, args: Vec<ScriptValue>) -> Result<Vec<ScriptValue>, String> {
-        let (_, r) = self.res(res)?;
+        let (sh, r) = self.res(res)?;
         let lua = &r.lua;
         let g = lua.globals();
-        if path == "Entity" { return Err("Entity is available only to server Lua".into()) }
+        if LUA_ONLY.contains(&path) { return Err(format!("{path} is available only to Lua")) }
         let f: Function = match path.split_once('.') {
             None => g.raw_get(path),
             Some((t, f)) => g.raw_get::<Table>(t).and_then(|t| t.raw_get(f)),
         }
         .map_err(|_| format!("{path} is not a native"))?;
-        let vals = args.iter().map(|v| v.to_lua(lua)).collect::<mlua::Result<Vec<_>>>().map_err(|e| describe(&e))?;
+        let vals = args.iter().map(|v| sh.to_lua_with_refs(&r, v)).collect::<mlua::Result<Vec<_>>>().map_err(|e| describe(&e))?;
         let out: MultiValue = f.call(MultiValue::from_iter(vals)).map_err(|e| describe(&e))?;
         out.iter().map(ScriptValue::from_lua).collect()
+    }
+}
+
+/// Why [`Engine::net_args`] gives no arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetArgsError {
+    /// The payload makes no sense.
+    Malformed(String),
+    /// Scripts would hold more of the sender's functions than they may.
+    TooMany(String),
+}
+
+impl fmt::Display for NetArgsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (NetArgsError::Malformed(why) | NetArgsError::TooMany(why)) = self;
+        f.write_str(why)
     }
 }
 
@@ -2124,6 +2436,7 @@ fn build_state(
     // but not a suspension, and the runtime ends a suspended thread that is over budget.
     // Code that cannot be suspended (inside a C function such as table.sort) still gets errors.
     let deadline_for_patterns = deadline.clone();
+    lua.set_app_data(json::MemoryLimit(memory.clone()));
     lua.set_global_hook(HookTriggers::new().every_nth_instruction(HOOK_EVERY), move |_, _| {
         match deadline.get() {
             Some(d) if Instant::now() > d => {
@@ -2142,9 +2455,10 @@ fn build_state(
         }
     })?;
     let g = lua.globals();
-    for unsafe_fn in ["dofile", "loadfile", "require", "package", "io", "debug", "collectgarbage"] {
+    for unsafe_fn in ["dofile", "loadfile", "require", "package", "io", "collectgarbage"] {
         g.raw_set(unsafe_fn, Value::Nil)?;
     }
+    debuglib::install(&lua)?;
     let os: Table = g.get("os")?;
     let safe_os = lua.create_table()?;
     for f in ["time", "clock", "date", "difftime"] {
@@ -2160,6 +2474,12 @@ fn build_state(
     pattern::install(&lua, &string, deadline_for_patterns, memory)?;
     Ok(lua)
 }
+
+/// Global functions the other languages don't get: they take or give what only a Lua state has (threads, packed bytes).
+pub const LUA_ONLY: [&str; 7] = [
+    "Entity", "CreateThreadNow", "TriggerEventInternal", "TriggerClientEventInternal", "TriggerLatentClientEventInternal",
+    "TriggerServerEventInternal", "TriggerLatentServerEventInternal",
+];
 
 /// A Lua engine for one side. The server's and the client's runtimes wrap one each.
 pub struct Engine {
@@ -2190,6 +2510,7 @@ impl Engine {
             sh: Rc::new_cyclic(|this| Shared {
                 this: this.clone(),
                 released: Released::default(),
+                net: RefCell::default(),
                 root: root.to_path_buf(),
                 limits,
                 side,
@@ -2199,6 +2520,8 @@ impl Engine {
                 resources: RefCell::default(),
                 reg: RefCell::default(),
                 stack: RefCell::default(),
+                known: RefCell::default(),
+                ran: RefCell::default(),
                 cancel: Cancellation::default(),
                 log: RefCell::default(),
                 capture: RefCell::default(),
@@ -2255,6 +2578,12 @@ impl Engine {
         self.sh.side
     }
 
+    /// The resources that exist on this side, running or not, for `GetResourceState`.
+    pub fn set_known_resources(&mut self, names: Vec<String>) {
+        self.sh.ran.borrow_mut().clear();
+        *self.sh.known.borrow_mut() = names.into_iter().collect();
+    }
+
     /// Keeps resources' key-value stores (`SetResourceKvp` and friends) in `dir`, one file per
     /// resource. Without a folder, resource KVP natives raise an error. Stores already open
     /// are flushed and closed first.
@@ -2282,6 +2611,7 @@ impl Engine {
     pub fn tick(&mut self, now_ms: u64) {
         self.sh.clock.set(now_ms.max(self.sh.clock.get()));
         self.sh.free_released();
+        self.sh.net_tick();
         let now = self.sh.now();
         let all: Vec<Rc<Res>> = self.sh.resources.borrow().values().cloned().collect();
         for res in &all {
@@ -2527,6 +2857,35 @@ impl Engine {
         self.sh.trigger(event, Args::Copied(args), From::Player(source), true).unwrap_or(false)
     }
 
+    /// SixM v0.4 (protocol 33): the arguments of an event from `peer` (a player; 0 on a client: the server), whose
+    /// functions scripts here can call. Values dropped unused let go of theirs, so also read events nobody handles.
+    pub fn net_args(&self, peer: u8, payload: &[u8]) -> Result<Vec<ScriptValue>, NetArgsError> {
+        let args = revived_proto::netevent::unpack_event(payload).map_err(|e| NetArgsError::Malformed(e.to_string()))?;
+        self.sh.args_in(peer, &args).map_err(NetArgsError::TooMany)
+    }
+
+    /// `peer` calls a function, answers a call or lets functions go. The error says why the event makes no sense, for
+    /// the log and as evidence: an honest peer never sends such a one.
+    pub fn net_function(&mut self, peer: u8, name: &str, payload: &[u8]) -> Result<(), String> {
+        self.sh.net_function(peer, name, payload)
+    }
+
+    /// Who an event went to: only they can call the functions in it.
+    pub fn net_sent(&mut self, out: NetOut, to: &[u8]) {
+        self.sh.net_sent(out, to);
+    }
+
+    /// `peer` left, or its game or the connection started over: neither side has the other's functions any more.
+    pub fn net_reset(&mut self, peer: u8) {
+        self.sh.peer_reset(peer);
+    }
+
+    /// (functions of this side peers have, functions of peers held here, calls waiting for an answer).
+    pub fn net_counts(&self) -> (usize, usize, usize) {
+        self.sh.free_released();
+        self.sh.net_counts()
+    }
+
     /// A state bag change the host accepted. Updates what scripts read and runs matching
     /// `AddStateBagChangeHandler` handlers.
     pub fn state_changed(&mut self, bag: Bag, key: &str, value: Option<ScriptValue>, replicated: bool) {
@@ -2683,7 +3042,13 @@ impl Engine {
     /// Starts `r` from script sources the host already has (`(file, text)`, shared scripts first, in
     /// manifest order). The client gets them from the server instead of a folder.
     pub fn start_sources(&mut self, name: &str, sources: Vec<(String, Vec<u8>)>) -> Result<(), String> {
-        self.start_with_metadata(name, sources, None)
+        self.start_with_metadata(name, sources, None, &[])
+    }
+
+    /// SixM v0.4: [`Self::start_sources`], offering the global functions its manifest names (`export 'name'`) to other
+    /// resources.
+    pub fn start_sources_with(&mut self, name: &str, sources: Vec<(String, Vec<u8>)>, exports: &[String]) -> Result<(), String> {
+        self.start_with_metadata(name, sources, None, exports)
     }
 
     fn start_with_metadata(
@@ -2691,6 +3056,7 @@ impl Engine {
         name: &str,
         sources: Vec<(String, Vec<u8>)>,
         metadata: Option<std::sync::Arc<[sixm_resources::MetadataEntry]>>,
+        exports: &[String],
     ) -> Result<(), String> {
         if self.sh.get(name).is_some() {
             return Err(format!("{name} is already loaded"));
@@ -2736,15 +3102,18 @@ impl Engine {
             metadata,
             finds: RefCell::default(),
             foreign_ids: RefCell::default(),
+            replies: RefCell::default(),
             foreign_slots: RefCell::default(),
             refs: RefCell::default(),
             lua,
         });
+        self.sh.ran.borrow_mut().insert(name.to_string());
         self.sh.resources.borrow_mut().insert(name.to_string(), res.clone());
         let setup = (|| -> mlua::Result<()> {
             let n = natives(&self.sh, &res.lua, name)?;
             let helpers: Table = res.lua.load(PRELUDE).set_name("=sixm-prelude").set_mode(ChunkMode::Text).call(n.clone())?;
             res.lua.set_named_registry_value(value::VECTOR_METAS, helpers.raw_get::<Table>("vector_metas")?)?;
+            res.lua.set_named_registry_value(netref::REMOTE_HELPERS, helpers.raw_get::<Table>("remote")?)?;
             let side = self.sh.ext.prelude();
             if !side.is_empty() {
                 res.lua
@@ -2777,18 +3146,46 @@ impl Engine {
                 }
                 continue;
             }
-            let chunk = res.lua.load(&text[..]).set_name(format!("@{name}/{file}")).set_mode(ChunkMode::Text);
+            let text = dialect::plain(&text);
+            let chunk = res.lua.load(&text[..]).set_name(chunk_name(name, &file)).set_mode(ChunkMode::Text);
             match chunk.into_function() {
                 Ok(f) => self.sh.spawn(&res, f, MultiValue::new(), None, self.sh.limits.start, &file),
                 Err(e) => self.sh.say(name, true, format!("{file}: {}", describe(&e))),
             }
         }
+        self.offer_globals(&res, exports);
         res.phase.set(Phase::Started);
         for event in ["onResourceStart", self.sh.side.start_event()] {
             let _ = self.sh.trigger(event, Args::Copied(vec![ScriptValue::str(name)]), From::Server, false);
         }
         res.meter.started();
         Ok(())
+    }
+
+    /// SixM v0.4: the manifest's `export` lines: each names a global function of `res`, in whichever runtime has it,
+    /// looked up again on every call. One the scripts offered with `exports(name, fn)` themselves stays.
+    fn offer_globals(&self, res: &Rc<Res>, exports: &[String]) {
+        for export in exports {
+            if !self.sh.is_live(res) {
+                return;
+            }
+            if self.sh.reg.borrow().exports.contains_key(&(res.name.clone(), export.clone())) {
+                continue;
+            }
+            let in_lua = res.lua.globals().raw_get::<Value>(export.as_str()).is_ok_and(|v| v.is_function());
+            if !in_lua {
+                let slots = res.foreign_slots.borrow().clone();
+                let foreign = self.sh.foreign.borrow().clone();
+                if slots.iter().any(|s| foreign[*s].offer_global(&res.name, export)) {
+                    continue;
+                }
+                self.sh.say(&res.name, false, format!("the manifest exports {export}, but no script has a global function {export} yet"));
+            }
+            let offer = res.lua.load(OFFER_GLOBAL).set_name("=sixm-exports").set_mode(ChunkMode::Text).call::<()>(export.as_str());
+            if let Err(e) = offer {
+                self.sh.say(&res.name, true, format!("export {export}: {}", describe(&e)));
+            }
+        }
     }
 
     /// SixM v0.4: where `LoadResourceFile` finds `name`'s files (`None` forgets them). The server sets each
@@ -2855,6 +3252,7 @@ impl Engine {
                         _ => return Err(format!("prepared script order does not match {f}")),
                     }
                 }
+                _ if f.starts_with('@') => r.read_script(&self.sh.root, f, MAX_RESOURCE_FILE).map_err(|e| format!("can't read {e}"))?,
                 _ => std::fs::read(dir.join(f)).map_err(|e| format!("can't read {f}: {e}"))?,
             };
             sources.push((f.clone(), text));
@@ -2863,7 +3261,8 @@ impl Engine {
             return Err("unexpected extra prepared scripts".into());
         }
         let metadata = if self.sh.side == Side::Server { r.manifest.as_ref().map(|m| m.metadata.clone()) } else { None };
-        self.start_with_metadata(&r.name, sources, metadata)
+        let exports: Vec<String> = r.manifest.as_ref().map(|m| m.exports(self.sh.side.kind()).into_iter().map(str::to_string).collect()).unwrap_or_default();
+        self.start_with_metadata(&r.name, sources, metadata, &exports)
     }
 }
 
@@ -2930,50 +3329,6 @@ impl Drop for Engine {
             self.sh.remove(&n);
         }
     }
-}
-
-/// SixM v0.4: copies and packs a network event's arguments (`TriggerClientEvent`, `TriggerServerEvent`).
-/// The error names what is wrong: the event name, an argument that can't cross, or a payload over
-/// [`revived_proto::netevent::MAX_EVENT_PAYLOAD`].
-pub fn pack_event(event: &str, args: &MultiValue) -> Result<Vec<u8>, String> {
-    use revived_proto::netevent::{pack, valid_event_name, SendError, MAX_EVENT_NAME, MAX_EVENT_PAYLOAD};
-    if !valid_event_name(event) {
-        return Err(format!("event names are 1 to {MAX_EVENT_NAME} bytes without control characters"));
-    }
-    let copied: Vec<revived_proto::netevent::Arg> = args
-        .iter()
-        .enumerate()
-        .map(|(i, v)| ScriptValue::from_lua(v).map(|v| v.to_arg()).map_err(|e| format!("argument {}: {e}", i + 1)))
-        .collect::<Result<_, _>>()?;
-    let payload = pack(&copied);
-    if payload.len() > MAX_EVENT_PAYLOAD {
-        return Err(SendError::TooLarge(payload.len()).to_string());
-    }
-    Ok(payload)
-}
-
-
-/// SixM v0.4 (protocol 21): [`pack_event`] for latent events, which carry up to
-/// [`revived_proto::netevent::MAX_LATENT_PAYLOAD`] bytes.
-pub fn pack_latent_event(event: &str, args: &MultiValue) -> Result<Vec<u8>, String> {
-    use revived_proto::netevent::{pack, valid_event_name, SendError, MAX_LATENT_PAYLOAD};
-    if !valid_event_name(event) {
-        return Err(SendError::BadName.to_string());
-    }
-    if event.starts_with(INTERNAL_EVENT_PREFIX) {
-        return Err(format!("names starting {INTERNAL_EVENT_PREFIX} belong to SixM"));
-    }
-    let mut budget = CopyBudget::new(MAX_LATENT_PAYLOAD);
-    let copied: Vec<revived_proto::netevent::Arg> = args
-        .iter()
-        .enumerate()
-        .map(|(i, v)| ScriptValue::from_lua_within(v, &mut budget).map(|v| v.to_arg()).map_err(|e| format!("argument {}: {e}", i + 1)))
-        .collect::<Result<_, _>>()?;
-    let payload = pack(&copied);
-    if payload.len() > MAX_LATENT_PAYLOAD {
-        return Err(SendError::LatentSize(payload.len()).to_string());
-    }
-    Ok(payload)
 }
 
 #[cfg(test)]

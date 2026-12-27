@@ -23,3 +23,15 @@ function joaat(name) end
 ---@param handle integer
 ---@return { state: StateBag }
 function Entity(handle) end
+
+---TriggerServerEvent with arguments from msgpack.pack_args.
+---@param eventName string
+---@param data string
+---@param length? integer
+function TriggerServerEventInternal(eventName, data, length) end
+---@param eventName string
+---@param data string
+---@param length integer
+---@param bps integer
+---@return integer
+function TriggerLatentServerEventInternal(eventName, data, length, bps) end

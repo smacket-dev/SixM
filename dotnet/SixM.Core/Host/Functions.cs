@@ -10,6 +10,7 @@ using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace CitizenFX.Core.Host
 {
@@ -29,16 +30,46 @@ namespace CitizenFX.Core.Host
         {
             public readonly ulong Id;
             public readonly CallbackDelegate Callback;
-            public HostFunction(ulong id) { Id = id; Callback = Call; }
+            /// <summary>It is of the other side of the network: calling it gives a Task of its answer.</summary>
+            private readonly bool _remote;
+            public HostFunction(ulong id, bool remote) { Id = id; _remote = remote; Callback = Call; }
             ~HostFunction() { Interlocked.Decrement(ref _held); Collected.Enqueue(Id); }
 
             private object? Call(params object?[] args)
             {
-                var all = new List<object?>(args.Length + 1) { Callback };
+                var all = new List<object?>(args.Length + 2) { Callback };
+                if (_remote)
+                {
+                    var (answer, settle) = Later();
+                    all.Add(settle);
+                    all.AddRange(args);
+                    Runtime.Request(Op.CallRemote, all);
+                    return answer;
+                }
                 all.AddRange(args);
-                var r = Runtime.Request(Op.CallRef, all);
-                return r.Count > 0 ? r[0] : null;
+                return Called(Runtime.Request(Op.CallRef, all));
             }
+        }
+
+        /// <summary>A Task, and the function that settles it.</summary>
+        private static (Task<object?> Answer, Action<bool, object?> Settle) Later()
+        {
+            var answer = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            return (answer.Task, (ok, v) =>
+            {
+                if (ok) answer.TrySetResult(v);
+                else answer.TrySetException(new SixMException(v as string ?? "the function failed"));
+            });
+        }
+
+        /// <summary>What a call into another resource gave: its first result, or a Task of it if the function
+        /// waits.</summary>
+        public static object? Called(List<object?> r)
+        {
+            if (r[0] is true) return r.Count > 1 ? r[1] : null;
+            var (answer, settle) = Later();
+            Runtime.Request(Op.Await, new[] { r[1], settle });
+            return answer;
         }
 
         /// <summary>The number others call <paramref name="d"/> by from now on, and whether it is new.</summary>
@@ -57,11 +88,11 @@ namespace CitizenFX.Core.Host
 
         public static Delegate Own(ulong id) => Mine.TryGetValue(id, out var d) ? d : throw new InvalidOperationException("the function was let go");
 
-        public static CallbackDelegate Hold(ulong id)
+        public static CallbackDelegate Hold(ulong id, bool remote)
         {
             // They are small, so the collector may not see a reason to run while the server keeps them all.
             if (Interlocked.Increment(ref _held) % 1024 == 0) GC.Collect(1, GCCollectionMode.Forced, blocking: true);
-            return new HostFunction(id).Callback;
+            return new HostFunction(id, remote).Callback;
         }
 
         /// <summary>The server's id of the function <paramref name="d"/> calls, if it is another resource's.</summary>
@@ -80,6 +111,23 @@ namespace CitizenFX.Core.Host
         /// running carries on, and the caller gets nothing back.</summary>
         public static object? Run(ulong id, List<object?> args)
             => Calls.Result(Calls.For(Own(id), "callback")(args, CallSource.None), "callback", mayWait: true);
+
+        /// <summary>Calls function <paramref name="id"/> of ours for the other side of the network. Returns whether it
+        /// has finished and its result. A Task still running answers <paramref name="token"/> when it ends.</summary>
+        public static (bool Finished, object? Result) RunNet(ulong id, List<object?> args, CallSource source, ulong token)
+        {
+            var r = Calls.For(Own(id), "callback")(args, source);
+            if (r is not Task t || t.IsCompleted) return (true, Calls.Result(r, "callback", mayWait: false));
+            t.ContinueWith(_ => Runtime.Post(() =>
+            {
+                try { Runtime.Request(Op.Answer, new object?[] { (long)token, true, Calls.Result(t, "callback", mayWait: false) }); }
+                catch (Exception e) when (e is not System.IO.EndOfStreamException)
+                {
+                    Runtime.Request(Op.Answer, new object?[] { (long)token, false, Runtime.Describe(e) });
+                }
+            }), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            return (false, null);
+        }
 
         /// <summary><paramref name="d"/> as delegate type <paramref name="t"/>, converting what goes in and out.</summary>
         public static Delegate As(Delegate d, Type t)

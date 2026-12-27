@@ -172,7 +172,6 @@ namespace Fixture
             var shop = GlobalState["shop"];
             Debug.WriteLine($"state {shop.name} {shop.at.X} {shop.items.Count}");
             try { GlobalState["bad"] = new { f = new Action(() => { }) }; } catch (SixMException e) { Debug.WriteLine(e.Message.Split('\n')[0]); }
-            try { API.TriggerClientEvent("x", 1, new Action(() => { })); } catch (SixMException e) { Debug.WriteLine(e.Message.Split('\n')[0]); }
         }
 
         [Command("callbacks")]
@@ -186,7 +185,12 @@ namespace Fixture
             Exports["user_lua"].later(new Action<string, Vector2>((what, v) => Debug.WriteLine($"later {what} {v.Y}")));
             var add = Exports["user_lua"].same(core.add);
             Debug.WriteLine($"passed on {Exports["user_lua"].isAdd(add)}");
-            Debug.WriteLine($"waits {Exports["user_lua"].call(new Func<int, Task<int>>(async n => { await Delay(20); Debug.WriteLine($"waited {n}"); return n; })) == null}");
+            var waits = Exports["user_lua"].call(new Func<int, Task<int>>(async n => { await Delay(20); Debug.WriteLine($"waited {n}"); return n; }));
+            Debug.WriteLine($"waits {waits is Task<object>}");
+            Say(waits);
+            async void Say(Task<object> t) => Debug.WriteLine($"answered {await t}");
+            Fails(Exports["user_lua"].call(new Func<int, Task<int>>(async n => { await Delay(20); throw new Exception("no ink"); })));
+            async void Fails(Task<object> t) { try { await t; } catch (SixMException e) { Debug.WriteLine($"caught {e.Message.Contains("no ink")}"); } }
         }
 
         [Export("price")]

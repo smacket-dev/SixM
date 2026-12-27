@@ -518,8 +518,7 @@ fn stopping_many_shared_interiors_clears_every_bucket() {
 #[test]
 fn interiors_load_from_their_own_resource_and_odd_lists_are_refused() {
     let (_dir, mut m) = setup(|root| {
-        let long: Vec<String> = (0..1500).map(|i| format!(r#"{{"id":"l{i}","ipls":["fixture_{i}"]}}"#)).collect();
-        let long = format!("[{}]", long.join(","));
+        let long = format!("[{}0]", "0,".repeat(262_144)); // more than json.decode takes
         resource(root, "own", "server_script 'server.lua'\ndependency 'interiors'\ninterior_list 'a.json'\ninterior_list 'long.json'", &[
             ("a.json", r#"[{ "id": "a", "label": null, "category": null, "x": null, "removeIpls": null, "ipls": ["fixture_a"] },
                 { "id": "case", "x": 1, "y": 2, "z": 3, "entitySets": { "Set_A": true, "set_a": false } }]"#),

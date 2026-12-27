@@ -259,9 +259,9 @@ fn errors_stay_in_their_handler_and_resource() {
     let broken_file = "this is not javascript";
     let good = r#"
         on('ping', (n) => console.log('good got', n));
-        RegisterCommand('probe', () => {
+        RegisterCommand('probe', async () => {
             for (const f of ['fails', 'promise', 'missing']) {
-                try { exports.bad[f](); } catch (e) { console.log(f, String(e.message).split('\n')[0]); }
+                try { console.log(f, await exports.bad[f]()); } catch (e) { console.log(f, String(e.message).split('\n')[0]); }
             }
         }, false);
     "#;
@@ -285,7 +285,7 @@ fn errors_stay_in_their_handler_and_resource() {
     let l = log(&mut m);
     assert_eq!(l.len(), 3, "{l:?}");
     assert_eq!(l[0], "good: fails export bad.fails failed: TypeError: bad input");
-    assert!(l[1].starts_with("good: promise export bad.promise failed: it returned a Promise"), "{l:?}");
+    assert_eq!(l[1], "good: promise 1");
     assert_eq!(l[2], "good: missing No such export missing in resource bad");
 }
 
@@ -448,7 +448,7 @@ fn natives_and_client_events_come_from_the_lua_layer() {
             const id = TriggerLatentClientEvent('hud:big', 3, 9000, 'x'.repeat(50000));
             const p = SixM.GetLatentEventProgress(id);
             if (p.sent !== 0 || p.total !== 50004 || !SixM.CancelLatentEvent(id) || SixM.GetLatentEventProgress(id)) throw new Error('latent');
-            try { emitNet('bad', 3, () => 1); } catch (e) { console.log('refused', e.message.includes("can't be passed")); }
+            try { emitNet('bad', 3, new Map(), Promise.resolve()); } catch (e) { console.log('refused', e.message.includes("can't be passed")); }
             const veh = CreateVehicle(GetHashKey('adder'), 1.0, 2.0, 3.0, 90.0, true, false);
             console.log('vehicle', veh > 0, JSON.stringify(GetEntityCoords(veh)));
             console.log('kvp', SetResourceKvp('k', 'v'), GetResourceKvpString('k'), GetResourceKvpString('none'));
@@ -536,7 +536,8 @@ fn the_lua_typings_match_the_server_natives() {
     let mut m = manager(&dir, Limits::default());
     ensure(&mut m, "d");
     let mut natives = m.runtime_mut().engine().host().natives("d");
-    natives.push("Entity".into()); // Lua's own: not forwarded to other languages.
+    // Lua's own: not forwarded to other languages.
+    natives.extend(sixm_lua_core::LUA_ONLY.iter().filter(|n| !n.contains("Server")).map(|n| n.to_string()));
     let types = concat!(include_str!("../../sixm-lua-core/types/shared.lua"), include_str!("../../sixm-lua-core/types/server.lua"));
     assert_eq!(sixm_natives::lua::gaps(&natives, types), (vec![], vec![]), "(untyped, typed but missing): see crates/sixm-natives/src/lua.rs");
 }

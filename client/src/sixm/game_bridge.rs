@@ -14,7 +14,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use sixm_lua_client::{AnimPlay, AttachTo, ScenarioPlay, Blip, BlipInfo, ClearArea, Density, Device, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, KeyMapping, LocalBody, Motion, Ptfx, Rebind, VehicleControl, Weather};
+use sixm_lua_client::{AnimPlay, AttachTo, BlockedControls, ScenarioPlay, Blip, BlipInfo, ClearArea, Density, Device, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, KeyMapping, LocalBody, Motion, Ptfx, Rebind, VehicleControl, Weather};
 
 /// One thing a script asked the game to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -225,6 +225,21 @@ pub fn population(f: impl FnOnce(&mut PopulationIn)) {
 
 /// What client scripts drew in their last tick, for the overlay (FiveM's per-frame draws).
 pub static DRAWS: Mutex<Vec<Draw>> = Mutex::new(Vec::new());
+/// SixM v0.4: the controls client scripts turned off in their last tick, and when that was. The game thread turns them
+/// off on each of its frames until the next tick says otherwise, or none comes for [`BLOCK_LASTS`].
+pub static BLOCKED: Mutex<Option<(BlockedControls, Instant)>> = Mutex::new(None);
+/// A session that hangs must not keep the player's controls.
+pub const BLOCK_LASTS: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The controls to turn off on a frame at `now`.
+pub fn blocked(now: Instant) -> Option<BlockedControls> {
+    let mut b = BLOCKED.lock().ok()?;
+    if b.as_ref().is_some_and(|(_, at)| now.saturating_duration_since(*at) > BLOCK_LASTS) {
+        *b = None;
+    }
+    b.as_ref().map(|(b, _)| b.clone())
+}
+
 /// Key mappings of running resources, published by the session for the F8 menu's "Server key bindings".
 pub static KEY_MAPPINGS: Mutex<Vec<KeyMapping>> = Mutex::new(Vec::new());
 /// The player's changes from that list, taken by the session on its next tick.
@@ -288,6 +303,16 @@ mod tests {
         assert_eq!(blip_colour_style(2), Some("BLIP_STYLE_DEBUG_GREEN"));
         assert_eq!(blip_colour_style(0), None);
         assert_eq!(blip_colour_style(4), None);
+    }
+
+    #[test]
+    fn blocked_controls_come_back_when_the_session_goes_quiet() {
+        let now = Instant::now();
+        let b = BlockedControls { all: vec![0], ..Default::default() };
+        *BLOCKED.lock().unwrap() = Some((b.clone(), now));
+        assert_eq!(blocked(now + BLOCK_LASTS), Some(b));
+        assert_eq!(blocked(now + BLOCK_LASTS * 2), None);
+        assert!(BLOCKED.lock().unwrap().is_none());
     }
 
     #[test]

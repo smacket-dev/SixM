@@ -293,9 +293,49 @@ fn memory_limit_is_per_resource() {
 }
 
 #[test]
+fn frameworks_see_onesync_on_and_the_games_name() {
+    let dir = folder(&[("t", "", &[("main.lua", "print(GetConvar('onesync', 'off'), GetConvarBool('onesync_enableInfinity', false), GetConvar('gamename', 'gta5'))")])]);
+    let mut m = manager(&dir, Limits::default());
+    ensure(&mut m, "t");
+    assert_eq!(log(&mut m), ["t: on\ttrue\tgta6"]);
+}
+
+#[test]
+fn debug_tells_where_code_is_and_nothing_more() {
+    let probe = r#"
+        local names = {}
+        for k in pairs(debug) do names[#names + 1] = k end
+        table.sort(names)
+        print(table.concat(names, ' '))
+        local function who() return debug.getinfo(2, 'Sl') end
+        local i = who()
+        print(i.source, i.short_src, i.currentline, i.what)
+        local f = debug.getinfo(who, 'S')
+        print(f.short_src, f.linedefined, debug.getinfo(who).func, debug.getinfo(1).func)
+        print(debug.getinfo(500), debug.getinfo(-1), pcall(debug.getinfo, 'x') == false)
+        CreateThread(function()
+            Wait(0)
+            print((debug.traceback('here', 1):gsub('\n.*', '')), debug.traceback():find('main.lua', 1, true) ~= nil, debug.traceback(names) == names)
+        end)
+    "#;
+    let dir = folder(&[("probe", "", &[("main.lua", probe)])]);
+    let mut m = manager(&dir, Limits::default());
+    ensure(&mut m, "probe");
+    m.runtime_mut().tick(1);
+    m.runtime_mut().tick(2);
+    assert_eq!(log(&mut m), [
+        "probe: getinfo traceback",
+        "probe: @@probe/main.lua\t@probe/main.lua\t7\tmain",
+        "probe: @probe/main.lua\t6\tnil\tnil",
+        "probe: nil\tnil\ttrue",
+        "probe: here\ttrue\ttrue",
+    ]);
+}
+
+#[test]
 fn the_sandbox_has_no_files_processes_or_bytecode() {
     let probe = r#"
-        print(io, debug, require, package, dofile, loadfile, os.execute, os.exit, os.getenv, os.remove, string.dump)
+        print(io, debug.sethook, require, package, dofile, loadfile, os.execute, os.exit, os.getenv, os.remove, string.dump)
         print(type(os.time()), type(os.clock()))
         print(load('return 1 + 1')())
         local f, err = load('\27Lua', 'bin', 'b')
@@ -394,12 +434,14 @@ fn wait_outside_a_thread_and_cancel_event() {
         exports('waits', function() Wait(10) end)
         RegisterCommand('w', function()
             print(pcall(function() return exports.other:waits() end))
+            -- Where Lua can't suspend the caller (here in a sort's comparison), waiting is an error.
+            table.sort({ 2, 1 }, function() print(pcall(function() return exports.other:waits() end)) return false end)
         end, false)
         print('top-level wait')
         Wait(50)
         print('after wait', GetGameTimer())
     "#;
-    let other = "exports('waits', function() Wait(10) end)";
+    let other = "exports('waits', function() Wait(10) return 'waited' end)";
     let dir = folder(&[("c", "", &[("main.lua", code)]), ("other", "", &[("main.lua", other)])]);
     let mut m = manager(&dir, Limits::default());
     ensure(&mut m, "other");
@@ -410,8 +452,12 @@ fn wait_outside_a_thread_and_cancel_event() {
     assert!(m.runtime_mut().trigger_event("chat", vec![]));
     assert_eq!(log(&mut m), ["c: canceled so far\ttrue"]);
     m.runtime_mut().run_command(0, "w", &[], "w").unwrap();
+    assert_eq!(log(&mut m), Vec::<String>::new(), "it waits as well");
+    m.runtime_mut().tick(100);
+    m.runtime_mut().tick(101);
     let l = log(&mut m);
-    assert!(l[0].starts_with("c: false\t") && l[0].contains("exports must return without waiting"), "{l:?}");
+    assert_eq!(l[0], "c: true\twaited");
+    assert!(l[1].starts_with("c: false\t") && l[1].contains("its caller can't wait"), "{l:?}");
 }
 
 #[test]
@@ -539,7 +585,7 @@ end
             "net: false\tthe target must be a player's server ID or -1 for everyone",
             "net: false\tthe target must be a player's server ID or -1 for everyone",
             "net: false\tevent names are 1 to 128 bytes without control characters",
-            "net: false\targument 1: a function can't be passed to another resource (only nil, booleans, numbers, strings and tables can)",
+            "net: true\tnil",
             "net: false\tthe arguments take 17004 bytes; a network event carries at most 16384",
             "net: false\tthe target must be a player's server ID or -1 for everyone",
             "net: false\tthe bytes per second must be a number",
@@ -548,7 +594,7 @@ end
         ]
     );
     let sent = m.runtime_mut().take_client_events();
-    assert_eq!(sent.len(), 2);
+    assert_eq!(sent.len(), 3, "the third carries a function");
     assert_eq!((sent[0].target, sent[0].name.as_str()), (sixm_lua::ClientEventTarget::All, "hello"));
     assert_eq!(unpack(&sent[0].payload).unwrap(), [Arg::Int(1), Arg::Float(2.5), Arg::Str(b"x".to_vec()), Arg::Bool(true)]);
     assert_eq!((sent[1].target, unpack(&sent[1].payload).unwrap()), (sixm_lua::ClientEventTarget::Player(3), vec![]));
@@ -646,12 +692,34 @@ fn json_round_trip_is_resource_local() {
 }
 
 #[test]
+fn json_takes_fivem_style_tables_and_large_texts_within_the_memory_limit() {
+    let script = r#"
+        assert(json.encode({[2]=true}) == '[null,true]', json.encode({[2]=true}))
+        local slots = json.decode(json.encode({[3]='a',[40]='b'}))
+        assert(slots['3'] == 'a' and slots['40'] == 'b')
+        local mixed = json.decode(json.encode({1, x=2, [0]=3, [1.5]=4}))
+        assert(mixed['1'] == 1 and mixed.x == 2 and mixed['0'] == 3 and mixed['1.5'] == 4)
+        assert(json.encode({a=1}, {indent=true}) == '{\n  "a": 1\n}')
+        local list = {}
+        for i = 1, 20000 do list[i] = 'item number ' .. i end
+        assert(#json.decode(json.encode(list)) == 20000)
+        local text = '[' .. ('1,'):rep(200000) .. '1]'
+        local ok, why = pcall(json.decode, text)
+        assert(not ok and tostring(why):find('memory'), why)
+        print('ok')
+    "#;
+    let dir = folder(&[("test", "", &[("server.lua", script)])]);
+    let mut m = manager(&dir, Limits { memory: 8 * 1024 * 1024, start: Duration::from_secs(20), ..Limits::default() });
+    ensure(&mut m, "test");
+    assert_eq!(log(&mut m), ["test: ok"]);
+}
+
+#[test]
 fn json_rejects_lossy_and_invalid_data() {
     let script = r#"
         local t = {}
         t.self = t
-        for _,v in ipairs({t, 0/0, math.huge, -math.huge, print, '\255', {['\255']=1},
-                           {[2]=true}, {[0]=1}, {[true]=1}, {[1.5]=1}, {1,x=2}}) do
+        for _,v in ipairs({t, 0/0, math.huge, -math.huge, print, '\255', {['\255']=1}, {[true]=1}}) do
             assert(not pcall(json.encode, v))
         end
         for _,s in ipairs({false, 123, '', '[1,]', 'true false', '"\255"', '"\\ud800"', '1e999',
@@ -670,17 +738,18 @@ fn json_rejects_lossy_and_invalid_data() {
 fn json_bounds_both_directions() {
     let script = r#"
         local rep = string.rep
-        local s = '"' .. rep('x',65534) .. '"'
+        local most = 4194304
+        local s = '"' .. rep('x',most - 2) .. '"'
         assert(json.encode(json.decode(s)) == s)
         assert(not pcall(json.decode, s .. ' '))
-        assert(not pcall(json.encode, rep('x',65535)))
-        assert(not pcall(json.encode, rep('\0',11000)))
+        assert(not pcall(json.encode, rep('x',most - 1)))
+        assert(not pcall(json.encode, rep('\0',most // 6 + 1)))
         local deep = rep('[',32) .. '0' .. rep(']',32)
         local t = json.decode(deep)
         assert(json.encode(t) == deep)
         assert(not pcall(json.decode, '[' .. deep .. ']'))
         assert(not pcall(json.encode, {t}))
-        local many = '[' .. rep('0,',4095) .. '0]'
+        local many = '[' .. rep('0,',262143) .. '0]'
         local a = json.decode(many)
         assert(json.encode(a) == many)
         assert(not pcall(json.decode, '[' .. many .. ']'))

@@ -28,6 +28,18 @@ function joaat(name) end
 ---@return { state: StateBag }
 function Entity(handle) end
 
+---TriggerServerEvent with arguments from msgpack.pack_args.
+---@param eventName string
+---@param data string
+---@param length? integer
+function TriggerServerEventInternal(eventName, data, length) end
+---@param eventName string
+---@param data string
+---@param length integer
+---@param bps integer
+---@return integer
+function TriggerLatentServerEventInternal(eventName, data, length, bps) end
+
 ---@param eventName string
 ---@param ... any
 function TriggerServerEvent(eventName, ...) end
@@ -63,6 +75,30 @@ function NetworkIsPlayerActive(player) end
 ---@param entity number
 ---@return number
 function GetEntityHealth(entity) end
+
+---@param ped number
+---@return number
+function GetVehiclePedIsUsing(ped) end
+
+---@param ped number
+---@return boolean
+function IsPedOnFoot(ped) end
+
+---The player in that seat (-1 is the driver's), or 0. NPCs' seats aren't known.
+---@param vehicle number
+---@param seat number
+---@return number
+function GetPedInVehicleSeat(vehicle, seat) end
+
+---Always 0: SixM hears of a vehicle once the ped sits in it.
+---@param ped number
+---@return number
+function GetVehiclePedIsTryingToEnter(ped) end
+
+---Always -3, as GetVehiclePedIsTryingToEnter.
+---@param ped number
+---@return number
+function GetSeatPedIsTryingToEnter(ped) end
 
 ---@param ped number
 ---@param atGetIn? boolean
@@ -108,6 +144,10 @@ function IsEntityAnObject(entity) end
 ---@param entity number
 ---@return boolean
 function IsEntityDead(entity) end
+
+---@param ped number
+---@return boolean
+function IsPedFatallyInjured(ped) end
 
 ---@param ped number
 ---@param p1? boolean
@@ -169,6 +209,12 @@ function RemoveWeaponFromPed(ped, weapon) end
 ---@param ped number
 ---@param p1? boolean
 function RemoveAllPedWeapons(ped, p1) end
+
+---This player's own rounds; 0 for other peds.
+---@param ped number
+---@param weapon number|string
+---@return number
+function GetAmmoInPedWeapon(ped, weapon) end
 
 ---@param ped number
 ---@param weapon number|string
@@ -816,6 +862,25 @@ function SetDrawOrigin(x, y, z, p3) end
 
 function ClearDrawOrigin() end
 
+---Fades the screen to black over duration milliseconds. It comes back when this resource stops.
+---@param duration number
+function DoScreenFadeOut(duration) end
+
+---@param duration number
+function DoScreenFadeIn(duration) end
+
+---@return boolean
+function IsScreenFadedOut() end
+
+---@return boolean
+function IsScreenFadingOut() end
+
+---@return boolean
+function IsScreenFadedIn() end
+
+---@return boolean
+function IsScreenFadingIn() end
+
 ---@param x number
 ---@param y number
 ---@param width number
@@ -895,7 +960,7 @@ function IsControlReleased(padIndex, control) end
 ---@return boolean
 function IsControlJustReleased(padIndex, control) end
 
----SixM can't take controls away from the game, so these read the same as those above.
+---These read the key even while the control is turned off (DisableControlAction); the four above count it as up.
 ---@param padIndex number
 ---@param control number
 ---@return boolean
@@ -915,6 +980,28 @@ function IsDisabledControlReleased(padIndex, control) end
 ---@param control number
 ---@return boolean
 function IsDisabledControlJustReleased(padIndex, control) end
+
+---False while the control is turned off in this frame.
+---@param padIndex number
+---@param control number
+---@return boolean
+function IsControlEnabled(padIndex, control) end
+
+---Turns a control off for this frame: call it every frame. padIndex 0 is the player, 1 the camera, 2 menus.
+---@param padIndex number
+---@param control number
+---@param disableRelatedActions? boolean
+function DisableControlAction(padIndex, control, disableRelatedActions) end
+
+---Undoes this frame's DisableControlAction, or excepts the control from DisableAllControlActions.
+---@param padIndex number
+---@param control number
+---@param enableRelatedActions? boolean
+function EnableControlAction(padIndex, control, enableRelatedActions) end
+
+---Turns every control of a group off for this frame.
+---@param padIndex number
+function DisableAllControlActions(padIndex) end
 
 ---@param x1 number
 ---@param y1 number
@@ -985,6 +1072,136 @@ function SixMIsLoadingScreenReady() end
 
 ---Closes a `loadscreen_manual_shutdown 'yes'` loading screen.
 function ShutdownLoadingScreenNui() end
+
+---Does nothing: the game's own loading screen is over before scripts run.
+function ShutdownLoadingScreen() end
+
+---Nothing to do: SetEntityCoords moves the player by the game's long teleport, which loads the place itself.
+---@param x number
+---@param y number
+---@param z number
+function RequestCollisionAtCoord(x, y, z) end
+
+---@param entity number
+---@return boolean
+function HasCollisionLoadedAroundEntity(entity) end
+
+---@param ped number
+---@return boolean
+function HaveAllStreamingRequestsCompleted(ped) end
+
+---@param toggle boolean
+function NetworkSetLocalPlayerSyncLookAt(toggle) end
+
+---Moves the player there. The game brings a dead player back by itself.
+---@param x number
+---@param y number
+---@param z number
+---@param heading number
+---@param ... any
+function NetworkResurrectLocalPlayer(x, y, z, heading, ...) end
+
+---Without control, every control of the player is off until it is given back or this resource stops.
+---@param player number
+---@param toggle boolean
+---@param flags? number
+function SetPlayerControl(player, toggle, flags) end
+
+---@param player number
+---@return boolean
+function IsPlayerControlOn(player) end
+
+---Always false: not read from the game yet.
+---@return boolean
+function IsPauseMenuActive() end
+
+---Always -1 (none): not read from the game yet.
+---@param ped number
+---@return number
+function GetPedParachuteState(ped) end
+
+---@param entity number
+---@param toggle boolean
+---@param keepPhysics? boolean
+function SetEntityCollision(entity, toggle, keepPhysics) end
+
+---@param id number
+---@param x number
+---@param y number
+function SetHudComponentSize(id, x, y) end
+
+---@param id number
+---@param x number
+---@param y number
+function SetHudComponentPosition(id, x, y) end
+
+---@param display boolean
+function DisplayAmmoThisFrame(display) end
+
+---@param flagName string
+---@param toggle boolean
+function SetAudioFlag(flagName, toggle) end
+
+---@param toggle boolean
+function SetUserRadioControlEnabled(toggle) end
+
+---@param vehicle number
+---@param radioStation string
+function SetVehRadioStation(vehicle, radioStation) end
+
+---@param targetMode number
+function SetPlayerTargetingMode(targetMode) end
+
+---@param player number
+---@param regenRate number
+function SetPlayerHealthRechargeMultiplier(player, regenRate) end
+
+---@param ped number
+---@param flagId number
+---@param value boolean
+function SetPedConfigFlag(ped, flagId, value) end
+
+---@param player number
+---@param pickupHash number
+---@param toggle boolean
+function ToggleUsePickupsForPlayer(player, pickupHash, toggle) end
+
+---@param player number
+function DisablePlayerVehicleRewards(player) end
+
+---@param plateIndex number
+---@param pattern string
+function SetDefaultVehicleNumberPlateTextPattern(plateIndex, pattern) end
+
+---@param value number
+function SetAmbientVehicleRangeMultiplierThisFrame(value) end
+
+---@param presenceState string
+function SetRichPresence(presenceState) end
+
+---@param appId string
+function SetDiscordAppId(appId) end
+
+---@param assetName string
+function SetDiscordRichPresenceAsset(assetName) end
+
+---@param text string
+function SetDiscordRichPresenceAssetText(text) end
+
+---@param index number
+---@param label string
+---@param url string
+function SetDiscordRichPresenceAction(index, label, url) end
+
+---Does nothing but say so once: the server decides whether players can hurt each other.
+---@param toggle boolean
+function NetworkSetFriendlyFireOption(toggle) end
+
+---As NetworkSetFriendlyFireOption.
+---@param ped number
+---@param toggle boolean
+---@param p2? boolean
+function SetCanAttackFriendly(ped, toggle, p2) end
 
 ---Opens a page: https://, http://, nui://<this resource>/file.html or https://cfx-nui-<this resource>/file.html, 1 to 2048 pixels a side. 0 if it can't (see the log).
 ---@param url string
