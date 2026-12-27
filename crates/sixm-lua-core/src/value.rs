@@ -153,6 +153,34 @@ impl ScriptValue {
     }
 
     /// A state bag's value as scripts see it.
+    /// The value as JSON, for a page: lists become arrays, a vector an object with its parts, and what JSON has no form
+    /// for (functions, infinities) null. Text that isn't UTF-8 is repaired.
+    pub fn to_json(&self) -> serde_json::Value {
+        use serde_json::Value as Json;
+        match self {
+            ScriptValue::Nil | ScriptValue::Func(_) => Json::Null,
+            ScriptValue::Bool(b) => Json::Bool(*b),
+            ScriptValue::Int(i) => (*i).into(),
+            ScriptValue::Num(n) => (*n).into(),
+            ScriptValue::Str(s) => String::from_utf8_lossy(s).into(),
+            ScriptValue::Vec(v) => COMPONENTS.iter().zip(v.parts()).map(|(k, n)| (k.to_string(), Json::from(*n))).collect::<serde_json::Map<_, _>>().into(),
+            ScriptValue::Table(items) => {
+                let mut list: Vec<(i64, &ScriptValue)> = items.iter().filter_map(|(k, v)| if let ScriptValue::Int(i) = k { Some((*i, v)) } else { None }).collect();
+                list.sort_by_key(|(i, _)| *i);
+                if !items.is_empty() && list.len() == items.len() && list.iter().zip(1..).all(|((i, _), at)| *i == at) {
+                    return Json::Array(list.into_iter().map(|(_, v)| v.to_json()).collect());
+                }
+                let name = |k: &ScriptValue| match k {
+                    ScriptValue::Str(s) => Some(String::from_utf8_lossy(s).into_owned()),
+                    ScriptValue::Int(i) => Some(i.to_string()),
+                    ScriptValue::Num(n) => Some(n.to_string()),
+                    _ => None,
+                };
+                Json::Object(items.iter().filter_map(|(k, v)| Some((name(k)?, v.to_json()))).collect())
+            }
+        }
+    }
+
     pub fn from_state(v: &StateValue) -> Self {
         match v {
             StateValue::Bool(b) => ScriptValue::Bool(*b),
@@ -318,6 +346,12 @@ mod arg_tests {
         assert_eq!(arr.to_arg(), Arg::Array(vec![Arg::Str(b"a".to_vec()), Arg::Str(b"b".to_vec())]));
         let holey = ScriptValue::Table(vec![(ScriptValue::Int(1), ScriptValue::Int(1)), (ScriptValue::Int(3), ScriptValue::Int(3))]);
         assert!(matches!(holey.to_arg(), Arg::Map(_)));
+        assert_eq!(arr.to_json(), serde_json::json!(["a", "b"]));
+        assert_eq!(holey.to_json(), serde_json::json!({ "1": 1, "3": 3 }));
+        assert_eq!(ScriptValue::Table(Vec::new()).to_json(), serde_json::json!({}));
+        assert_eq!(ScriptValue::Vec(Vector::V3([1.0, 2.0, 3.5])).to_json(), serde_json::json!({ "x": 1.0, "y": 2.0, "z": 3.5 }));
+        assert_eq!(ScriptValue::Num(f64::INFINITY).to_json(), serde_json::Value::Null);
+        assert_eq!(ScriptValue::Str(vec![b'a', 0xff]).to_json(), serde_json::json!("a\u{fffd}"));
         let map = ScriptValue::Table(vec![(ScriptValue::str("cash"), ScriptValue::Int(5))]);
         assert_eq!(ScriptValue::from_arg(&map.to_arg()), map);
         assert_eq!(ScriptValue::Table(Vec::new()).to_arg(), Arg::Map(Vec::new()));

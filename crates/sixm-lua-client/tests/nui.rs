@@ -21,6 +21,17 @@ fn deliver(c: &mut ClientScripts, name: &str, file: &str, src: &str) {
     }
 }
 
+/// The server's handover data, in the parts given.
+fn hand_over(c: &mut ClientScripts, parts: &[&str]) {
+    use revived_net::proto::netevent::{pack, split, Arg, HANDOVER_EVENT};
+    for (n, part) in parts.iter().enumerate() {
+        let payload = pack(&[Arg::Int(n as i64), Arg::Int(parts.len() as i64), Arg::Str(part.as_bytes().to_vec())]);
+        for e in split(HANDOVER_EVENT, &payload).unwrap() {
+            c.on_link_event(&LinkEvent::Event(e));
+        }
+    }
+}
+
 fn snap(pages: &[(&str, bool)]) -> Snapshot {
     let mut s = Snapshot::default();
     for (r, loadscreen) in pages {
@@ -47,6 +58,8 @@ struct Browser {
     next: u64,
     /// In-world pages' addresses and sizes, and the mouse input they got.
     pages: Vec<(ViewId, String, (u32, u32))>,
+    /// The newest loading screen's script.
+    loading_script: String,
     mouse: Vec<sixm_nui::Mouse>,
 }
 
@@ -64,6 +77,9 @@ impl Browser {
                         self.pages.extend(size.map(|s| (view.clone(), url, s)));
                         assert!(init_script.contains(&format!("const resource = \"{}\"", view.resource)));
                         self.open.push(view.clone());
+                        if view.loadscreen {
+                            self.loading_script = init_script;
+                        }
                         c.nui_event(sixm_nui::Event::Loaded(view));
                     }
                     Command::Close { view } => self.open.retain(|v| *v != view),
@@ -241,14 +257,16 @@ fn javascript_scripts_use_the_same_natives() {
 fn loading_screen_stays_until_shutdown_and_gets_messages() {
     let mut c = ClientScripts::new(Limits::default(), Box::new(MockHost::default()), None);
     c.nui_snapshot(snap(&[("welcome", true)]));
+    c.loading_progress(0.25);
     let _ = c.tick(0);
     let mut b = Browser::default();
     b.pump(&mut c);
-    assert_eq!(b.open, vec![ViewId::loadscreen("welcome")], "shows before joining");
-    c.loading_progress(0.25);
-    b.pump(&mut c);
-    assert_eq!(b.messages[0].1, serde_json::json!({ "eventName": "loadProgress", "loadFraction": 0.25 }));
+    assert!(b.open.is_empty(), "the queue's messages show until the player is in");
     c.on_link_event(&LinkEvent::Joined { player_id: 4, players: vec![] });
+    hand_over(&mut c, &[r#"{"data":{},"cursor":[]}"#]);
+    b.pump(&mut c);
+    assert_eq!(b.open, vec![ViewId::loadscreen("welcome")], "shows while the player joins");
+    assert_eq!(b.messages[0].1, serde_json::json!({ "eventName": "loadProgress", "loadFraction": 0.25 }));
     c.set_assets_ready(true);
     deliver(&mut c, "spawn", "client.lua", r#"
         SendLoadingScreenMessage(json.encode({ step = 'spawning' }))
@@ -457,4 +475,50 @@ fn in_world_pages_from_javascript() {
     assert!(b.open.is_empty());
     let log = c.take_log().join("\n");
     assert!(log.contains("made true") && !log.contains("error"), "{log}");
+}
+
+#[test]
+fn the_loading_screen_gets_the_handover_data_in_parts() {
+    let mut c = ClientScripts::new(Limits::default(), Box::new(MockHost::default()), None);
+    let mut b = Browser::default();
+    c.nui_snapshot(snap(&[("welcome", true)]));
+    let mut opened = |c: &mut ClientScripts, address: &str, parts: &[&str]| {
+        c.set_server_address(Some(address.parse().unwrap()));
+        c.on_link_event(&LinkEvent::Joined { player_id: 4, players: vec![] });
+        let _ = c.tick(10);
+        hand_over(c, parts);
+        b.pump(c);
+        let open = !b.open.is_empty();
+        c.on_link_event(&LinkEvent::Closed(revived_net::CloseReason::Silent));
+        b.pump(c);
+        open.then(|| std::mem::take(&mut b.loading_script))
+    };
+    // A script can't pretend to be another server.
+    let script = opened(&mut c, "25.1.2.3:4200", &[r#"{"data":{"name":"An"#, r#"n","serverAddress":"x"},"cursor":["welcome"]}"#]).unwrap();
+    assert!(script.contains(r#"JSON.parse("{\"name\":\"Ann\",\"serverAddress\":\"25.1.2.3:4200\"}")"#), "{script}");
+    let script = opened(&mut c, "[2001:db8::1]:4200", &[r#"{"data":[],"later":1}"#]).unwrap();
+    assert!(script.contains(r#"{\"serverAddress\":\"[2001:db8::1]:4200\"}"#), "{script}");
+    assert_eq!(c.stats.malformed_events, 0);
+
+    // Damaged data opens nothing by itself; the page then comes without, as from an older server.
+    for parts in [&["{\"data\":"][..], &["[]"], &["nonsense", "more"]] {
+        let before = c.stats.malformed_events;
+        assert_eq!(opened(&mut c, "25.1.2.3:4200", parts), None, "{parts:?}");
+        assert_eq!(c.stats.malformed_events, before + 1);
+    }
+}
+
+#[test]
+fn the_cursor_position() {
+    for (cursor, want) in [(Some((640, -3)), "640 -3"), (None, "0 0")] {
+        let host = MockHost { cursor, ..Default::default() };
+        let mut c = ClientScripts::new(Limits::default(), Box::new(host), None);
+        c.on_link_event(&LinkEvent::Joined { player_id: 4, players: vec![] });
+        c.set_assets_ready(true);
+        deliver(&mut c, "a", "client.lua", "print('lua', GetNuiCursorPosition())");
+        deliver(&mut c, "b", "client.js", "const [x, y] = GetNuiCursorPosition(); console.log(`js ${x} ${y}`)");
+        let _ = c.tick(10);
+        let log = c.take_log().join("\n").replace('\t', " ");
+        assert!(log.contains(&format!("lua {want}")) && log.contains(&format!("js {want}")), "{log}");
+    }
 }

@@ -23,6 +23,7 @@ pub mod build;
 pub mod cache;
 pub mod http;
 pub mod manifest;
+pub mod pages; // SixM: /info.json, /players.json and /dynamic.json
 pub mod serve;
 pub mod ui; // SixM v0.5: ui_page and loadscreen index for the browser UI
 pub mod upload; // SixM v0.6: players' screenshots and crash reports for one-time tickets

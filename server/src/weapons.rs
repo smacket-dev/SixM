@@ -400,6 +400,18 @@ pub enum GameEvent {
 }
 
 impl GameEvent {
+    /// Which of the kinds `block_net_game_event` knows it is.
+    fn kind(&self) -> Kind {
+        match self {
+            GameEvent::Damage { .. } => Kind::Damage,
+            GameEvent::Explosion { .. } => Kind::Explosion,
+            GameEvent::Projectile { .. } => Kind::Projectile,
+            GameEvent::Fire { .. } => Kind::Fire,
+            GameEvent::Ptfx { .. } => Kind::Ptfx,
+            GameEvent::Pickup { .. } => Kind::Pickup,
+        }
+    }
+
     pub fn bucket(&self) -> u8 {
         match self {
             GameEvent::Damage { bucket, .. }
@@ -473,6 +485,7 @@ impl WeaponStats {
 use revived_net::proto::{hit_flags, Event, PlayerState};
 
 use crate::combat::dist;
+use crate::limiters::GameEventKind as Kind;
 use crate::{LogLine, Server};
 
 /// What a script asked for a player's weapons or armor (the natives in sixm-lua).
@@ -798,6 +811,11 @@ impl Server {
     /// A checked game event: to the scripts first while they run, else applied now.
     /// False: refused, because too many wait already.
     pub(crate) fn gate(&mut self, ev: GameEvent, now_us: u64) -> bool {
+        // SixM: `block_net_game_event`, as if every script canceled it.
+        if self.limits.blocked.has(ev.kind()) {
+            self.refuse_game_event(ev, now_us);
+            return true;
+        }
         if !self.script_gate {
             self.apply_game_event(ev, now_us);
         } else if self.game_events.len() >= MAX_PENDING || self.game_events.iter().filter(|e| e.sender() == ev.sender()).count() >= MAX_PENDING_PER_SENDER {
@@ -879,6 +897,19 @@ impl Server {
         out
     }
 
+    /// A game event that scripts canceled or the owner blocks, in this world.
+    fn refuse_game_event(&mut self, ev: GameEvent, now_us: u64) {
+        self.weapons.canceled += 1;
+        match ev {
+            GameEvent::Damage { .. } => self.combat.hits_dropped += 1,
+            // SixM v0.2 (protocol 18): a refused fire goes out in its starter's game too.
+            GameEvent::Fire { sender, handle, .. } => self.fire_refused(sender, handle),
+            GameEvent::Ptfx { .. } => self.effects.stats.ptfx_dropped += 1,
+            GameEvent::Pickup { sender, pickup, .. } => self.pickup_refused(sender, pickup, now_us),
+            _ => {}
+        }
+    }
+
     /// Applies a game event scripts let through, or counts one they canceled. `now_us` is the server clock; an
     /// older one (0) means the newest `handle` or `tick` was given. The event's world must still hold
     /// its players (a player who left or moved since makes it a no-op).
@@ -890,15 +921,7 @@ impl Server {
         let world = if b == root { Some(&mut *self) } else { self.buckets.get_mut(&b) };
         let Some(w) = world else { return };
         if canceled {
-            w.weapons.canceled += 1;
-            match ev {
-                GameEvent::Damage { .. } => w.combat.hits_dropped += 1,
-                // SixM v0.2 (protocol 18): a refused fire goes out in its starter's game too.
-                GameEvent::Fire { sender, handle, .. } => w.fire_refused(sender, handle),
-                GameEvent::Ptfx { .. } => w.effects.stats.ptfx_dropped += 1,
-                GameEvent::Pickup { sender, pickup, .. } => w.pickup_refused(sender, pickup, now_us),
-                _ => {}
-            }
+            w.refuse_game_event(ev, now_us);
         } else {
             w.apply_game_event(ev, now_us);
         }

@@ -307,6 +307,8 @@ Browser UI ([nui.md](nui.md)):
    client scripts keep running (the HUD's script logs, commands work), the game keeps its keyboard and mouse,
    and nothing crashes. `SIXM_NUI=0` should give the same result.
 4. Alt-tab and minimise hide the pages; the loading screen shows while joining.
+   With a server script that calls `deferrals.handover`, its page shows the data. It takes keys, shows a cursor only with
+   `loadscreen_cursor 'yes'`, and the game has its keys and mouse back when it closes. `GetNuiCursorPosition()` follows the mouse.
    In-world pages (`resources/screen-example`, overlay on with `SIXM_OVERLAY=1`): `/screen` puts a readable page
    four metres in front of you, the right way round, and it stays in its place while you walk and turn. `/screensay`
    changes it, F6 presses its button without moving your cursor, and walking behind it hides it. Pass when the

@@ -72,6 +72,7 @@ players never get bytes that don't match the manifest.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `assets` | `true` | `false` turns delivery off |
+| `info_pages` | true | [`/info.json`, `/players.json` and `/dynamic.json`](server-info.md) on the same port |
 | `assets_connections` | 64 | Downloads at once; more get 503 with `Retry-After` |
 | `assets_per_address` | 4 | Downloads at once from one address |
 | `assets_rate_kib` | 0 | Pace each download to N KiB/s (0 = unpaced) |

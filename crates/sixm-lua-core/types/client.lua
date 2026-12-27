@@ -1061,6 +1061,11 @@ function IsNuiFocused() end
 ---@return boolean
 function IsNuiFocusKeepingInput() end
 
+---The mouse cursor in pixels from the game window's top left corner; [0, 0] when it can't be read.
+---@return number
+---@return number
+function GetNuiCursorPosition() end
+
 ---A JSON message to the loading screen.
 ---@param jsonString string
 ---@return boolean

@@ -66,6 +66,32 @@ a player's state. FiveM's OneSync asks the same of scripts. With `scoped_sync` o
 
 Games show network entities from 300 metres. A smaller `stream_radius` makes them appear later than that.
 
+## Scope events
+
+Server scripts hear when a player comes into another player's scope and when it leaves, with FiveM's events and data:
+
+```lua
+AddEventHandler('playerEnteredScope', function(data)
+    print(GetPlayerName(data['player']) .. ' came into the scope of ' .. GetPlayerName(data['for']))
+end)
+AddEventHandler('playerLeftScope', function(data)
+    print(data['player'] .. ' left the scope of ' .. data['for'])
+end)
+```
+
+Both IDs are strings, like the ones `GetPlayers` gives, and `source` is empty. JavaScript gets an object and C# an
+`IDictionary<string, object>` (or `dynamic`). Each direction is its own event: two players who meet cause two.
+
+- **With `scoped_sync`** the events follow the stream decisions above: in at `stream_radius`, out past
+  `stream_radius + stream_hysteresis`. A bucket's own radius counts for its players.
+- **Without it** every player in a routing bucket is in the scope of all others there, at any distance. The events then
+  come on joins, leaves and bucket moves only.
+- A player is in no scope, and has nobody in its own, until its game said where it is. That is a moment after
+  `playerJoining`, and again after a bucket move or a restarted game.
+- Someone who leaves or changes buckets leaves every scope first. `playerLeftScope` comes before `playerDropped` and
+  before `onPlayerBucketChange`, both ways, so an ID that is used again starts with none.
+- A resource that starts later isn't told of the players who are already in scope, like in FiveM.
+
 ## Local player bodies
 
 FiveM distinguishes [network identity from local handles](https://docs.fivem.net/docs/scripting-manual/networking/ids/). SixM keeps a remote player's session ID, name, map position and interpolation history while releasing the local body and active vehicle copy. Returning to range uses the current sample without a join event. Both dedicated bodies and borrowed puppets follow this policy.

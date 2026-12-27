@@ -251,8 +251,8 @@ function AddEventHandler(name, fn)
     end)
     return { key = key, name = name }
 end
--- SixM's own: the data scripts handed over with deferrals.handover while player `src` connected (FiveM gives it
--- to the loading screen, which SixM does not have yet).
+-- SixM's own: the data scripts handed over with deferrals.handover while player `src` connected (FiveM only gives
+-- it to the loading screen).
 GetPlayerHandoverData = N.player_handover
 
 -- Which side a shared script runs on, and the game's name there, with FiveM's answers.

@@ -288,6 +288,8 @@ declare function SetNuiFocus(hasFocus: boolean, hasCursor: boolean): void;
 declare function SetNuiFocusKeepInput(keepInput: boolean): void;
 declare function IsNuiFocused(): boolean;
 declare function IsNuiFocusKeepingInput(): boolean;
+/** The mouse cursor in pixels from the game window's top left corner; [0, 0] when it can't be read. */
+declare function GetNuiCursorPosition(): [number, number];
 /** A JSON message to the loading screen. */
 declare function SendLoadingScreenMessage(jsonString: string): boolean;
 /** SixM only: whether this resource's loading screen has loaded. Undefined or null when it has none open. */

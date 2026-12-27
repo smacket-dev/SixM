@@ -85,6 +85,11 @@ impl Server {
         });
     }
 
+    /// SixM: the limits the owner's convars set (limiters.rs).
+    pub fn set_limits(&mut self, limits: crate::limiters::Limits) {
+        self.each_world(|_, w| w.limits = limits.clone());
+    }
+
     /// The server's public details (`sets`), for the status answer.
     pub fn set_info_vars(&mut self, vars: Vec<(String, String)>) {
         self.info_vars = vars;

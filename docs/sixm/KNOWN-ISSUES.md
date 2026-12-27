@@ -5,6 +5,10 @@
 - **World sync.** Clients can't ask for ownership of an entity. Entities and their state bags are culled by distance only with
   [`scoped_sync`](scoped-sync.md). [Saved entities](saved-entities.md) come back after a restart without animations,
   attachments and vehicle details.
+- **Loading screens.** The handover data, `loadscreen_cursor` and the keys and mouse going to the loading screen haven't been seen in
+  the game. SixM opens the page once the player is admitted, and it takes keys only in the world.
+- **Owner settings.** `sv_filterRequestControl`, `sv_authMinTrust` and rate limits for things SixM doesn't have say so when they are set and
+  change nothing ([settings](console.md)).
 
 ## Experimental 0.0.92-sixm.7
 

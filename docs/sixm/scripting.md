@@ -97,7 +97,7 @@ the server log as `[hello] ...`.
 | Resource KVP | `SetResourceKvp`, `SetResourceKvpInt`, `SetResourceKvpFloat`, their `NoSync` forms, `GetResourceKvpString`/`Int`/`Float`, `DeleteResourceKvp`, `DeleteResourceKvpNoSync`, `FlushResourceKvp`, `StartFindKvp`, `FindKvp`, `EndFindKvp` (see [below](#resource-kvp)) |
 | Resource files | `LoadResourceFile` (server and client), `SaveResourceFile` (server, own resource only); see [assets.md](assets.md#resource-files-from-scripts) |
 | Joining | `playerConnecting(name, setKickReason, deferrals)` with `deferrals.defer`, `update`, `presentCard` (as text), `done([reason])`, `handover`; `GetPlayerHandoverData` (SixM's own); see [joining.md](joining.md) |
-| Built-in events | `playerConnecting`, `playerJoining(oldId)` and `playerDropped(reason, resourceName, clientDropReason)` with `source` set, `onPlayerBucketChange(player, bucket, oldBucket)`, `onEntityBucketChange(entity, bucket, oldBucket)`, `onResourceStarting(name)` (`CancelEvent()` stops the start), `onResourceStart`, `onServerResourceStart`, `onResourceStop`, `onServerResourceStop`; `weaponDamageEvent`, `explosionEvent`, `startProjectileEvent`, `fireEvent` and `ptFxEvent` `(sender, data)`, cancelable ([effects.md](effects.md)); SixM's `sixm:playerDied(killer, weapon)` with `source` the dead player ([weapons.md](weapons.md)), and `sixm:pickupCollecting` (cancelable) and `sixm:pickupCollected` `(sender, data)` ([pickups.md](pickups.md)); `entityCreating(handle)` for hosts' ambient NPCs and cars, cancelable, with `GetEntityPopulationType` ([population.md](population.md)) |
+| Built-in events | `playerConnecting`, `playerJoining(oldId)` and `playerDropped(reason, resourceName, clientDropReason)` with `source` set, `onPlayerBucketChange(player, bucket, oldBucket)`, `playerEnteredScope(data)` and `playerLeftScope(data)` with `data.player` and `data['for']` ([scoped-sync.md](scoped-sync.md#scope-events)), `onEntityBucketChange(entity, bucket, oldBucket)`, `onResourceStarting(name)` (`CancelEvent()` stops the start), `onResourceStart`, `onServerResourceStart`, `onResourceStop`, `onServerResourceStop`; `weaponDamageEvent`, `explosionEvent`, `startProjectileEvent`, `fireEvent` and `ptFxEvent` `(sender, data)`, cancelable ([effects.md](effects.md)); SixM's `sixm:playerDied(killer, weapon)` with `source` the dead player ([weapons.md](weapons.md)), and `sixm:pickupCollecting` (cancelable) and `sixm:pickupCollected` `(sender, data)` ([pickups.md](pickups.md)); `entityCreating(handle)` for hosts' ambient NPCs and cars, cancelable, with `GetEntityPopulationType` ([population.md](population.md)) |
 
 How SixM applies them:
 
@@ -109,7 +109,8 @@ How SixM applies them:
 - **Net events.** Only handlers of resources that called `RegisterNetEvent` for that name
   run for an event from a player (`TriggerServerEvent` on the client), with `source` set to
   that player. An event no resource registered is dropped, and the server log says so.
-  Players are held to 20 events and 8 KiB a second (bursts of 50 and 32 KiB); see
+  Players are held to 20 events and 8 KiB a second (bursts of 50 and 32 KiB), which the owner can
+  [change](console.md#limits); see
   [the protocol](../protocol.md#network-events-sixm-v04-protocol-5-revived_protonetevent-revived_netnetevent-serversrcneteventrs).
 - **`SixM.TriggerBucketClientEvent(bucket, name, ...)`** is available to server Lua and
   JavaScript. It uses the same event and payload limits as `TriggerClientEvent` and sends only

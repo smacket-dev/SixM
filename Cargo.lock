@@ -1783,6 +1783,7 @@ name = "sixm-lua"
 version = "0.0.92"
 dependencies = [
  "revived-proto",
+ "serde_json",
  "sixm-db",
  "sixm-dotnet",
  "sixm-http",
