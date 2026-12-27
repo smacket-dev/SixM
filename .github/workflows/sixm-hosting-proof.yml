@@ -53,7 +53,7 @@ jobs:
 
   hosting:
     needs: bot
-    if: inputs.hosting != false
+    if: github.event_name == 'push' || inputs.hosting
     strategy:
       fail-fast: false
       matrix:
@@ -193,7 +193,7 @@ jobs:
 
   load:
     needs: bot
-    if: inputs.load_minutes != '0'
+    if: github.event_name == 'push' || inputs.load_minutes != '0'
     strategy:
       fail-fast: false
       matrix:
