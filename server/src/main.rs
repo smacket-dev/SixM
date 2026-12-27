@@ -38,6 +38,7 @@ use revived_server::record::{Rec, Recorder};
 use revived_server::config::perms::Perms;
 use revived_server::console::{Console, Source};
 use revived_server::{Config, LogLine, Server, TICK_US};
+use revived_server::saved_entities::SavedEntities;
 use revived_server::scripting::Scripting;
 use sixm_lua::{Limits, LuaRuntime};
 use sixm_resources::Manager;
@@ -500,7 +501,8 @@ fn main() -> ExitCode {
         }
     };
     // SixM: resources are scanned and server.cfg runs before anyone can join; it may set sv_maxClients.
-    let mut console = match boot_console(&mut cfg, &commands, &log) {
+    let mut saved = SavedEntities::default();
+    let mut console = match boot_console(&mut cfg, &commands, &mut saved, &log) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("{e}");
@@ -677,6 +679,7 @@ fn main() -> ExitCode {
     }
     // SixM v0.4: scripts started by server.cfg may already have written state or queued commands.
     let mut scripting = Scripting::attach(&mut server);
+    scripting.world.saved = saved;
     scripting.audit = Some(audit.clone()); // SixM v0.6: SixM.AuditLog (the admin menu) writes to the same log
     // SixM v0.6: moderation screenshots and players' crash reports, kept in this folder (docs/sixm/screenshots.md).
     scripting.captures = revived_server::captures::Captures::new(".", capture_limits);
@@ -1181,6 +1184,14 @@ fn main() -> ExitCode {
         for e in m.stop_all().events {
             log(format!("resources: {e}"));
         }
+        for l in m.runtime_mut().take_log() {
+            log(l.to_string());
+        }
+    }
+    for l in scripting.finish(&mut console, &mut server) {
+        log(l); // SixM: saved entities as they are now
+    }
+    if let Some(m) = &mut console.resources {
         // SixM v0.4: what scripts saved as they stopped is still on its way to the database.
         let left = m.runtime_mut().finish_database(Duration::from_secs(10));
         for l in m.runtime_mut().take_log() {
@@ -1985,13 +1996,18 @@ fn load_or_create_scope(path: &std::path::Path) -> Result<[u8; 32], String> {
     }
 }
 
-fn boot_console(cfg: &mut Config, commands: &[Vec<String>], log: &dyn Fn(String)) -> Result<Console<LuaRuntime>, String> {
+fn boot_console(cfg: &mut Config, commands: &[Vec<String>], saved: &mut SavedEntities, log: &dyn Fn(String)) -> Result<Console<LuaRuntime>, String> {
     let resources = if cfg.resources.is_empty() {
         None
     } else {
         let root = std::path::Path::new(&cfg.resources);
         let mut rt = LuaRuntime::new(root, Limits::default());
         rt.set_kvp_dir(Some(std::path::PathBuf::from(KVP_DIR)));
+        // SixM: entities scripts saved, before server.cfg starts their resources.
+        let (kept, lines) = SavedEntities::open(std::path::Path::new(KVP_DIR));
+        lines.into_iter().for_each(log);
+        rt.set_saved_entities(kept.known());
+        *saved = kept;
         let m = Manager::new(root, rt);
         let found = m.discovery();
         for d in &found.diagnostics {

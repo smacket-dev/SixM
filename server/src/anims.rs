@@ -71,7 +71,7 @@ pub struct Anims {
 }
 
 /// The entity an animation event is about.
-fn subject_of(ev: &Event) -> Option<EntityRef> {
+pub(crate) fn subject_of(ev: &Event) -> Option<EntityRef> {
     match ev {
         Event::Anim { ped, .. } | Event::AnimStop { ped, .. } | Event::TaskClear { ped, .. } | Event::Scenario { ped, .. } => Some(*ped),
         Event::Attach { entity, .. } | Event::Detach { entity, .. } => Some(*entity),
@@ -220,6 +220,29 @@ impl Anims {
         out
     }
 
+    /// What hangs on `e`.
+    pub(crate) fn hanging_on(&self, on: impl Fn(EntityRef) -> bool) -> Vec<(EntityRef, EntityRef)> {
+        let attach = |s: &Subject| match &s.attach {
+            Some(Event::Attach { entity, to, .. }) if on(*to) => Some((*entity, *to)),
+            _ => None,
+        };
+        self.subjects.values().filter_map(attach).collect()
+    }
+
+    /// SixM: what a player who comes to have `net` in scope is told: what it hangs on, what hangs on it, and what it
+    /// plays.
+    pub(crate) fn of_net(&self, net: NetId, now_us: u64) -> Vec<Event> {
+        let me = EntityRef::Net(net);
+        let mine = self.subjects.get(&me);
+        let mut out: Vec<Event> = mine.and_then(|s| s.attach.clone()).into_iter().collect();
+        out.extend(self.subjects.values().filter_map(|s| s.attach.as_ref()).filter(|a| matches!(a, Event::Attach { to, .. } if *to == me)).cloned());
+        if let Some(s) = mine {
+            out.extend(s.scenario.clone());
+            out.extend(s.anims.iter().filter_map(|(a, t)| still_playing(a, *t, now_us)));
+        }
+        out
+    }
+
     /// What a player arriving now is told: attachments, parents first, then animations and scenarios.
     fn backlog(&mut self, now_us: u64) -> Vec<Event> {
         let mut out = Vec::new();
@@ -321,7 +344,11 @@ impl Server {
 
     /// What a player arriving in this world (or starting a new session) is told.
     pub(crate) fn anim_backlog(&mut self, now_us: u64) -> Vec<Event> {
-        self.anims.backlog(now_us)
+        let mut out = self.anims.backlog(now_us);
+        if self.cfg.scoped_sync {
+            out.retain(|ev| !about(ev, |e| matches!(e, EntityRef::Net(_)))); // they come with the entities
+        }
+        out
     }
 
     /// Player `id` left this world: what hung on its ped and props falls off for everyone still here.
@@ -398,16 +425,18 @@ impl Server {
         }
     }
 
-    /// Sends an animation event to everyone here. A joiner still waiting for an older one about the same entity (or
-    /// what this one hangs on) gets it after that, so a stop or detach never overtakes its start.
+    /// Sends an animation event to everyone here. Who still waits for an older one about the same entity (or what this one
+    /// hangs on), or for that entity itself, gets it after that, so a stop or detach never overtakes its start.
     fn anim_send(&mut self, ev: Event, except: Option<u8>) {
         let Some(who) = subject_of(&ev).map(|e| e.key()) else { return };
         let to = if let Event::Attach { to, .. } = &ev { Some(to.key()) } else { None };
         for p in self.players.values_mut().filter(|p| Some(p.id) != except) {
-            if p.backlog.iter().filter_map(subject_of).any(|e| e.key() == who || Some(e.key()) == to) {
-                p.backlog.push_back(ev.clone());
+            let Some(ev) = p.sees_anim(ev.clone()) else { continue };
+            let waits = |e: EntityRef| e.key() == who || Some(e.key()) == to;
+            if p.backlog.iter().any(|b| if let Event::NetSpawn { net, .. } = b { waits(EntityRef::Net(*net)) } else { subject_of(b).is_some_and(waits) }) {
+                p.backlog.push_back(ev);
             } else {
-                p.conn.send_event(ev.clone());
+                p.conn.send_event(ev);
             }
         }
     }

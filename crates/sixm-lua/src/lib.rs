@@ -22,7 +22,7 @@ use sixm_resources::{PreparedRestartSources, Resource, RestartSourceBudget, Runt
 pub use sixm_lua_core::latent::Progress as LatentProgress;
 pub use sixm_lua_core::budget::{self, Action as LimitAction, Budget, BudgetChange, LimitNotice, Overuse};
 pub use sixm_lua_core::{NetArgsError, NetOut};
-pub use sixm_lua_core::{kvp, Bag, ConsoleCall, ConvarKind, INTERNAL_EVENT_PREFIX, KvpLimits, KvpValue, Limits, LogLine, ResourceStats, RuntimeMeasurement, RuntimeUsage, ScriptValue, StateWrite, KVP_FLUSH_MS, MAX_DEPTH, MAX_ENTRIES, MAX_NESTING};
+pub use sixm_lua_core::{kvp, Bag, ConsoleCall, ConvarKind, INTERNAL_EVENT_PREFIX, KvpLimits, KvpValue, Limits, LogLine, QueuedStateWrite, ResourceStats, RuntimeMeasurement, RuntimeUsage, ScriptValue, StateWrite, KVP_FLUSH_MS, MAX_DEPTH, MAX_ENTRIES, MAX_NESTING};
 
 mod db;
 mod http;
@@ -35,7 +35,7 @@ pub use db::CONVAR as DATABASE_CONVAR;
 pub use http::{describe as describe_http_policy, CONVAR_ALLOWED as HTTP_CONVAR_ALLOWED, CONVAR_PRIVATE as HTTP_CONVAR_PRIVATE};
 pub use sixm_http::{Incoming as HttpIncoming, Policy as HttpPolicy, Reply as HttpReply};
 
-pub use world::{hash_key, AnimTarget, CombatInfo, ControlInfo, EntityInfo, Lockdown, MapChange, PickupChange, PickupReward, PickupSpec, PlayerInfo, VehicleView, WantedRules, WeaponOp, WorldOp, MAX_EXEMPT_MS, MAX_FIRE_CHILDREN, MAX_FIRE_RADIUS};
+pub use world::{hash_key, AnimTarget, CombatInfo, ControlInfo, EntityInfo, Lockdown, MapChange, PickupChange, PickupReward, PickupSpec, PlayerInfo, VehicleView, WantedRules, WeaponOp, WorldOp, MAX_EXEMPT_MS, MAX_FIRE_CHILDREN, MAX_FIRE_RADIUS, MAX_SAVED, MAX_SAVED_KEY, MAX_SAVED_PER_RESOURCE};
 
 /// The server's Lua: what only server scripts have, then the entity, player and bucket natives (world.rs).
 const SERVER_PRELUDE: &str = concat!(include_str!("server.lua"), "\n", include_str!("natives.lua"));
@@ -972,6 +972,30 @@ impl LuaRuntime {
         self.side.world.borrow().has_script_entity(handle)
     }
 
+    /// SixM: which entities the host has stored, as (resource, key). Call before any resource starts.
+    pub fn set_saved_entities(&mut self, known: Vec<(String, String)>) {
+        self.side.world.borrow_mut().set_saved(known);
+    }
+
+    /// SixM: the host has nothing stored under `key` of `resource`, or nothing at all for it.
+    pub fn world_unsaved(&mut self, resource: &str, key: Option<&str>) {
+        self.side.world.borrow_mut().unsaved(resource, key);
+    }
+
+    /// SixM: runs `start` with the resource's saved entities on their way, and takes back everything it made if it
+    /// can't start.
+    fn starting(&mut self, resource: &Resource, start: impl FnOnce(&mut Engine) -> Result<(), String>) -> Result<(), String> {
+        let running = self.engine.running_sources(&resource.name).is_some();
+        if !running {
+            self.side.world.borrow_mut().restore(&resource.name);
+        }
+        let done = start(&mut self.engine);
+        if done.is_err() && !running {
+            self.side.world.borrow_mut().release(&resource.name);
+        }
+        done
+    }
+
     /// SixM v0.4: the handles of entities the server made for scripts, for the host to report on.
     pub fn world_handles(&self) -> Vec<u32> {
         self.side.world.borrow().handles()
@@ -1099,11 +1123,12 @@ impl Runtime for LuaRuntime {
     }
 
     fn start_prepared(&mut self, resource: &Resource, prepared: PreparedRestartSources) -> Result<(), String> {
-        self.engine.start_prepared_restart(resource, prepared.into_sources(resource)?)
+        let sources = prepared.into_sources(resource)?;
+        self.starting(resource, |e| e.start_prepared_restart(resource, sources))
     }
 
     fn start(&mut self, resource: &Resource) -> Result<(), String> {
-        self.engine.start(resource)
+        self.starting(resource, |e| e.start(resource))
     }
 
     fn stop(&mut self, resource: &Resource) {

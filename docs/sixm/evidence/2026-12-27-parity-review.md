@@ -1,6 +1,7 @@
 # Parity review against FiveM's public documentation, 2026-12-27
 
 - **SixM:** main at `3ea9ad0` (protocol 34) with the changes of the pull request that brought this page.
+  The rows for interest management, late joins, state bags and routing buckets were compared again at `5015fdf`, which changed them.
 - **FiveM:** the public [documentation text](https://github.com/citizenfx/fivem-docs) at commit
   `7b1fd1df63e1ef0eb94ebbe99ee2d54f3473af69` of 2026-12-23, read in full except the lists of GTA V assets. Its pages are what
   [docs.fivem.net](https://docs.fivem.net/docs/) shows. Only documentation was read, never FiveM's code.
@@ -34,8 +35,8 @@ Code to Partial, because the released game client plays neither animations nor s
 
 ## Tests
 
-On Linux, with the .NET SDK and MariaDB: `cargo test --workspace --exclude revived` (1,636 tests) and `cargo test -p revived --lib`
-(144 tests) passed. Two full-speed latent tests failed at first because they used rate 0 for "no limit"; they now name a very high rate.
+On Linux, with the .NET SDK and MariaDB: `cargo test --workspace --exclude revived` (1,670 tests) and `cargo test -p revived --lib`
+(144 tests) passed, after merging `5015fdf`. In an earlier run two full-speed latent tests failed because they used rate 0 for "no limit"; they now name a very high rate.
 Nothing was run on Windows or in the game.
 
 ## Every row
@@ -64,11 +65,11 @@ Nothing was run on Windows or in the game.
 | [Network identity and lifetime](../entity-sync.md) | [docs](https://docs.fivem.net/docs/scripting-manual/networking/ids/) | Same | Nothing the docs show. |
 | [Creation, ownership and migration](../entity-sync.md) | [docs](https://docs.fivem.net/docs/scripting-reference/onesync/) | Differs | Client scripts can't make network entities or ask for ownership. Lockdown is set for each bucket, not by `sv_entityLockdown`. |
 | [Authority and validation](../anticheat.md) | [docs](https://docs.fivem.net/docs/developers/server-security/) | Differs | No settings for rate limits by kind, `sv_filterRequestControl`, `block_net_game_event`, `sv_requestParanoia` or `sv_authMinTrust`. |
-| [Interest management](../scoped-sync.md) | [docs](https://docs.fivem.net/docs/scripting-reference/onesync/) | Differs | Opt-in (`scoped_sync`), and entities, state bags and NPC looks aren't culled on the server. |
+| [Interest management](../scoped-sync.md) | [docs](https://docs.fivem.net/docs/scripting-reference/onesync/) | Differs | Off until the owner sets `scoped_sync`. Then players, entities, entity state bags and ambient looks go only to players in scope. |
 | [Interpolation and packet loss](../../protocol.md) | [docs](https://docs.fivem.net/docs/scripting-reference/onesync/) | Same | Nothing the docs show. |
 | [Compression](../CAPACITY.md) | [docs](https://docs.fivem.net/docs/server-manual/server-commands/) | Same | Nothing the docs show. |
-| [Late joins and persistence](../FEATURE-PARITY.md) | [docs](https://docs.fivem.net/docs/cookbook/2020/07/10/a-quick-note-about-onesync-server-side-persistence/) | Differs | Left to the work in progress on world state over restarts, which FiveM leaves to scripts. |
-| [State bags](../scripting.md) | [docs](https://docs.fivem.net/docs/scripting-manual/networking/state-bags/) | Differs | Left to the same work. Strict mode is `state_bag_strict`, not `sv_stateBagStrictMode`. |
+| [Late joins and persistence](../FEATURE-PARITY.md) | [docs](https://docs.fivem.net/docs/cookbook/2020/07/10/a-quick-note-about-onesync-server-side-persistence/) | Same | FiveM leaves persistence to scripts. SixM also has [saved entities](../saved-entities.md), which come back after a restart. |
+| [State bags](../scripting.md) | [docs](https://docs.fivem.net/docs/scripting-manual/networking/state-bags/) | Differs | Strict mode is `state_bag_strict` in `sixm-server.toml`, not `sv_stateBagStrictMode`. A value may take 8 KiB. |
 | [World instances (routing buckets)](../routing-buckets.md) | [docs](https://docs.fivem.net/docs/cookbook/2020/11/27/routing-buckets-split-game-state/) | Differs | 256 buckets. Added here: `onPlayerBucketChange` and `onEntityBucketChange`. |
 | [Capacity and diagnostics](../CAPACITY.md) | [docs](https://docs.fivem.net/docs/scripting-reference/onesync/) | Differs | Up to 128 players; the docs give OneSync more. |
 

@@ -40,6 +40,7 @@ This is roadmap v0.4 item 4 (commands and convars). Replicated convars reach cli
 | `departures` | Host stdin only. Reports process-lifetime counts of accepted clean Bye and inactivity removals across all routing buckets. Excludes kicks, session replacement, refused or pending joins and server shutdown. Counts only; no player details. |
 | `admissions pause\|resume\|status` | Host stdin only. Reversibly pause fresh authenticated joins for maintenance; see below. |
 | `chatmute <live-id> on\|off\|status` | Host stdin only. Mute ordinary text from the current live occupant of that server ID, or turn it off or check its status. |
+| `saved_entities`, `saved_entities clear <resource>` | Lists how many [saved entities](saved-entities.md) each resource has, or forgets a resource's. Works only when typed into the console. |
 | `quit [reason]` | Stops the server, telling players the reason first. It works only when typed into the console. |
 
 During `admissions pause`, valid fresh joins receive a fixed maintenance refusal and

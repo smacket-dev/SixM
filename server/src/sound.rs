@@ -260,7 +260,14 @@ impl Server {
             }
             for pid in start {
                 if let Some(p) = self.players.get_mut(&pid) {
-                    p.conn.send_event(play.clone());
+                    let mut play = play.clone();
+                    if let Event::SoundPlay { at: at @ SoundAt::Entity { .. }, .. } = &mut play {
+                        // SixM: on an entity out of its scope, just its place.
+                        if matches!(at, SoundAt::Entity { net, .. } if !p.knows(*net)) {
+                            *at = SoundAt::Coord(at.pos());
+                        }
+                    }
+                    p.conn.send_event(play);
                     self.sound_stats.starts_sent += 1;
                 }
             }

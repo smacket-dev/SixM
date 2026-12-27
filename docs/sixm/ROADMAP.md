@@ -101,8 +101,9 @@ v1.0 ledger rows 04 and 05.
    across buckets.
    *Status (protocol 2):* bags, limits, permissions, revisions, handlers,
    replay and bucket isolation are in place with encoded-wire and bot tests
-   ([protocol, "State bags"](../protocol.md)). Persistence, interest culling and the
-   scripting binding remain.
+   ([protocol, "State bags"](../protocol.md)), and scripts read and write them.
+   Entity bags follow [scope](scoped-sync.md#network-entities), and [saved entities](saved-entities.md)
+   keep theirs across restarts. An in-game check remains.
 5. **Gameplay sync.** Replicate weapons, ammunition, shots, projectiles and hits with
    authoritative health, armor, death and kill attribution. Replicate explosions,
    fires, particle effects and positional sounds. Give server scripts inspectable,
