@@ -8,6 +8,8 @@ the server console (standard input), lines in `server.cfg` and the files it runs
 [convars](https://docs.fivem.net/docs/scripting-reference/convars/) pages. Convars live in
 [`server/src/convar.rs`](../../server/src/convar.rs).
 
+Players' own console in the game is in [player-console.md](player-console.md).
+
 This is roadmap v0.4 item 4 (commands and convars). Replicated convars reach clients since protocol 28.
 
 ## Commands
@@ -27,6 +29,7 @@ This is roadmap v0.4 item 4 (commands and convars). Replicated convars reach cli
 | `status`, `clientkick`/`kick`, `ban`, `unban`, `banlist`, `allowlist` | Player management. See [admin.md](admin.md). |
 | `resmon [resource]` | Lists running resources with their time per tick and memory, the busiest first. See [resource-limits.md](resource-limits.md). |
 | `resource_limit [<resource or *> [default \| tick=<ms> memory=<MiB> action=<off\|warn\|stop> after=<seconds>]]` | Shows or changes what resources may use before they are warned about and stopped. Server console, `server.cfg` and the dashboard's Console, never players or scripts. See [resource-limits.md](resource-limits.md). |
+| `profiler record <frames or 10s>`, `stop`, `status`, `view`, `save <name>` | Records what server scripts spend their time on. Operator only: the console and the dashboard's Console. See [profiler.md](profiler.md). |
 | `restart_server [<minutes> [reason] \| cancel]` | Plans or cancels a restart with in-game warnings. See [monitoring.md](monitoring.md#scheduled-restarts). |
 | `update_server [check \| now \| cancel \| rollback]` | Shows, installs or undoes signed server updates. See [updates.md](updates.md). |
 | `dashboard_revoke [operator]`, `dashboard_pin` | Ends dashboard sessions (all, or one operator's), or prints a new setup PIN. Server console only. See [dashboard.md](dashboard.md). |
