@@ -215,6 +215,9 @@ jobs:
           python -c 'import glob, zipfile; zipfile.ZipFile(glob.glob("zip/*.zip")[0]).extractall("kit")'
           mv kit/*/server server; chmod +x server/sixm-*
           python Test-ReleaseHosting.py setup --server server --bot $(ls bot/revived-bot*) --data data --work work | tail -1
+          if [ $RUNNER_OS = Windows ]; then
+            powershell -NoProfile -Command "New-NetFirewallRule -DisplayName 'SixM server' -Direction Inbound -Protocol UDP -LocalPort 7777 -Action Allow" | grep Enabled
+          fi
       - name: Look for ports that can be reached
         run: |
           cd test
