@@ -118,8 +118,10 @@ restart by the supervisor. Other people on the machine may see a command line, s
 ### Archived convars
 
 `seta` keeps a convar in `sixm-convars.cfg`, in the server's data folder, and the next start sets it first: a `+set` or a line
-in `server.cfg` wins over it. The last command decides: `set` on an archived convar stops keeping it. SixM writes the file
-within a second of a change, replaces it in one step, and reads nothing but `seta` lines from it. [Backups](backups.md)
+in `server.cfg` wins over it. `set` in the console or `server.cfg` stops keeping a convar. `+set` and scripts' `SetConvar` change it
+only until the server stops, and the kept value stays. SixM writes the file
+within a second of a change, replaces it in one step, and reads nothing but `seta` lines from it. A line it can't read is
+reported and left in the file. [Backups](backups.md)
 include it. Convars that hold a secret, such as `rcon_password`, can't be archived.
 
 Three convars change the server:

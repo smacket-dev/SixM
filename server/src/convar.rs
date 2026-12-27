@@ -86,14 +86,14 @@ pub struct Convar {
     pub name: String,
     pub value: String,
     pub kind: Kind,
-    /// Set with `seta`: kept for the next start.
-    pub archived: bool,
+    /// The value `seta` keeps for the next start. A script's `SetConvar` or a `+set` may have set another one for now.
+    pub archived: Option<String>,
 }
 
 impl fmt::Display for Convar {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let kind = match self.kind {
-            Kind::Server if self.archived => " (archived)",
+            Kind::Server if self.archived.as_ref() == Some(&self.value) => " (archived)",
             Kind::Server => "",
             Kind::Replicated => " (replicated)",
             Kind::ServerInfo => " (server info)",
@@ -122,6 +122,14 @@ const CHECKED: &[(&str, Check)] = &[
     (crate::rcon::ALLOWED, |v| crate::rcon::Allowed::parse(v).map(drop)),
 ];
 
+/// What setting a convar does to the value `seta` keeps.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Archive {
+    Keep,
+    End,
+    Leave,
+}
+
 /// Every convar, by lower-case name.
 #[derive(Clone, Debug, Default)]
 pub struct Convars {
@@ -132,6 +140,8 @@ pub struct Convars {
     changed: Vec<String>,
     /// Goes up with every change.
     revision: u64,
+    /// Lines of the archive that can't be used, kept in it as they are.
+    unread: Vec<String>,
     /// An archived convar changed since [`Convars::archive`] was last written.
     unsaved: bool,
 }
@@ -139,7 +149,12 @@ pub struct Convars {
 impl Convars {
     /// Sets `name` to `value` with `kind`. `Ok(true)`: the value or kind changed.
     pub fn set(&mut self, kind: Kind, name: &str, value: &str) -> Result<bool, String> {
-        self.put(kind, false, name, value)
+        self.put(kind, Archive::End, name, value)
+    }
+
+    /// As [`Convars::set`], but only until the next start: what `seta` keeps stays.
+    pub fn set_for_now(&mut self, kind: Kind, name: &str, value: &str) -> Result<bool, String> {
+        self.put(kind, Archive::Leave, name, value)
     }
 
     /// `seta`: as [`Convars::set`] with [`Kind::Server`], and kept for the next start.
@@ -151,10 +166,10 @@ impl Convars {
         if value.contains('"') {
             return Err(format!("the value of {name} has a double quote, which can't be saved"));
         }
-        self.put(Kind::Server, true, name, value)
+        self.put(Kind::Server, Archive::Keep, name, value)
     }
 
-    fn put(&mut self, kind: Kind, archived: bool, name: &str, value: &str) -> Result<bool, String> {
+    fn put(&mut self, kind: Kind, archive: Archive, name: &str, value: &str) -> Result<bool, String> {
         if !valid_name(name) {
             return Err(format!("{name:?} is not a convar name (letters, digits, _ - . : and at most {MAX_NAME} characters)"));
         }
@@ -177,8 +192,14 @@ impl Convars {
         if !self.vars.contains_key(&key) && self.vars.len() >= MAX_CONVARS {
             return Err(format!("there are already {MAX_CONVARS} convars"));
         }
-        let new = Convar { name: name.to_string(), value: value.to_string(), kind, archived };
-        let was_archived = self.vars.get(&key).is_some_and(|c| c.archived);
+        let new = Convar { name: name.to_string(), value: value.to_string(), kind, archived: None };
+        let was = self.vars.get(&key).and_then(|c| c.archived.clone());
+        let archived = match archive {
+            Archive::Keep => Some(value.to_string()),
+            Archive::End => None,
+            Archive::Leave => was.clone(),
+        };
+        let saved = was != archived;
         if kind == Kind::Replicated && !withheld(kind, name) {
             let others: usize = self.replicated().filter(|c| !c.name.eq_ignore_ascii_case(name)).map(|c| c.name.len() + c.value.len()).sum();
             if others + name.len() + value.len() > MAX_REPLICATED_BYTES {
@@ -186,16 +207,11 @@ impl Convars {
             }
         }
         let changed = match self.vars.get_mut(&key) {
-            Some(old) if old.value == new.value && old.kind == new.kind => {
-                self.unsaved |= old.archived != archived;
-                old.archived = archived;
-                false
-            }
+            Some(old) if old.value == new.value && old.kind == new.kind => false,
             Some(old) => {
                 // Keep the first spelling so a log reads the same way throughout.
                 old.value = new.value;
                 old.kind = new.kind;
-                old.archived = archived;
                 true
             }
             None => {
@@ -204,7 +220,10 @@ impl Convars {
             }
         };
         self.revision += u64::from(changed);
-        self.unsaved |= changed && (archived || was_archived);
+        self.unsaved |= saved;
+        if let Some(c) = self.vars.get_mut(&key) {
+            c.archived = archived;
+        }
         if changed && !self.changed.contains(&key) {
             self.changed.push(key);
         }
@@ -241,6 +260,11 @@ impl Convars {
         std::mem::take(&mut self.unsaved).then(|| self.archive())
     }
 
+    /// Keeps a line of the archive that can't be used, so that writing the file doesn't lose it.
+    pub fn keep_unread(&mut self, line: &str) {
+        self.unread.push(line.to_string());
+    }
+
     /// The archive changed but could not be written: it is due again.
     pub fn not_saved(&mut self) {
         self.unsaved = true;
@@ -248,8 +272,14 @@ impl Convars {
 
     fn archive(&self) -> String {
         let mut text = String::from("# Convars set with seta. SixM rewrites this file: change them with seta or set, or with the server stopped.\n");
-        for c in self.vars.values().filter(|c| c.archived) {
-            text.push_str(&format!("seta {} \"{}\"\n", c.name, c.value));
+        for c in self.vars.values() {
+            if let Some(value) = &c.archived {
+                text.push_str(&format!("seta {} \"{value}\"\n", c.name));
+            }
+        }
+        for line in &self.unread {
+            text.push_str(line);
+            text.push('\n');
         }
         text
     }

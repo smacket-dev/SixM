@@ -127,4 +127,9 @@ fn players_ask_for_their_role_and_give_lower_ones_from_chat() {
     assert!(st.console.perms.has("Bea", "adminmenu.kick"));
     assert_eq!((st.console.perms.stats.granted, st.console.perms.stats.no_node), (1, 1));
     assert!(chat(&mut st, a, "Ari", "role Bea admin").contains("only set roles below"));
+    // The role was that player's, not whoever's comes next under the name. Nobody gets one in advance.
+    st.console.left(b, "Bea");
+    assert!(chat(&mut st, a, "Ari", "role Bea moderator").contains("is not online"));
+    st.console.joined(b, "Bea", "25.1.2.3:2", &[], &Default::default());
+    assert_eq!(chat(&mut st, b, "Bea", "role"), "Your role: player.");
 }

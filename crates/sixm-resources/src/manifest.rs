@@ -146,6 +146,9 @@ pub const MAX_EXPORT_NAME: usize = 128;
 /// FiveM directives the game or SixM has nothing for, with the reason given to
 /// resource authors. They are refused rather than stored as custom metadata so that a
 /// resource never starts with behaviour silently missing.
+/// Names one resource may `provide`. The same number travels to players (`resource::MAX_PROVIDES`).
+pub const MAX_PROVIDES: usize = 32;
+
 const UNSUPPORTED: &[(&str, &str)] = &[
     ("data_file", "the game can't add data files (docs/sixm/addons.md); files in stream/ need no data_file"),
     ("data_files", "the game can't add data files (docs/sixm/addons.md); files in stream/ need no data_file"),
@@ -456,8 +459,12 @@ impl Builder {
             }
             "provide" => {
                 for name in self.strings(d) {
-                    if name.trim().is_empty() || name.contains(['/', '\\', '@']) {
-                        self.err(d.line, format!("`provide`: `{name}` is not a valid resource name"));
+                    // Players' games refuse a list with any other name (`resource::valid_resource_name`) or more of them.
+                    let bad = name.trim().is_empty() || name.len() > 64 || name.contains(['/', '\\', '@']) || name.contains(char::is_control) || name == "." || name == "..";
+                    if bad {
+                        self.err(d.line, format!("`provide`: {name:?} is not a valid resource name"));
+                    } else if self.m.provides.len() >= MAX_PROVIDES && !self.m.provides.contains(&name) {
+                        self.err(d.line, format!("`provide`: a resource can stand in for at most {MAX_PROVIDES} names"));
                     } else if !self.m.provides.contains(&name) {
                         self.m.provides.push(name.clone());
                     }
@@ -634,6 +641,11 @@ my_data 'one' { two = 42 }
 
     #[test]
     fn stand_ins_server_only_and_permissions() {
+        for bad in ["'..'", "'a\\nb'", "'a/b'", "''", &format!("'{}'", "x".repeat(65))] {
+            assert!(errors(&format!("{HEAD}provide {bad}"))[0].contains("not a valid resource name"), "{bad}");
+        }
+        let many: Vec<String> = (0..33).map(|i| format!("'r{i}'")).collect();
+        assert!(errors(&format!("{HEAD}provide {{ {} }}", many.join(", ")))[0].contains("at most 32"));
         let m = ok(&format!("{HEAD}provide 'mysql-async'\nprovide {{ 'ghmattimysql', 'mysql-async' }}\nserver_only 'yes'\npermissions {{ 'command.add_principal', 'command.ensure' }}"));
         assert_eq!(m.provides, ["mysql-async", "ghmattimysql"]);
         assert!(m.server_only);

@@ -128,7 +128,8 @@ The server console, `server.cfg` and files run with `exec` take `add_ace`, `remo
 `add_principal`, `remove_principal`, `test_ace`, `list_aces` and `list_principals`
 (`Perms::console`, through the dispatcher in [console.md](console.md)). Resources may too, [when granted](#resources). Changes apply at once
 and last until restart. `ace` lines in `sixm-server.toml` run first, then `server.cfg`. A player reads their
-role and what it allows with `/role` and `/perms`, and `/role NAME ROLE` from someone who holds `players.role` moves the player's own `group.<role>` link.
+role and what it allows with `/role` and `/perms`, and `/role NAME ROLE` from someone who holds `players.role` gives a player who
+is online another role until they leave: a name is anyone's after that. For a role that lasts, use `add_principal` with their identifier.
 It refuses a player whose role comes through another group and points to the console.
 
 ## Identity

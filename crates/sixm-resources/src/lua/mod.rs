@@ -32,6 +32,8 @@ const MAX_TEXT: usize = 4 << 20;
 /// `print` lines shown, and the longest.
 const MAX_PRINTS: usize = 16;
 const MAX_PRINT: usize = 200;
+/// The longest name of a directive, in bytes.
+const MAX_NAME: usize = 128;
 
 const TOO_LONG: &str = "the manifest runs too long";
 
@@ -44,8 +46,9 @@ const ABSENT: &[&str] = &[
     "RegisterCommand", "RegisterNetEvent", "AddEventHandler",
 ];
 
-/// `string.rep` in C goes through its count even when there is nothing to repeat, and `table.move` through a range of
-/// nothing: neither can be interrupted.
+/// `string.rep` in C goes through its count even when there is nothing to repeat, and `table.move`, `insert`, `remove` and
+/// `sort` through a range of nothing: none can be interrupted. A table with a few well-placed keys has a length of 2^62
+/// (`#t` may be any border), and one with a metatable may say anything, so long ranges are gone through in Lua.
 pub const SAFE_LIBRARY: &str = r#"
 local string, table, error, type, tonumber = string, table, error, type, tonumber
 local rep, maxinteger = string.rep, math.maxinteger
@@ -74,6 +77,55 @@ function table.move(a1, f, e, t, a2)
         for i = e - f, 0, -1 do a2[t + i] = a1[f + i] end
     end
     return a2
+end
+local insert, remove, sort, getmetatable, select = table.insert, table.remove, table.sort, getmetatable, select
+local LONG = 10000
+function table.insert(t, ...)
+    if select('#', ...) == 2 and type(t) == 'table' then
+        local pos, e = tointeger(tonumber((...))), #t + 1
+        if getmetatable(t) ~= nil or (pos and e - pos > LONG) then
+            if not pos or pos < 1 or pos > e then error("bad argument #2 to 'insert' (position out of bounds)", 2) end
+            for i = e, pos + 1, -1 do t[i] = t[i - 1] end
+            t[pos] = select(2, ...)
+            return
+        end
+    end
+    return insert(t, ...)
+end
+function table.remove(t, ...)
+    if select('#', ...) > 0 and type(t) == 'table' then
+        local size, pos = #t, tointeger(tonumber((...)))
+        if getmetatable(t) ~= nil or (pos and size - pos > LONG) then
+            if not pos or (pos ~= size and (pos < 1 or pos > size + 1)) then error("bad argument #2 to 'remove' (position out of bounds)", 2) end
+            local gone = t[pos]
+            for i = pos, size - 1 do t[i] = t[i + 1] end
+            t[pos > size and pos or size] = nil
+            return gone
+        end
+    end
+    return remove(t, ...)
+end
+function table.sort(t, f)
+    if type(t) == 'table' then
+        local n = #t
+        if getmetatable(t) ~= nil then
+            local copy = {}
+            for i = 1, n do
+                local v = t[i]
+                if v == nil then error('attempt to compare nil with another value', 2) end
+                copy[i] = v
+            end
+            sort(copy, f)
+            for i = 1, n do t[i] = copy[i] end
+            return
+        end
+        if n > LONG then
+            for i = 1, n do
+                if t[i] == nil then error('attempt to compare nil with another value', 2) end
+            end
+        end
+    end
+    return sort(t, f)
 end
 "#;
 
@@ -231,12 +283,24 @@ fn build(lua: &Lua, run: &SharedRun) -> mlua::Result<LuaTable> {
     env.raw_set("print", lua.create_function(move |lua, args: MultiValue| {
         let mut r = printed.borrow_mut();
         if r.prints.len() < MAX_PRINTS {
-            let words: Vec<String> = args.iter().map(|v| match v {
-                LuaValue::Nil => "nil".into(),
-                LuaValue::Boolean(b) => b.to_string(),
-                _ => lua.coerce_string(v.clone()).ok().flatten().map_or_else(|| v.type_name().to_string(), |s| s.to_string_lossy()),
-            }).collect();
-            let text: String = words.join(" ").chars().map(|c| if c.is_control() { ' ' } else { c }).take(MAX_PRINT).collect();
+            // Copied only as far as it is shown: the state's memory limit doesn't cover what is copied out of it.
+            let mut words = String::new();
+            for v in args.iter() {
+                match v {
+                    LuaValue::Nil => words.push_str("nil"),
+                    LuaValue::Boolean(b) => words.push_str(&b.to_string()),
+                    LuaValue::String(s) => {
+                        let bytes = s.as_bytes();
+                        words.push_str(&String::from_utf8_lossy(&bytes[..bytes.len().min(4 * MAX_PRINT)]));
+                    }
+                    _ => words.push_str(&lua.coerce_string(v.clone()).ok().flatten().map_or_else(|| v.type_name().to_string(), |s| s.to_string_lossy())),
+                }
+                words.push(' ');
+                if words.len() > 4 * MAX_PRINT {
+                    break;
+                }
+            }
+            let text: String = words.trim_end().chars().map(|c| if c.is_control() { ' ' } else { c }).take(MAX_PRINT).collect();
             let at = line(lua);
             r.prints.push(Diagnostic::warning(format!("the manifest prints: {text}")).at_line(at));
         }
@@ -246,6 +310,9 @@ fn build(lua: &Lua, run: &SharedRun) -> mlua::Result<LuaTable> {
     let called = run.clone();
     meta.raw_set("__index", lua.create_function(move |lua, (_, key): (LuaValue, LuaValue)| {
         let LuaValue::String(key) = key else { return Ok(LuaValue::Nil) };
+        if key.as_bytes().len() > MAX_NAME {
+            return Err(called.borrow_mut().refuse(line(lua), format!("a directive's name takes at most {MAX_NAME} bytes")));
+        }
         let name = key.to_string_lossy();
         if ABSENT.contains(&name.as_str()) {
             return Err(called.borrow_mut().refuse(line(lua), format!("`{name}` is not available in a manifest")));
@@ -254,7 +321,7 @@ fn build(lua: &Lua, run: &SharedRun) -> mlua::Result<LuaTable> {
     })?)?;
     let assigned = run.clone();
     meta.raw_set("__newindex", lua.create_function(move |lua, (t, key, value): (LuaTable, LuaValue, LuaValue)| {
-        if let LuaValue::String(k) = &key {
+        if let Some(k) = key.as_string().filter(|k| k.as_bytes().len() <= MAX_NAME) {
             let name = k.to_string_lossy();
             if is_directive(&name) {
                 return Err(assigned.borrow_mut().refuse(line(lua), format!("`{name}` is a directive, not a variable: write `{name} 'value'` without `=`")));
@@ -403,6 +470,67 @@ mod tests {
         assert_eq!(refused("a 'b'\n\nlocal x = nil .. 'c'").line, Some(3));
         assert_eq!(refused("a 'b'\nif x then").line, Some(2));
         assert_eq!(refused("a 'b'\nerror('stop here')").to_string(), "error line 2: stop here");
+    }
+
+    #[test]
+    fn what_is_copied_out_of_the_state_is_bounded() {
+        let at = std::time::Instant::now();
+        let prints = "local s = ('x'):rep(4 << 20) local t = {} for i = 1, 50000 do t[i] = s end print(table.unpack(t)) a 'b'";
+        let (_, said) = run_manifest(prints).unwrap();
+        assert!(said[0].message.len() < 2 * MAX_PRINT, "{}", said[0].message.len());
+        let name = refused("local d = _G[('x'):rep(4 << 20)] for i = 1, 4000 do d() end");
+        assert!(name.message.contains("at most 128 bytes"), "{name}");
+        run_manifest("_G[('x'):rep(4 << 20)] = 1 a 'b'").unwrap();
+        assert!(at.elapsed() < Duration::from_secs(10), "{:?}", at.elapsed());
+    }
+
+    #[test]
+    fn a_made_up_length_cannot_hold_the_server() {
+        let fake = "local t, n = {}, 1 while n > 0 do t[n] = 1 n = n << 1 end assert(#t > 1 << 40)";
+        for call in ["table.insert(t, 1, 0)", "table.remove(t, 1)", "table.sort(t, rawequal)", "table.sort(t)", "table.move(t, 1, #t, 2)"] {
+            let at = std::time::Instant::now();
+            refused(&format!("{fake} {call}"));
+            assert!(at.elapsed() < Duration::from_secs(5), "{call}: {:?}", at.elapsed());
+        }
+    }
+
+    #[test]
+    fn insert_remove_and_sort_work_as_luas() {
+        let lua = Lua::new();
+        lua.load("theirs = { insert = table.insert, remove = table.remove, sort = table.sort }").exec().unwrap();
+        lua.load(SAFE_LIBRARY).exec().unwrap();
+        let bad: String = lua.load(r#"
+            local bad = {}
+            local function plain(n) local t = {} for i = 1, n do t[i] = (i * 7919) % 10007 end return t end
+            local function proxy(n) return setmetatable({}, { __index = plain(n), __len = function() return n end }) end
+            local function same(what, n, a, b, ok1, r1, ok2, r2)
+                local good = ok1 == ok2 and (not ok1 or r1 == r2)
+                for i = -1, n + 3 do good = good and a[i] == b[i] end
+                if not good then bad[#bad + 1] = what end
+            end
+            for _, n in ipairs({ 0, 1, 5, 20000 }) do
+                for _, make in ipairs({ plain, proxy }) do
+                    for _, pos in ipairs({ -1, 0, 1, 2, n - 1, n, n + 1, n + 2, '1', 1.5, 'x' }) do
+                        local a, b = make(n), make(n)
+                        local ok1, r1 = pcall(table.insert, a, pos, 'new')
+                        local ok2, r2 = pcall(theirs.insert, b, pos, 'new')
+                        same('insert ' .. n .. ' ' .. pos, n, a, b, ok1, r1, ok2, r2)
+                        a, b = make(n), make(n)
+                        ok1, r1 = pcall(table.remove, a, pos)
+                        ok2, r2 = pcall(theirs.remove, b, pos)
+                        same('remove ' .. n .. ' ' .. pos, n, a, b, ok1, r1, ok2, r2)
+                    end
+                    local a, b = make(n), make(n)
+                    same('sort ' .. n, n, a, b, (pcall(table.sort, a)), nil, (pcall(theirs.sort, b)), nil)
+                    a, b = plain(n), plain(n)
+                    table.insert(a, 'end') theirs.insert(b, 'end')
+                    if table.remove(a) ~= theirs.remove(b) then bad[#bad + 1] = 'last' end
+                end
+            end
+            if pcall(table.insert, {}, 1, 2, 3) or pcall(table.insert, {}) or pcall(table.insert, nil, 1) then bad[#bad + 1] = 'accepted' end
+            return table.concat(bad, '; ')
+        "#).eval().unwrap();
+        assert_eq!(bad, "");
     }
 
     #[test]

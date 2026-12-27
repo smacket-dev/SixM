@@ -12,11 +12,11 @@ const NOW: u64 = 1_798_026_301; // 2026-12-23 11:45:01 UTC
 const FILES: &[(&str, &str)] = &[
     ("sixm-server.toml", "# mine\nname = \"Old\"\npassword = \"hunter2\"\nresources = \"resources\"\nserver_cfg = \"server.cfg\"\n"),
     ("server.cfg", "ensure chat\n"),
-    ("sixm-convars.cfg", "seta motd \"Old\"\n"),
     ("resources/[sixm]/chat/fxmanifest.lua", "fx_version 'cerulean'\n"),
     ("resources/mine/server.lua", "print('old')\n"),
     ("sixm-bans.txt", "ip:25.1.2.3\tperm\t1\tkim\told\n"),
     ("sixm-server.identity", "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\n"),
+    ("sixm-convars.cfg", "seta motd \"Old\"\n"),
     // Never in a backup.
     ("sixm-operators.txt", "alex\thost\tsecret-hash\n"),
     ("sixm-audit.log", "1\talex\tlogin\tok\thost\n"),

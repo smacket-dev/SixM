@@ -713,7 +713,7 @@ fn main() -> ExitCode {
     let mut next_tick = now_us();
     let mut next_status = 60_000_000;
     let mut rcon = revived_server::rcon::Rcon::default();
-    let mut next_archive = 0u64;
+    let (mut next_archive, mut rcon_rev) = (0u64, None);
     let (mut query_window, mut query_seen): ((u64, u32), Vec<SocketAddr>) = ((0, 0), Vec::new());
     let mut drain_quit_armed = false;
     let mut drain_completed = false;
@@ -754,7 +754,12 @@ fn main() -> ExitCode {
             }
         }
         // SixM: the remote console (docs/sixm/console.md#remote-console).
-        sock.take_rcon = console.convars.value(revived_server::rcon::PASSWORD).is_some_and(|v| !v.is_empty());
+        if rcon_rev != Some(console.convars.revision()) {
+            use revived_server::rcon::{Allowed, ALLOWED, PASSWORD};
+            rcon_rev = Some(console.convars.revision());
+            let allowed = Allowed::parse(console.convars.value(ALLOWED).unwrap_or_default()).unwrap_or_default();
+            sock.rcon_from = console.convars.value(PASSWORD).filter(|v| !v.is_empty()).map(|_| Box::new(move |ip| allowed.has(ip)) as _);
+        }
         for (datagram, from) in std::mem::take(&mut sock.rcon) {
             use revived_server::dashboard::audit::{redact_console, Outcome};
             use revived_server::rcon::{answer, Request, ALLOWED, PASSWORD};

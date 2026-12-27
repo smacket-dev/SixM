@@ -22,7 +22,7 @@
 //! - **Log**: every decision goes into a ring of the last [`LOG_LEN`] ([`Perms::log`]) and the counters
 //!   ([`PermStats`]), for the server's console and its status line.
 //! - **Roles at runtime**: `/role NAME ROLE` (node `players.role`) sets a role below your own on a player below
-//!   your own, until the server restarts. `/role` and `/perms` show your own. [`Perms::command`] answers them like
+//!   your own, until they leave. `/role` and `/perms` show your own. [`Perms::command`] answers them like
 //!   pvp.rs does for `/pvp`.
 //!
 //! - **ACE** (v0.3, [`ace`]): every check above is answered by a FiveM-style access control list. The roles and
@@ -414,6 +414,8 @@ pub struct Perms {
     identities: HashMap<String, Vec<String>>,
     /// Lower-case name -> the server ID of the player playing under it now ([`Perms::seat`]).
     seats: HashMap<String, u8>,
+    /// Lower-case name -> the role groups its name had before `/role` changed them, until the player leaves.
+    role_moves: HashMap<String, Vec<String>>,
     /// SixM v0.6: raised by every change to the list, roles or bound identities ([`Perms::revision`]).
     rev: u64,
 }
@@ -557,13 +559,22 @@ impl Perms {
         }
     }
 
-    /// A player left: drop its bucket and cooldowns (a `/role` change stays until restart).
+    /// A player left: drop its bucket and cooldowns, and what `/role` changed: the next player of this name is anyone.
     pub fn leave(&mut self, name: &str) {
         self.rev += 1;
         let k = name.to_ascii_lowercase();
         self.identities.remove(&k); // SixM v0.3: the next player under this name proves its own
         if let Some(id) = self.seats.remove(&k) {
             self.acl.forget(&player_principal(id)); // the next player with this ID starts without
+        }
+        if let Some(before) = self.role_moves.remove(&k) {
+            let p = name_principal(name);
+            for role in Role::ALL {
+                let _ = self.acl.remove_principal(&p, &role.group());
+            }
+            for g in &before {
+                let _ = self.acl.add_principal(&p, g);
+            }
         }
         self.buckets.remove(&k);
         self.last_use.retain(|(n, _), _| *n != k);
@@ -626,7 +637,7 @@ impl Perms {
         self.log.iter()
     }
 
-    /// `by` sets `target`'s role until restart. Needs `players.role`; both the old and the new role must be
+    /// `by` sets `target`'s role until `target` leaves. Needs `players.role`; both the old and the new role must be
     /// below `by`'s own (the host may set anyone's but its own).
     pub fn set_role(&mut self, by: &str, target: &str, role: Role, now_us: u64) -> Result<(), String> {
         self.rev += 1;
@@ -660,6 +671,7 @@ impl Perms {
             }
             return Err(format!("{target} gets its role through another group: change that group from the server console."));
         }
+        self.role_moves.entry(target.to_ascii_lowercase()).or_insert(groups);
         Ok(())
     }
 

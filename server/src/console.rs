@@ -250,6 +250,14 @@ pub fn split_command_line(args: Vec<String>) -> Result<(Vec<String>, Vec<Vec<Str
     Ok((rest, commands))
 }
 
+/// What a command does to the value `seta` keeps for the next start: replace it, end it, or leave it be.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Set {
+    Archived,
+    Plain,
+    ForNow,
+}
+
 /// The console and everything it changes.
 pub struct Console<R: Runtime> {
     pub perms: Perms,
@@ -304,22 +312,26 @@ impl<R: Runtime> Console<R> {
                 continue;
             }
             let said = match tokenize(line).as_deref() {
-                Ok([word, name, value]) if word.eq_ignore_ascii_case("seta") => self.set_convar(Kind::Server, true, name, value),
+                Ok([word, name, value]) if word.eq_ignore_ascii_case("seta") => self.set_convar(Kind::Server, Set::Archived, name, value),
                 _ => vec!["Error: not a line `seta <name> \"<value>\"`".into()],
             };
+            if said.iter().any(|l| l.starts_with("Error:")) {
+                self.convars.keep_unread(line);
+            }
             out.extend(said.into_iter().map(|l| format!("{ARCHIVE_FILE}:{}: {l}", i + 1)));
         }
-        // As it is in the file, unless a line was refused.
-        if out.is_empty() {
-            self.convars.take_unsaved();
-        }
+        self.convars.take_unsaved(); // it is what the file has
         out
     }
 
-    /// `set`, `seta` (`archived`), `setr` or `sets`. Prints nothing when it works and does what its kind says.
-    fn set_convar(&mut self, kind: Kind, archived: bool, name: &str, value: &str) -> Vec<String> {
+    /// `set`, `seta` ([`Set::Archived`]), `setr` or `sets`. Prints nothing when it works and does what its kind says.
+    fn set_convar(&mut self, kind: Kind, how: Set, name: &str, value: &str) -> Vec<String> {
         let before = self.convars.get(name).map(|c| (c.kind, info::var_fits(name, &c.value)));
-        let set = if archived { self.convars.set_archived(name, value) } else { self.convars.set(kind, name, value) };
+        let set = match how {
+            Set::Archived => self.convars.set_archived(name, value),
+            Set::Plain => self.convars.set(kind, name, value),
+            Set::ForNow => self.convars.set_for_now(kind, name, value),
+        };
         if let Err(e) = set {
             return vec![format!("Error: {e}")];
         }
@@ -358,7 +370,7 @@ impl<R: Runtime> Console<R> {
         let args = [name.to_string()];
         match operator_only(kind.command(), &args).or_else(|| remote_access(kind.command(), &args)) {
             Some(why) => vec![why.into()],
-            None => self.set_convar(kind, false, name, value),
+            None => self.set_convar(kind, Set::ForNow, name, value),
         }
     }
 
@@ -398,6 +410,13 @@ impl<R: Runtime> Console<R> {
                     continue;
                 }
             }
+            // For this run of the server: the archive keeps its value.
+            if let ([word, name, value], true) = (&words[..], set) {
+                if let Some(kind) = Kind::from_command(word).filter(|_| !word.eq_ignore_ascii_case("seta")) {
+                    out.extend(self.set_convar(kind, Set::ForNow, name, value).into_iter().map(|l| format!("+{word}: {l}")));
+                    continue;
+                }
+            }
             let line: Vec<String> = words.iter().map(|w| if w.is_empty() || w.contains(char::is_whitespace) { format!("\"{w}\"") } else { w.clone() }).collect();
             out.extend(self.run(Source::Console, &line.join(" ")).into_iter().map(|l| format!("+{}: {l}", words[0])));
         }
@@ -434,6 +453,12 @@ impl<R: Runtime> Console<R> {
         if let Source::Player(_, name) = src {
             // Everyone may ask what they may do; who may change it is `players.role`'s to say.
             if script.is_none() && ROLES.contains(&word.as_str()) {
+                // A name can be anyone's once its player has left, so a role is for someone who is here, while they are.
+                if let [target, _] = args {
+                    if word == "role" && !self.online.values().any(|p| p.name.eq_ignore_ascii_case(target)) {
+                        return vec![format!("Error: {target} is not online. Give a role that lasts in server.cfg, with add_principal and their identifier.")];
+                    }
+                }
                 let now = self.started.elapsed().as_micros() as u64;
                 return self.perms.command(name, &format!("/{line}"), now).map(|r| r.to_sender).into_iter().collect();
             }
@@ -473,7 +498,14 @@ impl<R: Runtime> Console<R> {
             w if CONVAR.contains(&w) => {
                 let kind = Kind::from_command(w).expect("convar command");
                 match args {
-                    [name, value] => self.set_convar(kind, w == "seta", name, value),
+                    [name, value] => {
+                        let how = match src {
+                            _ if w == "seta" => Set::Archived,
+                            Source::Script(_) => Set::ForNow,
+                            _ => Set::Plain,
+                        };
+                        self.set_convar(kind, how, name, value)
+                    }
                     _ => vec![format!("Error: usage: {w} <name> <value> (quote a value with spaces: {w} sv_hostname \"My server\")")],
                 }
             }
@@ -520,7 +552,7 @@ impl<R: Runtime> Console<R> {
             },
             _ => match (self.convars.get(&word), args) {
                 (Some(c), []) => vec![c.to_string()],
-                (Some(c), _) => vec![format!("Error: to change {}, use {} {} <value>", c.name, if c.archived { "seta" } else { c.kind.command() }, c.name)],
+                (Some(c), _) => vec![format!("Error: to change {}, use {} {} <value>", c.name, if c.archived.is_some() { "seta" } else { c.kind.command() }, c.name)],
                 (None, _) => vec![unknown(first)],
             },
         }
@@ -892,6 +924,19 @@ mod tests {
         // Only seta runs from there.
         let out = next.load_archived("add_ace group.admin command allow\nset a 1\nseta b 2 3\nseta \"c\n\nseta d 4");
         assert_eq!(out.len(), 4, "{out:?}");
+        // A line with a mistake stays in the file.
+        next.run(Source::Console, "seta e 5");
+        let kept = next.convars.take_unsaved().unwrap();
+        assert!(kept.contains("seta e \"5\"\n") && kept.contains("\nseta \"c\n") && kept.contains("\nset a 1\n"), "{kept}");
+        // Scripts and the command line change it for now, and say nothing about the next start.
+        next.script_convar(Kind::Server, "e", "5");
+        next.script_convar(Kind::Replicated, "e", "6");
+        next.command_line(&[vec!["set".into(), "motd".into(), "for now".into()]], true, "");
+        assert_eq!((next.convars.value("e"), next.convars.value("motd")), (Some("6"), Some("for now")));
+        assert!(next.convars.take_unsaved().is_none());
+        next.run(Source::Console, "seta f 1");
+        let kept = next.convars.take_unsaved().unwrap();
+        assert!(kept.contains("seta e \"5\"") && kept.contains("seta motd \"Hello there\""), "{kept}");
         assert_eq!((next.convars.value("a"), next.convars.value("d")), (None, Some("4")));
     }
 

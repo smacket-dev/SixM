@@ -106,7 +106,8 @@ impl Allowed {
         Ok(Self(out))
     }
 
-    fn has(&self, ip: IpAddr) -> bool {
+    pub fn has(&self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
         ip.is_loopback() || self.0.iter().any(|(net, bits)| within(ip, *net, *bits))
     }
 }
@@ -177,7 +178,9 @@ impl Rcon {
         if self.minute.0 != now / 60 {
             self.minute = (now / 60, 0);
         }
-        if !ip.is_loopback() && self.minute.1 >= MAX_WRONG_ALL || self.tries.len() >= MAX_ADDRESSES && !self.tries.contains_key(&key) {
+        // Neither stops this machine: nobody else can use it up.
+        let full = self.tries.len() >= MAX_ADDRESSES && !self.tries.contains_key(&key);
+        if !ip.is_loopback() && (full || self.minute.1 >= MAX_WRONG_ALL) {
             return Request::Silent;
         }
         if !same(given, password) {
@@ -316,15 +319,17 @@ mod tests {
     fn many_addresses_together_get_a_few_guesses_a_minute_and_this_machine_still_works() {
         let mut r = Rcon::default();
         let (net, mut heard) = ("10.0.0.0/8, fd00::/16", 0);
-        // An hour of guesses, a thousand a second, each from another address.
-        for n in 0..3_600_000u32 / 50 {
+        // 80 minutes of guesses, twenty a second, each from another address.
+        for n in 0..4_800_000u32 / 50 {
             let from = IpAddr::from((0x0a00_0000 + n).to_be_bytes());
             if r.request(&ask(&format!("guess{n}"), "status"), from, GOOD, net, u64::from(n) * 50_000) != Request::Silent {
                 heard += 1;
             }
         }
-        assert!(heard <= 60 * MAX_WRONG_ALL && heard >= MAX_WRONG_ALL, "{heard}");
-        assert!(r.tries.len() <= MAX_ADDRESSES);
+        assert!(heard <= 80 * MAX_WRONG_ALL && heard >= MAX_WRONG_ALL, "{heard}");
+
+        assert_eq!(r.tries.len(), MAX_ADDRESSES, "full");
+        assert_eq!(r.request(&ask(GOOD, "status"), HERE, GOOD, net, 4800 * S), Request::Run("status".into()), "for others only");
         // One IPv6 network is one guesser.
         let mut r = Rcon::default();
         let heard = (0..100u32).filter(|n| r.request(&ask("guess", "x"), ip(&format!("fd00::{n:x}")), GOOD, net, 0) != Request::Silent).count();

@@ -43,10 +43,10 @@ pub struct Socket {
     pub queries: Vec<(u32, SocketAddr)>,
     /// SixM v0.2: Hellos from peers on another protocol version, at most 64 kept (the server drains them).
     pub mismatched: Vec<MismatchedHello>,
-    /// SixM: take remote console requests ([`RCON_HEAD`]) into [`Socket::rcon`]. Off, they are dropped like noise.
-    pub take_rcon: bool,
+    /// SixM: whose remote console requests ([`RCON_HEAD`]) go into [`Socket::rcon`]. All others are dropped like noise.
+    pub rcon_from: Option<Box<dyn Fn(std::net::IpAddr) -> bool + Send>>,
     /// SixM: remote console requests, unchecked, straight from their senders (never through a relay, where anyone can
-    /// write any address on one). At most 16 are kept; more are dropped.
+    /// write any address on one). At most 16 are kept, 8 of them from other machines; more are dropped.
     pub rcon: Vec<(Vec<u8>, SocketAddr)>,
     /// SixM: datagrams and bytes moved, for performance reports (see `traffic`).
     traffic: std::cell::Cell<Traffic>,
@@ -73,7 +73,7 @@ impl Socket {
             rejected: 0,
             queries: Vec::new(),
             mismatched: Vec::new(),
-            take_rcon: false,
+            rcon_from: None,
             rcon: Vec::new(),
             traffic: Default::default(),
             relay: None,
@@ -248,8 +248,9 @@ impl Socket {
                         }
                         continue;
                     }
-                    if self.take_rcon && bytes.starts_with(&RCON_HEAD) {
-                        if self.rcon.len() < 16 && bytes.len() <= 1400 {
+                    if bytes.starts_with(&RCON_HEAD) && self.rcon_from.as_ref().is_some_and(|f| f(from.ip())) {
+                        let room = if from.ip().to_canonical().is_loopback() { 16 } else { 8 };
+                        if self.rcon.len() < room && bytes.len() <= 1400 {
                             self.rcon.push((bytes.to_vec(), from));
                         }
                         continue;
@@ -480,6 +481,27 @@ mod tests {
         c.dial(Some([3; 32]), [0, 0, 1]).unwrap();
         assert!(c.send(&ping(1), to).is_err());
         assert_eq!(c.traffic(), Traffic::default());
+    }
+
+    #[test]
+    fn only_allowed_senders_fill_the_remote_console_queue() {
+        let (mut s, c) = (Socket::bind("127.0.0.1:0").unwrap(), UdpSocket::bind("127.0.0.1:0").unwrap());
+        let to = s.local_addr().unwrap();
+        let send = || (0..40).for_each(|_| drop(c.send_to(b"\xff\xff\xff\xffrcon pw status", to).unwrap()));
+        let settle = || std::thread::sleep(std::time::Duration::from_millis(50));
+        send();
+        settle();
+        assert!(s.recv().unwrap().is_none() && s.rcon.is_empty(), "off");
+        s.rcon_from = Some(Box::new(|_| false));
+        send();
+        settle();
+        assert!(s.recv().unwrap().is_none() && s.rcon.is_empty(), "not allowed");
+        s.rcon_from = Some(Box::new(|ip| ip.is_loopback()));
+        send();
+        settle();
+        assert!(s.recv().unwrap().is_none());
+        assert_eq!(s.rcon.len(), 16);
+        assert_eq!(s.rcon[0], (b"\xff\xff\xff\xffrcon pw status".to_vec(), c.local_addr().unwrap()));
     }
 
     fn recv_one(s: &mut Socket) -> Option<(Packet, SocketAddr)> {
