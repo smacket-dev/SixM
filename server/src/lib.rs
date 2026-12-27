@@ -492,6 +492,8 @@ pub struct Server {
     /// The newest server clock `handle` or `tick` was given (for game events resolved between them).
     clock_us: u64,
     pub weapons: weapons::WeaponStats,
+    /// SixM v0.4: explosions reported lately (weapons.rs).
+    recent_explosions: weapons::RecentExplosions,
     /// SixM v0.2 (protocol 18): this world's fires and looped particle effects (effects.rs).
     pub effects: effects::Effects,
     /// SixM v0.4 (protocol 6): the client resources players are told about (the same in every world).
@@ -661,6 +663,7 @@ impl Server {
             next_pilots_us: 0,
             next_seats_us: 0,
             cheats: Vec::new(),
+            recent_explosions: Default::default(),
             effects: Default::default(),
         }
         .share_voice()

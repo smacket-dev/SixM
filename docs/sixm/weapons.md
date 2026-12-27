@@ -91,6 +91,25 @@ inventory without drawing them, and GTA VI shows them on the body. The one in th
 - Code: [carry.rs](../../server/src/carry.rs), [back.rs](../../client/src/game/back.rs). Test with
   `revived-bot --back-weapons HEX,HEX`. Not verified in game.
 
+## Grenades and rockets
+
+The game client asks the game every frame whether the player launched a projectile, and sends its weapon, model, place and
+speed (Projectile, protocol 7), so `startProjectileEvent` runs. Other games show it as a stand-in: an object of the same
+model without collision that can't go off. It flies the same way, comes to rest on the ground, and goes when an explosion is
+shown near it, or after 8 s in the air or 15 s on the ground. The explosion itself is told by the game that had it
+([effects](effects.md#the-game-windows-client)).
+
+- The message has no fall in it. What leaves slower than 40 m/s falls like a thrown thing, anything faster flies straight. A
+  slow rocket or a fast launched grenade is drawn on the wrong path; where it explodes is still right.
+- A projectile that another player's body launches in this game by itself is deleted.
+- A thrown grenade also arrives as a shot. Other games don't play shots of a weapon that launched a projectile, as that
+  could make a live grenade nobody owns. So a weapon's first shot by another player is drawn up to 250 ms late.
+- What our grenade does to another player's body counts as our hit, also seconds after the throw.
+- If the game's command for this is missing or names something that is no object, projectiles are off with one log line.
+- At most 8 stand-ins fly at once. Other players' bodies don't play the throw.
+- Code: [throws.rs](../../client/src/sixm/throws.rs) (tested without the game), [boom_game.rs](../../client/src/game/boom_game.rs),
+  both ported from VI:MP. Not verified in game.
+
 ## In the game
 
 The Windows client applies what the server decides and answers only once the game shows it. The decisions are in
@@ -153,8 +172,7 @@ logs deaths and respawns, and asks to respawn after `--respawn-after S`.
 
 ## Not yet
 
-- The game client doesn't send Projectile and Explosion: it has no hook that sees the player throw a grenade, fire a
-  rocket or set off an explosion. `startProjectileEvent` and `explosionEvent` don't run for those.
+- A projectile's fall and another player's throwing arm: see [projectiles](#grenades-and-rockets).
 - Damage to vehicles and the game's own peds through the server, and validating hits beyond range, rate and life
   (the cheat detection row).
 - Verified in game.

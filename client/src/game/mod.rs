@@ -84,6 +84,11 @@ pub static LOCAL_HITS: std::sync::Mutex<Vec<(u8, u16, u32)>> = std::sync::Mutex:
 /// Event::Hit (B108), applied to the local player by the game. SixM v0.2: damage 0 when the server's own health
 /// follows the hit into the game (crates/sixm-lua-client/src/fighter.rs).
 pub static REMOTE_HITS: std::sync::Mutex<Vec<(u8, u16)>> = std::sync::Mutex::new(Vec::new());
+/// SixM v0.4: explosions and projectiles of this game's own (`Event::Explosion`, `Event::Projectile`), filled by the game,
+/// sent by the session.
+pub static BLASTS_OUT: std::sync::Mutex<Vec<revived_proto::Event>> = std::sync::Mutex::new(Vec::new());
+/// SixM v0.4: projectiles other players launched (player id, launch), filled by the session, shown by the game.
+pub static PROJECTILES_IN: std::sync::Mutex<Vec<(u8, crate::sixm::throws::Launch)>> = std::sync::Mutex::new(Vec::new());
 /// A80/B111: outfits of ambient peds the host reported (key, items), each sent once by the host's
 /// game; the session sends them as an ambient-outfit event (B111).
 pub static AMBIENT_OUTFITS_OUT: std::sync::Mutex<Vec<(u16, Vec<[u32; 2]>)>> = std::sync::Mutex::new(Vec::new());

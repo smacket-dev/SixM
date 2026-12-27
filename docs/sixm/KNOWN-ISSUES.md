@@ -59,8 +59,9 @@
   replaced ([browser UI](nui.md#in-world-pages)). Not verified in game.
 - **Pickups.** Only server scripts can make [pickups](pickups.md). Not verified in game.
 - **Weapons and health.** The game client applies the server's weapons, ammo, health and armour, but nobody has seen it in
-  GTA VI yet. The armour call was corrected from public databases, not from the game. Grenades, rockets and explosions
-  aren't sent to the server ([weapons](weapons.md#in-the-game)).
+  GTA VI yet. The armour call was corrected from public databases, not from the game. Grenades, rockets and
+  explosions are sent to the server and shown to others, but nobody has seen that in GTA VI either
+  ([weapons](weapons.md#grenades-and-rockets)). Another player's explosion doesn't damage your car.
 - **Vehicles, peds and props from the server.** They now [appear in the players' games](entity-sync.md), but nobody has seen
   that in GTA VI. A ped's tasks, clothes and weapons, and a vehicle's colours, tuning and damage, aren't sent for them.
   Clients can't ask for ownership.
