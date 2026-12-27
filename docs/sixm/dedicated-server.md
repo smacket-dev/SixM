@@ -163,6 +163,7 @@ another network, such as a phone hotspot.
 | `line 3: name: expected a "quoted string"` | Put text in double quotes, both ends. |
 | `can't listen on udp ...: ... another program ... uses port 7777` | Stop the other server, or change `port`. |
 | `can't listen on udp ...: ... this computer doesn't have that address` | Set `bind = "0.0.0.0"`. Your public address usually belongs to the router. |
+| `sixm-server.key: Access is denied` | The server runs as another account than the one that set it up. Repeat the second `icacls` line of step 4. |
 | `can't read server.cfg` | `server_cfg` names a file that isn't in the data folder. |
 | `resources: error: resources folder ... does not exist` | Create it, or correct `resources`. The server runs without resources until then. |
 | `directory: this server is not listed ...` | `lobby = "public"` also needs a [directory](directory.md). |

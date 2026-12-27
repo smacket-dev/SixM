@@ -26,7 +26,7 @@ permissions:
 env:
   GH_TOKEN: ${{ github.token }}
   GH_REPO: ${{ github.repository }}
-  RELEASE_RUN: ${{ inputs.release_run || '52044356795' }}
+  RELEASE_RUN: ${{ inputs.release_run || '52045533969' }}
   RAW: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}
 jobs:
   bot:
