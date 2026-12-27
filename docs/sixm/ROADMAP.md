@@ -198,8 +198,9 @@ Discord account and check that a role change grants and revokes its principal.
 7. Ship original equivalents of FiveM's stock resources: spawn manager, map and game
    type manager, session manager, base events and overhead player names.
    *Status:* all there ([stock resources](stock-resources.md)). The exit test's race is
-   [street-race](race.md), written in Lua and played by bots in tests. Still to do for the exit test: the same race in
-   JavaScript, and playing it in the game.
+   [street-race](race.md), written once in Lua and once in JavaScript. Bots play both in the same tests, which also cover joining
+   late, a reload, a stop, script errors, a denied permission, a failed dependency and the posted result. Still to do for the
+   exit test: playing it in the game.
 
 **Exit test.** Install an entirely resource-defined multiplayer race with
 checkpoints and server-scored results without recompiling either binary. Write it

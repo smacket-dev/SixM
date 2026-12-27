@@ -1,4 +1,6 @@
-# Server Lua race example
+# Headless checkpoint sample in Lua
+
+**Not a playable race.** To host one, use [street-race](../../docs/sixm/race.md).
 
 This optional, headless resource is a Lua counterpart to the JavaScript
 [receipt-based checkpoint example](../../docs/sixm/scripting.md#server-received-position-observations).

@@ -60,7 +60,8 @@ impl Host {
         let _ = std::fs::remove_dir_all(&dir.0);
         let root = dir.0.join("resources");
         copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/[sixm]/adminmenu"), &root.join("[sixm]/adminmenu"));
-        let mut rt = LuaRuntime::new(&root, Limits::default());
+        // Warnings wait for the disk, which other tests keep busy.
+        let mut rt = LuaRuntime::new(&root, Limits { call: std::time::Duration::from_secs(2), ..Limits::default() });
         rt.set_kvp_dir(Some(dir.0.join("sixm-kvp")));
         let m = Manager::new(&root, rt);
         let mut roles = RolesConfig::default();
@@ -126,7 +127,10 @@ impl Host {
                     _ => {}
                 }
             }
-            self.log.extend(self.s.pump(&mut self.console, &mut self.w.server, Some(self.w.now / 1000)));
+            let lines = self.s.pump(&mut self.console, &mut self.w.server, Some(self.w.now / 1000));
+            // Shown when a test fails: a script error here is why a result is missing.
+            lines.iter().for_each(|l| println!("{l}"));
+            self.log.extend(lines);
             for d in std::mem::take(&mut self.console.drops) {
                 self.w.server.drop_player(d.id, &d.reason, &d.why, self.w.now);
             }

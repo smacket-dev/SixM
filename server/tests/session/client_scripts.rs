@@ -82,13 +82,8 @@ pub(super) fn setup_as<T: AsRef<[u8]>>(files: &[(&str, T)], config: Config) -> S
     std::fs::write(only.join("fxmanifest.lua"), "fx_version 'cerulean'\ngame 'gta6'\nserver_script 's.lua'\n").unwrap();
     std::fs::write(only.join("s.lua"), "").unwrap();
     let root = dir.join("resources");
-    // .NET compiles each C# method on its first call, which can outlast the default budget on a busy test machine.
-    let limits = if files.iter().any(|(f, _)| f.ends_with(".net.dll")) {
-        Limits { call: std::time::Duration::from_secs(2), ..Limits::default() }
-    } else {
-        Limits::default()
-    };
-    let m = Manager::new(&root, LuaRuntime::new(&root, limits));
+    // Other tests keep the machine busy, and these aren't about time budgets.
+    let m = Manager::new(&root, LuaRuntime::new(&root, Limits { call: std::time::Duration::from_secs(2), ..Limits::default() }));
     let mut console = Console::new(Perms::new(RolesConfig::default()), Some(m), dir);
     assert_eq!(console.run(Source::Console, "ensure demo"), ["started demo"]);
     assert_eq!(console.run(Source::Console, "ensure serveronly"), ["started serveronly"]);
