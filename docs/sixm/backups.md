@@ -21,7 +21,9 @@ Left out on purpose: dashboard accounts (an old backup must not bring back an op
 crash reports and [installed updates](updates.md). Links, and a resources folder or `server_cfg` outside the server's
 folder, are left out too. The backup says what it left out.
 
-Databases that your resources use somewhere else need their own backup.
+The address and password of a [database](database.md) are left out as well: in every `.cfg` file `mysql_connection_string` reads
+`<not kept in backups>`. A restore puts in the one the server has at that moment, and on a new computer it tells you to set it.
+The database itself needs its own backup.
 
 ## Making them
 

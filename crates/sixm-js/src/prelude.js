@@ -309,6 +309,23 @@
         g.PerformHttpRequestAwait = (url, method, data, headers, options) =>
             new Promise((resolve) => g.PerformHttpRequest(url, (...r) => resolve(r), method, data, headers, options));
 
+        // SixM v0.4: the database, as in Lua (crates/sixm-lua/src/server.lua). The stock resource oxmysql uses it.
+        const dbCallbacks = new Map();
+        let dbListening = false;
+        g.SixM.DatabaseQuery = (kind, sql, params, cb, loud, caller) => {
+            if (!dbListening) {
+                dbListening = true;
+                N.on('__sixm_internal:dbResult', (id, value, err) => {
+                    const f = dbCallbacks.get(id);
+                    dbCallbacks.delete(id);
+                    if (f) f(value, err);
+                });
+            }
+            const id = unwrap(N.native('SixM.DatabaseSubmit', kind, sql, params, !!loud, caller));
+            if (cb != null) dbCallbacks.set(id, cb);
+            return id;
+        };
+
         let httpHandler = null;
         let httpBound = false;
         g.SetHttpHandler = (fn) => {

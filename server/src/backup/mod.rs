@@ -15,6 +15,7 @@
 //! ([`revived_net::identity::restrict`]), and never leaves the machine by itself.
 
 pub mod archive;
+mod database;
 pub mod restore;
 
 use std::path::{Path, PathBuf};

@@ -47,6 +47,16 @@ function PerformHttpRequest(url, callback, method, data, headers, options) end
 ---@return string? errorData
 function PerformHttpRequestAwait(url, method, data, headers, options) end
 
+---Used by the stock resource oxmysql; use its MySQL functions instead (docs/sixm/database.md).
+---@param kind string query, single, scalar, insert, update, prepare, rawExecute or transaction
+---@param sql string|table
+---@param params? any
+---@param callback? fun(value: any, error: string?)
+---@param loud? boolean Errors go to the log.
+---@param caller? string
+---@return number
+function SixM.DatabaseQuery(kind, sql, params, callback, loud, caller) end
+
 ---@class SixMHttpRequest
 ---@field method string
 ---@field path string The path after /<resource>, with the query string.
@@ -605,6 +615,19 @@ function SixM.HttpHandler(on) end
 ---@param body string
 ---@return boolean
 function SixM.HttpRespond(id, status, headers, body) end
+
+---Used by SixM.DatabaseQuery.
+---@param kind string
+---@param sql string|table
+---@param params? any
+---@param loud? boolean
+---@param caller? string|nil
+---@return number
+function SixM.DatabaseSubmit(kind, sql, params, loud, caller) end
+
+---Whether the database in mysql_connection_string answers. `off`: there is none.
+---@return 'ready'|'connecting'|'off'
+function SixM.DatabaseState() end
 
 ---SixM v0.6: one record in the server's audit log under this resource's name. False when too many are pending.
 ---@param player number|string

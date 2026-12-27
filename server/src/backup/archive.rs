@@ -243,18 +243,24 @@ impl Writer {
         if self.notes.len() < MAX_NOTES { self.notes.push(n) } else { self.more_notes += 1 }
     }
 
-    /// Copies `from` in as `name`. What can't be read is noted, and the backup goes on.
+    /// Copies `from` in as `name`, a `.cfg` file without the database's address and password. What can't be read is noted, and the backup goes on.
     fn file(&mut self, name: &str, from: &Path) -> Result<(), String> {
         let shown = name.to_string();
         if part_of(name).is_err() || name.len() > MAX_PATH {
             self.note(format!("left out: {shown:?} has a name that isn't kept"));
             return Ok(());
         }
-        let Ok(mut f) = File::open(from) else {
+        let Ok(f) = File::open(from) else {
             self.note(format!("left out: {shown} can't be read"));
             return Ok(());
         };
         let long = f.metadata().is_ok_and(|m| m.len() > 0xF000_0000);
+        let mut f: Box<dyn Read> = Box::new(f);
+        if name.to_ascii_lowercase().ends_with(".cfg") {
+            let mut text = Vec::new();
+            f.take(self.left + 1).read_to_end(&mut text).map_err(|e| format!("can't read {shown}: {e}"))?;
+            f = Box::new(io::Cursor::new(super::database::strip(&text).unwrap_or(text)));
+        }
         if self.files.len() >= MAX_FILES {
             return Err(format!("this server has more than {MAX_FILES} files to back up"));
         }

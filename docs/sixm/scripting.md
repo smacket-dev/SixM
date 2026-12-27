@@ -1075,15 +1075,16 @@ JavaScript and C#.
 Check the model names and coordinates, and the libraries the resource loads.
 
 **Frameworks.** On 2026-12-27 the cores of QBCore (`qb-core` 1.3.0) and ESX (`es_extended` 1.16.3 with `esx_lib`) were run on a
-SixM server with the bot as their player and a stand-in for the database
-([what was run](evidence/2026-12-27-frameworks.md)). Their manifests were changed to `gta6`, and ESX also had a stand-in for `skinchanger`. Not verified in game.
+SixM server with a [MariaDB database](database.md) and the bot as their player: it logged in, its money and job changed, the
+server restarted, and both were still there ([what was run](evidence/2026-12-27-database.md), and
+[before that without a database](evidence/2026-12-27-frameworks.md)). Their manifests were changed to `gta6`. Not verified in game.
 SixM ships none of their code; get them from their own projects, under their licences.
 
 | | QBCore | ESX |
 | --- | --- | --- |
 | Works | Login, money, jobs, metadata, callbacks both ways, usable items, buckets, saving when a player leaves | Login, accounts, jobs, items, callbacks both ways, usable items, notifications' events, saving when a player leaves; `esx_notify`, `esx_textui`, `esx_context`, the menus and `esx_identity` start |
-| Needs a database | Everything it keeps. `oxmysql` is written for Node.js, which SixM's JavaScript isn't, so it needs a resource that offers the same `MySQL` functions over [HTTP](#http) | The same. `esx_multicharacter` also changes tables as it starts, so it wasn't tried further |
-| Needs GTA V content | Vehicle, weapon, gang and job lists with models and places of Los Santos | The same, and `skinchanger`/`esx_skin`: they dress GTA V's freemode characters, whose models GTA VI doesn't have, so a login that waits for a skin never ends without a replacement |
+| Needs from SixM | The stock resource [`oxmysql`](database.md) in place of the original, and `qbcore.sql` loaded | The same with ESX's `legacy.sql`, and the stock resource [`skinchanger`](stock-resources.md#skinchanger) in place of ESX's, without which a login waits forever for GTA V's characters. `esx_multicharacter` wasn't tried |
+| Needs GTA V content | Vehicle, weapon, gang and job lists with models and places of Los Santos | The same, and `esx_skin`, which dresses GTA V's freemode characters |
 | Missing in the game client | Vehicle colours, mods, plates, fuel and damage, street names, camera position, shape tests | The same, and radio, HUD sizes, Discord status, the pause menu and parachute state (these do nothing or say no) |
 
 

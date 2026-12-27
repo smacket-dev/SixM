@@ -10,7 +10,9 @@
 !dotnet
 !resources
 !server
-!site/assets
+# The dashboard shows them.
+!site/assets/bay.jpg
+!site/assets/fonts
 !tools/sixm/Pack-Server.py
 !tools/sixm/sixm-server.example.toml
 **/target

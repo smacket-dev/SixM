@@ -14,6 +14,7 @@ use sixm_lua_client::{ClientScripts, Limits, MockHost};
 const CHAT: &str = include_str!("../../../resources/[sixm]/chat/client.lua");
 const SPAWN: &str = include_str!("../../../resources/[sixm]/spawnmanager/client.lua");
 const MAPS: &str = include_str!("../../../resources/[sixm]/mapmanager/client.lua");
+const SKIN: &str = include_str!("../../../resources/[sixm]/skinchanger/client.lua");
 const VEHICLES: &str = include_str!("../../../resources/[sixm]/vehiclecontrols/client.lua");
 
 fn deliver(c: &mut ClientScripts, name: &str, src: &str) {
@@ -195,6 +196,35 @@ fn mapmanager_hands_map_spawn_points_to_spawnmanager() {
 
 /// The stock vehicle controls: engine, lights and siren of the vehicle the player is in, and /flip only for a
 /// tipped-over vehicle that is close and still.
+/// What ESX waits for at a login: the callback, `modelLoaded`, and the looks back as they were saved.
+#[test]
+fn skinchanger_lets_a_login_finish() {
+    const LOGIN: &str = r#"
+        AddEventHandler('skinchanger:modelLoaded', function() print('model') end)
+        CreateThread(function()
+            local p = promise.new()
+            TriggerEvent('skinchanger:loadSkin', { sex = 1, hair_1 = 5, torso_1 = 3 }, function() p:resolve() end)
+            Citizen.Await(p)
+            local skin = exports.skinchanger:GetSkin()
+            print('loaded', skin.sex, skin.hair_1)
+            TriggerEvent('skinchanger:loadClothes', skin, { hair_1 = 9, torso_1 = 7, sex = 0 })
+            exports.skinchanger:Change('shoes_1', 2)
+            TriggerEvent('skinchanger:getSkin', function(s) print('dressed', s.sex, s.hair_1, s.torso_1, s.shoes_1) end)
+            local looks, most = exports.skinchanger:GetData()
+            print('data', #looks, looks[1].name, looks[1].value, most.sex)
+        end)
+    "#;
+    let (mut c, _host) = setup();
+    let mut t = 0;
+    deliver(&mut c, "skinchanger", SKIN);
+    deliver(&mut c, "login", LOGIN);
+    run(&mut c, &mut t, 500);
+    let log: Vec<String> = c.take_log().into_iter().map(|l| l.replace('\t', " ")).collect();
+    for want in ["[login] model", "[login] loaded 1 5", "[login] dressed 1 5 7 2", "[login] data 1 sex 1 1"] {
+        assert_eq!(log.iter().filter(|l| l.contains(want)).count(), 1, "{want}: {log:#?}");
+    }
+}
+
 #[test]
 fn vehicle_controls_and_flip() {
     use revived_net::proto::{ext_bits, light_bits, veh_class, VehicleExt};

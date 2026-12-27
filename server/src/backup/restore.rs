@@ -17,6 +17,7 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use super::database;
 use super::archive::{self, resources_folder, Contents};
 use super::{private_dir, sync_dir, Kind, Last, Part, Settings, Sources, DIR, KVP_DIR, SCOPE_FILE};
 use crate::admin::{ALLOWLIST_FILE, BANS_FILE};
@@ -258,6 +259,7 @@ fn lay_out(src: &Sources, c: &Contents, config: Option<Config>, part: &Path, par
     if let Some(after) = config.as_ref().or(current.as_ref()) {
         would_not_start(src, c, after, &parts, &unpacked)?;
     }
+    fill_database(src, &unpacked, &parts, current.as_ref(), &mut notes)?;
     // (where it was unpacked, where it goes)
     let mut moves: Vec<(Option<PathBuf>, String)> = Vec::new();
     let mut flat = |folder: &str, files: &[&str], missing_goes: bool| {
@@ -330,6 +332,56 @@ fn lay_out(src: &Sources, c: &Contents, config: Option<Config>, part: &Path, par
     sync_dir(&src.dir);
     let names: Vec<_> = parts.iter().map(|p| p.name()).collect();
     Ok((format!("{file} is checked and ready ({}). It is put in place when the server restarts; the current state is saved first.", names.join(", ")), notes))
+}
+
+/// Every `.cfg` file below `at`, whatever the case of its name. No links.
+fn cfg_files(at: &Path, out: &mut Vec<PathBuf>) {
+    for e in fs::read_dir(at).into_iter().flatten().flatten() {
+        match e.file_type() {
+            Ok(t) if t.is_dir() => cfg_files(&e.path(), out),
+            Ok(t) if t.is_file() && e.file_name().to_string_lossy().to_ascii_lowercase().ends_with(".cfg") => out.push(e.path()),
+            _ => {}
+        }
+    }
+}
+
+/// Backups hold no `mysql_connection_string` ([`database`]): the restored files get the one the server has now.
+fn fill_database(src: &Sources, unpacked: &Path, parts: &[Part], current: Option<&Config>, notes: &mut Vec<String>) -> Result<(), String> {
+    let folder = current.and_then(|c| resources_folder(&src.dir, &c.resources).ok());
+    let of = |p: &Path| fs::read(p).ok().and_then(|t| database::value(&t));
+    // The server's own files: the one it starts with, those beside the config, and those among the resources.
+    let mut live: Vec<PathBuf> = Vec::new();
+    let start = current.filter(|c| !c.server_cfg.is_empty()).map(|c| src.dir.join(&c.server_cfg));
+    for e in fs::read_dir(&src.dir).into_iter().flatten().flatten().filter(|e| e.path().is_file()) {
+        if e.file_name().to_string_lossy().to_ascii_lowercase().ends_with(".cfg") { live.push(e.path()); }
+    }
+    live.sort();
+    live.splice(0..0, start);
+    if let Some(f) = &folder { cfg_files(f, &mut live); }
+    let any = live.iter().find_map(|p| of(p));
+    let (mut marked, mut has) = (false, false);
+    for (part, below, home) in [(Part::Config, "cfg", Some(src.dir.clone())), (Part::Resources, "resources", folder)] {
+        if !parts.contains(&part) { continue; }
+        let base = unpacked.join(below);
+        let mut files = Vec::new();
+        cfg_files(&base, &mut files);
+        for f in files {
+            let Ok(text) = fs::read(&f) else { continue };
+            let same = home.as_ref().zip(f.strip_prefix(&base).ok()).and_then(|(h, rel)| of(&h.join(rel)));
+            has |= database::value(&text).is_some();
+            if database::fill(&text, b"").is_none() { continue; }
+            marked = true;
+            if let Some(full) = same.or_else(|| any.clone()).and_then(|v| database::fill(&text, &v)) {
+                fs::write(&f, full).map_err(|e| format!("can't lay out the restore: {e}"))?;
+            }
+        }
+    }
+    if marked && any.is_none() {
+        notes.push("Backups don't hold mysql_connection_string: set it again in the restored .cfg file.".into());
+    } else if parts.contains(&Part::Config) && !marked && !has && any.is_some() {
+        notes.push("The backup is from before mysql_connection_string was set: copy that line out of your .cfg file now, and add it again after the restore.".into());
+    }
+    Ok(())
 }
 
 fn write_synced(path: &Path, text: &str) -> io::Result<()> {
@@ -535,6 +587,12 @@ fn undo(src: &Sources, stage: &Path, p: &Pending) -> Result<(), String> {
     Ok(())
 }
 
+fn hide_database(file: &Path) {
+    if let Some(text) = fs::read(file).ok().and_then(|t| database::strip(&t)) {
+        let _ = fs::write(file, text);
+    }
+}
+
 /// After the swap: keeps the old files if the backup from before is not complete, else deletes them.
 fn finish(src: &Sources, set: &Settings, now: u64) -> Option<String> {
     let done = done_dir(&src.dir);
@@ -552,6 +610,14 @@ fn finish(src: &Sources, set: &Settings, now: u64) -> Option<String> {
         said = Some(format!("The files from before are also in {DIR}/{name}, because the backup of them is not complete."));
         let mut kept: Vec<_> = fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("replaced-")).map(|e| e.path()).collect();
         kept.sort();
+        // They are among the backups now, so the database's address and password go here too.
+        let moved = dir.join(&name);
+        for e in fs::read_dir(&moved).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())) {
+            hide_database(&e.path());
+        }
+        let mut cfgs = Vec::new();
+        cfg_files(&moved, &mut cfgs);
+        cfgs.iter().for_each(|f| hide_database(f));
         for old in kept.iter().rev().skip(set.keep) {
             let _ = clear(old);
         }

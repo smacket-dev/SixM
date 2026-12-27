@@ -1113,11 +1113,18 @@ fn main() -> ExitCode {
         }
     }
     if let Some(m) = &mut console.resources {
+        // SixM v0.4: scripts hear that everyone leaves, and may save them, before they stop.
+        m.runtime_mut().drop_everyone(if reason.is_empty() { "Server stopping" } else { &reason }, Duration::from_secs(5));
         for e in m.stop_all().events {
             log(format!("resources: {e}"));
         }
+        // SixM v0.4: what scripts saved as they stopped is still on its way to the database.
+        let left = m.runtime_mut().finish_database(Duration::from_secs(10));
         for l in m.runtime_mut().take_log() {
             log(l.to_string());
+        }
+        if left > 0 {
+            log(format!("mysql: {left} database queries were still waiting after 10 s and are lost"));
         }
     }
     if restart_reason.is_some() {
