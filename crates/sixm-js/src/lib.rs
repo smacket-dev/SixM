@@ -15,8 +15,10 @@
 //! - Every resource gets its own QuickJS runtime and context: globals are shared by a resource's
 //!   JavaScript files and by nothing else. Stopping the resource drops both, with every handler, timer
 //!   and export it made.
-//! - There is no `require`, module loader, file, process or network access: only the ECMAScript
-//!   built-ins and the SixM API.
+//! - A server script has `require`, for its resource's own CommonJS modules and SixM's versions of Node.js's
+//!   built-in ones (`node.rs`, `node/`): files only through [`sixm_lua_core::files`], HTTP only through the guard
+//!   `PerformHttpRequest` uses, and no processes, sockets or native add-ons. A client script has none of it: only
+//!   the ECMAScript built-ins and the SixM API.
 //! - Each resource's JavaScript heap may hold at most the resource's memory limit (apart from its Lua side).
 //! - Each entry (a script file, a timer, a handler, an export call, the promise jobs it queues) may run
 //!   for [`Limits::call`] ([`Limits::start`] for files). Past that QuickJS raises an error that
@@ -35,6 +37,8 @@ use rquickjs::context::EvalOptions;
 use rquickjs::function::{Opt, Rest};
 use rquickjs::{qjs, Array, Context, Ctx, Function, Object, Persistent, Runtime, Value};
 use sixm_lua_core::{Called, ConnectingAction, ConnectingScope, Foreign, FuncRef, Host, Limits, Reply, ScriptValue, Side, Source, Vector, MAX_DEPTH, MAX_ENTRIES};
+
+mod node;
 
 const PRELUDE: &str = include_str!("prelude.js");
 const BUDGET_ERROR: &str = "script ran past its time budget and was stopped (await Wait in long loops)";
@@ -137,6 +141,12 @@ struct VectorProtos {
     quat: Persistent<Object<'static>>,
 }
 
+/// Promises that failed with nobody listening, and the text, by the promise's address. Somebody may listen before
+/// the entry ends (`f().catch(...)` where `f` fails at once), so they are reported then.
+type Rejected = Rc<RefCell<Vec<(usize, String)>>>;
+/// At most this many wait; more are reported at once.
+const MAX_REJECTED: usize = 100;
+
 /// One running resource's JavaScript.
 struct JsRes {
     /// Itself, for the functions it hands to scripts.
@@ -159,6 +169,12 @@ struct JsRes {
     deadline: Rc<Cell<Option<Instant>>>,
     tripped: Rc<Cell<bool>>,
     overruns: Rc<Cell<u64>>,
+    /// When the outermost entry that runs now began.
+    entered: Cell<Option<Instant>>,
+    /// The manifest's script that is starting.
+    script: RefCell<Option<String>>,
+    rejected: Rejected,
+    open_files: node::Open,
     /// Bytes the heap holds, and whether an allocation was refused since the outermost entry began.
     heap: Rc<Cell<usize>>,
     oom: Rc<Cell<bool>>,
@@ -200,7 +216,9 @@ impl JsRes {
         let _entered = self.host.enter(&self.name, budget)?;
         let outer = self.deadline.get().is_none();
         if outer {
-            self.deadline.set(Some(Instant::now() + budget));
+            let now = Instant::now();
+            self.entered.set(Some(now));
+            self.deadline.set(Some(now + budget));
             self.tripped.set(false);
             self.oom.set(false);
         }
@@ -232,6 +250,10 @@ impl JsRes {
         };
         if outer {
             self.deadline.set(None);
+            self.entered.set(None);
+            for (_, text) in self.rejected.take() {
+                self.host.log(&self.name, true, format!("unhandled promise rejection: {text}"));
+            }
             self.collect_when_nearly_full();
         }
         Ok(out)
@@ -640,6 +662,10 @@ impl JsRes {
             }
             return Ok(ScriptValue::Table(items));
         }
+        // Bytes (a Buffer) are text to the other languages, as Lua has them.
+        if let Some(b) = v.as_object().and_then(|o| o.as_typed_array::<u8>()) {
+            return node::bytes(v.ctx(), b).map(ScriptValue::Str).map_err(|e| self.describe(v.ctx(), e));
+        }
         if let Some(o) = v.as_object() {
             let mut items = Vec::new();
             for pair in o.props::<String, Value>() {
@@ -951,6 +977,7 @@ impl Foreign for JsRuntime {
         let deadline: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
         let tripped = Rc::new(Cell::new(false));
         let overruns = Rc::new(Cell::new(0u64));
+        let rejected = Rejected::default();
         {
             let (d, t, o) = (deadline.clone(), tripped.clone(), overruns.clone());
             // The time budget. QuickJS asks every few thousand operations (also inside regular
@@ -967,14 +994,26 @@ impl Foreign for JsRuntime {
             })));
         }
         {
-            let (h, name) = (host.clone(), res.to_string());
-            runtime.set_host_promise_rejection_tracker(Some(Box::new(move |_ctx, _promise, reason, handled| {
-                if !handled {
+            let (h, name, rejected) = (host.clone(), res.to_string(), rejected.clone());
+            runtime.set_host_promise_rejection_tracker(Some(Box::new(move |_ctx, promise, reason, handled| {
+                // SAFETY: a promise is an object, whose value holds a pointer. It only tells promises apart here.
+                let at = unsafe { qjs::JS_VALUE_GET_PTR(promise.as_raw()) } as usize;
+                let mut all = rejected.borrow_mut();
+                if handled {
+                    if let Some(i) = all.iter().rposition(|(p, _)| *p == at) {
+                        all.remove(i);
+                    }
+                } else {
                     let text = match reason.as_object().and_then(|o| o.get::<_, String>("message").ok()) {
                         Some(m) => m,
                         None => show(&reason),
                     };
-                    h.log(&name, true, format!("unhandled promise rejection: {text}"));
+                    if all.len() < MAX_REJECTED {
+                        all.push((at, text));
+                    } else {
+                        drop(all);
+                        h.log(&name, true, format!("unhandled promise rejection: {text}"));
+                    }
                 }
             })));
         }
@@ -994,6 +1033,10 @@ impl Foreign for JsRuntime {
             deadline,
             tripped,
             overruns,
+            entered: Cell::new(None),
+            script: RefCell::default(),
+            rejected: rejected.clone(),
+            open_files: RefCell::default(),
             heap,
             oom,
             after_gc: Cell::new(0),
@@ -1007,11 +1050,21 @@ impl Foreign for JsRuntime {
         let side = self.inner.side;
         let setup = r.run(limits.start, |ctx| -> Result<(), String> {
             let n = natives(ctx, &r, side).map_err(|e| r.describe(ctx, e))?;
+            if side == Side::Server {
+                node::natives(ctx, &r).and_then(|f| n.set("node", f)).map_err(|e| r.describe(ctx, e))?;
+            }
             let mut opts = EvalOptions::default();
             opts.strict = false;
             opts.filename = Some("sixm-prelude.js".into());
             let f: Function = ctx.eval_with_options(PRELUDE, opts).map_err(|e| r.describe(ctx, e))?;
-            f.call::<_, ()>((n,)).map_err(|e| r.describe(ctx, e))
+            let shared: Value = f.call((n.clone(),)).map_err(|e| r.describe(ctx, e))?;
+            if side == Side::Server {
+                let mut opts = EvalOptions::default();
+                opts.filename = Some("sixm-require.js".into());
+                let f: Function = ctx.eval_with_options(node::LOADER, opts).map_err(|e| r.describe(ctx, e))?;
+                f.call::<_, ()>((n, shared)).map_err(|e| r.describe(ctx, e))?;
+            }
+            Ok(())
         });
         match setup {
             Ok(Ok(())) => Ok(()),
@@ -1024,12 +1077,14 @@ impl Foreign for JsRuntime {
 
     fn run_file(&self, res: &str, file: &str, text: &[u8]) {
         let Some(r) = self.inner.get(res) else { return };
+        let before = r.script.replace(Some(file.to_string()));
         let out = r.run(self.inner.limits.start, |ctx| {
             let mut opts = EvalOptions::default();
             opts.strict = false;
             opts.filename = Some(sixm_lua_core::chunk_name(res, file));
             ctx.eval_with_options::<(), _>(text.to_vec(), opts).map_err(|e| r.describe(ctx, e))
         });
+        r.script.replace(before);
         if let Err(e) | Ok(Err(e)) = out {
             r.host.log(res, true, format!("{file}: {e}"));
         }

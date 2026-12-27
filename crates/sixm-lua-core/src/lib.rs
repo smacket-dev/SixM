@@ -32,6 +32,9 @@ pub mod json; // SixM v0.5: shared by server and client scripts
 pub mod kvp;
 pub mod latent; // SixM v0.4: latent events' ids, progress and cancelling
 mod debuglib;
+pub mod files; // SixM: server scripts' files
+pub mod folder; // SixM: files inside one folder and nowhere else
+mod luaio; // SixM: Lua's io and os on them
 pub mod dialect;
 mod netref; // SixM v0.4 (protocol 33): functions sent to the other side
 mod refs; // SixM: functions passed between resources
@@ -566,6 +569,8 @@ struct Shared {
     kvp_closed_bytes: Cell<u64>,
     /// SixM v0.4: where each resource's files are, for `LoadResourceFile` and `SaveResourceFile`.
     files: RefCell<BTreeMap<String, FileSource>>,
+    /// SixM: the server scripts' files (files.rs).
+    disk: files::Files,
     /// The runtimes for script files that aren't Lua (JavaScript, C#), by slot.
     foreign: RefCell<Vec<Rc<dyn Foreign>>>,
     /// SixM: this runtime, for function references made inside it.
@@ -1652,27 +1657,21 @@ fn natives(sh: &Rc<Shared>, lua: &Lua, me: &str) -> mlua::Result<Table> {
         Ok(id)
     })?)?;
 
+    // SixM: io, os and GetResourcePath: servers only.
+    if sh.side == Side::Server {
+        let (_, res) = ctx()?;
+        luaio::install(lua, sh, &res)?;
+        let c = ctx.clone();
+        n.set("resource_path", lua.create_function(move |_, name: String| Ok(c()?.0.disk.shown(&name)))?)?;
+    }
+
     // SixM v0.4: LoadResourceFile and SaveResourceFile, inside the named resource's files only.
     let c = ctx.clone();
     n.set("load_file", lua.create_function(move |lua, (resource, path): (String, String)| {
         let (sh, res) = c()?;
         let limit = MAX_RESOURCE_FILE.min((sh.limits.memory / 2) as u64);
         let source = sh.files.borrow().get(&resource).cloned();
-        let read = match source {
-            None => Ok(None),
-            Some(FileSource::Folder(dir)) => sixm_resources::files::read_file(&dir, &path, limit).map_err(|e| e.to_string()),
-            Some(FileSource::Files(map)) => match sixm_resources::files::clean_path(&path) {
-                Err(e) => Err(e.to_string()),
-                Ok(p) => match map.get(&p) {
-                    None => Ok(None),
-                    Some(at) => match std::fs::metadata(at) {
-                        Ok(m) if m.len() > limit => Err(format!("the file takes {} bytes; at most {limit} are allowed", m.len())),
-                        Ok(_) => std::fs::read(at).map(Some).map_err(|e| e.to_string()),
-                        Err(_) => Ok(None),
-                    },
-                },
-            },
-        };
+        let read = files::load(&sh, source, &resource, &path, limit);
         match read {
             Ok(Some(bytes)) => Ok(Value::String(lua.create_string(&bytes)?)),
             Ok(None) => Ok(Value::Nil),
@@ -1693,19 +1692,29 @@ fn natives(sh: &Rc<Shared>, lua: &Lua, me: &str) -> mlua::Result<Table> {
         if sh.side == Side::Client {
             return refuse("files can only be saved by server scripts".into());
         }
-        if resource != res.name {
-            return refuse(format!("a resource may only save into its own folder ({})", res.name));
-        }
-        let Some(FileSource::Folder(dir)) = sh.files.borrow().get(&resource).cloned() else {
+        if sh.disk.shown(&resource).is_none() {
             return refuse("this resource has no folder".into());
-        };
+        }
+        if resource != res.name && !sh.disk.may_write(&res.name, &resource) {
+            return refuse(format!(
+                "a resource may only save into its own folder ({0}), unless the owner allows it: add_filesystem_permission {0} write {resource}",
+                res.name
+            ));
+        }
         let bytes = data.as_bytes();
         let n = match len {
             None | Some(-1) => bytes.len(),
             Some(l) if l >= 0 => (l as usize).min(bytes.len()),
             Some(_) => return refuse("the length must be -1 or at least 0".into()),
         };
-        match sixm_resources::files::write_file(&dir, &path, &bytes[..n], MAX_RESOURCE_FILE) {
+        if n as u64 > MAX_RESOURCE_FILE {
+            return refuse(format!("the file takes {n} bytes; at most {MAX_RESOURCE_FILE} are allowed"));
+        }
+        let rel = match sixm_resources::files::clean_path(&path) {
+            Ok(rel) => rel,
+            Err(e) => return refuse(e.to_string()),
+        };
+        match files::Disk::new(&sh, &res.name).save(&format!("@{resource}/{rel}"), &bytes[..n]) {
             Ok(()) => Ok(true),
             Err(e) => refuse(e.to_string()),
         }
@@ -2598,6 +2607,7 @@ impl Engine {
                 resource_incarnation: Cell::new(0),
                 commands_out: RefCell::default(),
                 kvp_dir: RefCell::default(),
+                disk: files::Files::default(),
                 kvp: RefCell::default(),
                 last_kvp_flush: Cell::new(0),
                 kvp_closed_bytes: Cell::new(0),
@@ -3336,7 +3346,9 @@ impl Engine {
         if self.sh.side == Side::Server && self.sh.trigger("onResourceStarting", Args::Copied(vec![ScriptValue::str(&r.name)]), From::Server, false).unwrap_or(false) {
             return Err("a script canceled its start (onResourceStarting)".into());
         }
-        let folder = FileSource::Folder(self.sh.root.join(&r.path));
+        let dir = self.sh.root.join(&r.path);
+        self.sh.disk.mount(&r.name, &dir);
+        let folder = FileSource::Folder(dir);
         let before = self.sh.files.borrow_mut().insert(r.name.clone(), folder);
         let started = self.start_with_metadata(&r.name, sources, metadata, &exports);
         if started.is_err() {

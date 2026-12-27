@@ -76,7 +76,8 @@ fn write(json: &Json, most: usize, indent: bool) -> Result<Vec<u8>> {
 /// The resource's memory limit, for values built outside its Lua state.
 pub(crate) struct MemoryLimit(pub(crate) std::rc::Rc<std::cell::Cell<usize>>);
 
-fn memory_left(lua: &Lua) -> usize {
+/// Bytes the resource's Lua may still take.
+pub(crate) fn memory_left(lua: &Lua) -> usize {
     lua.app_data_ref::<MemoryLimit>().map_or(usize::MAX, |m| m.0.get().saturating_sub(lua.used_memory()))
 }
 

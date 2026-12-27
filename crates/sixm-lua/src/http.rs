@@ -41,11 +41,14 @@ pub(crate) struct Http {
     /// Requests handed to a handler that hasn't answered yet.
     pending: BTreeMap<u64, Pending>,
     next_in: u64,
+    /// Requests whose text stands for bytes, one character each: Node.js's `http` for JavaScript, whose strings are
+    /// no bytes. Their answers come the same way, whatever the status.
+    raw: BTreeMap<u64, String>,
 }
 
 impl Default for Http {
     fn default() -> Self {
-        Self { client: Client::default(), handlers: BTreeSet::new(), pending: BTreeMap::new(), next_in: 0 }
+        Self { client: Client::default(), handlers: BTreeSet::new(), pending: BTreeMap::new(), next_in: 0, raw: BTreeMap::new() }
     }
 }
 
@@ -96,6 +99,7 @@ impl Http {
     pub fn stop(&mut self, resource: &str) {
         self.client.forget(resource);
         self.handlers.remove(resource);
+        self.raw.retain(|_, owner| owner != resource);
         let ids: Vec<u64> = self.pending.iter().filter(|(_, p)| p.resource == resource).map(|(id, _)| *id).collect();
         for id in ids {
             if let Some(p) = self.pending.remove(&id) {
@@ -147,7 +151,7 @@ pub(crate) fn install(n: &Table, lua: &Lua, side: Weak<ServerSide>, res: &ResHan
         }
     };
 
-    // http_request{ url=, method=, data=, headers=, followLocation=, timeout= } -> id. Every id gets
+    // http_request{ url=, method=, data=, headers=, followLocation=, timeout=, raw= } -> id. Every id gets
     // exactly one RESPONSE_EVENT, unless the resource stops first.
     let c = ctx.clone();
     n.set("http_request", lua.create_function(move |_, t: Table| {
@@ -155,7 +159,8 @@ pub(crate) fn install(n: &Table, lua: &Lua, side: Weak<ServerSide>, res: &ResHan
         let url: String = t.get("url").map_err(|_| lua_err("PerformHttpRequest: the URL must be a string"))?;
         let method: Option<String> = t.get("method")?;
         let data: Option<mlua::LuaString> = t.get("data")?;
-        let body = data.map(|d| d.as_bytes().to_vec()).unwrap_or_default();
+        let raw = t.get::<Option<bool>>("raw")?.unwrap_or(false);
+        let body = data.map(|d| if raw { d.to_string_lossy().chars().map(|c| c as u8).collect() } else { d.as_bytes().to_vec() }).unwrap_or_default();
         if body.len() > sixm_http::MAX_REQUEST_BODY {
             return Err(lua_err(format!("PerformHttpRequest: the data is over {} bytes", sixm_http::MAX_REQUEST_BODY)));
         }
@@ -164,7 +169,11 @@ pub(crate) fn install(n: &Table, lua: &Lua, side: Weak<ServerSide>, res: &ResHan
         let timeout: Option<f64> = t.get("timeout")?;
         let timeout = timeout.filter(|ms| ms.is_finite() && *ms > 0.0).map(|ms| Duration::from_millis(ms as u64));
         let req = Request { url, method: method.unwrap_or_default(), body, headers, follow: follow.unwrap_or(true), timeout };
-        let id = side.http.borrow_mut().client.submit(res.name(), req);
+        let mut http = side.http.borrow_mut();
+        let id = http.client.submit(res.name(), req);
+        if raw {
+            http.raw.insert(id, res.name().to_string());
+        }
         Ok(id as i64)
     })?)?;
 
@@ -233,6 +242,13 @@ pub(crate) fn response_args(id: u64, r: Response) -> Vec<ScriptValue> {
     vec![ScriptValue::Int(id as i64), ScriptValue::Int(i64::from(r.status)), body, headers_value(&r.headers), error]
 }
 
+/// The same for a `raw` request: the body always comes as the body, one character for each byte.
+fn raw_args(id: u64, r: Response) -> Vec<ScriptValue> {
+    let body: String = r.body.iter().map(|b| *b as char).collect();
+    let error = r.error.as_deref().map_or(ScriptValue::Nil, ScriptValue::str);
+    vec![ScriptValue::Int(id as i64), ScriptValue::Int(i64::from(r.status)), ScriptValue::str(&body), headers_value(&r.headers), error]
+}
+
 /// Delivers finished requests to their resources and gives up on handlers that never answered.
 pub(crate) fn pump(side: &ServerSide, engine: &mut Engine) {
     let done = {
@@ -243,7 +259,9 @@ pub(crate) fn pump(side: &ServerSide, engine: &mut Engine) {
         h.client.poll()
     };
     for d in done {
-        engine.trigger_event_in(&d.owner, RESPONSE_EVENT, response_args(d.id, d.response));
+        let raw = side.http.borrow_mut().raw.remove(&d.id).is_some();
+        let args = if raw { raw_args(d.id, d.response) } else { response_args(d.id, d.response) };
+        engine.trigger_event_in(&d.owner, RESPONSE_EVENT, args);
     }
 }
 

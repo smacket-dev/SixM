@@ -2011,6 +2011,8 @@ fn boot_console(cfg: &mut Config, commands: &[Vec<String>], saved: &mut SavedEnt
         let root = std::path::Path::new(&cfg.resources);
         let mut rt = LuaRuntime::new(root, Limits::default());
         rt.set_kvp_dir(Some(std::path::PathBuf::from(KVP_DIR)));
+        // SixM: the working folder holds the server's keys, config and saves (docs/sixm/files.md).
+        rt.engine().protect_files([".", &cfg.server_cfg].into_iter().filter(|p| !p.is_empty()).map(Into::into).collect());
         // SixM: entities scripts saved, before server.cfg starts their resources.
         let (kept, lines) = SavedEntities::open(std::path::Path::new(KVP_DIR));
         lines.into_iter().for_each(log);
