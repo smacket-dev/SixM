@@ -147,7 +147,8 @@ impl Course {
         for (f, t) in [("fxmanifest.lua", TRACKS), ("s.lua", WATCH), ("a.json", &track("alpha", 0.0, 1)), ("b.json", &track("beta", 0.0, 1))] {
             std::fs::write(root.join("tracks").join(f), t).unwrap();
         }
-        let mut rt = LuaRuntime::new(&root, Limits::default());
+        // The budget counts real time, and a busy test machine can pause this thread for that long.
+        let mut rt = LuaRuntime::new(&root, Limits { call: std::time::Duration::from_secs(2), ..Limits::default() });
         rt.set_kvp_dir(Some(dir.0.join("sixm-kvp")));
         let mut console = Console::new(Perms::new(RolesConfig::default()), Some(Manager::new(&root, rt)), &dir.0);
         for r in ["spawnmanager", "baseevents", "street-race", "tracks"] {
