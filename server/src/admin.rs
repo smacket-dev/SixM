@@ -13,7 +13,7 @@
 //! The server reads no clock: [`Access`] does, through a replaceable clock (Unix seconds), so
 //! tests can move time.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -80,6 +80,8 @@ pub struct Request {
     pub at: u64,
     /// A moderator said no: the player hears that until the request is over.
     pub refused: bool,
+    /// Where it came from, never stored.
+    from: Option<IpAddr>,
 }
 
 /// `2 d 3 h`, `5 h 10 m`, `4 m`, `under a minute`.
@@ -175,8 +177,6 @@ pub struct Access {
     /// Who asked to be on the allowlist, oldest first.
     requests: Vec<Request>,
     requests_file: Option<PathBuf>,
-    /// How many each address made.
-    asked: BTreeMap<IpAddr, usize>,
     /// Those made since [`Access::take_new_requests`].
     new_requests: Vec<Request>,
     clock: Box<dyn Fn() -> u64 + Send>,
@@ -185,7 +185,7 @@ pub struct Access {
 impl Default for Access {
     /// No files: everything lasts until the server stops.
     fn default() -> Self {
-        Self { bans: Vec::new(), allowed: BTreeSet::new(), allowlist_on: false, hosts: Default::default(), bans_file: None, allow_file: None, requests: Vec::new(), requests_file: None, asked: BTreeMap::new(), new_requests: Vec::new(), clock: Box::new(system_clock) }
+        Self { bans: Vec::new(), allowed: BTreeSet::new(), allowlist_on: false, hosts: Default::default(), bans_file: None, allow_file: None, requests: Vec::new(), requests_file: None, new_requests: Vec::new(), clock: Box::new(system_clock) }
     }
 }
 
@@ -237,7 +237,7 @@ impl Access {
             let [code, identifier, at, state, name] = f[..] else { continue };
             let (Ok(identifier), Ok(at)) = (parse_identifier(identifier), at.parse()) else { continue };
             if self.requests.len() < MAX_REQUESTS {
-                self.requests.push(Request { code: code.into(), identifier, name: clean_to(name, 64), at, refused: state == "refused" });
+                self.requests.push(Request { code: code.into(), identifier, name: clean_to(name, 64), at, refused: state == "refused", from: None });
             }
         }
         self.requests_file = Some(file);
@@ -286,15 +286,8 @@ impl Access {
             return Err(if r.refused { format!("{why}. Your request was refused") } else { r.ask() });
         }
         let from = identifiers.iter().find_map(|i| i.strip_prefix("ip:")?.parse().ok()).map(site);
-        if self.requests.len() >= MAX_REQUESTS || from.is_some_and(|a| self.asked.get(&a).is_some_and(|n| *n >= MAX_REQUESTS_PER_ADDRESS)) {
+        if self.requests.len() >= MAX_REQUESTS || from.is_some() && self.requests.iter().filter(|r| r.from == from).count() >= MAX_REQUESTS_PER_ADDRESS {
             return Err(why);
-        }
-        if let Some(a) = from {
-            // Bounded: past this many addresses the counts start over.
-            if self.asked.len() >= 10 * MAX_REQUESTS {
-                self.asked.clear();
-            }
-            *self.asked.entry(a).or_default() += 1;
         }
         let code = loop {
             let c = format!("R{}", crate::records::random_code(5));
@@ -302,7 +295,7 @@ impl Access {
                 break c;
             }
         };
-        let r = Request { code, identifier, name: clean_to(name, 64), at: now, refused: false };
+        let r = Request { code, identifier, name: clean_to(name, 64), at: now, refused: false, from };
         let ask = r.ask();
         self.requests.push(r.clone());
         self.new_requests.push(r);
@@ -649,6 +642,11 @@ mod tests {
         assert_eq!(given(&mut a, &|_| "25.9.9.9".into()), MAX_REQUESTS_PER_ADDRESS);
         a.requests.clear();
         assert_eq!(given(&mut a, &|n| format!("2001:db8:1:2::{n}")), MAX_REQUESTS_PER_ADDRESS, "a home's IPv6 network is one");
+        // An answered one makes place for the next from there.
+        assert!(a.check_join(&from(130, "2001:db8:1:2::9"), "Gil").is_err_and(|e| !e.contains("this code")));
+        let code = a.requests().next().unwrap().code.clone();
+        a.answer(&code, true).unwrap();
+        assert!(a.check_join(&from(130, "2001:db8:1:2::9"), "Gil").unwrap_err().contains("this code"));
         // Whoever is put on the list by hand no longer asks.
         let n = a.requests().count();
         let first = a.requests().next().unwrap().identifier.clone();

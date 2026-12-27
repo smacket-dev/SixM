@@ -129,7 +129,7 @@ pub fn run_job<R: Runtime>(console: &mut Console<R>, job: &Job) -> Result<Vec<St
     if crate::console::tokenize(&job.line).is_ok_and(|w| console.sets_bare(&w)) {
         authorize(console.perms.acl(), &job.operator, job.role, "command.set")?;
     }
-    Ok(console.run(Source::Dashboard(&job.operator), &job.line))
+    Ok(console.run(Source::Dashboard(&job.operator, job.role), &job.line))
 }
 
 /// What became of a [`Job`].
@@ -804,6 +804,10 @@ impl Dashboard {
                 let word = line.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
                 if !word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.' || b == b':') {
                     return Response::error(400, "a console line starts with a command or convar name");
+                }
+                // Typing into the console is for who has it, even a command that a page would run for them.
+                if let Err(r) = self.allow(&s, "dashboard.console", "console") {
+                    return r;
                 }
                 // What a part of a command needs, too: `player delete` is more than `player show`.
                 let object = tokenize(line).map_or_else(|_| format!("command.{word}"), |w| ace_object(&w));

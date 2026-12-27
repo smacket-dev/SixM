@@ -341,17 +341,22 @@ RegisterNetEvent('adminmenu:players', function()
     TriggerClientEvent('adminmenu:players', src, players())
 end)
 
--- What the Records page shows: who a search finds and, for those who may answer them, who asks for the allowlist.
+-- What the Records page asks for can be larger than an ordinary event may be.
+local FULL_SPEED = 1000000 -- bytes per second
+
+-- What the Records page shows: who a search finds and, for those who may answer them, who asks for the allowlist (the 50
+-- who asked first).
 local function records(src, query)
-    TriggerClientEvent('adminmenu:records', src, {
-        query = query,
-        players = SixM.FindPlayers(query, 50),
-        requests = allowed(src, 'allowlist') and SixM.GetAllowlistRequests() or {},
-    })
+    local requests = {}
+    for i, r in ipairs(allowed(src, 'allowlist') and SixM.GetAllowlistRequests() or {}) do
+        if i > 50 then break end
+        requests[i] = r
+    end
+    TriggerLatentClientEvent('adminmenu:records', src, FULL_SPEED, { query = query, players = SixM.FindPlayers(query, 50), requests = requests })
 end
 
 local function record(src, key)
-    TriggerClientEvent('adminmenu:record', src, SixM.GetPlayerRecord(key) or { identifier = key, gone = true })
+    TriggerLatentClientEvent('adminmenu:record', src, FULL_SPEED, SixM.GetPlayerRecord(key) or { identifier = key, gone = true })
 end
 
 local function mayRead(src, action, detail)

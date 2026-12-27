@@ -116,7 +116,7 @@ fn a_screenshot_reaches_the_dashboard_folder_with_a_notice_and_an_audit_trail() 
     let ann = r.join("Ann", None);
     let id = r.id(ann);
     assert_eq!(
-        r.console.run(Source::Dashboard("kim"), &format!("screenshot {id} \"wall hack\"")),
+        r.console.run(Source::Dashboard("kim", revived_server::dashboard::auth::Role::Moderator), &format!("screenshot {id} \"wall hack\"")),
         [format!("Asking #{id} \"Ann\" for a screenshot; it will be in screenshots/ and on the dashboard.")]
     );
     r.run(20);

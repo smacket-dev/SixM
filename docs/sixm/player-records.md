@@ -17,7 +17,7 @@ Someone who changes their name keeps their record, and someone who takes another
 | `player show <player>` | One player and their history. |
 | `player note <player> <text>` | A note for moderators. The player doesn't see it. |
 | `player warn <player> <reason>` | A warning the player must confirm, now or at their next visit. |
-| `player undo <entry>` | Takes back a note, warning, kick or ban by its code (`W-7K3F9Q`). The entry stays, marked with who undid it. Undoing a ban lifts it. |
+| `player undo <entry>` | Takes back a note, warning, kick or ban by its code (`W-7K3F9Q`). The entry stays, marked with who undid it. Undoing a ban in force lifts it. |
 | `player export <player>` | Writes everything on record to `exports/` in the server's folder, as JSON. |
 | `player delete <player>` | Deletes the record. A ban stays in the ban list. |
 | `allowlist requests` | Who asks for a place on the allowlist. |
@@ -70,7 +70,7 @@ With the [allowlist](admin.md#the-allowlist) on, a player who isn't on it is ref
 accepts or refuses it in the dashboard (History), the admin menu (Records) or the console. The player then joins as usual.
 
 - Trying again gives the same code. A request ends after seven days. A refused player gets no new code until then.
-- One address can have five open requests, and the server 1,000. Beyond that players are refused without a code. The
+- One address can have five requests at a time, and the server 1,000. Beyond that players are refused without a code. The
   addresses are counted in memory and never stored.
 - Requests are kept in `sixm-allowlist-requests.txt` in the server's folder.
 
@@ -82,7 +82,7 @@ player_records_days = 365  # delete a record this many days after the player's l
 ```
 
 - **Kept:** the identifier, the last 20 names, first and last visit, visits, time played, and up to 200 history entries (the oldest go
-  first, but not a warning that waits or a ban in force).
+  first, but a warning that waits or a ban in force only when there is nothing else).
 - **Never kept:** IP addresses. An address is only in the ban list, for a ban you made on it, and shown only with
   `players.ip`. A ban on an address appears in the record without the address.
 - **Off:** with `player_records = false` nothing is written, and a player is forgotten when they leave. Notes and warnings work only
@@ -90,6 +90,7 @@ player_records_days = 365  # delete a record this many days after the player's l
 - **Export and delete:** for a player who asks what you know about them, or wants it gone. Deleting also removes it from the
   file on the disk. It does not change the audit log, the server's log, an earlier export or a [backup](backups.md), which can
   still name the player.
+- Old records are looked for once an hour, starting ten minutes after the server starts or its clock changes.
 - A record with a ban in force stays until the ban ends, whatever its age.
 
 You decide what you keep about your players, and local law may ask you to tell them.
@@ -101,7 +102,7 @@ A change is written within moments, in the background. If the server or the comp
 reads everything up to that write. At most the newest change is lost, and at most five minutes of time played.
 
 It holds up to 100,000 players or 14 MiB. When it is full, the player who was away longest and has no history
-makes room.
+makes room. When everyone has a history, new players aren't stored, and the server's log says so.
 
 Measured with 50,000 players on a cloud Linux machine (release build, 2026-12-27): 65 ms to open the file (4.4 MiB), at most 6 ms for a
 search, and a warning is on the disk within a millisecond.

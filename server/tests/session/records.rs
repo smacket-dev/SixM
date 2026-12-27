@@ -425,3 +425,20 @@ fn who_is_not_on_the_allowlist_gets_a_code_that_a_moderator_answers() {
     assert!(h.w.clients[bea].link.player_id().is_some());
     assert!(h.w.clients[ari].link.player_id().is_none());
 }
+
+/// Undoing a ban that is over, or was replaced, leaves the one in force alone.
+#[test]
+fn undoing_an_old_ban_keeps_the_newer_one() {
+    let dir = Folder::new("oldban");
+    let clock = clock();
+    let mut h = Host::boot(&dir.0, &clock, &[]);
+    h.add("Ari");
+    h.run(1000);
+    h.console(&format!("ban {} 1h first", sixm("Ari")));
+    clock.fetch_add(7200, Ordering::Relaxed);
+    h.console(&format!("ban {} perm second", sixm("Ari")));
+    let old = h.record("Ari").actions[0].id.clone();
+    let said = h.console(&format!("player undo {old}"));
+    assert!(said.starts_with("Undid") && !said.contains("lifted"), "{said}");
+    assert_eq!(h.console.access.lock().unwrap().bans().count(), 1);
+}

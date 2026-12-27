@@ -131,7 +131,7 @@
     }
     const WHAT = { note: 'Note', warn: 'Warning', kick: 'Kick', ban: 'Ban' };
     const history = el('ol', { class: 'history' }, ...[...list(p.actions)].reverse().map((a) => {
-      const undo = el('button', { type: 'button', class: 'ghost', text: a.type === 'ban' ? 'Lift' : 'Undo', onclick: () => ask('undo', { id: 0, name: a.id }) });
+      const undo = el('button', { type: 'button', class: 'ghost', text: a.type === 'ban' && a.state !== 'over' ? 'Lift' : 'Undo', onclick: () => ask('undo', { id: 0, name: a.id }) });
       undo.disabled = !state.rights.undo || (a.type === 'ban' && !state.rights.ban);
       return el('li', { class: `${a.type}${a.revoked ? ' revoked' : ''}` },
         el('div', { class: 'what' }, el('b', { text: WHAT[a.type] || a.type }),

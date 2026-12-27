@@ -476,7 +476,6 @@ impl ClientScripts {
         std::mem::take(&mut self.uploads)
     }
 
-    /// A runtime-owned event to the server.
     /// SixM v0.6: the moderator's warning to show, and how far the key that confirms it has been held, 0..1.
     pub fn warning(&self) -> Option<(&warning::Warning, f32)> {
         self.warnings.shown()
@@ -494,6 +493,7 @@ impl ClientScripts {
         self.internal_to_server(warning::WARNING_READ_EVENT, &[Arg::Str(id.into_bytes())]);
     }
 
+    /// A runtime-owned event to the server.
     fn internal_to_server(&mut self, name: &str, args: &[Arg]) {
         self.side.server_events.borrow_mut().push(("sixm".into(), name.to_string(), pack(args), NetOut::default()));
     }

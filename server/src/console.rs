@@ -36,7 +36,7 @@ pub enum Source<'a> {
     Player(u8, &'a str),
     /// SixM v0.6: a dashboard operator's name. The dashboard checked the operator's role and ACE before
     /// passing the line on ([`crate::dashboard::run_job`]); the line then runs with the console's reach.
-    Dashboard(&'a str),
+    Dashboard(&'a str, crate::dashboard::auth::Role),
     /// SixM: a resource's `ExecuteCommand`, with its name: the console's reach, except what only the operator may set
     /// ([`operator_only`]), and only for commands the operator let that resource run: it needs `command.<name>` on
     /// its principal `resource.<name>`, also in files it runs with `exec`.
@@ -708,7 +708,7 @@ impl<R: Runtime> Console<R> {
         }
         if script.is_some() {
             let source = match src {
-                Source::Console | Source::Dashboard(_) | Source::Script(_) | Source::Rcon => 0,
+                Source::Console | Source::Dashboard(..) | Source::Script(_) | Source::Rcon => 0,
                 Source::Player(id, _) => u32::from(id),
             };
             let m = self.resources.as_mut().expect("script commands come from resources");
@@ -917,7 +917,7 @@ impl<R: Runtime> Console<R> {
             Source::Rcon => "remote console".to_string(),
             Source::Script(resource) => self.author.clone().unwrap_or_else(|| format!("resource {resource}")),
             Source::Player(_, name) => name.to_string(),
-            Source::Dashboard(op) => format!("{op} (dashboard)"),
+            Source::Dashboard(op, _) => format!("{op} (dashboard)"),
         };
         if word == "player" {
             return self.player_command(src, &by, args);
@@ -1074,7 +1074,7 @@ impl<R: Runtime> Console<R> {
                 let all: Vec<&str> = access.allowed().collect();
                 let state = if access.allowlist_on { "on" } else { "off (set sv_allowlist true to use it)" };
                 let mut out = vec![format!("allowlist {state}, {} entries", all.len())];
-                out.extend(all.iter().take(MAX_LIST).map(|s| s.to_string()));
+                out.extend(all.iter().take(MAX_LIST).map(|s| shown_identifier(s, see_addresses).to_string()));
                 if all.len() > MAX_LIST {
                     out.push(format!("and {} more (see {})", all.len() - MAX_LIST, admin::ALLOWLIST_FILE));
                 }
@@ -1092,8 +1092,7 @@ impl<R: Runtime> Console<R> {
             Source::Rcon => false,
             Source::Player(_, name) => self.perms.ace_allowed(name, SEE_ADDRESSES),
             Source::Script(resource) => self.perms.resource_allowed(resource, SEE_ADDRESSES),
-            // Only a host has the live console; the pages check for themselves.
-            Source::Dashboard(op) => self.perms.acl().allowed(&[&format!("operator.{op}"), "group.dashboard_host"], SEE_ADDRESSES),
+            Source::Dashboard(op, role) => crate::dashboard::authorize(self.perms.acl(), op, role, SEE_ADDRESSES).is_ok(),
         }
     }
 
@@ -1196,20 +1195,24 @@ impl<R: Runtime> Console<R> {
     fn undo(&mut self, src: Source, by: &str, action: &str) -> Result<Vec<String>, String> {
         let (who, a) = self.records().of_action(action).map(|(w, a)| (w, a.clone())).ok_or_else(|| format!("there is no action {action}"))?;
         let mut out = Vec::new();
-        if a.kind == Act::Ban && a.undone.is_none() {
+        // One that is over is no longer in the ban list, but a newer one of the same player may be.
+        if a.kind == Act::Ban && a.in_force(self.records().now()) {
             const UNBAN: &str = "command.unban";
             let may = match src {
                 Source::Player(_, name) => self.perms.ace_allowed(name, UNBAN),
                 Source::Script(resource) => self.perms.resource_allowed(resource, UNBAN),
-                // [`crate::dashboard`] asks for it too.
-                Source::Console | Source::Rcon | Source::Dashboard(_) => true,
+                Source::Dashboard(op, role) => crate::dashboard::authorize(self.perms.acl(), op, role, UNBAN).is_ok(),
+                Source::Console | Source::Rcon => true,
             };
             if !may {
                 return Err(format!("{} is a ban: lifting it needs {UNBAN}", a.id));
             }
             let mut access = self.access.lock().map_err(|_| "the ban list is unavailable")?;
-            let ban = access.bans().find(|b| if a.address { b.identifier.starts_with("ip:") && b.at == a.at && b.by == a.by } else { b.identifier == who.to_string() }).cloned();
-            if let Some(b) = ban {
+            let its: Vec<_> = access.bans().filter(|b| if a.address { a.is_address_ban(b) } else { b.identifier == who.to_string() }).cloned().collect();
+            if its.len() > 1 {
+                return Err(format!("{} could be any of {} address bans made at once: lift the right one with unban", a.id, its.len()));
+            }
+            if let Some(b) = its.first() {
                 out.extend(access.unban(&b.identifier)?.1.map(|w| format!("Error: {w}")));
                 out.push("The ban is lifted.".into());
             }

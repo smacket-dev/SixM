@@ -11,7 +11,7 @@ use revived_net::proto::{flags, BagId};
 use revived_server::config::perms::{Perms, Role, RolesConfig};
 use revived_server::console::{Console, Source};
 use revived_server::dashboard::audit::{Audit, Outcome, SharedAudit};
-use revived_server::records::{Records, Settings};
+use revived_server::records::{Records, Settings, Who};
 use revived_server::scripting::Scripting;
 use revived_server::LogLine;
 use sixm_lua::{Limits, LuaRuntime};
@@ -425,6 +425,15 @@ fn moderators_work_with_records_and_players_do_not() {
     assert_eq!(of("author"), vec![s("Mo (adminmenu)"); 3]);
     let Arg::Str(ban) = of("id").pop().unwrap() else { panic!() };
     let ban = String::from_utf8(ban).unwrap();
+
+    // A long history is more than one ordinary event carries.
+    for n in 0..100 {
+        h.console.records.lock().unwrap().note(Who::parse(&key).unwrap(), "Mo", &format!("{n} {}", "x".repeat(490))).unwrap();
+    }
+    h.w.clients[MO].link.trigger_server_event("adminmenu:show", &[s(&key)]).unwrap();
+    h.run(100);
+    let record = events(&h.w.clients[MO], "adminmenu:record").pop().unwrap();
+    assert_eq!(len(field(&record[0], "actions")), 103);
 
     // Who may undo but not ban can't lift one.
     h.console.run(Source::Console, "add_ace group.moderator adminmenu.ban deny");

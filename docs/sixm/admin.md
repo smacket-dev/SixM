@@ -51,7 +51,7 @@ add_ace group.mod command.banlist allow
 ```
 
 `add_ace group.admin command allow` covers all of them. Deny wins as everywhere. Players see
-`status` without addresses, and `banlist` shows `ip:<hidden>` to who doesn't hold `players.ip`. The log names who kicked or banned (`banned by Kim`).
+`status` without addresses, and `banlist` and `allowlist list` show `ip:<hidden>` to who doesn't hold `players.ip`. The log names who kicked or banned (`banned by Kim`).
 
 ## What a removed player sees
 

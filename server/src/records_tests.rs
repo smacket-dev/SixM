@@ -256,12 +256,13 @@ fn records_go_after_their_time_unless_a_ban_is_in_force() {
     assert_eq!(kept(&r), [1, 2, 3, 4]);
     t.fetch_add(2 * DAY, Ordering::Relaxed);
     r.tick();
+    assert_eq!(kept(&r), [1, 2, 3, 4], "the clock may have jumped by mistake");
+    pass(&mut r, &t, SETTLE_S);
     assert_eq!(kept(&r), [2, 4], "the permanent ban, and one who is still here");
     assert!(r.take_log().iter().any(|l| l.contains("2 deleted, 30 days")));
     // Lifted, it goes at the next look.
     r.lifted(&ban(2, None, 0), "Ada", true);
-    t.fetch_add(SWEEP_EVERY_S, Ordering::Relaxed);
-    r.tick();
+    pass(&mut r, &t, SWEEP_EVERY_S);
     r.finish();
     let bytes = std::fs::read(d.join(FILE)).unwrap();
     assert!(!bytes.windows(20).any(|w| w == who(1).0), "gone from the file, not only from its index");
@@ -343,4 +344,21 @@ fn a_history_keeps_its_newest_and_what_still_counts() {
     assert!(r.of_action(&old).is_none());
     let w = [r.get(who(1)).unwrap().encode().len()];
     assert!(w[0] < LIMITS.value);
+}
+
+/// Nobody can make room: who is in the file stays up to date, and who is new isn't stored.
+#[test]
+fn a_full_store_still_saves_what_happens_to_players_it_has() {
+    let (d, t) = (dir("full"), clock(5_000));
+    let mut r = open(&d, 0, &t);
+    r.joined(1, "Ari", &ids(1));
+    r.note(who(1), "Mo", "x").unwrap();
+    r.bytes = MAX_BYTES;
+    r.warn(who(1), "Mo", "no ramming").unwrap();
+    r.joined(2, "Bea", &ids(2));
+    assert!(r.take_log().iter().any(|l| l.contains("full, and every player has a history")));
+    r.finish();
+    let r = open(&d, 0, &t);
+    assert_eq!(r.get(who(1)).unwrap().count(Kind::Warn), 1);
+    assert_eq!(r.len(), 1);
 }

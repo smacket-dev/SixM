@@ -48,6 +48,8 @@ pub const MAX_FOUND: usize = 200;
 const PLAY_EVERY_S: u64 = 300;
 /// How often records past their time are looked for.
 const SWEEP_EVERY_S: u64 = 3600;
+/// How long after a start or a clock change the first look for old records is.
+const SETTLE_S: u64 = 600;
 /// A warning that isn't confirmed is sent again this often: the player's game may have restarted.
 const REMIND_S: u64 = 30;
 
@@ -153,6 +155,11 @@ impl Action {
     /// A ban that keeps the player out at `now`.
     pub fn in_force(&self, now: u64) -> bool {
         self.kind == Kind::Ban && self.undone.is_none() && self.until.is_none_or(|u| now < u)
+    }
+
+    /// `ban` is the one on an address that this entry is about.
+    pub fn is_address_ban(&self, ban: &Ban) -> bool {
+        self.address && ban.identifier.starts_with("ip:") && (self.at, self.until, &self.by, &self.reason) == (ban.at, ban.until, &ban.by, &ban.reason)
     }
 
     /// `confirmed`, `not confirmed yet`, `ends in 2 d 3 h`, `undone by kim`; empty when there is nothing to say.
@@ -288,6 +295,8 @@ struct Entry {
     search: String,
     /// Bytes it takes in the store.
     size: usize,
+    /// The store has it.
+    stored: bool,
 }
 
 struct Online {
@@ -409,7 +418,7 @@ impl Records {
             match read {
                 Some((who, player, _)) => {
                     me.actions.extend(player.actions.iter().map(|a| (a.id.clone(), who)));
-                    me.players.insert(who, Entry { search: search_text(&player), player, size });
+                    me.players.insert(who, Entry { search: search_text(&player), player, size, stored: true });
                 }
                 None => {
                     me.foreign.insert(key.clone(), size);
@@ -464,7 +473,7 @@ impl Records {
             self.left(id);
         }
         let now = self.now();
-        let e = self.players.entry(who).or_insert_with(|| Entry { player: Player { first: now, ..Player::default() }, search: String::new(), size: 0 });
+        let e = self.players.entry(who).or_insert_with(|| Entry { player: Player { first: now, ..Player::default() }, search: String::new(), size: 0, stored: false });
         let p = &mut e.player;
         p.last = now;
         p.visits = p.visits.saturating_add(1);
@@ -649,7 +658,7 @@ impl Records {
     pub fn lifted(&mut self, ban: &Ban, by: &str, tell: bool) {
         let now = self.now();
         let one = Who::parse(&ban.identifier);
-        let its = |a: &&Action| a.in_force(now) && if one.is_some() { !a.address } else { a.address && a.at == ban.at && a.by == ban.by };
+        let its = |a: &&Action| a.in_force(now) && if one.is_some() { !a.address } else { a.is_address_ban(ban) };
         let of = |who: Who, p: &Player| p.actions.iter().filter(its).map(|a| (who, a.id.clone())).collect::<Vec<_>>();
         let found: Vec<(Who, String)> = match one {
             Some(who) => self.get(who).map(|p| of(who, p)).unwrap_or_default(),
@@ -823,6 +832,11 @@ impl Records {
             self.play(id);
             self.save(who);
         }
+        // Not with a clock that just jumped or a server that just started: a wrong one is usually set right soon.
+        if passed > 60 {
+            self.next_sweep = now + SETTLE_S;
+        }
+        self.next_sweep = self.next_sweep.min(now + SWEEP_EVERY_S);
         if now >= self.next_sweep {
             self.next_sweep = now + SWEEP_EVERY_S;
             self.sweep(now);
@@ -872,19 +886,25 @@ impl Records {
         let bytes = e.player.encode();
         let size = entry_size(who.0.len(), bytes.len());
         self.bytes = self.bytes - std::mem::replace(&mut e.size, size) + size;
+        let stored = e.stored;
         while self.bytes > MAX_BYTES || self.players.len() + self.foreign.len() > MAX_PLAYERS {
             let here = |w: &Who| self.online.values().any(|o| o.who == *w);
             let oldest = self.players.iter().filter(|(w, e)| **w != who && e.player.actions.is_empty() && !here(w)).min_by_key(|(_, e)| e.player.last).map(|(w, _)| *w);
             if !std::mem::replace(&mut self.told_full, true) {
                 self.log.push(match oldest {
                     Some(_) => format!("player records: full ({}): the players without a history who weren't here the longest are forgotten", self.players.len()),
-                    None => "player records: WARNING: full, and every player has a history: new ones are lost when the server stops. Delete some, or keep them for fewer days (player_records_days)".into(),
+                    None => "player records: WARNING: full, and every player has a history: players who are new are lost when the server stops. Delete some, or keep them for fewer days (player_records_days)".into(),
                 });
             }
             match oldest {
                 Some(w) => self.remove(w),
+                // Those already in the file still are kept up to date: the store takes more than MAX_BYTES.
+                None if stored => break,
                 None => return,
             };
+        }
+        if let Some(e) = self.players.get_mut(&who) {
+            e.stored = true;
         }
         if let Some(w) = &self.writer {
             w.put(who.0.to_vec(), Some(bytes));

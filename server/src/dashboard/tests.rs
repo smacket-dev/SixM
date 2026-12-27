@@ -181,7 +181,7 @@ fn the_main_loop_checks_again_with_the_live_acl() {
     let job = |op: &str, role, object: &str, line: &str| Job { operator: op.into(), role, object: object.into(), line: line.into() };
     // A moderator's ban runs, named after the operator.
     let out = run_job(&mut console, &job("kim", Role::Moderator, "command.ban", "ban ip:25.1.2.3 1d griefing")).unwrap();
-    assert!(out[0].starts_with("Banned ip:25.1.2.3"), "{out:?}");
+    assert!(out[0].starts_with("Banned ip:<hidden>"), "{out:?}");
     assert!(console.access.lock().unwrap().bans().any(|b| b.by == "kim (dashboard)"));
     // The ACL changed after the dashboard last saw it: the main loop refuses.
     console.run(Source::Console, "add_ace operator.kim command.unban deny");
@@ -843,6 +843,21 @@ fn moderators_work_with_player_records_and_only_hosts_export_and_delete() {
         assert_eq!(send(&mut r, path, &body), status, "{path} {body}");
     }
     assert_eq!(ask(&mut r, &format!("/api/record/export?id={one}")).status, 403);
+    // The console is no way around the pages, and a line that got there anyway shows no address and lifts no ban.
+    assert_eq!(send(&mut r, "/api/console", "line=banlist"), 403);
+    let mut console = Console::new(Perms::new(RolesConfig::default()), None::<Manager<NoRuntime>>, &r.dir);
+    for l in DEFAULT_ACES.iter().chain(&["add_ace group.dashboard_moderator command.unban deny"]) {
+        console.run(Source::Console, l);
+    }
+    console.run(Source::Console, "ban ip:25.1.2.3 perm");
+    console.records.lock().unwrap().joined(4, "Ari", &[id(1)]);
+    console.run(Source::Console, &format!("ban {} perm", id(1)));
+    let ban = console.records.lock().unwrap().get(Who::parse(&id(1)).unwrap()).unwrap().actions[0].id.clone();
+    let mut run = |role, line: String| console.run(Source::Dashboard("kim", role), &line).join("\n");
+    assert!(!run(Role::Moderator, "banlist".into()).contains("25.1.2.3"));
+    assert!(run(Role::Moderator, format!("player undo {ban}")).contains("needs command.unban"));
+    assert!(run(Role::Host, "banlist".into()).contains("25.1.2.3"));
+    assert!(run(Role::Host, format!("player undo {ban}")).contains("The ban is lifted"));
     let lines: Vec<(String, String)> = r.jobs.lock().unwrap().iter().map(|j| (j.object.clone(), j.line.clone())).collect();
     let want = [
         ("command.player.note", format!("player note {one} \"says 'hi' quit\"")),

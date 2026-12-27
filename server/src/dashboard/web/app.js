@@ -646,7 +646,7 @@ async function historyOne(id) {
   const what = { note: "Note", warn: "Warning", kick: "Kick", ban: "Ban" };
   $("history-entries").replaceChildren(...[...p.history].reverse().map((a) => row([
     time(a.at), el("td", what[a.type] || a.type, a.undone ? "muted" : "kind-" + a.type), a.by, a.reason, a.state, el("td", a.id, "mono"),
-    actions(...(a.undone ? [] : [button(a.type === "ban" ? "Lift" : "Undo", "", () => {
+    actions(...(a.undone ? [] : [button(a.type === "ban" && a.state !== "over" ? "Lift" : "Undo", "", () => {
       if (confirm(`Undo ${a.id}? The entry stays, marked with your name.`)) act("/api/record/undo", { action: a.id });
     })])),
   ])));
