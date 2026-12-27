@@ -654,7 +654,8 @@ impl Parser<'_> {
             self.put(b" if __t then __t");
             self.put(last);
             self.put(&b" end".repeat(marks.len() + 1));
-        } else if plain_name && !calls && marks.len() == 1 && !object.contains(&b'\n') && memchr::memmem::find(object, b"--").is_none() {
+        } else if plain_name && !calls && marks.len() == 1 && !object.iter().any(|c| matches!(c, b'\n' | b'(')) && memchr::memmem::find(object, b"--").is_none() {
+            // Written twice. Never with a `(` in it: a chain in the key would double again at every level.
             self.put(b"(");
             self.put(object);
             self.put(b" and ");
@@ -820,6 +821,21 @@ mod tests {
             let s = format!("x += {}", deep.repeat(50_000));
             assert!(matches!(plain(s.as_bytes()), Cow::Borrowed(_)));
         }
+    }
+
+    /// Client scripts come from servers, and this text is outside the resource's memory limit.
+    #[test]
+    fn nested_chains_dont_double_in_length() {
+        for (open, close) in [("a[", "]?.c"), ("a[", "]?.c?.d"), ("a?.b(", ")"), ("a[(", ")]?.c")] {
+            let len = |n: usize| {
+                let s = format!("return {}b{}", open.repeat(n), close.repeat(n));
+                let out = plain(s.as_bytes());
+                assert!(matches!(out, Cow::Owned(_)), "{s}");
+                out.len()
+            };
+            assert!(len(40) < 5 * len(10), "{open}{close}");
+        }
+        assert_eq!(run("local a, b = { x = { c = 'y' }, y = { c = 'z' } }, 'x' return a[a[b]?.c]?.c, a[a[1]?.c or 'x']?.c"), "z y");
     }
 
     #[test]
