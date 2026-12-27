@@ -23,7 +23,7 @@ ensure vehiclecontrols
 # FiveM's events about deaths and vehicles:
 ensure baseevents
 # Your game type and your map:
-ensure race
+ensure street-race
 ensure city-track
 ```
 

@@ -490,6 +490,34 @@ fn undeclared(natives: &[String], typings: &str) -> Vec<String> {
         .collect()
 }
 
+/// A second declaration of a native elsewhere in the file is an overload that accepts what the first one refuses. (`on`,
+/// `AddEventHandler` and their like do have overloads per event.)
+#[test]
+fn the_typescript_typings_declare_each_function_in_one_place() {
+    for (side, types) in [("server", include_str!("../../sixm-js/types/server.d.ts")), ("client", include_str!("../../sixm-js/types/client.d.ts"))] {
+        let lines = include_str!("../../sixm-js/types/shared.d.ts").lines().chain(types.lines());
+        let names: Vec<&str> = lines
+            .filter_map(|l| l.strip_prefix("declare function ")?.split(['(', '<']).next())
+            .filter(|n| n.starts_with(char::is_uppercase) && *n != "AddEventHandler")
+            .collect();
+        for (i, n) in names.iter().enumerate() {
+            let last = names[..i].iter().rposition(|m| m == n);
+            assert!(last.is_none_or(|l| l + 1 == i), "{n} is declared twice for {side} scripts");
+        }
+    }
+}
+
+/// `Vector3` in the typings: an array that also has `x`, `y` and `z`.
+#[test]
+fn coordinates_are_arrays_with_names() {
+    assert!(include_str!("../../sixm-js/types/shared.d.ts").contains("type Vector3 = [number, number, number] & { x: number; y: number; z: number };"));
+    let dir = folder(&[("v", "", &[("main.js", "const p = GetEntityCoords(CreateVehicle(1, 10, 20, 30, 0, true, true)); const [x, y, z] = p; console.log([x, y, z, p.x, p.y, p.z, p.length, Array.isArray(p)].join(' '));")])]);
+    let mut m = manager(&dir, Limits::default());
+    ensure(&mut m, "v");
+    let log = m.runtime_mut().take_log();
+    assert!(log.iter().any(|l| l.text.contains("10 20 30 10 20 30 3 true")), "{log:?}");
+}
+
 #[test]
 fn the_typescript_typings_declare_every_server_native() {
     let dir = folder(&[("d", "", &[("main.js", "")])]);

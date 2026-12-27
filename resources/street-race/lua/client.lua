@@ -11,9 +11,16 @@ local page = {}                -- the last message of each kind, for a page that
 
 -- GetCurrentLanguage: 4 es-ES, 11 es-MX.
 local LANGUAGES = { [4] = 'es', [11] = 'es' }
-local language = LANGUAGES[GetCurrentLanguage()] or 'en'
+local language = 'en'
+local words = nil              -- what this player reads, from the server
 
-local function L(key, ...) return Line(language, key, ...) end
+-- A line with its values filled in.
+local function L(key, ...)
+    local text = words and words[key] or tostring(key)
+    if select('#', ...) == 0 then return text end
+    local ok, out = pcall(string.format, text, ...)
+    return ok and out or text
+end
 
 local function say(text)
     BeginTextCommandThefeedPost('STRING')
@@ -46,16 +53,19 @@ local function blipAt(p, sprite, colour, name)
     return b
 end
 
--- spawnmanager would move a driver who died to a spawn point. Its setting comes back after the race.
+-- spawnmanager would move a driver who died to a spawn point. Its setting comes back after the race. A host may run
+-- another spawnmanager, which can't say what the setting was (getAutoSpawn is SixM's own), or none.
 local function autoSpawn(off)
     pcall(function()
         local sm = exports.spawnmanager
         if off and spawnWas == nil then
-            spawnWas = sm:getAutoSpawn()
+            local ok, was = pcall(function() return sm:getAutoSpawn() end)
             sm:setAutoSpawn(false)
+            spawnWas = not ok or was -- on, as it starts
         elseif not off and spawnWas ~= nil then
-            sm:setAutoSpawn(spawnWas)
+            local was = spawnWas
             spawnWas = nil
+            sm:setAutoSpawn(was)
         end
     end)
 end
@@ -104,12 +114,19 @@ local function over()
 end
 
 RegisterNetEvent('race:line', function(name, args)
-    -- `getIn` and the like name a key; lines from the server carry their own values.
-    say(L(name, table.unpack(args or {})))
+    if words then say(L(name, table.unpack(args or {}))) end
+end)
+-- Comes first, in answer to `race:hello`.
+RegisterNetEvent('race:texts', function(lines, lang)
+    words, language = lines, lang
+    RegisterKeyMapping('racejoin', L('keyJoin'), 'keyboard', 'E')
+    RegisterKeyMapping('racereset', L('keyReset'), 'keyboard', 'F5')
+    SendNUIMessage({ type = 'words', words = words, language = language })
 end)
 RegisterNetEvent('race:text', function(text) say(tostring(text)) end)
 
 RegisterNetEvent('race:routes', function(list)
+    if not words then return end -- they come again with the words
     for _, b in ipairs(routeBlips) do RemoveBlip(b) end
     routes, routeBlips = list, {}
     for i, r in ipairs(list) do
@@ -172,8 +189,6 @@ RegisterNetEvent('race:over', over)
 
 -- The page says when it is ready, and gets its words and what it missed.
 RegisterNUICallback('ready', function(_, cb)
-    local words = {}
-    for name in pairs(Strings.en) do words[name] = L(name) end
     local missed = {}
     for _, kind in ipairs({ 'lobby', 'begin', 'progress', 'countdown', 'go', 'lap', 'standings', 'results' }) do
         if page[kind] then missed[#missed + 1] = page[kind] end
@@ -195,12 +210,10 @@ RegisterCommand('racejoin', function()
     local r, d = nearestRoute()
     if r and d < 5.0 then TriggerServerEvent('race:join', r.id) end
 end, false)
-RegisterKeyMapping('racejoin', L('keyJoin'), 'keyboard', 'E')
 
 RegisterCommand('racereset', function()
     if race then TriggerServerEvent('race:reset') end
 end, false)
-RegisterKeyMapping('racereset', L('keyReset'), 'keyboard', 'F5')
 
 local function marker(p, radius, height, alpha, r, g, b)
     DrawMarker(1, p.x, p.y, p.z - 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, radius * 2.0, radius * 2.0, height,
@@ -268,7 +281,7 @@ end)
 
 CreateThread(function()
     while PlayerPedId() == 0 do Wait(250) end
-    TriggerServerEvent('race:hello')
+    TriggerServerEvent('race:hello', LANGUAGES[GetCurrentLanguage()] or 'en')
 end)
 
 AddEventHandler('onClientResourceStop', function(name)

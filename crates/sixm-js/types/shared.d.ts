@@ -13,8 +13,8 @@
 /** A value that can cross between resources, languages and the network. */
 type SixMValue = null | undefined | boolean | number | string | SixMValue[] | { [key: string]: SixMValue };
 
-/** `[x, y, z]`, as natives return vectors. */
-type Vector3 = [number, number, number];
+/** `[x, y, z]`, as natives return vectors. `.x`, `.y` and `.z` read and write the same numbers. */
+type Vector3 = [number, number, number] & { x: number; y: number; z: number };
 
 /** A state bag: read and assign keys; `set(key, value, replicated)` controls replication. A read gives a copy: assign the
  * key again after changing an object or array. */

@@ -38,6 +38,12 @@
   }
 
   const kinds = {
+    words(m) {
+      if (!m.words) return;
+      words = m.words;
+      document.documentElement.lang = m.language || 'en';
+      for (const e of document.querySelectorAll('[data-word]')) e.textContent = word(e.dataset.word);
+    },
     lobby(m) {
       only('lobby');
       lobby = m;
@@ -145,15 +151,20 @@
 
   const receive = (m) => { if (m && Object.hasOwn(kinds, m.type)) kinds[m.type](m); };
 
+  // What comes while the answer is on its way waits for it.
+  let waiting = [];
+  window.addEventListener('message', (e) => { if (waiting) waiting.push(e.data); else receive(e.data); });
   fetch(`https://${resource}/ready`, { method: 'POST', headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body: '{}' })
     .then((r) => r.json())
     .then((r) => {
-      words = r.words || {};
-      document.documentElement.lang = r.language || 'en';
-      for (const e of document.querySelectorAll('[data-word]')) e.textContent = word(e.dataset.word);
+      kinds.words(r);
       list(r.missed).forEach(receive);
     })
     .catch((e) => console.error(`street-race: ${e}`))
-    .finally(() => window.addEventListener('message', (e) => receive(e.data)));
+    .finally(() => {
+      const came = waiting;
+      waiting = null;
+      came.forEach(receive);
+    });
   requestAnimationFrame(draw);
 })();
