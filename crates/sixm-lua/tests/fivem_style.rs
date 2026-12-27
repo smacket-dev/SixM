@@ -348,7 +348,7 @@ fn a_callback_may_wait_and_still_do_its_work() {
 
 #[test]
 fn functions_nobody_holds_are_let_go_and_kept_ones_survive_many_calls() {
-    let mut m = started(&[
+    let mut m = started_with(patient(), &[
         ("svc", "a.lua", r#"
             local kept
             exports('keep', function(cb) kept = cb end)
