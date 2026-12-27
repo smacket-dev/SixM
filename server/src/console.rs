@@ -64,6 +64,9 @@ fn operator_only(word: &str, sets: Option<&str>) -> Option<&'static str> {
     if word == "resource_limit" {
         return Some("Error: only the operator can change resource limits (server.cfg or the console)");
     }
+    if word == "profiler" {
+        return Some("Error: only the operator can use the profiler (the console or the dashboard)");
+    }
     let name = sets?;
     if name.starts_with("sixm_http") {
         return Some("Error: sixm_http* convars can only be set by the operator (server.cfg or the console)");
@@ -176,7 +179,7 @@ pub fn is_setting(word: &str) -> bool {
 const RESOURCES_OFF: &str = "Error: resources are off; set resources = \"FOLDER\" in sixm-server.toml";
 /// Never run for a player.
 const CONSOLE_ONLY: &[&str] =
-    &["exec", "quit", "resource_limit", "add_convar_permission", "add_filesystem_permission", "saved_entities", "add_ace", "remove_ace", "add_principal", "remove_principal", "test_ace", "list_aces", "list_principals"];
+    &["exec", "quit", "resource_limit", "profiler", "add_convar_permission", "add_filesystem_permission", "saved_entities", "add_ace", "remove_ace", "add_principal", "remove_principal", "test_ace", "list_aces", "list_principals"];
 /// What a player's role is and may do ([`Perms::command`]). Players only: the console has the ACE commands.
 const ROLES: &[&str] = &["role", "perms"];
 const OTHER: &[&str] = &["cmdlist", "resmon", "block_net_game_event", "unblock_net_game_event"];
@@ -746,6 +749,12 @@ impl<R: Runtime> Console<R> {
                     _ => Err("usage: resmon [resource]".into()),
                 };
                 result.unwrap_or_else(|e| vec![format!("Error: {e}")])
+            }
+            // SixM: records what scripts spend their time on (docs/sixm/profiler.md).
+            "profiler" => {
+                let dir = self.base.join("profiles");
+                let Some(m) = &mut self.resources else { return vec![RESOURCES_OFF.into()] };
+                m.runtime_mut().profiler(args, &dir).unwrap_or_else(|e| vec![format!("Error: {e}")])
             }
             w if CONSOLE_ONLY.contains(&w) => self.perms.console(line).into_iter().collect(),
             w if ADMIN.contains(&w) => self.admin(src, w, args),

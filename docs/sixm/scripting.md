@@ -499,7 +499,16 @@ RegisterKeyMapping('+handsup', 'Hands up', 'pad_digitalbuttonany', 'RUP_INDEX')
 - **Text** shows a mapped command's key with FiveM's code: `~INPUT_` followed by the hex of
   `GetHashKey(command) | 0x80000000` and `~`. For `+handsup` that is `~INPUT_F53DC64D~`; a sign-extended
   16-digit hex from Lua's `%X` works too.
+- **Players' own binds** (`bind` in the [player's console](player-console.md#key-binds)) work beside these. Scripts can't make or read them.
 - A stopped resource's mappings go; a mapped command that no client script registered logs once.
+
+## Finding slow scripts
+
+`resmon` shows time per tick and memory of each resource: in the server's console for [server scripts](resource-limits.md#seeing-usage),
+in the [player's console](player-console.md#client-figures) (Shift+F8) for client scripts. The [profiler](profiler.md) records which
+event handlers, threads, commands and exports the time goes to. Name your own parts with `ProfilerEnterScope(name)` and
+`ProfilerExitScope()`; `ProfilerIsRecording()` says whether anyone records. Client scripts' prints and errors are in the player's
+console too.
 
 ## Controls by number
 
@@ -1110,7 +1119,6 @@ SixM ships none of their code; get them from their own projects, under their lic
   GPS routes to blips and large message screens.
 - Server game natives beyond the entity, player and routing functions above (time, weather), and `GetPlayerPing`.
 - `Citizen.InvokeNative`, and natives SixM has no function for.
-- A profiler (per-resource time and memory are in [resource-limits.md](resource-limits.md)).
 
 ## Testing
 

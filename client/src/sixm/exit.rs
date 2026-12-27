@@ -43,6 +43,12 @@ unsafe extern "system" fn terminate(process: HANDLE, code: u32) -> i32 {
     unsafe { std::mem::transmute::<usize, Terminate>(real)(process, code) }
 }
 
+/// SixM v0.4: the console's `quit`: ends the game as VODKA does, at once.
+pub fn quit() {
+    // SAFETY: this process's own pseudo-handle.
+    unsafe { windows_sys::Win32::System::Threading::TerminateProcess(GetCurrentProcess(), 0) };
+}
+
 /// Swaps the exe's `TerminateProcess` imports. Returns a line for the log.
 pub fn install() -> Result<String, String> {
     // SAFETY: the process's own exe, mapped for as long as the process runs.

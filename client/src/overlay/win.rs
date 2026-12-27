@@ -29,7 +29,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::text_box::MARK;
-use super::{layout, rejoin, script_items, Edge, Frame, Item, ScriptItem};
+use super::{figures, layout, rejoin, script_items, Edge, Frame, Item, ScriptItem};
 use sixm_lua_client::Align;
 use sixm_nui::raster::{Painter as Raster, Target, Vertex};
 
@@ -298,6 +298,9 @@ impl Painter {
                 }
             }
         }
+        if let Some(f) = &frame.figures {
+            self.figures(f, pic);
+        }
         if let Some(panel) = &frame.rejoin {
             self.rejoin(panel, pic);
         }
@@ -337,6 +340,30 @@ impl Painter {
                 DrawTextW(self.dc, w.as_ptr(), w.len() as i32, &mut rc, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
                 SelectObject(self.dc, old);
                 DeleteObject(f);
+            }
+        }
+    }
+
+    /// SixM: `resmon`, `netgraph` and the frame time.
+    fn figures(&self, f: &figures::Figures, pic: super::Rect) {
+        let l = figures::layout(pic, f.rows.len());
+        self.fill(l.panel, SLATE);
+        self.fill(l.edge, HIGHLIGHT);
+        for bold in [false, true] {
+            // SAFETY: our memory DC and a font made and deleted here; DrawTextW reads `w` for its length.
+            unsafe {
+                let font = font(l.px as i32, if bold { FW_BOLD } else { FW_NORMAL } as i32);
+                let old = SelectObject(self.dc, font);
+                for (row, cells) in f.rows.iter().zip(&l.rows).filter(|(r, _)| r.head == bold) {
+                    SetTextColor(self.dc, if row.head { SECOND } else if row.hot { HIGHLIGHT } else { NAME });
+                    for (i, (text, at)) in row.cells.iter().zip(cells).enumerate().filter(|(_, (t, _))| !t.is_empty()) {
+                        let w: Vec<u16> = text.encode_utf16().collect();
+                        let mut rc = RECT { left: at.x as i32, top: at.y as i32, right: (at.x + at.w) as i32, bottom: (at.y + at.h) as i32 };
+                        DrawTextW(self.dc, w.as_ptr(), w.len() as i32, &mut rc, if i == 0 { DT_LEFT } else { DT_RIGHT } | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+                    }
+                }
+                SelectObject(self.dc, old);
+                DeleteObject(font);
             }
         }
     }

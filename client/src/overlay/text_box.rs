@@ -14,7 +14,7 @@ use super::Rect;
 
 #[cfg(windows)]
 #[path = "text_box_win.rs"]
-mod win;
+pub(super) mod win;
 
 /// Set while a box is up: SixM's own menu, key mappings and push-to-talk leave the keys alone.
 static OPEN: AtomicBool = AtomicBool::new(false);
@@ -40,6 +40,9 @@ pub struct Open(Arc<Shared>);
 impl Open {
     /// Opens a box over the game. What becomes of it comes from [`Open::ended`].
     pub fn new(spec: &TextBoxSpec) -> Result<Self, String> {
+        if super::console::open() {
+            return Err("the player is in SixM's console".into());
+        }
         let shared = Arc::new(Shared::default());
         #[cfg(windows)]
         win::start(spec.clone(), shared.clone())?;

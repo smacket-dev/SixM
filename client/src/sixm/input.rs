@@ -171,7 +171,7 @@ pub fn key_down(k: &Key, pad: u32) -> Result<bool, String> {
         return Err(why.to_string());
     }
     // SixM v0.5: nor while a browser UI page or the text box has the keyboard.
-    if BLOCKED.load(Relaxed) || crate::overlay::text_box::open() || crate::sixm::nui::BLOCKS_INPUT.load(Relaxed) || !foreground() {
+    if BLOCKED.load(Relaxed) || crate::overlay::typing() || crate::sixm::nui::BLOCKS_INPUT.load(Relaxed) || !foreground() {
         return Ok(false);
     }
     Ok(match k.mapper {
@@ -187,6 +187,12 @@ pub fn key_down(k: &Key, pad: u32) -> Result<bool, String> {
 pub fn stop_rejoin_down() -> bool {
     let key = |mapper, name: &str| Key { mapper, name: name.to_string() };
     key_down(&key(Mapper::Keyboard, "BACK"), 0) == Ok(true) || key_down(&key(Mapper::PadDigitalButton, "SELECT_INDEX"), pad_bits()) == Ok(true)
+}
+
+/// Whether Shift+F8 is held, which opens the player's console: also outside the world, and while a browser page has the
+/// keyboard.
+pub fn console_down() -> bool {
+    !crate::overlay::typing() && foreground() && vk_down(0x77) && vk_down(0x10)
 }
 
 /// Everything that can be bound, held now (for capturing a new binding): keyboard and mouse, or pad.

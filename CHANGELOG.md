@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Protocol 36.** Players, server and bots need the same version.
 - Server scripts have files and Node.js modules. No protocol change. Not verified in game.
   - Lua's `io` and the rest of `os` in the resource's own folder, with FiveM's `io.readdir` and clocks, and `GetResourcePath`
     (docs/sixm/files.md). `add_filesystem_permission` opens one resource's folder to another. Everything else stays closed.
@@ -11,7 +12,13 @@
   - **Changed:** `LoadResourceFile` and `SaveResourceFile` share the new limits on speed and growth, and scripts can't save `.dll` files.
   - **Changed:** a Buffer or `Uint8Array` passed from JavaScript to another resource arrives as a string of bytes, not as a table.
   - **Fixed:** the log no longer calls a promise's failure unhandled when the script handles it in the same step.
-- **Protocol 35.** Players, server and bots need the same version.
+- **New:** players have a console (Shift+F8, or F8 > Console): `connect`, `disconnect`, `quit`, `bind`, `rbind`, `unbind` and the server's
+  commands, with history, search and copy, and what scripts print (docs/sixm/player-console.md). Servers and scripts can't run
+  its own commands or read it. Not verified in game.
+- **New:** `resmon`, `cl_drawfps`, `cl_drawperf` and `netgraph` in that console show client scripts' time and memory, the frame rate, ping,
+  packet loss and traffic. Off until switched on. Not verified in game.
+- **New:** a profiler for server and client scripts in Lua, JavaScript and C# (docs/sixm/profiler.md). `profiler record`, `view` and `save`
+  write files that chrome://tracing and Perfetto open, and scripts can name parts of their own with `ProfilerEnterScope`. Not verified in game.
 - Scripts can dress players (docs/sixm/clothing.md). `SixM.SetPlayerOutfit` on the server puts GTA VI clothing items on a player:
   everyone sees them, late joiners too, and they come back after a respawn or a model change. Client scripts read, change and undo
   what the player's ped and script-made peds wear. Not verified in game.

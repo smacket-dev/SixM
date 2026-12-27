@@ -556,7 +556,7 @@ impl Files {
                 },
                 "quit" => f.error(n, "quit works only when typed into the server console"),
                 // They act on players or the running server, or need a runtime: checked by the console when it runs them.
-                "status" | "clientkick" | "kick" | "ban" | "unban" | "banlist" | "allowlist" | "screenshot" | "restart_server" | "update_server" | "resource_limit" | "saved_entities" | "resmon" | "cmdlist" => {}
+                "status" | "clientkick" | "kick" | "ban" | "unban" | "banlist" | "allowlist" | "screenshot" | "restart_server" | "update_server" | "resource_limit" | "profiler" | "saved_entities" | "resmon" | "cmdlist" => {}
                 _ => {
                     for said in console.run(Source::Console, line) {
                         match said.strip_prefix("Error: ") {

@@ -5,6 +5,7 @@
 - [Setup guide](../tools/sixm/START-HERE.md) and [upgrading](../tools/sixm/UPGRADE.md)
 - [Known issues](sixm/KNOWN-ISSUES.md)
 - [Console, `server.cfg` and convars](sixm/console.md)
+- [The player's console, key binds and client figures](sixm/player-console.md)
 - [Permissions](sixm/permissions.md) and [kicks, bans and the allowlist](sixm/admin.md)
 - [Web dashboard](sixm/dashboard.md) and [in-game admin menu](sixm/admin-menu.md)
 - [Resource limits and resmon](sixm/resource-limits.md)
@@ -22,6 +23,7 @@
 
 - [Scripting guide](sixm/scripting.md) and [starter template](sixm/resource-starter.md)
 - [Resource manifests and lifecycle](sixm/resources.md)
+- [Profiler](sixm/profiler.md) for server and client scripts
 - [Editor typings](sixm/scripting.md#editor-typings) and the [natives parity list](sixm/natives.md)
 - [Stock resources](sixm/stock-resources.md)
 - [Street race](sixm/race.md): a whole multiplayer race made of scripts, with your own routes

@@ -13,6 +13,9 @@
 //! - A command keeps one binding per device. The player's choice wins over the resource's default, is kept
 //!   when the resource restarts or changes its default, and is saved per resource and command.
 //! - Two commands may share a key: both run (the settings list shows the clash).
+//!
+//! The player's own console binds (`bind`, `rbind`, `unbind`) are kept in the same file ([`Keys::bind`]). Only the
+//! player makes them: no script function leads here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -230,6 +233,21 @@ pub enum Rebind {
 
 type Id = (String, String, Device);
 
+/// A key the player bound to console commands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bind {
+    /// `rbind`: works only while this resource runs.
+    pub resource: Option<String>,
+    pub key: Key,
+    pub command: String,
+}
+
+/// How a console bind's line starts in the file; no resource can be called this. SixM before 0.0.93 skips such lines.
+const BIND_LINE: &str = "!bind";
+/// Most console binds, and the longest command line of one.
+pub const MAX_BINDS: usize = 256;
+pub const MAX_BIND_COMMAND: usize = 500;
+
 /// Every mapping of running resources, the player's saved choices, and which keys were down last tick.
 #[derive(Default)]
 pub struct Keys {
@@ -240,6 +258,9 @@ pub struct Keys {
     path: Option<PathBuf>,
     /// Mappings whose key was down at the last poll.
     down: BTreeSet<Id>,
+    /// The player's console binds, and those whose key was down at the last [`Keys::poll_binds`].
+    binds: Vec<Bind>,
+    binds_down: Vec<Bind>,
     pub(crate) log: Vec<String>,
 }
 
@@ -254,6 +275,13 @@ impl Keys {
             for line in text.lines() {
                 let f: Vec<&str> = line.split('\t').collect();
                 let [res, cmd, dev, m, k] = f.as_slice() else { continue };
+                if *res == BIND_LINE {
+                    let resource = (*cmd != "*").then(|| cmd.to_string());
+                    if let Some(key) = mapper(dev).and_then(|d| key(d, m)) {
+                        let _ = self.put_bind(Bind { resource, key, command: k.to_string() });
+                    }
+                    continue;
+                }
                 let Some(dev) = Device::from_tag(dev) else { continue };
                 let none = *k == "-";
                 let k = if none { None } else { mapper(m).and_then(|m| key(m, k)).filter(|k| Device::of(k.mapper) == dev) };
@@ -271,6 +299,9 @@ impl Keys {
         for ((res, cmd, dev), k) in &self.saved {
             let (m, n) = k.as_ref().map_or(("-", "-"), |k| (k.mapper.name(), k.name.as_str()));
             out.push_str(&format!("{res}\t{cmd}\t{}\t{m}\t{n}\n", dev.tag()));
+        }
+        for b in &self.binds {
+            out.push_str(&format!("{BIND_LINE}\t{}\t{}\t{}\t{}\n", b.resource.as_deref().unwrap_or("*"), b.key.mapper.name(), b.key.name, b.command));
         }
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -324,6 +355,7 @@ impl Keys {
                     .iter()
                     .filter(|(o, ok)| o != id && k.is_some() && ok == k)
                     .map(|((r, c, _), _)| format!("{r}/{c}"))
+                    .chain(self.binds.iter().filter(|b| Some(&b.key) == k.as_ref()).map(|b| format!("your bind: {}", b.command.chars().take(40).collect::<String>())))
                     .collect();
                 KeyMapping { resource: id.0.clone(), command: id.1.clone(), description, device: id.2, default, key: k.clone(), custom: self.saved.contains_key(id), clashes }
             })
@@ -349,6 +381,60 @@ impl Keys {
         }
         self.save();
         Ok(())
+    }
+
+    fn put_bind(&mut self, b: Bind) -> Result<(), String> {
+        let plain = |s: &str| !s.trim().is_empty() && !s.chars().any(char::is_control);
+        if !plain(&b.command) || b.command.len() > MAX_BIND_COMMAND {
+            return Err(format!("a bind needs a command of up to {MAX_BIND_COMMAND} characters"));
+        }
+        if b.resource.as_deref().is_some_and(|r| !plain(r) || r.len() > 64 || r == "*") {
+            return Err("that is no resource name".into());
+        }
+        if let Some(old) = self.binds.iter_mut().find(|o| o.key == b.key && o.resource == b.resource) {
+            *old = b;
+            return Ok(());
+        }
+        if self.binds.len() >= MAX_BINDS {
+            return Err(format!("there are {MAX_BINDS} binds already; unbind one first"));
+        }
+        self.binds.push(b);
+        Ok(())
+    }
+
+    /// The player's `bind` or `rbind`, instead of what the key had there. Saved at once.
+    pub fn bind(&mut self, b: Bind) -> Result<(), String> {
+        self.put_bind(b)?;
+        self.save();
+        Ok(())
+    }
+
+    /// The player's `unbind`: how many binds of the key went. Saved at once.
+    pub fn unbind(&mut self, key: &Key) -> usize {
+        let before = self.binds.len();
+        self.binds.retain(|b| b.key != *key);
+        let gone = before - self.binds.len();
+        if gone > 0 {
+            self.save();
+        }
+        gone
+    }
+
+    pub fn binds(&self) -> &[Bind] {
+        &self.binds
+    }
+
+    /// Reads the keys of the player's binds and returns the command lines to run: presses, and `-command` when the key
+    /// of a `+command` is let go. `runs` says whether a resource is running (for `rbind`).
+    pub fn poll_binds(&mut self, mut down: impl FnMut(&Key) -> bool, runs: impl Fn(&str) -> bool) -> Vec<String> {
+        if self.binds.is_empty() && self.binds_down.is_empty() {
+            return Vec::new();
+        }
+        let now: Vec<Bind> = self.binds.iter().filter(|b| b.resource.as_deref().is_none_or(&runs) && down(&b.key)).cloned().collect();
+        let was = std::mem::replace(&mut self.binds_down, now);
+        let released = was.iter().filter(|b| !self.binds_down.contains(b)).filter_map(|b| b.command.strip_prefix('+').map(|c| format!("-{c}")));
+        let pressed = self.binds_down.iter().filter(|b| !was.contains(b)).map(|b| b.command.clone());
+        released.chain(pressed).collect()
     }
 
     /// The label of the key bound to the command whose [`input_hash`] is `hash`, for `~INPUT_xxxxxxxx~`.
@@ -461,6 +547,46 @@ mod tests {
         // Keys the game can't read count as up and are logged once.
         again.forget("hands");
         assert!(again.list().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn console_binds_share_the_file_and_run_whole_lines() {
+        let dir = std::env::temp_dir().join(format!("sixm-binds-{}", std::process::id()));
+        let path = dir.join("bindings.tsv");
+        let _ = std::fs::remove_file(&path);
+        let mut keys = Keys::default();
+        keys.load(path.clone());
+        let bind = |resource: Option<&str>, name: &str, command: &str| Bind { resource: resource.map(str::to_string), key: k(Mapper::Keyboard, name), command: command.into() };
+        keys.register("hands", "wave", "Wave", "keyboard", "i").unwrap();
+        keys.rebind("hands", "wave", Device::KeyboardMouse, Rebind::To(k(Mapper::Keyboard, "f9"))).unwrap();
+        keys.bind(bind(None, "f9", "say hi; wait 250; say bye")).unwrap();
+        keys.bind(bind(None, "g", "+aim")).unwrap();
+        keys.bind(bind(Some("race"), "g", "horn")).unwrap();
+        assert_eq!(keys.list()[0].clashes, ["your bind: say hi; wait 250; say bye"]);
+        // Nothing that would break the file's lines, or make a mapping out of a bind.
+        for bad in ["", "  ", "a\tb", "a\nhands\twave\tkbm\tkeyboard\tX"] {
+            assert!(keys.bind(bind(None, "h", bad)).is_err(), "{bad:?}");
+        }
+        assert!(keys.bind(bind(Some("*"), "h", "x")).is_err());
+        assert!(keys.bind(bind(None, "h", &"x".repeat(MAX_BIND_COMMAND + 1))).is_err());
+
+        let mut again = Keys::default();
+        again.load(path.clone());
+        assert_eq!(again.binds(), keys.binds());
+        assert_eq!(again.saved, keys.saved);
+        let held = |names: &'static [&'static str]| move |k: &Key| names.contains(&k.name.as_str());
+        assert_eq!(again.poll_binds(held(&["F9", "G"]), |_| false), ["say hi; wait 250; say bye", "+aim"]);
+        assert!(again.poll_binds(held(&["F9", "G"]), |_| false).is_empty());
+        assert_eq!(again.poll_binds(held(&["F9", "G"]), |r| r == "race"), ["horn"], "the resource started");
+        assert_eq!(again.poll_binds(held(&[]), |_| false), ["-aim"]);
+        // A key let go because its bind went still lets go of the command.
+        assert_eq!(again.poll_binds(held(&["G"]), |_| false), ["+aim"]);
+        assert_eq!(again.unbind(&k(Mapper::Keyboard, "G")), 2);
+        assert_eq!(again.poll_binds(held(&["G"]), |_| false), ["-aim"]);
+        // Binding a key again replaces the bind.
+        again.bind(bind(None, "f9", "say hey")).unwrap();
+        assert_eq!(again.binds().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

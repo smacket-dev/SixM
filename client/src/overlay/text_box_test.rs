@@ -27,13 +27,13 @@ unsafe extern "system" fn game_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
     unsafe { DefWindowProcW(h, msg, w, l) }
 }
 
-static GAME_KEYS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub(in crate::overlay) static GAME_KEYS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// A window standing in for the game, on a thread of its own, in front.
-struct Game(usize, Option<std::thread::JoinHandle<()>>);
+pub(in crate::overlay) struct Game(pub usize, Option<std::thread::JoinHandle<()>>);
 
 impl Game {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
             let class = wide("SixMTestGame");
@@ -67,7 +67,7 @@ impl Drop for Game {
 }
 
 #[track_caller]
-fn until(what: &str, mut done: impl FnMut() -> bool) {
+pub(in crate::overlay) fn until(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
         assert!(start.elapsed() < Duration::from_secs(10), "{what}: not within 10 s");
@@ -125,7 +125,7 @@ fn ended(open: &Open) -> TextBoxEnd {
 }
 
 /// Saves the game's part of the screen.
-fn picture_of_the_screen(name: &str, game: &Game) {
+pub(in crate::overlay) fn picture_of_the_screen(name: &str, game: &Game) {
     let Ok(dir) = std::env::var("SIXM_BROWSER_TEST_OUT") else { return };
     std::thread::sleep(Duration::from_millis(300)); // painted and composed
     let r = client_area(game.0 as HWND);
@@ -159,7 +159,7 @@ fn picture_of_the_screen(name: &str, game: &Game) {
     out.extend([0; 24]);
     out.extend(&px);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(std::path::Path::new(&dir).join(format!("text-box-{name}.bmp")), out).unwrap();
+    std::fs::write(std::path::Path::new(&dir).join(format!("{name}.bmp")), out).unwrap();
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn typing_editing_pasting_and_every_way_out() {
     assert!(super::super::open());
     write(" Señor 日本 😀");
     until("typed", || shown() == "Comet Señor 日本 😀");
-    picture_of_the_screen("typing", &game);
+    picture_of_the_screen("text-box-typing", &game);
     write("\u{8}"); // Windows takes the whole emoji, Wine half of it
     until("erased", || !shown().contains('😀'));
     key(VK_HOME);
@@ -202,14 +202,14 @@ fn typing_editing_pasting_and_every_way_out() {
     write("zzzz");
     until("full", || shown().len() == 8);
     assert!(shown().starts_with("abcabc"), "{}", shown());
-    picture_of_the_screen("full", &game);
+    picture_of_the_screen("text-box-full", &game);
     key(VK_ESCAPE);
     assert_eq!(ended(&open), TextBoxEnd::Cancelled(String::new()));
     drop(open);
     let open = ask("Password", "", 20, true);
     write("hunter2");
     until("typed", || shown() == "hunter2");
-    picture_of_the_screen("password", &game);
+    picture_of_the_screen("text-box-password", &game);
     key(VK_RETURN);
     assert_eq!(ended(&open), TextBoxEnd::Accepted("hunter2".into()));
     drop(open);

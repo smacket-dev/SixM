@@ -37,6 +37,10 @@ pub fn cursor() -> Option<(i32, i32)> {
 
 /// The game window's client area as it is on screen now.
 pub fn screen() -> Result<Frame, String> {
+    // SixM v0.4: what the player types there is theirs. Windows leaves it out of the picture by itself since 10 2004.
+    if crate::overlay::console::would_be_captured() {
+        return Err("the player has SixM's console open".into());
+    }
     let hwnd = crate::overlay::win::larp_window().ok_or("the game's window wasn't found")?;
     // SAFETY: `hwnd` is a window handle EnumWindows just gave us; these calls only read it.
     if unsafe { IsIconic(hwnd) } != 0 {

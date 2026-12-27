@@ -45,12 +45,12 @@ const TIMER: usize = 1;
 const TIMER_MS: u32 = 30;
 
 // docs/sixm/branding/BRANDING.md, "Default colours".
-const SLATE: COLORREF = rgb(0x11, 0x13, 0x1E);
-const CARD: COLORREF = rgb(0x19, 0x1D, 0x2C);
-const TEXT: COLORREF = rgb(0xFF, 0xFF, 0xFF);
-const SECOND: COLORREF = rgb(0xBD, 0xC1, 0xD1);
-const HIGHLIGHT: COLORREF = rgb(0xFF, 0x86, 0x58);
-const FULL: COLORREF = rgb(0xFF, 0xC4, 0x6B);
+pub(in crate::overlay) const SLATE: COLORREF = rgb(0x11, 0x13, 0x1E);
+pub(in crate::overlay) const CARD: COLORREF = rgb(0x19, 0x1D, 0x2C);
+pub(in crate::overlay) const TEXT: COLORREF = rgb(0xFF, 0xFF, 0xFF);
+pub(in crate::overlay) const SECOND: COLORREF = rgb(0xBD, 0xC1, 0xD1);
+pub(in crate::overlay) const HIGHLIGHT: COLORREF = rgb(0xFF, 0x86, 0x58);
+pub(in crate::overlay) const FULL: COLORREF = rgb(0xFF, 0xC4, 0x6B);
 
 struct Fonts {
     title: HFONT,
@@ -67,7 +67,7 @@ impl Drop for Fonts {
     }
 }
 
-struct Brush(HGDIOBJ);
+pub(in crate::overlay) struct Brush(pub HGDIOBJ);
 
 impl Drop for Brush {
     fn drop(&mut self) {
@@ -96,12 +96,12 @@ fn ui() -> Option<Rc<Ui>> {
     UI.with(|u| u.borrow().clone())
 }
 
-fn rect(r: Rect, origin: Rect) -> RECT {
+pub(in crate::overlay) fn rect(r: Rect, origin: Rect) -> RECT {
     let (x, y) = (r.x - origin.x, r.y - origin.y);
     RECT { left: x.round() as i32, top: y.round() as i32, right: (x + r.w).round() as i32, bottom: (y + r.h).round() as i32 }
 }
 
-fn fill(dc: HDC, r: RECT, c: COLORREF) {
+pub(in crate::overlay) fn fill(dc: HDC, r: RECT, c: COLORREF) {
     // SAFETY: a DC of ours; the brush is made and deleted here.
     unsafe {
         let b = CreateSolidBrush(c);
@@ -110,7 +110,10 @@ fn fill(dc: HDC, r: RECT, c: COLORREF) {
     }
 }
 
-fn text(dc: HDC, s: &str, mut r: RECT, f: HFONT, c: COLORREF, format: DRAW_TEXT_FORMAT) -> RECT {
+pub(in crate::overlay) fn text(dc: HDC, s: &str, mut r: RECT, f: HFONT, c: COLORREF, format: DRAW_TEXT_FORMAT) -> RECT {
+    if s.is_empty() {
+        return r; // there is no pointer to give Windows
+    }
     let w: Vec<u16> = s.encode_utf16().collect();
     // SAFETY: a DC and a font of ours; `w` outlives the call and is read for its length.
     unsafe {
@@ -138,7 +141,7 @@ fn polygon(dc: HDC, at: RECT, points: &[(f32, f32)], c: COLORREF) {
 }
 
 /// The split six, drawn four times as large and shrunk: GDI's polygons have hard edges.
-fn mark(dc: HDC, at: RECT) {
+pub(in crate::overlay) fn mark(dc: HDC, at: RECT) {
     let (w, h) = (at.right - at.left, at.bottom - at.top);
     let big = RECT { left: 0, top: 0, right: w * 4, bottom: h * 4 };
     // SAFETY: a bitmap and a DC of ours, made and deleted here.
@@ -215,7 +218,7 @@ impl Ui {
     }
 }
 
-unsafe extern "system" fn sheet_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+pub(in crate::overlay) unsafe extern "system" fn sheet_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if msg == WM_MOUSEACTIVATE {
         return MA_NOACTIVATEANDEAT as LRESULT; // a click beside the box does nothing, and doesn't reach the game
     }
@@ -284,7 +287,7 @@ unsafe extern "system" fn panel_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
 }
 
 /// The game's client area on screen.
-fn client_area(game: HWND) -> RECT {
+pub(in crate::overlay) fn client_area(game: HWND) -> RECT {
     let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     let mut p = POINT { x: 0, y: 0 };
     // SAFETY: queries on a window handle; a destroyed one leaves zeros.
@@ -295,12 +298,12 @@ fn client_area(game: HWND) -> RECT {
     RECT { left: p.x, top: p.y, right: p.x + r.right, bottom: p.y + r.bottom }
 }
 
-fn same(a: RECT, b: RECT) -> bool {
+pub(in crate::overlay) fn same(a: RECT, b: RECT) -> bool {
     (a.left, a.top, a.right, a.bottom) == (b.left, b.top, b.right, b.bottom)
 }
 
 /// The window in front and whether it is one of this process.
-fn front() -> (HWND, bool) {
+pub(in crate::overlay) fn front() -> (HWND, bool) {
     let mut pid = 0;
     // SAFETY: plain queries.
     unsafe {
@@ -361,7 +364,7 @@ fn serve() {
     }
 }
 
-fn register(name: &[u16], proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT) {
+pub(in crate::overlay) fn register(name: &[u16], proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT) {
     // SAFETY: a filled-in class. A second registration fails and leaves the first, which is the same.
     unsafe {
         let wc = WNDCLASSEXW {
@@ -547,4 +550,4 @@ fn messages(ui: &Ui, game: HWND, sheet: HWND, area: &mut RECT, shared: &Shared) 
 
 #[cfg(test)]
 #[path = "text_box_test.rs"]
-mod tests;
+pub(in crate::overlay) mod tests;
