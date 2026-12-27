@@ -1365,6 +1365,125 @@ function DrawTexturedPoly(x1, y1, z1, x2, y2, z2, x3, y3, z3, red, green, blue, 
 ---@return boolean
 function SixMNuiReplyJson(request, jsonText) end
 
+---@param ped number
+---@param componentId number
+---@param drawableId number
+---@param textureId number
+---@param paletteId number
+function SetPedComponentVariation(ped, componentId, drawableId, textureId, paletteId) end
+
+---@param ped number
+---@param componentId number
+---@return number
+function GetPedDrawableVariation(ped, componentId) end
+
+---@param ped number
+---@param componentId number
+---@return number
+function GetPedTextureVariation(ped, componentId) end
+
+---Always 0: GTA VI's items have no palettes.
+---@param ped number
+---@param componentId number
+---@return number
+function GetPedPaletteVariation(ped, componentId) end
+
+---@param ped number
+---@param componentId number
+---@param drawableId number
+---@param textureId number
+---@param attach boolean
+function SetPedPropIndex(ped, componentId, drawableId, textureId, attach) end
+
+----1 for none, and for items no entry names.
+---@param ped number
+---@param componentId number
+---@return number
+function GetPedPropIndex(ped, componentId) end
+
+---@param ped number
+---@param componentId number
+---@return number
+function GetPedPropTextureIndex(ped, componentId) end
+
+---@param ped number
+---@param propId number
+function ClearPedProp(ped, propId) end
+
+---@param ped number
+function ClearAllPedProps(ped) end
+
+---Gives the ped its own clothes back, as SixM.ResetPedOutfit does.
+---@param ped number
+function SetPedDefaultComponentVariation(ped) end
+
+---How many of these numbers have an entry, counted up from 0.
+---@param ped number
+---@param componentId number
+---@return number
+function GetNumberOfPedDrawableVariations(ped, componentId) end
+
+---@param ped number
+---@param componentId number
+---@param drawableId number
+---@return number
+function GetNumberOfPedTextureVariations(ped, componentId, drawableId) end
+
+---@param ped number
+---@param propId number
+---@return number
+function GetNumberOfPedPropDrawableVariations(ped, propId) end
+
+---@param ped number
+---@param propId number
+---@param drawableId number
+---@return number
+function GetNumberOfPedPropTextureVariations(ped, propId, drawableId) end
+
+---@param ped number
+---@param componentId number
+---@param drawableId number
+---@param textureId number
+---@return boolean
+function IsPedComponentVariationValid(ped, componentId, drawableId, textureId) end
+
+---SixM: what this player's ped or a script-made ped wears, as plain data; null while it isn't known.
+---@param ped number
+---@return SixMOutfitItem[]|nil
+function SixM.GetPedOutfit(ped) end
+
+---SixM: dresses this player's ped or a script-made ped in exactly these items (at most 64). False when that can't be done; the log says why.
+---@param ped number
+---@param outfit SixMOutfitInput
+---@return boolean
+function SixM.SetPedOutfit(ped, outfit) end
+
+---SixM: whether a server script holds the player's outfit. Client scripts can't change it then.
+---@param ped number
+---@return boolean
+function SixM.IsPedOutfitHeld(ped) end
+
+---SixM: puts one item on, over what is worn.
+---@param ped number
+---@param item number|string
+---@param variant? number|string
+---@return boolean
+function SixM.AddPedOutfitItem(ped, item, variant) end
+
+---@param ped number
+---@param item number|string
+---@return boolean
+function SixM.RemovePedOutfitItem(ped, item) end
+
+---SixM: gives back the clothes the ped had before scripts dressed it.
+---@param ped number
+---@return boolean
+function SixM.ResetPedOutfit(ped) end
+
+---SixM: says what FiveM's component, drawable and texture numbers stand for in GTA VI. Replaces this resource's earlier entries.
+---@param entries SixMClothingEntry[]
+function SixM.RegisterClothing(entries) end
+
 ---How far a latent event of this side is: the slowest receiver's bytes, the payload's size and how many players still get it. Null once it is over (sent, cancelled or its receivers left).
 ---@param id number
 ---@return { sent: number, total: number, players: number }|nil

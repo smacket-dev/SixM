@@ -18,6 +18,7 @@ use sixm_lua_core::{script_error as lua_err, ResHandle};
 use crate::host::{remote_ped, remote_player, Entity, EntityInfo, EntityKind, GameHost, HostError, HostResult, LOCAL_PED};
 use crate::ClientSide;
 
+mod clothes; // SixM v0.4 (protocol 35): what peds wear
 pub(crate) mod anim; // SixM v0.2 (protocol 13): animations, scenarios, props and attachments
 mod map; // SixM v0.2 (protocol 12)
 pub(crate) mod pickup; // SixM v0.2 (protocol 26): props of the server's pickups
@@ -682,6 +683,7 @@ pub(crate) fn natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Tab
     n.set("notify", lua.create_function(move |_, text: String| Ok(c.host("EndTextCommandThefeedPostTicker", |h| h.notify(&text))?.is_some()))?)?;
     screen::natives(&cx, lua, n)?;
     fade::install(lua, n, &cx)?;
+    clothes::install(lua, n, &cx)?;
     sound::natives(&cx, lua, n)?;
     anim::natives(&cx, lua, n)?;
     map::natives(&cx, lua, n)?; // SixM v0.2 (protocol 12)
@@ -716,6 +718,8 @@ pub(crate) fn cleanup(side: &ClientSide, resource: &str) -> Cleanup {
     side.keys.borrow_mut().forget(resource);
     side.blocked.borrow_mut().forget(resource);
     side.fade.borrow_mut().forget(resource);
+    side.clothing.borrow_mut().forget(resource);
+    side.clothes.borrow_mut().forget(resource);
     sound::cleanup(side, resource);
     let mut host = side.host.borrow_mut();
     let mut hidden = side.back_hidden.borrow_mut();

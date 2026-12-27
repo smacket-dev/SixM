@@ -954,6 +954,8 @@ fn main() -> ExitCode {
     let mut next_send = 0u64;
     let mut next_status = 5_000_000u64;
     let mut next_outfit = 0u64;
+    // SixM v0.4 (protocol 35): the outfit a server script holds on us; our own is `args.outfit`.
+    let mut dressed: Option<Vec<[u32; 2]>> = None;
     let mut back_sent = false;
     // SixM v0.2 (protocol 17): our wanted level and when to report it next; others' as last logged.
     let (mut my_wanted, mut next_wanted) = (args.wanted, 0u64);
@@ -1397,6 +1399,15 @@ fn main() -> ExitCode {
                     }
                     link.orders_done(rev);
                 }
+                // SixM v0.4 (protocol 35): a server script's outfit, worn at once and reported as a game would.
+                LinkEvent::Event(Event::Dress { rev, items }) => {
+                    log(format!("outfit {rev}: {items:x?}"));
+                    if items.is_some() {
+                        link.send_event(Event::Dressed { rev, why: revived_net::proto::outfit::dressed::WORN, refused: vec![], text: String::new() });
+                    }
+                    dressed = items;
+                    next_outfit = 0;
+                }
                 LinkEvent::Event(Event::Death { id, killer, weapon }) => {
                     if Some(id) == link.player_id() {
                         session_health.dead = true;
@@ -1714,9 +1725,10 @@ fn main() -> ExitCode {
                     link.send_event(Event::WeaponLook { id: 0, weapon: args.weapon, items });
                 }
             }
-            if !args.outfit.is_empty() && t >= next_outfit {
+            let wears = dressed.as_ref().unwrap_or(&args.outfit);
+            if !wears.is_empty() && t >= next_outfit {
                 next_outfit = t + 10_000_000;
-                link.send_event(Event::Outfit { id: 0, items: args.outfit.clone() });
+                link.send_event(Event::Outfit { id: 0, items: wears.clone() });
             }
             if t >= next_status {
                 next_status = t + 5_000_000;

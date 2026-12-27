@@ -20,6 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use revived_net::proto::outfit::Item;
 use revived_net::proto::PlayerState;
 
 /// A script entity handle. 0 = none.
@@ -254,6 +255,8 @@ pub enum Feature {
     NetVehicles,
     /// SixM v0.4: `DisableControlAction` and its kin.
     Controls,
+    /// SixM v0.4 (protocol 35): reading outfits, and dressing the player and script-made peds (`SixM.SetPedOutfit`).
+    Clothes,
 }
 
 /// SixM v0.4: the game's controls scripts turned off for a frame. Groups are the game's (0 the player, 1 the camera, 2
@@ -269,7 +272,7 @@ pub struct BlockedControls {
 }
 
 impl Feature {
-    pub const ALL: [Feature; 47] = [
+    pub const ALL: [Feature; 48] = [
         Feature::Entities,
         Feature::Health,
         Feature::Armour,
@@ -317,6 +320,7 @@ impl Feature {
         Feature::PlayerControl,
         Feature::NetVehicles,
         Feature::Controls,
+        Feature::Clothes,
     ];
 
     pub fn name(self) -> &'static str {
@@ -368,6 +372,7 @@ impl Feature {
             Feature::PlayerControl => "player-control",
             Feature::NetVehicles => "net-vehicles",
             Feature::Controls => "controls",
+            Feature::Clothes => "clothes",
         }
     }
 }
@@ -865,6 +870,31 @@ pub trait GameHost {
     /// SixM v0.4 (protocol 31): a model change is still under way.
     fn changing_model(&self) -> bool {
         false
+    }
+
+    /// SixM v0.4 (protocol 35): a number that is another one whenever the local player has another body (it came back to
+    /// life, or changed its model): a new body wears its own clothes.
+    fn body_id(&self) -> u64 {
+        0
+    }
+
+    /// SixM v0.4 (protocol 35): the items a ped wears, as the game read them from the body it has now; another player's
+    /// ped ([`remote_ped`]) as that player's game reported them. `None`: not read yet. After [`GameHost::dress_end`]
+    /// says an outfit is on, this is what the ped wears since.
+    fn outfit(&self, _ped: Entity) -> HostResult<Option<Vec<Item>>> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// SixM v0.4 (protocol 35): puts `items` on the local player or a script-made ped, in place of everything it wears.
+    /// The number is for [`GameHost::dress_end`].
+    fn dress(&mut self, _ped: Entity, _items: &[Item]) -> HostResult<u64> {
+        Err(HostError::unsupported("this game host doesn't implement it"))
+    }
+
+    /// SixM v0.4 (protocol 35): what came of a [`GameHost::dress`], once: the items this game doesn't have (with all of
+    /// them, the ped wears what it wore), or why nothing was put on.
+    fn dress_end(&mut self, _ticket: u64) -> Option<Result<Vec<u32>, String>> {
+        None
     }
 
     /// SixM v0.4 (protocol 31): `TaskLeaveVehicle` out of whatever `ped` sits in, with FiveM's flags.
@@ -1511,6 +1541,16 @@ pub struct MockHost {
     pub own_model: Option<u32>,
     pub no_control: bool,
     pub net_entities: BTreeMap<revived_net::proto::NetId, Entity>,
+    /// SixM v0.4 (protocol 35): what each ped wears (no entry: not read yet), the items this game knows (empty: all),
+    /// how many frames an outfit takes, the ones under way (ticket, ped, items, frame it is done), why every one fails,
+    /// every one asked for, and the player's body.
+    pub outfits: BTreeMap<Entity, Vec<Item>>,
+    pub item_types: BTreeSet<u32>,
+    pub dress_frames: u64,
+    pub dressing: Vec<(u64, Entity, Vec<Item>, u64)>,
+    pub dress_error: Option<String>,
+    pub dresses: Vec<(Entity, Vec<Item>)>,
+    pub body_id: u64,
 }
 
 impl Default for MockHost {
@@ -1616,6 +1656,13 @@ impl Default for MockHost {
             own_model: None,
             no_control: false,
             net_entities: BTreeMap::new(),
+            outfits: BTreeMap::new(),
+            item_types: BTreeSet::new(),
+            dress_frames: 1,
+            dressing: Vec::new(),
+            dress_error: None,
+            dresses: Vec::new(),
+            body_id: 1,
         }
     }
 }
@@ -1801,6 +1848,32 @@ impl GameHost for MockHost {
             None => p.model = self.own_model.take().unwrap_or(p.model),
         }
         Ok(())
+    }
+    fn body_id(&self) -> u64 {
+        self.body_id
+    }
+    fn outfit(&self, ped: Entity) -> HostResult<Option<Vec<Item>>> {
+        self.on(Feature::Clothes)?;
+        Ok(self.outfits.get(&ped).cloned())
+    }
+    fn dress(&mut self, ped: Entity, items: &[Item]) -> HostResult<u64> {
+        self.on(Feature::Clothes)?;
+        self.dresses.push((ped, items.to_vec()));
+        let ticket = self.dresses.len() as u64;
+        self.dressing.push((ticket, ped, items.to_vec(), self.frames + self.dress_frames));
+        Ok(ticket)
+    }
+    fn dress_end(&mut self, ticket: u64) -> Option<Result<Vec<u32>, String>> {
+        let i = self.dressing.iter().position(|(t, .., at)| *t == ticket && *at <= self.frames)?;
+        let (_, ped, items, _) = self.dressing.remove(i);
+        if let Some(why) = &self.dress_error {
+            return Some(Err(why.clone()));
+        }
+        let (known, gone): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|[h, _]| self.item_types.is_empty() || self.item_types.contains(h));
+        if !known.is_empty() {
+            self.outfits.insert(ped, known);
+        }
+        Some(Ok(gone.into_iter().map(|[h, _]| h).collect()))
     }
     fn leave_vehicle(&mut self, ped: Entity, _flags: u32) -> HostResult<()> {
         self.on(Feature::LeaveVehicle)?;
@@ -2564,6 +2637,8 @@ forward! {
     local_body(&self) -> Option<LocalBody>;
     travelling(&self) -> bool;
     changing_model(&self) -> bool;
+    body_id(&self) -> u64;
+    outfit(&self, ped: Entity) -> HostResult<Option<Vec<Item>>>;
     net_entity(&self, net: revived_net::proto::NetId) -> Option<Entity>;
     pause_menu(&self) -> bool;
     language(&self) -> i32;
@@ -2626,6 +2701,8 @@ forward! {
     delete_entity(&mut self, e: Entity) -> HostResult<()>;
     set_velocity(&mut self, e: Entity, vel: [f64; 3]) -> HostResult<()>;
     set_player_model(&mut self, model: Option<u64>) -> HostResult<()>;
+    dress(&mut self, ped: Entity, items: &[Item]) -> HostResult<u64>;
+    dress_end(&mut self, ticket: u64) -> Option<Result<Vec<u32>, String>>;
     leave_vehicle(&mut self, ped: Entity, flags: u32) -> HostResult<()>;
     set_player_control(&mut self, on: bool, flags: u32) -> HostResult<()>;
     enter_vehicle(&mut self, ped: Entity, vehicle: Entity, seat: i32, warp: bool) -> HostResult<()>;

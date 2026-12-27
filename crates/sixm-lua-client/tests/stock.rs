@@ -14,6 +14,7 @@ use sixm_lua_client::{ClientScripts, Limits, MockHost, TextBoxEnd};
 const CHAT: &str = include_str!("../../../resources/[sixm]/chat/client.lua");
 const SPAWN: &str = include_str!("../../../resources/[sixm]/spawnmanager/client.lua");
 const MAPS: &str = include_str!("../../../resources/[sixm]/mapmanager/client.lua");
+const TABLE: &str = include_str!("../../../resources/[sixm]/clothing-table/client.lua");
 const SKIN: &str = include_str!("../../../resources/[sixm]/skinchanger/client.lua");
 const VEHICLES: &str = include_str!("../../../resources/[sixm]/vehiclecontrols/client.lua");
 
@@ -223,6 +224,59 @@ fn skinchanger_lets_a_login_finish() {
     for want in ["[login] model", "[login] loaded 1 5", "[login] dressed 1 5 7 2", "[login] data 1 sex 1 1"] {
         assert_eq!(log.iter().filter(|l| l.contains(want)).count(), 1, "{want}: {log:#?}");
     }
+}
+
+/// The owner's table says what ESX's numbers put on; the outfit saved with a look comes back as it was, also from JSON.
+#[test]
+fn skinchanger_dresses_by_the_owners_table_and_saves_the_outfit() {
+    const PED: i64 = sixm_lua_client::LOCAL_PED;
+    let (mut c, host) = setup();
+    host.borrow_mut().outfits.insert(PED, vec![[1, 9], [2, 9]]);
+    let mut t = 0;
+    deliver(&mut c, "clothing-table", TABLE);
+    deliver(&mut c, "mytable", r#"
+        SixM.RegisterClothing({
+            { component = 11, drawable = 5, texture = 1, items = { { item = 70, variant = 7 } } },
+            { component = 11, drawable = 6, items = { { item = 71, variant = 7 } } },
+            { prop = 0, drawable = 2, items = { { item = 80, variant = 8 } } },
+        })
+    "#);
+    deliver(&mut c, "skinchanger", SKIN);
+    deliver(&mut c, "login", r#"
+        local kept
+        RegisterCommand('numbers', function() TriggerEvent('skinchanger:loadSkin', { sex = 0, torso_1 = 5, torso_2 = 1, helmet_1 = 2 }) end)
+        RegisterCommand('save', function() kept = json.encode(exports.skinchanger:GetSkin()) end)
+        RegisterCommand('bare', function() exports.skinchanger:Change('helmet_1', -1) end)
+        RegisterCommand('job', function() TriggerEvent('skinchanger:loadClothes', json.decode(kept), { torso_1 = 6, torso_2 = 0 }) end)
+        RegisterCommand('load', function() TriggerEvent('skinchanger:loadSkin', json.decode(kept), function() print('back') end) end)
+        RegisterCommand('broken', function() TriggerEvent('skinchanger:loadSkin', { outfit = { 'x', {} } }, function() print('fine') end) end)
+    "#);
+    let mut go = |c: &mut ClientScripts, cmd: &str| {
+        c.run_command(cmd);
+        run(c, &mut t, 1500);
+        let mut worn = host.borrow().outfits[&PED].clone();
+        worn.sort();
+        worn
+    };
+    go(&mut c, "nothing");
+    let dressed = vec![[1, 9], [2, 9], [70, 7], [80, 8]];
+    assert_eq!(go(&mut c, "numbers"), dressed);
+    go(&mut c, "save");
+    assert_eq!(go(&mut c, "bare"), [[1, 9], [2, 9], [70, 7]]);
+    assert_eq!(go(&mut c, "job"), [[1, 9], [2, 9], [71, 7], [80, 8]]);
+    assert_eq!(go(&mut c, "load"), dressed);
+    assert_eq!(go(&mut c, "broken"), dressed);
+    // On duty in the server's uniform: the player's own look is what is saved.
+    c.on_link_event(&LinkEvent::Event(Event::Dress { rev: 1, items: Some(vec![[90, 9]]) }));
+    assert_eq!(go(&mut c, "nothing"), [[90, 9]]);
+    go(&mut c, "save");
+    c.on_link_event(&LinkEvent::Event(Event::Dress { rev: 2, items: None }));
+    assert_eq!(go(&mut c, "load"), dressed);
+    quiet(&mut c);
+    go(&mut c, "outfit");
+    let log = c.take_log();
+    assert!(log.iter().any(|l| l.contains("{ item = 0x00000046, variant = 0x00000007 },")), "{log:#?}");
+    assert!(host.borrow().chat.iter().any(|l| l == "The 4 items you wear are in the log."));
 }
 
 #[test]

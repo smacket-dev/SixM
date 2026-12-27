@@ -126,6 +126,7 @@ fn ty(ts: &str) -> String {
         "object" => "table".into(),
         "Vector3" => "vector3".into(),
         "ModelHash" => "number|string".into(),
+        "SixMOutfitItem" | "SixMOutfitInput" | "SixMClothingEntry" => ts.into(), // src/lua/shared.lua
         _ if literal => ts.into(),
         _ => panic!("no Lua type for the TypeScript type {ts:?}: add it to crates/sixm-natives/src/lua.rs, or write the function by hand in src/lua/"),
     }

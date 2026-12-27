@@ -138,13 +138,17 @@ pub(super) fn group_off(f: Feature) -> bool {
 
 /// Checks the game commands each group of natives calls (handler and command-table entry, as `install` does).
 pub(super) fn validate(base: usize) {
-    let groups: [(Feature, Vec<viper_rt::layout::Command>); 8] = [
+    let groups: [(Feature, Vec<viper_rt::layout::Command>); 9] = [
         (Feature::Health, vec![g::SET_ENTITY_HEALTH]),
         (Feature::Weapons, vec![g::REMOVE_WEAPON_FROM_PED, g::SET_CURRENT_PED_WEAPON]),
         (Feature::Ammo, vec![g::GET_PED_AMMO_TYPE_FROM_WEAPON, g::SET_PED_AMMO_BY_TYPE, g::GET_AMMO_IN_PED_WEAPON]),
         (Feature::Revive, vec![g::RESURRECT_PED]),
         (Feature::LeaveVehicle, vec![g::TASK_LEAVE_VEHICLE]),
         (Feature::PlayerModel, vec![g::CHANGE_PLAYER_PED]),
+        (
+            Feature::Clothes,
+            vec![g::OUTFIT_CREATE, g::OUTFIT_CAPTURE_PED, g::OUTFIT_ADD_ITEM, g::OUTFIT_REQUEST_ID, g::OUTFIT_REQUEST_IS_LOADED, g::PED_APPLY_OUTFIT_REQUEST, g::OUTFIT_RELEASE],
+        ),
         (Feature::Clock, vec![g::GET_CLOCK_HOURS, g::GET_CLOCK_MINUTES, g::GET_CLOCK_SECONDS, g::SET_CLOCK_TIME]),
         (Feature::Weather, vec![g::SET_WEATHER_TYPE, g::GET_CURR_WEATHER_STATE]),
     ];
@@ -165,6 +169,10 @@ pub(super) fn validate(base: usize) {
     if !site_ok(&g::INV_ADD_ITEMS) {
         off.insert(Feature::Ammo, "the game's INV_ADD_ITEMS differs from the 1.0.2.1 build SixM checks".into());
     }
+    if ![g::OUTFIT_REQUEST, g::OUTFIT_LOOKUP].iter().all(|s| site_ok(s) || translated_lock(base, *s)) {
+        off.insert(Feature::Clothes, "the game's outfit routines differ from the 1.0.2.1 build SixM checks".into());
+    }
+    super::clothes::PRESETS_OK.store([g::OUTFIT_REF_STREAM, g::PED_DEFAULT_OUTFIT_REF].iter().all(site_ok), Relaxed);
     if !crate::game::blips::sites_ok() {
         off.insert(Feature::Blips, "the game's blip routines differ from the 1.0.2.1 build SixM checks".into());
     }
@@ -254,6 +262,8 @@ pub(super) struct ScriptGame {
     dicts_loaded: BTreeSet<String>,
     anims_waiting: Vec<(Entity, AnimPlay, Instant)>,
     pub(super) playing: BTreeMap<Entity, Vec<AnimPlay>>,
+    /// SixM v0.4 (protocol 35): outfits on their way, and what the player and script-made peds wear.
+    pub(super) clothes: super::clothes::Clothes,
     pub(super) log: Vec<String>,
 }
 
@@ -363,7 +373,10 @@ impl World {
     /// Once a world tick, with the local ped (0 if none).
     pub(super) fn script_tick(&mut self, local: usize) {
         // SAFETY: the game thread, inside the tick hook.
-        unsafe { self.net_emptying_step() };
+        unsafe {
+            self.net_emptying_step();
+            self.clothes_step(local);
+        }
         let active = bridge::ACTIVE.load(Relaxed);
         if !active && !self.script.active {
             if let Ok(mut q) = bridge::OPS.lock() {
@@ -386,6 +399,12 @@ impl World {
             let group = op_group(&op);
             if let Some(why) = group.and_then(|f| off.get(&f)) {
                 self.script.log.push(format!("scripts: {op:?} skipped: {why}"));
+                if let Op::Dress(..) = op {
+                    self.script.clothes.skipped(seq, why);
+                }
+            } else if let Op::Dress(e, items) = &op {
+                // SAFETY: the game thread, inside the tick hook; its commands were checked, or the group would be off.
+                unsafe { self.clothes_dress(local, seq, *e, items) };
             } else {
                 // SAFETY: the game thread, inside the tick hook; every entity is checked live before use.
                 if let Err(why) = unsafe { self.script_apply(local, op.clone()) } {
@@ -403,7 +422,7 @@ impl World {
         }
         if !active {
             // What they asked for while stopping is done above, and not left for the next session's scripts.
-            self.script_stop();
+            self.script_stop(local);
             return;
         }
         // SAFETY: as above.
@@ -413,6 +432,9 @@ impl World {
             self.net_step(local);
             self.script_hold_step(local);
             self.script_anim_step(local);
+            if !off.contains_key(&Feature::Clothes) {
+                self.clothes_look(local);
+            }
         }
         self.script_controls_step(&off);
         self.script_blips_step(local);
@@ -500,7 +522,9 @@ impl World {
     }
 
     /// Scripts stopped (session over, or no resources): their entities go, model requests and holds are let go.
-    fn script_stop(&mut self) {
+    fn script_stop(&mut self, local: usize) {
+        // SAFETY: the game thread, inside the tick hook.
+        unsafe { self.clothes_stop(local) };
         let ents: Vec<Entity> = self.script.ents.keys().copied().collect();
         for e in ents {
             // SAFETY: game thread; the delete checks the entity is live.
@@ -592,6 +616,8 @@ impl World {
                 self.class_control(ptr, *c)?;
             }
             Op::Networked(e) => self.net_mark(*e),
+            Op::WatchOutfit(e) => self.script.clothes.watch(*e),
+            Op::Dress(..) => {} // script_tick
             Op::Place(e, m) => {
                 let (ptr, kind) = ent(self, *e)?;
                 if let Some(held) = self.script.frozen.get_mut(e) {
@@ -763,6 +789,7 @@ impl World {
                             return Err(format!("create ped {model:#x}: the game refused it"));
                         }
                         self.script.ents.insert(*handle, Ent { ptr, slot, kind: EntityKind::Ped });
+                        self.clothes_fresh(ptr); // SixM v0.4: made without clothes
                     }
                     EntityKind::Vehicle if info.kind == g::archetype::TYPE_VEHICLE => {
                         if !veh_room() {
@@ -1462,6 +1489,7 @@ impl World {
             ..Snapshot::default()
         };
         self.map_fx_snapshot(&mut snap);
+        self.script.clothes.snapshot(&mut snap);
         snap
     }
 }
@@ -1471,6 +1499,7 @@ fn op_group(op: &Op) -> Option<Feature> {
     Some(match op {
         Op::SetCoords(..) | Op::SetHeading(..) | Op::Place(..) | Op::VehicleState(..) => Feature::Entities,
         Op::Freeze(..) => Feature::Freeze,
+        Op::Dress(..) | Op::WatchOutfit(..) => Feature::Clothes,
         Op::SetHealth(..) => Feature::Health,
         Op::SetArmour(..) => Feature::Armour,
         Op::GiveWeapon { .. } | Op::RemoveWeapon(..) | Op::RemoveAllWeapons(..) | Op::SelectWeapon(..) => Feature::Weapons,

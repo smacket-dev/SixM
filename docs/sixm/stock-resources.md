@@ -28,7 +28,8 @@ ensure city-track
 ```
 
 `interiors` (loads interiors from your own lists), `playernames` (restyles the names over players), `hardcap`,
-[`oxmysql`](database.md) (a MySQL or MariaDB database for scripts) and [`skinchanger`](#skinchanger) (for ESX) are there too.
+[`oxmysql`](database.md) (a MySQL or MariaDB database for scripts) [`skinchanger`](#skinchanger) (for ESX) and
+[`clothing-table`](#clothing-table) are there too.
 The dashboard's [Setup page](dashboard.md#setup) adds these resources for you.
 
 Start mapmanager before your game type and map, and spawnmanager before mapmanager, as in FiveM.
@@ -257,8 +258,12 @@ The exports are client side and take server IDs. They aren't FiveM's own `player
 For servers that run ESX. Its login waits for a resource of this name to load the character's looks. ESX's own one waits for GTA V's
 freemode characters, which GTA VI doesn't have, so nobody would ever get in. This one answers to the same events
 (`skinchanger:loadSkin`, `loadClothes`, `loadDefaultModel`, `change`, `getSkin`, `getData`, `modelLoaded`) and exports (`GetSkin`,
-`LoadSkin`, `Change`, `GetData`). It keeps the looks and gives them back, so they stay in the database, but it can't show them:
-SixM doesn't dress peds yet. The player keeps the character they came with.
+`LoadSkin`, `Change`, `GetData`). It keeps the looks and gives them back, so they stay in the database. The player keeps the
+character they came with.
+
+Clothes in a look (`torso_1`, `helmet_1` and the others) are put on where your [clothing table](clothing.md#fivems-numbers) has an
+entry for the number. What the player wears goes into the look as `outfit`, in GTA VI's items, and comes back at the next login.
+Hair, faces and make-up are kept but can't be shown.
 
 If you want one body for men and one for women, name two ped models of GTA VI:
 
@@ -269,6 +274,12 @@ setr skinchanger_female "0x5678ABCD"
 
 SixM has no list of ped model names. F8 › Appearance › Model lists the game's as `Ped model 1234abcd`. Try them there and
 write the number with `0x` in front. A player can only get one of these two.
+
+## clothing-table
+
+A list for you to fill in: what FiveM's component, drawable and texture numbers stand for in GTA VI. Scripts that call
+`SetPedComponentVariation` or `SetPedPropIndex` then dress peds with it. It starts empty. `/outfit` writes the items you wear to the
+client log in the form the list takes. See [clothing.md](clothing.md#fivems-numbers).
 
 ## Callbacks between resources
 
