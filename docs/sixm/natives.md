@@ -13,9 +13,9 @@ A named native is a lead, not a feature. SixM scripts can call only the function
 
 | What | Count |
 | --- | --- |
-| Functions in SixM's client scripts | 519 |
-| Functions in SixM's server scripts | 242 |
-| Natives common FiveM resources call, in SixM's client scripts | 166 of 273 (12 of them do nothing in the game yet) |
+| Functions in SixM's client scripts | 540 |
+| Functions in SixM's server scripts | 250 |
+| Natives common FiveM resources call, in SixM's client scripts | 171 of 273 (12 of them do nothing in the game yet) |
 | FiveM's own functions, each counted once per side it runs on | 180 of 386 |
 | GTA VI natives with a name (build 1.0.2.1) | 2234 of 6829 |
 
@@ -45,7 +45,7 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `ClearDrawOrigin` | Yes | No | Not named |
 | `ClearFocus` | No | No | `0x1B6C104179335083` (fits the code layout) |
 | `ClearOverrideWeather` | Yes | No | `0x9001C33C7F5C670E` (fits the code layout) |
-| `ClearPedProp` | No | No | Not named |
+| `ClearPedProp` | Yes | Yes | Not named |
 | `ClearPedTasks` | Off | Yes | `0xE9500D321E10C3ED` (fits the code layout) |
 | `ClearPedTasksImmediately` | Off | Yes | `0x834CDF67555CB075` (fits the code layout) |
 | `ClearPlayerWantedLevel` | Yes | Yes | `0x6D738559B1B46693` (tested) |
@@ -115,7 +115,7 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `GetPedArmour` | Yes | Yes | Not named |
 | `GetPedBoneCoords` | No | No | `0xBF1794B1E83F8039` (fits the code layout) |
 | `GetPedBoneIndex` | Yes | No | `0x41A551CEC0BD72F7` (fits the code layout) |
-| `GetPedDrawableVariation` | No | No | Not named |
+| `GetPedDrawableVariation` | Yes | No | Not named |
 | `GetPedInVehicleSeat` | Yes | No | `0x8F49AC9944BF22DD` (fits the code layout) |
 | `GetPlayerName` | Yes | Yes | Not named |
 | `GetPlayerPed` | Yes | Yes | `0x2DFE46C8D8A0DAA1` (fits the code layout) |
@@ -236,12 +236,12 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `SetPedAmmo` | No | Yes | Not named |
 | `SetPedArmour` | Yes | Yes | Not named |
 | `SetPedCanRagdoll` | No | No | `0xA95AB1D54ED7C88F` (fits the code layout) |
-| `SetPedComponentVariation` | No | No | Not named |
-| `SetPedDefaultComponentVariation` | No | No | Not named |
+| `SetPedComponentVariation` | Yes | Yes | Not named |
+| `SetPedDefaultComponentVariation` | Yes | Yes | Not named |
 | `SetPedDensityMultiplierThisFrame` | Yes | No | `0x20E10293D13ADD21` (inferred) |
 | `SetPedIntoVehicle` | Yes | Yes | `0x61E3F9C208A4F29D` (fits the code layout) |
 | `SetPedMaxHealth` | No | No | `0xB0CBE62C0A09C873` (fits the code layout) |
-| `SetPedPropIndex` | No | No | Not named |
+| `SetPedPropIndex` | Yes | Yes | Not named |
 | `SetPedRelationshipGroupHash` | No | No | `0x7D62226D37F58B53` (fits the code layout) |
 | `SetPedToRagdoll` | No | No | Not named |
 | `SetPlayerControl` | Yes | Yes | Not named |

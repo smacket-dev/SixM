@@ -28,6 +28,7 @@
 - [Browser UI](sixm/nui.md)
 - [Files and asset streaming](sixm/assets.md) and the [asset policy](sixm/assets-policy.md)
 - [Add-on vehicles, maps and clothing](sixm/addons.md)
+- [Clothing from scripts](sixm/clothing.md)
 - [HTTP requests and handlers](sixm/http.md)
 - [Databases: MySQL and MariaDB](sixm/database.md)
 

@@ -716,16 +716,17 @@ others drop), or change bucket (carried to the new bucket); and an entity's when
 
 ## Outfits from scripts (SixM v0.4, protocol 35; `revived_proto::outfit`, `server/src/dress.rs`, `crates/sixm-lua-client/src/outfit.rs`, docs/sixm/clothing.md)
 - The server holds at most one outfit for each player: the last one a script set. While it does, every other player gets that
-  list as the player's Outfit, whatever the player's game reports. The game's reports are kept and count again afterwards.
+  list as the player's Outfit, whatever the player's game reports. What the player wore before is kept as its own clothes, and its game's reports
+  count again once the outfit is taken off.
 - **Dress** names it to the player's game under a revision, one more than the last (from 1 with a session, skipping 0). A
   newer outfit takes the place of one that wasn't sent yet, and there are at most four a second. A new session of the same
   player gets the outfit held for it again.
 - The game puts it on, and again after a respawn, a model change or whatever else gives the player a new body.
-- **Dressed** says what came of a Dress with items: 0 worn, but for the items listed, which the game doesn't have; 1 this game
+- **Dressed** says what came of a Dress with items: 0 worn, but for the items listed, which the game doesn't take; 1 this game
   can't dress anyone (the server sends no more in this session); 2 it was tried and failed. The server takes the listed items
   off the outfit it holds. After 1 or 2, or if no item is left, it holds none any more. A Dressed for any other revision than
   the last one sent is dropped, and so is a client's Dress.
-- **Outfit** relays: a player's list goes to the others at most every 500 ms, the newest one then. A player who
+- **Outfit** relays: a player's list goes to the others up to three times at once, then at most twice a second, the newest one then. A player who
   arrives (in the session or in the bucket) gets everyone's at once, and the others get theirs.
 
 ## Replicated convars (SixM v0.4, protocol 28; `revived_proto::convar`, `server/src/convar_sync.rs`, docs/sixm/console.md)

@@ -371,7 +371,45 @@ declare function DrawTexturedPoly(x1: number, y1: number, z1: number, x2: number
 /** Used by RegisterNuiCallback: answers callback request `request` with JSON text. */
 declare function SixMNuiReplyJson(request: number, jsonText: string): boolean;
 
+/** One thing a ped wears: a GTA VI item and its variant, as hashes. */
+interface SixMOutfitItem { item: number; variant: number }
+/** An item as scripts may write it: the hash, its name, or "0x..." in hexadecimal. Without a variant it gets the item's plain one. */
+type SixMOutfitInput = Array<{ item: number | string; variant?: number | string }>;
+/** What one of FiveM's clothing numbers stands for (docs/sixm/clothing.md). Leave texture or model out for any; no items means nothing is worn there. */
+interface SixMClothingEntry { component?: number; prop?: number; drawable: number; texture?: number; model?: number | string; items: SixMOutfitInput }
+// SixM (protocol 35): FiveM's clothing functions work through SixM.RegisterClothing. A number without an entry changes nothing and is logged once.
+declare function SetPedComponentVariation(ped: number, componentId: number, drawableId: number, textureId: number, paletteId: number): void;
+declare function GetPedDrawableVariation(ped: number, componentId: number): number;
+declare function GetPedTextureVariation(ped: number, componentId: number): number;
+/** Always 0: GTA VI's items have no palettes. */
+declare function GetPedPaletteVariation(ped: number, componentId: number): number;
+declare function SetPedPropIndex(ped: number, componentId: number, drawableId: number, textureId: number, attach: boolean): void;
+/** -1 for none, and for items no entry names. */
+declare function GetPedPropIndex(ped: number, componentId: number): number;
+declare function GetPedPropTextureIndex(ped: number, componentId: number): number;
+declare function ClearPedProp(ped: number, propId: number): void;
+declare function ClearAllPedProps(ped: number): void;
+/** Gives the ped its own clothes back, as SixM.ResetPedOutfit does. */
+declare function SetPedDefaultComponentVariation(ped: number): void;
+/** How many of these numbers have an entry, counted up from 0. */
+declare function GetNumberOfPedDrawableVariations(ped: number, componentId: number): number;
+declare function GetNumberOfPedTextureVariations(ped: number, componentId: number, drawableId: number): number;
+declare function GetNumberOfPedPropDrawableVariations(ped: number, propId: number): number;
+declare function GetNumberOfPedPropTextureVariations(ped: number, propId: number, drawableId: number): number;
+declare function IsPedComponentVariationValid(ped: number, componentId: number, drawableId: number, textureId: number): boolean;
+
 declare namespace SixM {
+    /** SixM: what this player's ped or a script-made ped wears, as plain data; null while it isn't known. */
+    function GetPedOutfit(ped: number): SixMOutfitItem[] | null;
+    /** SixM: dresses this player's ped or a script-made ped in exactly these items (at most 64). */
+    function SetPedOutfit(ped: number, outfit: SixMOutfitInput): void;
+    /** SixM: puts one item on, over what is worn. */
+    function AddPedOutfitItem(ped: number, item: number | string, variant?: number | string): void;
+    function RemovePedOutfitItem(ped: number, item: number | string): void;
+    /** SixM: gives back the clothes the ped had before scripts dressed it. */
+    function ResetPedOutfit(ped: number): void;
+    /** SixM: says what FiveM's component, drawable and texture numbers stand for in GTA VI. Replaces this resource's earlier entries. */
+    function RegisterClothing(entries: SixMClothingEntry[]): void;
     /** How far a latent event of this side is: the slowest receiver's bytes, the payload's size and how many players still get it. Null once it is over (sent, cancelled or its receivers left). */
     function GetLatentEventProgress(id: number): { sent: number; total: number; players: number } | null;
     /** Stops one of this resource's latent events; receivers drop what they have. False if it was already over. */

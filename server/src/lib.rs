@@ -1012,7 +1012,7 @@ impl Server {
                 // A77: relayed as is, with the sender's id.
                 // B102: and kept for players who join later.
                 Event::Outfit { items, .. } => {
-                    self.outfit_report(id, items); // SixM (protocol 35): at most twice a second, behind a script's (dress.rs)
+                    self.outfit_report(id, items); // SixM (protocol 35): rate limited, behind a script's (dress.rs)
                 }
                 Event::Dressed { rev, why, refused, text } => self.outfit_answer(id, rev, why, &refused, &text, now_us),
                 // SixM v0.2 (protocol 25): the long guns on its back (carry.rs).

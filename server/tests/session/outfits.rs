@@ -400,7 +400,7 @@ fn two_scripts_dress_one_player() {
     f.run(60);
     assert_eq!(f.sees(1, 0), [OWN[0], OWN[1], [51, 1]]);
     let log = f.log.join("\n");
-    assert_eq!(log.matches("[wardrobe] SetPedComponentVariation: no clothing entry for component 11, drawable 7, texture 0").count(), 1, "{log}");
+    assert_eq!(log.matches("SetPedComponentVariation: no clothing entry for component 11, drawable 7, texture 0").count(), 1, "{log}");
     assert!(log.contains("[wardrobe] saved\t[{"), "{log}");
     f.log.clear();
     f.cmd("uniform");

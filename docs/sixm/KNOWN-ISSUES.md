@@ -5,6 +5,8 @@
 - **World sync.** Clients can't ask for ownership of an entity. Entities and their state bags are culled by distance only with
   [`scoped_sync`](scoped-sync.md). [Saved entities](saved-entities.md) come back after a restart without animations,
   attachments and vehicle details.
+- **Clothing from scripts** hasn't been [checked in the game](clothing.md#to-check-in-game). FiveM's clothing numbers do nothing until
+  the server's owner fills in a [table](clothing.md#fivems-numbers), and hair and faces can't be changed.
 
 ## Experimental 0.0.92-sixm.7
 
@@ -64,7 +66,7 @@
   show unless you add `SIXM_OVERLAY=1` to the launcher's extra settings.
 - **C#.** Only [server scripts](scripting.md#c) can use C#, and the host needs .NET 10. The Linux archive has no C# host.
 - **QBCore and ESX.** Their cores start and save players in a [database](database.md), tested with a bot. Resources that need
-  GTA V content don't work, and looks from `skinchanger` are kept but not shown.
+  GTA V content don't work, and hair and faces from `skinchanger` are kept but not shown.
 - **Large servers.** 128 players were tested with bots on one PC only ([upload per size](CAPACITY.md)).
 - **World state.** Entities that scripts create don't survive a server restart.
 - **Sounds.** Synced script sounds reach players' games but don't play: no audio function is

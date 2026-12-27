@@ -171,6 +171,7 @@ pub(super) fn validate(base: usize) {
     if ![g::OUTFIT_REQUEST, g::OUTFIT_LOOKUP].iter().all(|s| site_ok(s) || translated_lock(base, *s)) {
         off.insert(Feature::Clothes, "the game's outfit routines differ from the 1.0.2.1 build SixM checks".into());
     }
+    super::clothes::PRESETS_OK.store([g::OUTFIT_REF_STREAM, g::PED_DEFAULT_OUTFIT_REF].iter().all(site_ok), Relaxed);
     if !crate::game::blips::sites_ok() {
         off.insert(Feature::Blips, "the game's blip routines differ from the 1.0.2.1 build SixM checks".into());
     }
@@ -763,6 +764,7 @@ impl World {
                             return Err(format!("create ped {model:#x}: the game refused it"));
                         }
                         self.script.ents.insert(*handle, Ent { ptr, slot, kind: EntityKind::Ped });
+                        self.clothes_fresh(ptr); // SixM v0.4: made without clothes
                     }
                     EntityKind::Vehicle if info.kind == g::archetype::TYPE_VEHICLE => {
                         if !veh_room() {

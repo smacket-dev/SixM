@@ -16,6 +16,10 @@ const LOAD_S: u64 = 10;
 const SHOWS: Duration = Duration::from_millis(300);
 /// How often a script-made ped's clothes are read, one ped a frame.
 const READ_EVERY: Duration = Duration::from_secs(2);
+/// How long the clothes a new ped is made with may take.
+const FRESH_S: u64 = 8;
+/// The two game functions that find and load a ped model's own clothes match this build.
+pub(super) static PRESETS_OK: AtomicBool = AtomicBool::new(false);
 /// Results nobody asked for yet.
 const MAX_ENDS: usize = 64;
 
@@ -33,8 +37,18 @@ struct Job {
     applied: Option<(Instant, bool)>,
 }
 
+/// A ped just made: the game makes them undressed, and shows nothing of one that has no clothes.
+struct Fresh {
+    ptr: usize,
+    slot: Option<u32>,
+    /// The outfit asset of its model, being streamed in.
+    asset: [u32; 3],
+    since: Instant,
+}
+
 #[derive(Default)]
 pub(super) struct Clothes {
+    fresh: Vec<Fresh>,
     jobs: Vec<Job>,
     ends: BTreeMap<u64, Result<Vec<u32>, String>>,
     /// The script-made peds scripts asked about, and what the player and they wear.
@@ -51,7 +65,7 @@ impl Clothes {
     /// The local player's clothes as the world tick just read them.
     pub(super) fn read_local(&mut self, items: &[Item]) {
         let items = outfit::items(items);
-        if !items.is_empty() {
+        if !items.is_empty() && !self.fresh.iter().any(|f| f.ptr == self.body.0) {
             self.worn.insert(LOCAL_PED, items.to_vec());
         }
     }
@@ -84,6 +98,42 @@ unsafe fn release(h: u32) {
 }
 
 impl World {
+    /// Dresses a ped SixM just made in the clothes its model comes with, as NPC copies get theirs. NOT verified in game
+    /// on these peds.
+    ///
+    /// # Safety
+    /// The game thread, inside the tick hook; `ptr` is a live ped.
+    pub(super) unsafe fn clothes_fresh(&mut self, ptr: usize) {
+        if !PRESETS_OK.load(Relaxed) || script_game::group_off(sixm_lua_client::Feature::Clothes) {
+            return;
+        }
+        let model = engine::model_of(ptr);
+        match preset_default(model).filter(|r| preset_stream(*r)) {
+            Some(asset) => self.script.clothes.fresh.push(Fresh { ptr, slot: engine::Pool::Peds.slot_of(ptr), asset, since: Instant::now() }),
+            None => self.script.log.push(format!("outfit: the game names no clothes for ped model {:08x}", model as u32)),
+        }
+    }
+
+    unsafe fn clothes_fresh_step(&mut self) {
+        for f in std::mem::take(&mut self.script.clothes.fresh) {
+            if f.slot.is_none() || engine::Pool::Peds.slot_of(f.ptr) != f.slot {
+                continue;
+            }
+            let (lo, hi) = (f.asset[0] as u64 | (f.asset[1] as u64) << 32, f.asset[2] as u64);
+            if cmd::call(&g::OUTFIT_REQUEST_IS_LOADED, Args::new().u64(lo).u64(hi), 1).bool() {
+                let ok = cmd::call(&g::PED_APPLY_OUTFIT_REQUEST, Args::new().handle(Handle(engine::script_handle(f.ptr))).u64(lo).u64(hi).bool(false), 1).bool();
+                self.script.log.push(format!("outfit: new ped {:08x} dressed={ok} after {:.1} s", engine::model_of(f.ptr) as u32, f.since.elapsed().as_secs_f32()));
+                if f.ptr == self.script.clothes.body.0 {
+                    self.outfit_read = None;
+                }
+            } else if f.since.elapsed() > Duration::from_secs(FRESH_S) {
+                self.script.log.push(format!("outfit: the clothes of new ped {:08x} didn't load in {FRESH_S} s", engine::model_of(f.ptr) as u32));
+            } else {
+                self.script.clothes.fresh.push(f);
+            }
+        }
+    }
+
     /// Starts putting `items` on `e`; what comes of it is told under `ticket`.
     ///
     /// # Safety
@@ -98,7 +148,7 @@ impl World {
     /// `None`: under way.
     unsafe fn clothes_start(&mut self, local: usize, ticket: u64, e: Entity, items: &[Item]) -> Result<Option<Vec<u32>>, String> {
         let Some((ptr, EntityKind::Ped)) = self.script_ent(local, e) else { return Err(format!("ped {e} isn't there")) };
-        if ped_cloth(ptr).is_none() {
+        if ped_cloth(ptr).is_none() || self.script.clothes.fresh.iter().any(|f| f.ptr == ptr) {
             return Err("the ped has no clothes yet".into());
         }
         if e == LOCAL_PED && self.script.clothes.own.is_none() {
@@ -153,6 +203,7 @@ impl World {
                 self.script.clothes.own = None; // another model's
             }
         }
+        self.clothes_fresh_step();
         for mut job in std::mem::take(&mut self.script.clothes.jobs) {
             let live = engine::Pool::Peds.slot_of(job.ptr) == job.slot && job.slot.is_some();
             let end = match job.applied {
