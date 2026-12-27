@@ -1,6 +1,6 @@
 # SixM changelog
 
-## Unreleased
+## 0.0.92-sixm.8 (test build) · Launcher 3.0.9
 
 - **Fixed:** weapons given by server scripts never reached players who joined while their game was loading, and their ammo wasn't
   synced. SixM read the game's weapon list too early and kept an empty one. The client log now lists the game's weapons
