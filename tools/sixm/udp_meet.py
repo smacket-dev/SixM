@@ -22,8 +22,6 @@ HELLO, READY = b"sixm-meet hello", b"sixm-meet ready"
 
 def udp(port, host="0.0.0.0"):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    if os.name == "nt":  # a port that isn't open yet must not make recvfrom fail
-        s.ioctl(0x9800000C, False)  # SIO_UDP_CONNRESET
     s.bind((host, port))
     s.settimeout(1)
     return s
@@ -37,7 +35,7 @@ def stun(sock, server):
         sock.sendto(struct.pack("!HHI", 1, 0, 0x2112A442) + tid, to)
         try:
             data, _ = sock.recvfrom(2048)
-        except TimeoutError:
+        except (TimeoutError, ConnectionResetError):
             continue
         if len(data) < 20 or data[8:20] != tid or data[:2] != b"\x01\x01":
             continue
