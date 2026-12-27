@@ -123,6 +123,9 @@ impl sixm_lua::AceCheck for AceView {
     }
 }
 
+/// Player scope changes, for server scripts (player_scope.rs): entered, left.
+const SCOPE_EVENTS: [&str; 2] = ["playerEnteredScope", "playerLeftScope"];
+
 impl Scripting {
     /// Starts listening to `server`'s state bag changes.
     pub fn attach(server: &mut Server) -> Self {
@@ -153,6 +156,12 @@ impl Scripting {
             LogLine::Moved { id, from, to } => {
                 let args = vec![ScriptValue::str(&id.to_string()), ScriptValue::Int(i64::from(*to)), ScriptValue::Int(i64::from(*from))];
                 m.runtime_mut().trigger_player_event(*id, "onPlayerBucketChange", args);
+            }
+            // FiveM's `playerEnteredScope` and `playerLeftScope`: one table with both players as strings, and no `source`.
+            LogLine::Scope { entered, id, of } => {
+                let pair = |k, v: u8| (ScriptValue::str(k), ScriptValue::str(&v.to_string()));
+                let data = ScriptValue::Table(vec![pair("player", *id), pair("for", *of)]);
+                m.runtime_mut().trigger_event(SCOPE_EVENTS[usize::from(!entered)], vec![data]);
             }
             // SixM v0.3 (protocol 8): playerConnecting with deferrals, and the end of a join that never got in.
             LogLine::Connecting { temp, name, identifiers, .. } => m.runtime_mut().player_connecting(*temp, name, identifiers.clone()),
@@ -212,6 +221,7 @@ impl Scripting {
     pub fn pump(&mut self, console: &mut Console<LuaRuntime>, server: &mut Server, now_ms: Option<u64>) -> Vec<String> {
         let mut out = Vec::new();
         self.sync_convars(console, server);
+        server.set_scope_events(console.resources.as_ref().is_some_and(|m| SCOPE_EVENTS.iter().any(|e| m.runtime().has_handler(e))));
         // SixM v0.3 (protocol 9): server scripts' voice natives reach the server's channels.
         if let Some(m) = &mut console.resources {
             if !m.runtime_mut().has_voice_host() {

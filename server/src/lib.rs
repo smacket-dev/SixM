@@ -37,6 +37,7 @@ pub mod pvp;
 pub mod record;
 pub mod rcon; // SixM: the remote console, off by default
 pub mod restart; // SixM v0.6: scheduled restarts with warnings
+mod player_scope; // SixM: playerEnteredScope and playerLeftScope
 mod entity_scope; // SixM: network entities only for players in scope
 mod scope; // SixM: per-recipient replication
 mod snapshot;
@@ -153,6 +154,8 @@ struct Player {
     ambient_budget: snapshot::Budget,
     /// SixM: the network entities in its scope, with `scoped_sync`; `None`: it is told of all (entity_scope.rs).
     entities: Option<entity_scope::EntityScope>,
+    /// SixM: the players in its scope, as scripts were told (player_scope.rs).
+    around: player_scope::IdSet,
     /// SixM v0.2: the slot its entity refresh goes on after, and rounds so far.
     refresh: (u16, u8),
     id: u8,
@@ -368,6 +371,8 @@ pub enum LogLine {
     Population { bucket: u8, enabled: bool },
     /// SixM v0.4: a script moved player `id` between routing buckets.
     Moved { id: u8, from: u8, to: u8 },
+    /// SixM: player `id` came into player `of`'s scope or left it. For scripts, not for the server's log.
+    Scope { entered: bool, id: u8, of: u8 },
     /// SixM v0.4 (protocol 31): a script's order a player's game didn't carry out, and why (orders.rs).
     Order { text: String },
     /// SixM v0.2 (protocol 7): player `id` died; `killer` 0 = no player. `weapon` 0 = unknown.
@@ -398,6 +403,8 @@ pub struct Server {
     /// SixM: which players' entity scopes are due, and the clock of the last tick (entity_scope.rs).
     scope_round: u8,
     entity_clock_us: u64,
+    /// SixM: scripts listen for scope events (player_scope.rs).
+    scope_events: bool,
     /// SixM v0.2: when entities at rest were last repeated, and far owners looked for.
     last_refresh_us: u64,
     refresh_round: u8,
@@ -588,6 +595,7 @@ impl Server {
             last_pvp_us: 0,
             scope_round: 0,
             entity_clock_us: 0,
+            scope_events: false,
             last_refresh_us: 0,
             refresh_round: 0,
             started_us: 0,
@@ -1868,7 +1876,7 @@ impl Server {
         backlog.extend(self.anim_backlog(now_us)); // SixM v0.2 (protocol 13): animations and attachments
         backlog.extend(self.pickup_backlog()); // SixM v0.2 (protocol 26)
         self.broadcast(Event::Join { id, name: name.clone() }, None);
-        self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), movement: Default::default(), ambient_budget: Default::default(), entities: self.cfg.scoped_sync.then(Default::default), refresh: (0, 0), // SixM: fresh scope
+        self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), movement: Default::default(), ambient_budget: Default::default(), entities: self.cfg.scoped_sync.then(Default::default), around: Default::default(), refresh: (0, 0), // SixM: fresh scope
             id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, settling: Settling::Sending(backlog.len()), backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, game_host: game_host.clone(), pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), state_write_bytes: combat::Bucket::new(statebag::WRITE_BYTE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), latent_turn: false, bulk_broken: 0,
             key, auth_nonce, identifiers: identifiers.clone(), placed: false, chat_muted: false,
             fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), stance: Default::default(), sounds: combat::Bucket::new(sound::SOUND_BURST), carried: Vec::new(), confiscated: Vec::new(), back: Vec::new(), loadout_reported: false, backs: combat::Bucket::new(carry::BACK_BURST), flying: None, controls: None, took_off_us: None, orders: Default::default() });
@@ -2090,6 +2098,7 @@ impl Server {
         if self.players.contains_key(&id) {
             self.sounds_player_leaves(id, false);
         }
+        self.leaves_scopes(id); // SixM: before the leave itself
         if let Some(p) = self.players.remove(&id) {
             self.by_addr.remove(&p.addr);
             // SixM: a reused slot must send immediately, even at a distance.
@@ -2409,6 +2418,7 @@ impl Server {
             }
             out.extend(p.conn.bulk_poll(now_us).into_iter().map(|q| (q, p.addr)));
         }
+        self.player_scopes(); // SixM: once this tick's stream decisions are made
         out
     }
 

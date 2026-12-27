@@ -116,17 +116,26 @@ fn setup_scripts(name: &str, lua: &str, js: Option<&str>) -> (World, Console<Lua
     setup_configured(name, lua, js, Config::default())
 }
 
-fn setup_configured(name: &str, lua: &str, js: Option<&str>, config: Config) -> (World, Console<LuaRuntime>, Scripting) {
+pub(super) fn setup_configured(name: &str, lua: &str, js: Option<&str>, config: Config) -> (World, Console<LuaRuntime>, Scripting) {
+    let mut manifest = "fx_version 'cerulean'\ngame 'gta6'\nserver_script 'server.lua'\n".to_owned();
+    let server = format!("{GARAGE}\n{lua}");
+    let mut files = vec![("server.lua", server.as_bytes())];
+    if let Some(js) = js {
+        manifest.push_str("server_script 'read.js'\n");
+        files.push(("read.js", js.as_bytes()));
+    }
+    files.push(("fxmanifest.lua", manifest.as_bytes()));
+    setup_files(name, &files, config)
+}
+
+/// A server with one running resource, `garage`, made of these files.
+pub(super) fn setup_files(name: &str, files: &[(&str, &[u8])], config: Config) -> (World, Console<LuaRuntime>, Scripting) {
     let dir = fixture_dir(name);
     let res = dir.join("resources/garage");
     std::fs::create_dir_all(&res).unwrap();
-    let mut manifest = "fx_version 'cerulean'\ngame 'gta6'\nserver_script 'server.lua'\n".to_owned();
-    if let Some(js) = js {
-        manifest.push_str("server_script 'read.js'\n");
-        std::fs::write(res.join("read.js"), js).unwrap();
+    for (file, body) in files {
+        std::fs::write(res.join(file), body).unwrap();
     }
-    std::fs::write(res.join("fxmanifest.lua"), manifest).unwrap();
-    std::fs::write(res.join("server.lua"), format!("{GARAGE}\n{lua}")).unwrap();
     let root = dir.join("resources");
     let m = Manager::new(&root, LuaRuntime::new(&root, Limits::default()));
     let mut console = Console::new(Perms::new(RolesConfig::default()), Some(m), dir);
@@ -138,9 +147,13 @@ fn setup_configured(name: &str, lua: &str, js: Option<&str>, config: Config) -> 
 
 /// Runs the world as the server's main loop does; returns the script log.
 fn run(w: &mut World, console: &mut Console<LuaRuntime>, s: &mut Scripting, steps: usize) -> Vec<String> {
+    run_with(w, console, s, steps, |ci, t| Some(walker(ci, t)))
+}
+
+pub(super) fn run_with(w: &mut World, console: &mut Console<LuaRuntime>, s: &mut Scripting, steps: usize, state_of: impl Fn(usize, u64) -> Option<PlayerState>) -> Vec<String> {
     let mut out = Vec::new();
     for _ in 0..steps {
-        w.run(1);
+        w.step(&state_of);
         for l in std::mem::take(&mut w.server.log) {
             s.player_event(console, &l);
         }

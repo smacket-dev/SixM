@@ -898,6 +898,7 @@ fn main() -> ExitCode {
         for l in lines {
             scripting.player_event(&mut console, &l);
             log(match l {
+                LogLine::Scope { .. } => continue, // for scripts only: there can be hundreds
                 LogLine::Joined { id, name, addr, identifiers, game_host, .. } => {
                     // SixM v0.3: roles and ACEs bound to its identifiers apply from now on (v0.5: and `status` lists it).
                     console.joined(id, &name, &addr.to_string(), &identifiers, &game_host);
