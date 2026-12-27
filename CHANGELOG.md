@@ -2,6 +2,42 @@
 
 ## 0.0.92-sixm.7 (experimental) · Launcher 3.0.9
 
+An experimental test build with everything made since 0.0.92-sixm.6.
+
+**Everyone on a server needs this version.** It speaks protocol 34 and 0.0.92-sixm.6 speaks 22, so players and servers on
+different versions refuse each other. Update the server and every player together.
+
+**Server owners: make a backup first.** Stop the server and copy its whole folder, with the settings, `resources`, `sixm-kvp`
+and `sixm-server.identity`. Then read "Before you update a server" below.
+
+**Not checked in game.** Nobody has loaded this build's client in GTA VI yet. The client now has Microsoft's C++ runtime
+built in, which no game has loaded either. Earlier test builds of this version ran in the game on one PC between 23 and 26 December. Seen there:
+joining through VODKA and LarpMoreBetter, bots with bodies and name tags on VODKA, the F8 menu on VODKA, and the example HUD and the admin menu on
+LarpMoreBetter. Most features below have only passed automated tests with bots. Two people on two PCs have never tested SixM.
+
+- **Playing:** players come back by themselves after a server restart. Others' cover, sitting, drive-bys, sirens, lights and
+  guns on the back are synced. There is a playable street race.
+- **Hosts:** set up, edit and back up a server in the browser, up to 128 players, limits per resource, a remote console,
+  and a [server guide](https://github.com/smacket-dev/SixM/blob/main/docs/sixm/dedicated-server.md) for Windows and Linux.
+- **Security:** servers prove who they are with a key of their own, and sessions are encrypted.
+- **Scripts:** many more FiveM scripts run. The cores of QBCore and ESX start and keep money and jobs in MySQL or MariaDB, tested with a bot.
+  Scripts get pickups, player control, text input, pages on screens in the world, and add-on vehicles, maps and clothing.
+- **Game hosts:** VODKA, larp and LarpMoreBetter (experimental) players can share a server.
+- **Fixed:** the Windows server and launcher didn't start on a clean Windows without Microsoft's Visual C++ runtime.
+
+**Before you update a server**
+
+- The first start makes `sixm-server.key`. Back it up and keep it private: without it, players are warned that the server changed.
+- A resource that runs built-in or restricted commands with `ExecuteCommand` needs a line such as
+  `add_ace resource.<name> command.<command> allow` in `server.cfg`. The log shows the line to add.
+- A resource that stays over 10 ms per tick or 64 MiB for 30 seconds is stopped. `resource_limit` in `server.cfg` changes that.
+- Latent and ordinary events no longer keep an order between them.
+- `#` on a vector is now its length, and C# handlers with `dynamic` get vectors with `X`, `Y` and `Z`.
+- Going back to 0.0.92-sixm.6 means going back on every PC. That server refuses settings it doesn't know, such as
+  `movement_rate`, so start it with the folder you copied.
+
+### Every change since 0.0.92-sixm.6
+
 - A guide to running a dedicated server from the release archive on Windows or Linux
   (docs/sixm/dedicated-server.md), and one to putting scripts' HTTP endpoints behind a reverse proxy (docs/sixm/http.md).
 - Mistakes in a server's settings say more: the file's name, the range a number must be in, what to change when the port can't
@@ -97,6 +133,12 @@
 - Fixed: a ped a client script made was hidden and deleted while another player supplied the area's traffic and pedestrians,
   and was sent to others as a pedestrian of the game's own.
 - The example loading screen now waits until its page loads before starting its two-second countdown.
+- The log ZIP for bug reports (`Send-Logs-Vodka.cmd`, and **Create diagnostic ZIP on Desktop** in the launcher) now holds timings,
+  versions, counters and selected events instead of the raw logs, which can contain names, addresses and chat. `-IncludeRaw` adds those.
+- The launcher warns before joining when LarpMoreBetter's Clean Session is on, because it skips all mods, SixM included.
+- When the launcher can't restart to finish an update, it says why and can try again.
+- The launcher orders SixM versions correctly, with release candidates before their release.
+- SixM's new sunset look in the launcher, the game and the dashboard.
 - Updating the launcher alone now preserves a newer installed mod and server. The updater reports missing launcher files before installing a combined update.
 - Launcher session history now shows the last disconnect reason and whether the client recorded entry into the
   game world. Time spent disconnected no longer counts toward time in the session.
