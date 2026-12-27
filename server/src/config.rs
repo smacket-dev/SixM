@@ -74,6 +74,8 @@
 //! screenshot_max_kib = 2048   # SixM v0.6: largest screenshot a player's game may send
 //! screenshot_total_mib = 512  # SixM v0.6: most disk the kept screenshots may use
 //! client_crash_keep = 100     # SixM v0.6: players' crash reports kept in crash-reports/clients/
+//! player_records = true       # SixM v0.6: remember players: visits, names, notes, warnings, kicks and bans; see docs/sixm/player-records.md
+//! player_records_days = 365   # SixM v0.6: delete a player's record this many days after their last visit (0 = never)
 //! voice = true                # SixM v0.3: relay players' voice (protocol 9); see docs/sixm/voice.md
 //! voice_proximity = true      # SixM v0.3: players hear each other by distance (off: only targets and channels)
 //! voice_client_channels = false # SixM v0.3: clients may choose and listen to legacy channels (FiveM's sv_mumble)
@@ -199,6 +201,8 @@ pub struct Config {
     pub assets_max_total_mib: u64,
     /// SixM v0.6: screenshot and client crash report retention (docs/sixm/screenshots.md).
     pub captures: crate::captures::Limits,
+    /// SixM v0.6: `player_records`, `player_records_days` (docs/sixm/player-records.md).
+    pub records: crate::records::Settings,
     /// SixM v0.6: `backup_hours`, `backup_keep`, `backup_max_mib` (docs/sixm/backups.md).
     pub backup: crate::backup::Settings,
 }
@@ -264,6 +268,7 @@ impl Default for Config {
             assets_rate_kib: 0,
             assets_max_file_mib: 256,
             captures: crate::captures::Limits::default(),
+            records: Default::default(),
             assets_max_total_mib: 4096,
             backup: Default::default(),
         }
@@ -556,6 +561,13 @@ impl Config {
                     update_line = line;
                 }
                 // SixM v0.4: asset delivery.
+                "player_records" => c.records.on = v.parse().map_err(|_| err("player_records expects true or false".into()))?,
+                "player_records_days" => {
+                    c.records.days = num(k, v, line)?;
+                    if c.records.days > 3650 {
+                        return Err(err("player_records_days must be 0 (never) to 3650".into()));
+                    }
+                }
                 "info_pages" => c.info_pages = v.parse().map_err(|_| err("info_pages expects true or false".into()))?,
                 "assets" => c.assets = v.parse().map_err(|_| err("assets expects true or false".into()))?,
                 "assets_connections" | "assets_per_address" => {

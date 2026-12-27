@@ -135,6 +135,18 @@ pub const MAX_COMMAND_LINE: usize = 1000;
 /// The most bytes of a [`QUIT_EVENT`]'s reason.
 pub const MAX_QUIT_REASON: usize = 128;
 
+/// SixM v0.6 (protocol 37), server to client: `(id, by, reason)`: a moderator's warning, shown until the player confirms
+/// it. Sent again now and then until then; the same id is the same warning.
+pub const WARNING_EVENT: &str = "__sixm_internal:warning";
+/// SixM v0.6 (protocol 37), server to client: `(id)`: the warning was undone and goes away.
+pub const WARNING_GONE_EVENT: &str = "__sixm_internal:warning_gone";
+/// SixM v0.6 (protocol 37), client to server: `(id)`: the player read the warning and confirmed it.
+pub const WARNING_READ_EVENT: &str = "__sixm_internal:warning_read";
+/// Seconds the player holds the key that confirms a warning.
+pub const WARNING_HOLD_S: u64 = 3;
+/// The server takes no confirmation sooner after it sent the warning than this, in whole seconds of its clock.
+pub const MIN_WARNING_READ_S: u64 = WARNING_HOLD_S - 1;
+
 /// A name scripts may use for a network event.
 pub fn valid_event_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_EVENT_NAME && !name.chars().any(char::is_control)

@@ -20,7 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use super::database;
 use super::archive::{self, resources_folder, Contents};
 use super::{private_dir, sync_dir, Kind, Last, Part, Settings, Sources, DIR, KVP_DIR, SCOPE_FILE};
-use crate::admin::{ALLOWLIST_FILE, BANS_FILE};
+use crate::admin::{ALLOWLIST_FILE, BANS_FILE, REQUESTS_FILE};
 use crate::directory::KEY_FILE;
 use crate::Config;
 
@@ -273,7 +273,7 @@ fn lay_out(src: &Sources, c: &Contents, config: Option<Config>, part: &Path, par
         }
     };
     if parts.contains(&Part::Bans) {
-        flat("bans", &[BANS_FILE, ALLOWLIST_FILE], true);
+        flat("bans", &[BANS_FILE, ALLOWLIST_FILE, REQUESTS_FILE], true);
     }
     if parts.contains(&Part::Key) {
         flat("key", &[KEY_FILE, SCOPE_FILE], false);

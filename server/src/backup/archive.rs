@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use super::{private_dir, sync_dir, Kind, Part, Settings, Sources, DIR, KVP_DIR, SCOPE_FILE};
-use crate::admin::{ALLOWLIST_FILE, BANS_FILE};
+use crate::admin::{ALLOWLIST_FILE, BANS_FILE, REQUESTS_FILE};
 use crate::directory::KEY_FILE;
 use crate::Config;
 
@@ -195,7 +195,7 @@ pub fn part_of(path: &str) -> Result<Part, String> {
         ["cfg", first, ..] if parts.len() <= 6 && path.ends_with(".cfg") && !first.to_ascii_lowercase().starts_with("sixm-") => Ok(Part::Config),
         ["cfg", crate::convar::ARCHIVE_FILE] => Ok(Part::Config),
         ["resources", _, ..] => Ok(Part::Resources),
-        ["bans", f] if [BANS_FILE, ALLOWLIST_FILE].contains(f) => Ok(Part::Bans),
+        ["bans", f] if [BANS_FILE, ALLOWLIST_FILE, REQUESTS_FILE].contains(f) => Ok(Part::Bans),
         ["kvp", f] if f.strip_suffix(".kvp").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'%'))) => Ok(Part::Kvp),
         ["key", f] if [KEY_FILE, SCOPE_FILE].contains(f) => Ok(Part::Key),
         _ => bad("which isn't part of a SixM backup"),
@@ -401,7 +401,7 @@ fn write(src: &Sources, set: &Settings, to: &Path, now: u64) -> Result<(usize, V
         }
     }
     parts.push(Part::Bans);
-    for f in [BANS_FILE, ALLOWLIST_FILE] {
+    for f in [BANS_FILE, ALLOWLIST_FILE, REQUESTS_FILE] {
         if is_file(&src.dir.join(f)) {
             w.file(&format!("bans/{f}"), &src.dir.join(f))?;
         }

@@ -771,7 +771,7 @@ impl KvpStore {
     }
 
     fn needs_compaction(&self) -> bool {
-        let live: u64 = self.map.iter().map(|(k, v)| 8 + 4 + k.len() as u64 + v.len() as u64).sum::<u64>() + HEADER;
+        let live = (self.bytes + self.map.len() * 12) as u64 + HEADER;
         self.file.is_some() && self.log_len > 2 * live + COMPACT_SLACK.min(self.limits.total as u64 / if self.limits.wait_for_disk { 16 } else { 4 })
     }
 

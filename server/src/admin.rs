@@ -13,7 +13,7 @@
 //! The server reads no clock: [`Access`] does, through a replaceable clock (Unix seconds), so
 //! tests can move time.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -22,6 +22,13 @@ use std::sync::{Arc, Mutex};
 pub const BANS_FILE: &str = "sixm-bans.txt";
 /// Default allowlist file, in the server's data folder.
 pub const ALLOWLIST_FILE: &str = "sixm-allowlist.txt";
+/// Default file of the allowlist's open requests, in the server's data folder.
+pub const REQUESTS_FILE: &str = "sixm-allowlist-requests.txt";
+/// Most open requests, and most from one address (counted from the server's start; the address isn't stored).
+pub const MAX_REQUESTS: usize = 1000;
+const MAX_REQUESTS_PER_ADDRESS: usize = 5;
+/// A request, or the answer that it was refused, lasts this long.
+pub const REQUEST_SECS: u64 = 7 * 86_400;
 /// Most bans kept (expired ones are dropped first).
 pub const MAX_BANS: usize = 65_536;
 /// Most allowlist entries.
@@ -60,6 +67,19 @@ impl Ban {
             Some(u) => format!("ends in {}", span(u.saturating_sub(now))),
         }
     }
+}
+
+/// SixM: a player who wants to be on the allowlist.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    /// What the player tells a moderator, such as `R7K3F9`.
+    pub code: String,
+    /// `sixm:<hex>`.
+    pub identifier: String,
+    pub name: String,
+    pub at: u64,
+    /// A moderator said no: the player hears that until the request is over.
+    pub refused: bool,
 }
 
 /// `2 d 3 h`, `5 h 10 m`, `4 m`, `under a minute`.
@@ -122,9 +142,14 @@ pub fn parse_identifier(s: &str) -> Result<String, String> {
 /// A reason as stored: no control characters (tabs and line breaks become spaces), trimmed, at
 /// most [`MAX_REASON`] bytes.
 pub fn clean_reason(s: &str) -> String {
+    clean_to(s, MAX_REASON)
+}
+
+/// The same, at most `most` bytes.
+pub(crate) fn clean_to(s: &str, most: usize) -> String {
     let mut r: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_string();
-    if r.len() > MAX_REASON {
-        let mut end = MAX_REASON;
+    if r.len() > most {
+        let mut end = most;
         while !r.is_char_boundary(end) {
             end -= 1;
         }
@@ -133,7 +158,7 @@ pub fn clean_reason(s: &str) -> String {
     r
 }
 
-fn system_clock() -> u64 {
+pub(crate) fn system_clock() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
@@ -147,13 +172,20 @@ pub struct Access {
     pub hosts: crate::hosts::Allowed,
     bans_file: Option<PathBuf>,
     allow_file: Option<PathBuf>,
+    /// Who asked to be on the allowlist, oldest first.
+    requests: Vec<Request>,
+    requests_file: Option<PathBuf>,
+    /// How many each address made.
+    asked: BTreeMap<IpAddr, usize>,
+    /// Those made since [`Access::take_new_requests`].
+    new_requests: Vec<Request>,
     clock: Box<dyn Fn() -> u64 + Send>,
 }
 
 impl Default for Access {
     /// No files: everything lasts until the server stops.
     fn default() -> Self {
-        Self { bans: Vec::new(), allowed: BTreeSet::new(), allowlist_on: false, hosts: Default::default(), bans_file: None, allow_file: None, clock: Box::new(system_clock) }
+        Self { bans: Vec::new(), allowed: BTreeSet::new(), allowlist_on: false, hosts: Default::default(), bans_file: None, allow_file: None, requests: Vec::new(), requests_file: None, asked: BTreeMap::new(), new_requests: Vec::new(), clock: Box::new(system_clock) }
     }
 }
 
@@ -197,6 +229,21 @@ impl Access {
         Ok(a)
     }
 
+    /// Keeps the allowlist's requests in `file` too. A line in it that can't be read is left out: that player asks again.
+    pub fn with_requests(mut self, file: impl Into<PathBuf>) -> Result<Self, String> {
+        let file = file.into();
+        for line in read_optional(&file)?.unwrap_or_default().lines() {
+            let f: Vec<&str> = line.splitn(5, '\t').collect();
+            let [code, identifier, at, state, name] = f[..] else { continue };
+            let (Ok(identifier), Ok(at)) = (parse_identifier(identifier), at.parse()) else { continue };
+            if self.requests.len() < MAX_REQUESTS {
+                self.requests.push(Request { code: code.into(), identifier, name: clean_to(name, 64), at, refused: state == "refused" });
+            }
+        }
+        self.requests_file = Some(file);
+        Ok(self)
+    }
+
     /// Replaces the clock (Unix seconds), for tests.
     pub fn with_clock(mut self, clock: impl Fn() -> u64 + Send + 'static) -> Self {
         self.clock = Box::new(clock);
@@ -221,9 +268,79 @@ impl Access {
             return Err(format!("you are banned from this server{reason} ({})", b.term(now)));
         }
         if self.allowlist_on && !identifiers.iter().any(|i| self.allowed.contains(&i.to_ascii_lowercase())) {
-            return Err("this server is allowlisted and you are not on its list".into());
+            return Err(NOT_LISTED.into());
         }
         Ok(())
+    }
+
+    /// The same for a player who joins as `name`. One who isn't on the allowlist gets a code to ask with.
+    pub fn check_join(&mut self, identifiers: &[String], name: &str) -> Result<(), String> {
+        let why = match self.check(identifiers) {
+            Err(why) if why == NOT_LISTED => why,
+            other => return other,
+        };
+        let now = self.now();
+        self.requests.retain(|r| now < r.at + REQUEST_SECS);
+        let Some(identifier) = identifiers.iter().find(|i| i.starts_with("sixm:")).map(|i| i.to_ascii_lowercase()) else { return Err(why) };
+        if let Some(r) = self.requests.iter().find(|r| r.identifier == identifier) {
+            return Err(if r.refused { format!("{why}. Your request was refused") } else { r.ask() });
+        }
+        let from = identifiers.iter().find_map(|i| i.strip_prefix("ip:")?.parse().ok()).map(site);
+        if self.requests.len() >= MAX_REQUESTS || from.is_some_and(|a| self.asked.get(&a).is_some_and(|n| *n >= MAX_REQUESTS_PER_ADDRESS)) {
+            return Err(why);
+        }
+        if let Some(a) = from {
+            // Bounded: past this many addresses the counts start over.
+            if self.asked.len() >= 10 * MAX_REQUESTS {
+                self.asked.clear();
+            }
+            *self.asked.entry(a).or_default() += 1;
+        }
+        let code = loop {
+            let c = format!("R{}", crate::records::random_code(5));
+            if self.requests.iter().all(|r| r.code != c) {
+                break c;
+            }
+        };
+        let r = Request { code, identifier, name: clean_to(name, 64), at: now, refused: false };
+        let ask = r.ask();
+        self.requests.push(r.clone());
+        self.new_requests.push(r);
+        // Without the file they last until the server stops.
+        let _ = self.save_requests();
+        Err(ask)
+    }
+
+    /// Open requests, oldest first.
+    pub fn requests(&self) -> impl Iterator<Item = &Request> {
+        let now = self.now();
+        self.requests.iter().filter(move |r| !r.refused && now < r.at + REQUEST_SECS)
+    }
+
+    pub fn take_new_requests(&mut self) -> Vec<Request> {
+        std::mem::take(&mut self.new_requests)
+    }
+
+    /// A moderator's answer to the open request `code`. Accepted, the player is on the allowlist.
+    pub fn answer(&mut self, code: &str, accept: bool) -> Result<(Request, Option<String>), String> {
+        let code = code.trim().to_ascii_uppercase();
+        let r = self.requests().find(|r| r.code == code).cloned().ok_or_else(|| format!("there is no open request {code}"))?;
+        let mut warning = None;
+        if accept {
+            warning = self.allow(&r.identifier)?.1;
+        } else if let Some(r) = self.requests.iter_mut().find(|r| r.code == code) {
+            r.refused = true;
+        }
+        Ok((r, warning.or(self.save_requests().err())))
+    }
+
+    /// Drops what `identifier` asked for, open or refused.
+    pub fn forget_request(&mut self, identifier: &str) {
+        let before = self.requests.len();
+        self.requests.retain(|r| r.identifier != identifier);
+        if self.requests.len() != before {
+            let _ = self.save_requests();
+        }
     }
 
     /// Bans `identifier` for `secs` (`None`: permanently). A second ban of the same identifier
@@ -265,6 +382,7 @@ impl Access {
         if self.allowed.len() >= MAX_ALLOWED {
             return Err(format!("the allowlist is full ({MAX_ALLOWED})"));
         }
+        self.forget_request(&identifier);
         self.allowed.insert(identifier);
         Ok((true, self.save_allowed().err()))
     }
@@ -293,6 +411,15 @@ impl Access {
         write_atomic(path, &text)
     }
 
+    fn save_requests(&self) -> Result<(), String> {
+        let Some(path) = &self.requests_file else { return Ok(()) };
+        let mut text = String::from("# SixM allowlist requests: code, identifier, made at (unix seconds), open or refused, name; tab-separated.\n");
+        for r in &self.requests {
+            text.push_str(&format!("{}\t{}\t{}\t{}\t{}\n", r.code, r.identifier, r.at, if r.refused { "refused" } else { "open" }, r.name));
+        }
+        write_atomic(path, &text)
+    }
+
     fn save_allowed(&self) -> Result<(), String> {
         let Some(path) = &self.allow_file else { return Ok(()) };
         let mut text = String::from("# SixM allowlist: one identifier per line (sixm:<40 hex> or ip:<address>). Used when sv_allowlist is true.\n");
@@ -301,6 +428,23 @@ impl Access {
             text.push('\n');
         }
         write_atomic(path, &text)
+    }
+}
+
+const NOT_LISTED: &str = "this server is allowlisted and you are not on its list";
+
+impl Request {
+    /// What the player is refused with: it fits [`revived_net::proto::MAX_REFUSE_TEXT`].
+    fn ask(&self) -> String {
+        format!("{NOT_LISTED}. Give a moderator this code to ask for a place: {}", self.code)
+    }
+}
+
+/// An address, or for IPv6 the network a home has: one player there has endless addresses.
+fn site(a: IpAddr) -> IpAddr {
+    match a.to_canonical() {
+        IpAddr::V6(v) => IpAddr::V6((u128::from(v) >> 64 << 64).into()),
+        v4 => v4,
     }
 }
 
@@ -462,5 +606,53 @@ mod tests {
         std::fs::write(d.join(BANS_FILE), format!("{A}\tperm\t1\tconsole\ta\tb\n")).unwrap();
         let a = Access::load(d.join(BANS_FILE), d.join(ALLOWLIST_FILE)).unwrap();
         assert_eq!(a.bans().next().unwrap().reason, "a b");
+    }
+
+    #[test]
+    fn one_who_is_not_on_the_list_gets_a_code_and_a_moderator_answers_it() {
+        let d = dir();
+        let t = Arc::new(AtomicU64::new(1_000_000));
+        let load = || {
+            let mut a = Access::load(d.join(BANS_FILE), d.join(ALLOWLIST_FILE)).unwrap().with_requests(d.join(REQUESTS_FILE)).unwrap().with_clock(clock(&t));
+            a.allowlist_on = true;
+            a
+        };
+        let id = |n: u32| format!("sixm:{n:040x}");
+        let from = |n: u32, ip: &str| vec![id(n), format!("ip:{ip}"), id(n).replacen("sixm:", "license:", 1)];
+        let mut a = load();
+        let why = a.check_join(&from(1, "25.1.2.3"), "Ari\tX").unwrap_err();
+        let code = why.rsplit(' ').next().unwrap().to_string();
+        assert!(why.starts_with(NOT_LISTED) && code.len() == 6 && code.starts_with('R') && why.len() <= revived_net::proto::MAX_REFUSE_TEXT, "{why}");
+        assert_eq!(a.check_join(&from(1, "25.1.2.3"), "Ari"), Err(why.clone()), "the same code each time");
+        assert_eq!(a.take_new_requests().len(), 1);
+        assert_eq!(a.requests().next().unwrap().name, "Ari X");
+        // It outlasts a restart, without the address.
+        let file = std::fs::read_to_string(d.join(REQUESTS_FILE)).unwrap();
+        assert!(file.contains(&code) && !file.contains("25.1.2.3"), "{file}");
+        let mut a = load();
+        assert_eq!(a.check_join(&from(1, "25.1.2.3"), "Ari"), Err(why));
+        assert!(a.answer("RXXXXX", true).is_err());
+        assert_eq!(a.answer(&code.to_lowercase(), true).unwrap().0.identifier, id(1));
+        assert!(a.check_join(&from(1, "25.1.2.3"), "Ari").is_ok());
+        assert!(a.answer(&code, true).is_err(), "once");
+        // Refused: they hear so for a week, and may then ask again.
+        let why = a.check_join(&from(2, "25.1.2.4"), "Bea").unwrap_err();
+        a.answer(why.rsplit(' ').next().unwrap(), false).unwrap();
+        assert!(a.check_join(&from(2, "25.1.2.4"), "Bea").unwrap_err().ends_with("Your request was refused"));
+        assert_eq!(a.requests().count(), 0);
+        t.fetch_add(REQUEST_SECS, Ordering::Relaxed);
+        assert!(a.check_join(&from(2, "25.1.2.4"), "Bea").unwrap_err().contains("this code"));
+        // A banned player gets no code, and one address only so many, however many keys it makes.
+        a.ban(&id(3), None, "console", "x").unwrap();
+        assert!(a.check_join(&from(3, "25.1.2.5"), "Cam").unwrap_err().contains("banned"));
+        let given = |a: &mut Access, ip: &dyn Fn(u32) -> String| (100..120).filter(|n| a.check_join(&from(*n, &ip(*n)), "Flood").is_err_and(|e| e.contains("this code"))).count();
+        assert_eq!(given(&mut a, &|_| "25.9.9.9".into()), MAX_REQUESTS_PER_ADDRESS);
+        a.requests.clear();
+        assert_eq!(given(&mut a, &|n| format!("2001:db8:1:2::{n}")), MAX_REQUESTS_PER_ADDRESS, "a home's IPv6 network is one");
+        // Whoever is put on the list by hand no longer asks.
+        let n = a.requests().count();
+        let first = a.requests().next().unwrap().identifier.clone();
+        a.allow(&first).unwrap();
+        assert_eq!(a.requests().count(), n - 1);
     }
 }

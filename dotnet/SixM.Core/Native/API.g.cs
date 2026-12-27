@@ -511,6 +511,33 @@ namespace CitizenFX.Core.Native
             /// <summary>SixM v0.6: one record in the server's audit log under this resource's name. False when too many are pending.</summary>
             /// <remarks>From server.d.ts: <c>SixM.AuditLog(player: number | string, action: string, outcome?: 'ok' | 'denied' | 'failed', detail?: string): boolean</c></remarks>
             public static bool AuditLog(object player, string action, string? outcome = null, string? detail = null) => Native.Invoke<bool>("SixM.AuditLog", new object?[] { player, action, outcome, detail });
+            /// <summary>SixM v0.6: players on record by a part of a name they used, the start of their identifier or an action's id; without a query, the last to have been here. Times are Unix seconds, play time is in seconds. Null without the ACE command.player.find.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.FindPlayers(query?: string, limit?: number): SixMFoundPlayer[] | null</c></remarks>
+            public static dynamic FindPlayers(string? query = null, object? limit = null) => Native.Invoke<dynamic>("SixM.FindPlayers", new object?[] { query, limit });
+            /// <summary>SixM v0.6: everything on record of a player, by server ID or identifier. Null when there is nothing, or without the ACE command.player.show.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.GetPlayerRecord(player: number | string): SixMPlayerRecord | null</c></remarks>
+            public static dynamic GetPlayerRecord(object player) => Native.Invoke<dynamic>("SixM.GetPlayerRecord", new object?[] { player });
+            /// <summary>SixM v0.6: who asks for a place on the allowlist. Null without the ACE command.allowlist.requests.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.GetAllowlistRequests(): { code: string; name: string; identifier: string; timestamp: number }[] | null</c></remarks>
+            public static dynamic GetAllowlistRequests() => Native.Invoke<dynamic>("SixM.GetAllowlistRequests", System.Array.Empty<object?>());
+            /// <summary>SixM v0.6: a note for moderators; the player doesn't see it. False without the ACE command.player.note.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.AddPlayerNote(player: number | string, text: string, author?: string): boolean</c></remarks>
+            public static bool AddPlayerNote(object player, string text, string? author = null) => Native.Invoke<bool>("SixM.AddPlayerNote", new object?[] { player, text, author });
+            /// <summary>SixM v0.6: a warning the player has to confirm, now or at their next visit. False without the ACE command.player.warn.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.WarnPlayer(player: number | string, reason: string, author?: string): boolean</c></remarks>
+            public static bool WarnPlayer(object player, string reason, string? author = null) => Native.Invoke<bool>("SixM.WarnPlayer", new object?[] { player, reason, author });
+            /// <summary>SixM v0.6: DropPlayer that goes on the player's record. False without the ACE command.clientkick.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.KickPlayer(player: number | string, reason?: string, author?: string): boolean</c></remarks>
+            public static bool KickPlayer(object player, string? reason = null, string? author = null) => Native.Invoke<bool>("SixM.KickPlayer", new object?[] { player, reason, author });
+            /// <summary>SixM v0.6: a ban by the server's own ban list; length is perm, or 30m, 12h, 7d or 2w. False without the ACE command.ban.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.BanPlayer(player: number | string, length: string, reason?: string, author?: string): boolean</c></remarks>
+            public static bool BanPlayer(object player, string length, string? reason = null, string? author = null) => Native.Invoke<bool>("SixM.BanPlayer", new object?[] { player, length, reason, author });
+            /// <summary>SixM v0.6: takes back a note, warning, kick or ban by its id. A ban is lifted, which needs command.unban too. False without the ACE command.player.undo.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.UndoPlayerAction(actionId: string, author?: string): boolean</c></remarks>
+            public static bool UndoPlayerAction(string actionId, string? author = null) => Native.Invoke<bool>("SixM.UndoPlayerAction", new object?[] { actionId, author });
+            /// <summary>SixM v0.6: puts who asked with this code on the allowlist, or refuses them. False without the ACE command.allowlist.requests.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.AnswerAllowlistRequest(code: string, accept: boolean, author?: string): boolean</c></remarks>
+            public static bool AnswerAllowlistRequest(string code, bool accept, string? author = null) => Native.Invoke<bool>("SixM.AnswerAllowlistRequest", new object?[] { code, accept, author });
             /// <summary>SixM v0.6: brings a dead player back where they are, at full health.</summary>
             /// <remarks>From server.d.ts: <c>SixM.RevivePlayer(player: number | string): void</c></remarks>
             public static void RevivePlayer(object player) => Native.InvokeVoid("SixM.RevivePlayer", new object?[] { player });

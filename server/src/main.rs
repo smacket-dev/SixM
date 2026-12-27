@@ -1324,7 +1324,7 @@ fn start_dashboard(
     });
     let dash_log = Box::new(move |l: String| println!("[{:9.3}] {l}", started.elapsed().as_secs_f64()));
     let (d, pin) = match dashboard::Dashboard::new(std::path::Path::new("."), view.clone(), controls.clone(), exec, dash_log) {
-        Ok((d, pin)) => (d.with_shared_audit(audit.clone()).with_manage(manage), pin),
+        Ok((d, pin)) => (d.with_shared_audit(audit.clone()).with_manage(manage).with_records(console.records.clone(), console.access.clone()), pin),
         Err(e) => {
             log(format!("dashboard: {e}; running without the dashboard"));
             return None;
@@ -2041,7 +2041,7 @@ fn boot_console(cfg: &mut Config, commands: &[Vec<String>], saved: &mut SavedEnt
     let mut console = Console::new(perms, resources, ".");
     console.web = revived_server::console::Web { assets: cfg.assets, info_pages: cfg.info_pages };
     // SixM v0.5: bans and the allowlist, before server.cfg (which may set sv_allowlist).
-    let access = revived_server::admin::Access::load(revived_server::admin::BANS_FILE, revived_server::admin::ALLOWLIST_FILE)?;
+    let access = revived_server::admin::Access::load(revived_server::admin::BANS_FILE, revived_server::admin::ALLOWLIST_FILE)?.with_requests(revived_server::admin::REQUESTS_FILE)?;
     log(format!(
         "access: {} bans in {}, {} on the allowlist in {}",
         access.bans().count(),
@@ -2050,6 +2050,10 @@ fn boot_console(cfg: &mut Config, commands: &[Vec<String>], saved: &mut SavedEnt
         revived_server::admin::ALLOWLIST_FILE
     ));
     console.access = access.shared();
+    // SixM v0.6: what the server remembers of its players.
+    let (records, lines) = revived_server::records::Records::open(std::path::Path::new(KVP_DIR), cfg.records);
+    lines.into_iter().for_each(log);
+    console.records = records.shared();
     let hosts_error = format!("{}: ", revived_server::hosts::CONVAR_NAME);
     let mut refused = None;
     let mut say = |from: &str, lines: Vec<String>| {

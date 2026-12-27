@@ -11,6 +11,7 @@
       <h1><svg class="mark" viewBox="0 0 100 100" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M48 3H71L56 28L25 42ZM19 52L71 29L92 95H9L5 84ZM32 78H68L61 58L39 68Z"/></svg>Admin</h1>
       <nav>
         <button type="button" class="tab active" data-tab="players">Players</button>
+        <button type="button" class="tab" data-tab="records">Records</button>
         <button type="button" class="tab" data-tab="server">Server</button>
       </nav>
       <button type="button" id="close" class="ghost" title="Close (Esc)">Close</button>
@@ -23,6 +24,17 @@
       </div>
       <div class="detail-pane" id="detail">
         <p class="empty">Pick a player.</p>
+      </div>
+    </section>
+
+    <section id="tab-records" class="tab-body" hidden>
+      <div class="list-pane">
+        <form id="find-form"><input id="find" type="search" placeholder="Name, identifier or entry, then Enter" maxlength="100" autocomplete="off" aria-label="Search records"></form>
+        <div id="requests" hidden></div>
+        <ul id="found" role="listbox" aria-label="Players on record"></ul>
+      </div>
+      <div class="detail-pane" id="record">
+        <p class="empty">Search for a player, here or away.</p>
       </div>
     </section>
 
@@ -69,21 +81,12 @@
           <option value="perm">Permanent</option>
         </select>
       </label>
-      <label>Reason <input id="dialog-reason" maxlength="200" autocomplete="off"></label>
+      <label id="reason-row"><span id="dialog-label">Reason</span> <input id="dialog-reason" maxlength="500" autocomplete="off"></label>
       <div class="row end">
         <button type="button" class="ghost" id="dialog-cancel">Cancel</button>
         <button type="submit" id="dialog-ok" class="danger">Confirm</button>
       </div>
     </form>
-  </div>
-
-  <div id="warning" class="dialog" hidden role="alertdialog" aria-modal="true">
-    <div class="warning-box">
-      <h2>You have been warned</h2>
-      <p id="warning-by"></p>
-      <blockquote id="warning-reason"></blockquote>
-      <button type="button" id="warning-ok">I understand</button>
-    </div>
   </div>
 
   <div id="announce" hidden role="status" aria-live="assertive">

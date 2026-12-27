@@ -450,13 +450,15 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
             }
             // SixM: the way back to a lost server shows with the overlay off too; its window starts when first needed.
             let panel = session.rejoin_panel();
-            if (panel.is_some() || session.figures.is_some()) && !std::mem::replace(&mut overlay_started, true) {
+            let warning = session.warning_panel(); // SixM v0.6
+            if (panel.is_some() || warning.is_some() || session.figures.is_some()) && !std::mem::replace(&mut overlay_started, true) {
                 let olog = log.clone();
                 crate::overlay::win::start(frame.clone(), move |l| olog.line(&l));
             }
             if overlay_started {
                 if let Ok(mut f) = frame.lock() {
                     f.rejoin = panel;
+                    f.warning = warning;
                     f.figures.clone_from(&session.figures); // SixM v0.4
                 }
             }

@@ -49,6 +49,7 @@ button.danger, td.actions button.danger { color: var(--text); background: #4a1f2
 button.danger:hover, td.actions button.danger:hover { background: #5c2532; border-color: var(--bad); }
 button.link, button.link:hover { background: none; border: 0; padding: 0; color: var(--accent); text-decoration: underline; font-weight: 400; }
 .badge { font-size: 12px; padding: 2px 8px; border-radius: 10px; background: #482631; color: #ffad89; }
+.badge.bad { background: #4a1f29; color: #ffb3bb; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
 .row input { flex: 1 1 160px; }
 #tabs { background: #11131edb; border-radius: 8px 8px 0 0; display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--line); margin-bottom: 14px; }
@@ -78,6 +79,10 @@ pre#console-out { height: 420px; overflow: auto; margin: 0; padding: 10px; backg
 .denied, .failed, .error { color: var(--bad); }
 .muted { color: var(--muted); }
 #flash { min-height: 1.4em; margin: 0 0 8px; }
+#history-facts dd { font-size: 15px; overflow-wrap: anywhere; }
+td.warn { color: var(--warn); }
+td.kick, td.ban { color: var(--bad); }
+td .mono { font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
 #shot-view { margin: 14px 0 0; }
 #shot-view img { max-width: 100%; border: 1px solid var(--line); border-radius: 6px; }
 #shot-view figcaption { color: var(--muted); margin-bottom: 6px; }
