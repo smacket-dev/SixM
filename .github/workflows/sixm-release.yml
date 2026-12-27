@@ -49,7 +49,7 @@ jobs:
           persist-credentials: false
       # Only the programs: the tests start servers of their own (crates/sixm-db/tests/mariadb).
       - name: Get MariaDB for the database tests
-        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends mariadb-server-core
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends mariadb-server-core mariadb-client-core
       - run: cargo test --workspace --exclude revived --locked
         env:
           SIXM_REQUIRE_MARIADB: 1
