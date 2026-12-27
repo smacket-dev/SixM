@@ -187,6 +187,11 @@ pub trait Runtime {
     fn resource_limit(&mut self, _args: &[String]) -> Result<Vec<String>, String> {
         Err("this runtime has no resource limits".into())
     }
+
+    /// The `profiler` command: records what scripts do; files go into `dir`. Default: unsupported.
+    fn profiler(&mut self, _args: &[String], _dir: &std::path::Path) -> Result<Vec<String>, String> {
+        Err("this runtime has no profiler".into())
+    }
 }
 
 /// A runtime with nothing to load (for tools and tests that only check order).

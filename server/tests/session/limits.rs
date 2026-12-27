@@ -106,3 +106,24 @@ fn scripts_and_players_cannot_change_limits() {
     assert_eq!(console.run(Source::Player(1, "Ari"), "resource_limit * action=off"), ["Error: `resource_limit` runs only from the server console."]);
     assert_eq!(console.run(Source::Player(1, "Ari"), "resmon"), ["Error: access denied for command `resmon` (needs command.resmon)."]);
 }
+
+#[test]
+fn only_the_operator_uses_the_profiler() {
+    let (dir, mut w, mut console, mut s) = setup("profiler", "");
+    std::fs::write(dir.0.join("resources/calm/a.lua"), "RegisterCommand('spy', function() ExecuteCommand('profiler record 5') ExecuteCommand('\"PROFILER\" save x') end, false)").unwrap();
+    console.run(Source::Console, "add_ace resource.calm command allow");
+    console.run(Source::Console, "restart calm");
+    console.run(Source::Console, "spy");
+    let log = s.pump(&mut console, &mut w.server, None);
+    assert_eq!(log.iter().filter(|l| l.contains("only the operator can use the profiler")).count(), 2, "{log:#?}");
+    console.run(Source::Console, "add_ace builtin.everyone command allow");
+    assert_eq!(console.run(Source::Player(1, "Ari"), "profiler record 5"), ["Error: `profiler` runs only from the server console."]);
+    assert_eq!(console.run(Source::Console, "profiler status"), ["not recording"]);
+
+    assert_eq!(console.run(Source::Console, "profiler record 5"), ["recording 5 frames"]);
+    let log = seconds(&mut w, &mut console, &mut s, 0..1);
+    assert!(log.iter().any(|l| l.starts_with("[profiler] recorded 5 frames")), "{log:#?}");
+    assert!(console.run(Source::Console, "profiler view").iter().any(|l| l.ends_with("[hog] thread a.lua:2")));
+    assert_eq!(console.run(Source::Console, "profiler save lag"), ["saved lag.json in SixM's profiles folder; open it with chrome://tracing or ui.perfetto.dev"]);
+    assert!(dir.0.join("profiles/lag.json").is_file());
+}

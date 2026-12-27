@@ -389,6 +389,15 @@ function GetResourceByFindIndex(index) end
 ---@return number
 function GetGameTimer() end
 
+---Starts an entry of its own in a `profiler` recording. It ends with ProfilerExitScope, or with the call it began in.
+---@param scopeName string
+function ProfilerEnterScope(scopeName) end
+
+function ProfilerExitScope() end
+
+---@return boolean
+function ProfilerIsRecording() end
+
 ---@param cookie number
 function RemoveStateBagChangeHandler(cookie) end
 

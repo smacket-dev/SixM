@@ -17,11 +17,11 @@ use std::time::{Duration, Instant};
 
 /// Usage is averaged and judged over windows this long (milliseconds of the host clock).
 pub const WINDOW_MS: u64 = 1000;
-/// A resource over its budget this long is warned about.
 /// The server's tick, for which time budgets are given.
 const TICK_MS: u64 = 50;
 /// Windows a background collection may take before memory is judged without it.
 const COLLECT_WINDOWS: u32 = 5;
+/// A resource over its budget this long is warned about.
 pub const WARN_AFTER_MS: u64 = 5000;
 /// Memory counts as over its budget from this share of the limit: past it, allocations are about to fail.
 pub const MEMORY_FULL_PERCENT: usize = 90;

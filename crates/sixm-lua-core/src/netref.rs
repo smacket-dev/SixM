@@ -436,7 +436,7 @@ impl Shared {
             let _ = res.lua.gc_collect();
             for slot in res.foreign_slots.borrow().iter() {
                 if let Some(rt) = self.foreign(*slot) {
-                    rt.collect(&res.name, true);
+                    self.named("memory collection", || rt.collect(&res.name, true));
                 }
             }
         }
@@ -705,7 +705,7 @@ impl Shared {
             Side::Client => From::Player(SERVER_SOURCE),
         };
         match callee {
-            Callee::Foreign(rt) => rt.call_net(&res.name, id, args, from.source(), reply),
+            Callee::Foreign(rt) => self.named("function called over the network", || rt.call_net(&res.name, id, args, from.source(), reply)),
             Callee::Lua(f) => {
                 if let Err(e) = self.run_answered(&res, f, args, from, peer, reply) {
                     self.say(&res.name, true, format!("function called by {}: {}", self.peer_name(peer), describe(&e)));
