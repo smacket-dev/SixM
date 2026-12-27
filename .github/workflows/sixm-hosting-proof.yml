@@ -219,7 +219,7 @@ jobs:
         run: |
           cd test
           { python udp_meet.py find --port 7777 --out server.txt && python udp_meet.py find --port 7001 --out bot.txt && paste -d ' ' server.txt bot.txt; } > found.txt || : > found.txt
-          tail -c 200 found.txt | grep -oE '[0-9.]+:[0-9]+' | tr '\n' ' ' > "../ports/${{ runner.os }}-${{ matrix.number }}"
+          { grep -oE '[0-9.]+:[0-9]+' found.txt || true; } | tr '\n' ' ' > "../ports/${{ runner.os }}-${{ matrix.number }}"
       - uses: actions/upload-artifact@v4
         with: {name: "ports-${{ runner.os }}-${{ matrix.number }}", path: ports, retention-days: 1}
       - name: Play on the other machine's server while its bot plays on this one
