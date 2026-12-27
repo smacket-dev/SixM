@@ -136,7 +136,8 @@ struct State {
     next_request: u64,
     focus: FocusState,
     cursor_shown: bool,
-    /// The player's console was up when a page last asked for the keyboard: it gets it once the console closes.
+    /// The player's console was up when a page last asked for the keyboard or cursor: it comes to the front, with the
+    /// keyboard if it asked for that, once the console closes.
     after_console: bool,
     /// The game gets the keyboard once these keys are up.
     letting_go: Option<super::LettingGo>,
@@ -1022,10 +1023,12 @@ fn focus(st: &Shared, f: FocusState) {
         // SAFETY: style changes on our own popup windows.
         unsafe {
             SetWindowLongPtrW(v.hwnd, GWL_EXSTYLE, ex_style(interactive, keyboard).0 as isize);
-            let _ = SetWindowPos(v.hwnd, if interactive { Some(HWND_TOP) } else { None }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | if interactive { SWP_SHOWWINDOW } else { SWP_NOZORDER });
+            // On top of the other pages, but never of the open console.
+            let raise = interactive && !console;
+            let _ = SetWindowPos(v.hwnd, if raise { Some(HWND_TOP) } else { None }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED | if raise { SWP_SHOWWINDOW } else { SWP_NOZORDER });
         }
         v.interactive = interactive;
-        wanted |= keyboard;
+        wanted |= interactive;
         if keyboard && !console {
             // SAFETY: our own process is in front (the game), so it may hand the foreground to its own window.
             unsafe {
