@@ -125,6 +125,10 @@ local ok = MySQL.transaction.await({
 })
 ```
 
+`false` means that nothing was saved, with two exceptions the database makes: tables that aren't InnoDB (MyISAM, Aria) keep
+their changes, and `CREATE`, `ALTER`, `DROP` and `TRUNCATE` save everything before them at once. Keep both out of transactions.
+If the connection breaks at the very end, nobody can know: the log then says that the change may have been made.
+
 A transaction also takes `{ sql, values }` pairs, or a list of SQL texts that share one table of named values.
 
 ### JavaScript
@@ -192,8 +196,9 @@ One call runs one statement. A second one behind a `;` is refused.
   Use `.await` or a transaction where the order matters.
 - **The database restarts.** SixM connects again by itself. Queries wait up to 15 s for it, then fail. A read
   that was cut off runs again. A change that was cut off is not repeated, because nobody knows whether it was made: the script gets an error that says so.
+- **Two queries deadlock.** The database takes one back, and SixM runs that one again, up to three times.
 - **A query takes too long** (`sixm_mysqlTimeout`) or brings too much: it ends with an error, and the others go on.
-- **Too many wait** (5,000 for one resource, 20,000 or 64 MiB in all): new ones fail at once.
+- **Too many wait** (5,000 for one resource, 20,000 or 64 MiB in all): new ones fail at once. One call's values take at most 32 MiB.
 - **A resource stops.** What it had already sent still runs, and errors are logged, but nobody gets the answers.
 - **The server stops or restarts.** Every player is dropped first: `playerDropped` runs for each, and frameworks save there. They get up to
   5 s for it, then the resources stop, and the queries that still wait get up to 10 s. The log says how many were lost.

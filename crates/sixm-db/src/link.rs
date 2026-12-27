@@ -56,19 +56,24 @@ fn failure(e: Error, limits: &Limits, harmless: bool) -> Fail {
             1969 | 3024 => Fail::plain(format!("it took longer than {secs} s and was stopped")),
             1213 => Fail { why: "it was in a deadlock with another query".into(), lost: false, again: true, late: false },
             // The server is going down, or closed the connection before this arrived.
-            1053 | 1927 | 4031 => Fail { why: "the database server closed the connection".into(), lost: true, again: true, late: false },
+            1053 | 1927 | 4031 => cut_off(harmless),
             code => Fail::plain(format!("{} (error {code})", scrub(&e.message))),
         },
         Error::DriverError(DriverError::PacketTooLarge) => {
             Fail { why: "it is larger than the database server's max_allowed_packet".into(), lost: true, again: false, late: false }
         }
-        _ => Fail {
-            why: if harmless { "the connection to the database was lost".into() } else {
-                "the connection to the database was lost while it ran; the change may or may not have been made".into()
-            },
-            lost: true, again: harmless, late: false,
-        },
+        Error::DriverError(
+            e @ (DriverError::MixedParams | DriverError::Params(_) | DriverError::MismatchedStmtParams(..)),
+        ) => Fail::plain(format!("its placeholders and values don't fit: {e}")),
+        _ => cut_off(harmless),
     }
+}
+
+fn cut_off(harmless: bool) -> Fail {
+    let why = if harmless { "the connection to the database was lost" } else {
+        "the connection to the database was lost while it ran; the change may or may not have been made"
+    };
+    Fail { why: why.into(), lost: true, again: harmless, late: false }
 }
 
 /// Why there is no connection.
@@ -185,8 +190,7 @@ impl Link {
             match execute(&mut tx, b, limits, false, &mut room) {
                 Ok(got) => out.push(shape(kind, text, got)),
                 Err(f) if f.late => return Err(f),
-                // The whole transaction is gone, so it can start over.
-                Err(f) if f.lost || f.again => return Err(Fail { again: true, ..f }),
+                Err(f) if f.lost || f.again => return Err(Fail { again: may_repeat(&f, bound[..i].iter()), ..f }),
                 Err(f) => {
                     failed += 1;
                     first.get_or_insert((i + 1, f.why));
@@ -202,7 +206,7 @@ impl Link {
 
     fn transaction(&mut self, all: &[(String, Param)], limits: &Limits) -> Result<Reply, Fail> {
         let mut bound = Vec::with_capacity(all.len());
-        let which = |i: usize| format!("statement {} of {}, so nothing was saved: ", i + 1, all.len());
+        let which = |i: usize| format!("statement {} of {}, so the transaction was given up: ", i + 1, all.len());
         for (i, (text, params)) in all.iter().enumerate() {
             let b = match sql::refused(text) {
                 Some(why) => Err(why.to_string()),
@@ -215,7 +219,7 @@ impl Link {
         let mut room = limits.result_bytes;
         for (i, b) in bound.iter().enumerate() {
             execute(&mut tx, b, limits, true, &mut room).map_err(|f| {
-                let again = f.again || (f.lost && !f.late);
+                let again = may_repeat(&f, bound[..i].iter());
                 Fail { again, ..f }.during(&which(i))
             })?;
         }
@@ -262,7 +266,22 @@ fn done(affected: u64, insert_id: Option<u64>, warnings: u16, info: &str) -> Don
     Done { affected, changed: changed.unwrap_or(0), insert_id: insert_id.unwrap_or(0), warnings, info: info.into() }
 }
 
+/// Whether a transaction can start over after `f`, with `before` already run. A deadlock takes back what INSERT and the
+/// like did. A lost connection does so for InnoDB, but not for other kinds of tables, and CREATE and the like are
+/// kept at once: so nothing is repeated once a change may have been made.
+fn may_repeat<'a>(f: &Fail, mut before: impl Iterator<Item = &'a Bound>) -> bool {
+    f.again && before.all(|b| sql::reads_only(&b.sql) || (!f.lost && sql::taken_back(&b.sql)))
+}
+
 fn execute<Q: Queryable>(conn: &mut Q, b: &Bound, limits: &Limits, booleans: bool, room: &mut usize) -> Result<Got, Fail> {
+    run(conn, b, limits, booleans, room).map_err(|f| {
+        // A procedure can have kept a part of its work before the deadlock.
+        let again = f.again && (f.lost || sql::reads_only(&b.sql) || sql::taken_back(&b.sql));
+        Fail { again, ..f }
+    })
+}
+
+fn run<Q: Queryable>(conn: &mut Q, b: &Bound, limits: &Limits, booleans: bool, room: &mut usize) -> Result<Got, Fail> {
     let harmless = sql::reads_only(&b.sql);
     // Preparing runs nothing, so what fails here can be tried again.
     let stmt = match conn.prep(&b.sql) {
@@ -284,17 +303,16 @@ fn execute<Q: Queryable>(conn: &mut Q, b: &Bound, limits: &Limits, booleans: boo
     read(result, limits, booleans, room, harmless)
 }
 
-/// Reads the first result. A procedure's further ones are read over.
+/// Reads the first result. A procedure can give more: those are read over, as one of them can be an error.
 fn read<P: Protocol>(mut result: QueryResult<'_, '_, '_, P>, limits: &Limits, booleans: bool, room: &mut usize, harmless: bool) -> Result<Got, Fail> {
     let columns = result.columns().as_ref().to_vec();
-    if columns.is_empty() {
-        return Ok(Got::Done(done(result.affected_rows(), result.last_insert_id(), result.warnings(), &result.info_str())));
-    }
+    let nothing = columns.is_empty()
+        .then(|| done(result.affected_rows(), result.last_insert_id(), result.warnings(), &result.info_str()));
     let end = Instant::now() + limits.timeout;
     let mut rows = Vec::new();
     let mut stop = None;
-    if let Some(set) = result.iter() {
-        let mut set = set;
+    let mut first = true;
+    while let Some(mut set) = result.iter() {
         for row in set.by_ref() {
             let row = match row {
                 Ok(r) => r,
@@ -303,33 +321,40 @@ fn read<P: Protocol>(mut result: QueryResult<'_, '_, '_, P>, limits: &Limits, bo
                     break;
                 }
             };
-            let cells: Vec<Cell> = row.unwrap_raw().into_iter().zip(&columns).map(|(v, c)| cell(v.unwrap_or(Value::NULL), c, booleans)).collect();
-            let size: usize = cells.iter().map(|c| CELL_COST + if let Cell::Text(t) = c { t.len() } else { 0 }).sum();
-            match room.checked_sub(size) {
-                Some(left) => *room = left,
-                None => {
-                    let why = format!("the result is over {} MiB: ask for fewer rows or columns, or use LIMIT", limits.result_bytes >> 20);
-                    stop = Some(Fail { why, lost: true, again: false, late: true });
-                    break;
+            if first {
+                let cells: Vec<Cell> = row.unwrap_raw().into_iter().zip(&columns).map(|(v, c)| cell(v.unwrap_or(Value::NULL), c, booleans)).collect();
+                let size: usize = cells.iter().map(|c| CELL_COST + if let Cell::Text(t) = c { t.len() } else { 0 }).sum();
+                match room.checked_sub(size) {
+                    Some(left) => *room = left,
+                    None => {
+                        let why = format!("the result is over {} MiB: ask for fewer rows or columns, or use LIMIT", limits.result_bytes >> 20);
+                        stop = Some(Fail { why, lost: true, again: false, late: true });
+                        break;
+                    }
                 }
+                rows.push(cells);
             }
             if Instant::now() > end {
                 stop = Some(Fail { why: format!("it took longer than {} s and was stopped", limits.timeout.as_secs()), lost: true, again: false, late: true });
                 break;
             }
-            rows.push(cells);
         }
+        first = false;
         if stop.is_some() {
             // Dropping it would read the rest of the rows first, however many there are. The connection is thrown
-            // away instead, and nothing uses the result again.
+            // away instead, and nothing uses the result again. After an error from the server there is no rest.
             std::mem::forget(set);
+            break;
         }
     }
     if let Some(f) = stop {
         std::mem::forget(result);
         return Err(f);
     }
-    Ok(Got::Rows(Rows { columns: columns.iter().map(|c| c.name_str().into_owned()).collect(), rows }))
+    Ok(match nothing {
+        Some(d) => Got::Done(d),
+        None => Got::Rows(Rows { columns: columns.iter().map(|c| c.name_str().into_owned()).collect(), rows }),
+    })
 }
 
 /// The answer a script expects from this kind of call.

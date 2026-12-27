@@ -1815,6 +1815,11 @@ impl ResHandle {
         &self.name
     }
 
+    /// Which run of the resource this is; see [`Engine::resource_run`]. 0: it has stopped.
+    pub fn run(&self) -> u64 {
+        self.sh.upgrade().and_then(|sh| Some(sh.get(&self.name)?.incarnation)).unwrap_or(0)
+    }
+
     /// Fails with a script error once the resource or the engine is gone (a native kept past a stop).
     pub fn check(&self) -> mlua::Result<()> {
         let sh = self.sh.upgrade().ok_or_else(|| lua_err("the script runtime has shut down"))?;
@@ -2959,6 +2964,11 @@ impl Engine {
         let mut bags: Vec<Bag> = self.sh.state.borrow().keys().map(|(b, _)| *b).filter(|b| matches!(b, Bag::Entity(_))).collect();
         bags.extend(self.sh.state_writes.borrow().iter().map(|w| w.write.bag).filter(|b| matches!(b, Bag::Entity(_))));
         bags.into_iter().for_each(|b| self.clear_bag(b));
+    }
+
+    /// A number for this run of a resource: a restart gives it another. `None`: it doesn't run.
+    pub fn resource_run(&self, name: &str) -> Option<u64> {
+        self.sh.resources.borrow().get(name).map(|r| r.incarnation)
     }
 
     /// Running resources.

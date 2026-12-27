@@ -135,6 +135,11 @@ RegisterCommand('wrong', function()
     print('no sql', pcall(MySQL.query.await, nil))
     local loop = {} loop[1] = loop
     print('loop', pcall(MySQL.query.await, 'SELECT ?', loop))
+    -- What a player's event could hold: small to send, large once its gaps are filled in.
+    local holes = {}
+    for i = 1, 40 do holes[i] = { [1048576] = 1 } end
+    print('holes', pcall(MySQL.insert.await, 'INSERT INTO users (name) VALUES (?)', { holes }))
+    print('hole', #MySQL.query.await('SELECT ? AS a, ? AS b, ? AS c', { [3] = 1 }))
     local evil = "x' OR '1'='1"
     print('injected', #MySQL.query.await('SELECT * FROM users WHERE name = ?', { evil }), #MySQL.query.await('SELECT * FROM users WHERE name = @n', { n = evil }))
     print('all errors')
@@ -194,7 +199,7 @@ fn lua_javascript_and_exports() {
     ]);
     s.run("wrong", &[
         "bad sql false", "(in: SELEC 1)", "app: ERROR database error: ", "two false", "vector false", "json.encode", "a function can't be a parameter",
-        "no sql false", "the SQL is not a string", "loop false", "injected 0 0", "all errors",
+        "no sql false", "the SQL is not a string", "loop false", "holes false", "too many gaps", "hole 1", "injected 0 0", "all errors",
     ]);
     assert!(!s.has("NOT REACHED") && !s.has("hidden value"), "{:#?}", s.log);
     s.run("transactions", &["t1 true 3", "t2 false 3", "t3 true", "t4 false", "ERROR database error: the transaction has no queries"]);
@@ -262,6 +267,16 @@ fn stopping_restarting_and_no_database() {
         s.log.clear();
         s.run("count", &["saved "]);
     }
+    // The new run hears nothing of the old one's queries, so the log has their errors.
+    s.log.clear();
+    s.m.run_line("restart saver").unwrap().unwrap();
+    s.until(&["saver: ERROR database error: "]);
+    loop {
+        s.log.clear();
+        s.run("count", &["saved "]);
+        if saved(&s) >= 40 && saved(&s) % 20 == 0 { break; }
+        assert!(start.elapsed() < Duration::from_secs(20), "{}", saved(&s));
+    }
     let before = saved(&s);
     assert!(!s.has("NOT REACHED"));
     // The database restarts under the script.
@@ -303,5 +318,5 @@ fn csharp() {
     s.ensure("setup");
     s.until(&["setup: made"]);
     s.ensure("cs");
-    s.run("cs_db", &["cs row Kim' OR 1=1 500", "cs update 1", "cs scalar 400 True", "cs rows 1 True", "cs transaction False 1", "cs caught True"]);
+    s.run("cs_db", &["cs row Kim' OR 1=1 500", "cs update 1", "cs scalar 400 True", "cs rows 1 True", "cs transaction False 1", "cs null True", "cs caught True"]);
 }

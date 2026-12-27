@@ -64,6 +64,13 @@ fn decode(s: &str) -> Result<String, String> {
     String::from_utf8(out).map_err(|_| "a %-code in it doesn't make text".to_string())
 }
 
+/// Options of Node.js drivers that SixM has no use for.
+const HARMLESS: &[&str] = &[
+    "acquiretimeout", "bignumberstrings", "charset", "compress", "connecttimeout", "datestrings", "debug", "decimalnumbers", "enablekeepalive",
+    "flags", "idletimeout", "insecureauth", "keepaliveinitialdelay", "maxidle", "multiplestatements", "namedplaceholders", "queuelimit",
+    "rowsasarray", "stringifyobjects", "supportbignumbers", "timezone", "trace", "typecast", "waitforconnections",
+];
+
 impl Target {
     /// Reads a connection string. The error says what is wrong with it without repeating it.
     pub fn parse(s: &str) -> Result<Self, String> {
@@ -139,7 +146,8 @@ impl Target {
             }
             // SixM talks utf8mb4 anyway.
             "charset" if value.to_ascii_lowercase().starts_with("utf8mb4") => {}
-            _ => self.ignored.push(key.chars().filter(|c| !c.is_control()).take(40).collect()),
+            // Only known names are shown: a ; or & in a password makes an "option" of its second half.
+            n => self.ignored.push(if HARMLESS.contains(&n) { key.into() } else { "one that SixM doesn't know".into() }),
         }
         Ok(())
     }

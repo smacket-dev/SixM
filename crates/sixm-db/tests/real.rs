@@ -151,10 +151,19 @@ fn mistakes_and_injection() {
     // All or nothing.
     let good = ("UPDATE users SET admin = ?".to_string(), text("1"));
     let e = db.work(Work::Transaction(vec![good.clone(), ("INSERT INTO users (id) VALUES (1)".into(), Param::Null)])).unwrap_err();
-    assert!(e.starts_with("statement 2 of 2, so nothing was saved: Duplicate entry"), "{e}");
+    assert!(e.starts_with("statement 2 of 2, so the transaction was given up: Duplicate entry"), "{e}");
     assert_eq!(db.scalar("SELECT admin FROM users"), Cell::Bool(false));
     assert_eq!(db.work(Work::Transaction(vec![good, ("INSERT INTO users (id) VALUES (?)".into(), Param::Int(2))])), Ok(Reply::Yes));
     assert_eq!(db.scalar("SELECT SUM(admin) + COUNT(*) FROM users"), Cell::Int(3));
+
+    // A procedure's later errors count too.
+    db.get(Kind::Query, "CREATE PROCEDURE late() SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'too late'", Param::Null);
+    db.get(Kind::Query, "CREATE PROCEDURE p(fails INT) IF fails THEN SELECT 1 AS a; CALL late(); ELSE SELECT 2 AS a; SELECT 3 AS b; END IF", Param::Null);
+    assert!(db.err(Kind::Query, "CALL p(1)", Param::Null).contains("too late"));
+    assert_eq!(db.get(Kind::Scalar, "CALL p(0)", Param::Null), int(2));
+    let e = db.work(Work::Transaction(vec![("UPDATE users SET admin = 0".into(), Param::Null), ("CALL p(1)".into(), Param::Null)])).unwrap_err();
+    assert!(e.contains("too late"), "{e}");
+    assert_eq!(db.scalar("SELECT SUM(admin) FROM users"), Cell::Int(1), "taken back");
 
     // Too long, too large, too many.
     let start = Instant::now();
@@ -202,9 +211,17 @@ fn connections_that_break() {
     let e = db.wait().result.unwrap_err();
     assert!(e.contains("may or may not have been made"), "{e}");
     assert_eq!(db.scalar("SELECT n FROM t"), Cell::Int(1));
-    // A transaction that never got to its end starts over.
-    db.0.submit("test", Work::Transaction(vec![("UPDATE t SET n = n + 1".into(), Param::Null), ("DO SLEEP(1)".into(), Param::Null)])).unwrap();
+    // Neither does a transaction that had changed something: some tables and statements keep it.
+    db.get(Kind::Query, "CREATE TABLE kept (n INT) ENGINE=Aria", Param::Null);
+    db.get(Kind::Query, "INSERT INTO kept VALUES (0)", Param::Null);
+    db.0.submit("test", Work::Transaction(vec![("UPDATE kept SET n = n + 1".into(), Param::Null), ("DO SLEEP(1)".into(), Param::Null)])).unwrap();
     kill("DO SLEEP");
+    let e = db.wait().result.unwrap_err();
+    assert!(e.starts_with("statement 2 of 2, so the transaction was given up: the connection"), "{e}");
+    assert_eq!(db.scalar("SELECT n FROM kept"), Cell::Int(1));
+    // One that had only read starts over.
+    db.0.submit("test", Work::Transaction(vec![("SELECT SLEEP(1)".into(), Param::Null), ("UPDATE t SET n = n + 1".into(), Param::Null)])).unwrap();
+    kill("SELECT SLEEP(1)");
     assert_eq!(db.wait().result, Ok(Reply::Yes));
     assert_eq!(db.scalar("SELECT n FROM t"), Cell::Int(2));
 

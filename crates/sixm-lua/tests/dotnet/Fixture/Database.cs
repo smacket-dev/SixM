@@ -20,6 +20,7 @@ namespace Fixture
             Debug.WriteLine($"cs rows {rows.Count} {rows[0].id == id}");
             var ok = await MySQL.TransactionAsync(("INSERT INTO cs (name, money) VALUES (?, 1)", new object[] { "a" }), ("INSERT INTO nowhere VALUES (1)", new object[0]));
             Debug.WriteLine($"cs transaction {ok} {await MySQL.ScalarAsync<int>("SELECT COUNT(*) FROM cs")}");
+            Debug.WriteLine($"cs null {await MySQL.ScalarAsync<bool>("SELECT ? IS NULL AND 1", null)}");
             try { await MySQL.QueryAsync("SELEC 1"); } catch (SixMException e) { Debug.WriteLine($"cs caught {e.Message.Contains("SQL syntax")}"); }
         }
     }

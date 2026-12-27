@@ -349,13 +349,14 @@ fn cfg_files(at: &Path, out: &mut Vec<PathBuf>) {
 fn fill_database(src: &Sources, unpacked: &Path, parts: &[Part], current: Option<&Config>, notes: &mut Vec<String>) -> Result<(), String> {
     let folder = current.and_then(|c| resources_folder(&src.dir, &c.resources).ok());
     let of = |p: &Path| fs::read(p).ok().and_then(|t| database::value(&t));
-    // The server's own files: those beside the config, the one it starts with, and those among the resources.
+    // The server's own files: the one it starts with, those beside the config, and those among the resources.
     let mut live: Vec<PathBuf> = Vec::new();
+    let start = current.filter(|c| !c.server_cfg.is_empty()).map(|c| src.dir.join(&c.server_cfg));
     for e in fs::read_dir(&src.dir).into_iter().flatten().flatten().filter(|e| e.path().is_file()) {
         if e.file_name().to_string_lossy().to_ascii_lowercase().ends_with(".cfg") { live.push(e.path()); }
     }
     live.sort();
-    live.extend(current.filter(|c| !c.server_cfg.is_empty()).map(|c| src.dir.join(&c.server_cfg)));
+    live.splice(0..0, start);
     if let Some(f) = &folder { cfg_files(f, &mut live); }
     let any = live.iter().find_map(|p| of(p));
     let (mut marked, mut has) = (false, false);

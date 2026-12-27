@@ -90,7 +90,7 @@ fn pieces(sql: &str) -> Vec<Piece<'_>> {
                 while i < b.len() && b[i] != b'\n' { i += 1; }
                 Some(Piece::Text(" "))
             }
-            b'/' if b.get(i + 1) == Some(&b'*') && !matches!(b.get(i + 2), Some(b'!' | b'M' | b'+')) => {
+            b'/' if b.get(i + 1) == Some(&b'*') && !matches!(&b[i + 2..], [b'!' | b'+', ..] | [b'M', b'!', ..]) => {
                 i = sql[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 2);
                 Some(Piece::Text(" "))
             }
@@ -197,6 +197,9 @@ pub fn bind(sql: &str, params: &Param, plain: bool) -> Result<Bound, String> {
             Piece::Named(n) => match (map, named(n)) {
                 (Some(_), Some(v)) => put(v, &mut out, 0)?,
                 (Some(_), None) if !(sets && n.starts_with('@')) => put(&Param::Null, &mut out, 0)?,
+                (None, _) if n.starts_with(':') => {
+                    return Err(format!("the SQL has {n} but the parameters have no names: pass {{ {} = value }}, or write ? in the SQL", &n[1..]));
+                }
                 _ => out.sql.push_str(n),
             },
         }
@@ -212,9 +215,23 @@ pub fn verb(sql: &str) -> String {
     let mut words = String::new();
     for p in pieces(sql) {
         if let Piece::Text(t) = p { words.push_str(t); }
-        if words.trim_start_matches(|c: char| c.is_whitespace() || c == '(').len() > 40 { break; }
+        if words.len() > 4096 { break; }
     }
-    words.trim_start_matches(|c: char| c.is_whitespace() || c == '(').chars().take_while(char::is_ascii_alphabetic).collect::<String>().to_ascii_uppercase()
+    let mut rest = words.as_str();
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '(' || c == ';');
+        // The server runs what is in /*! */, /*!50000 */ and /*M! */.
+        rest = if let Some(r) = rest.strip_prefix("/*!").or_else(|| rest.strip_prefix("/*M!")) {
+            r.trim_start_matches(|c: char| c.is_ascii_digit())
+        } else if let Some(r) = rest.strip_prefix("*/") {
+            r
+        } else if let Some((_, r)) = rest.strip_prefix("/*+").and_then(|r| r.split_once("*/")) {
+            r
+        } else {
+            break;
+        };
+    }
+    rest.chars().take_while(char::is_ascii_alphabetic).collect::<String>().to_ascii_uppercase()
 }
 
 /// Why a statement can't run on a connection that the next query, of another resource, gets.
@@ -232,7 +249,12 @@ pub fn refused(sql: &str) -> Option<&'static str> {
 
 /// Whether running it twice does no harm.
 pub fn reads_only(sql: &str) -> bool {
-    matches!(verb(sql).as_str(), "SELECT" | "SHOW" | "DESCRIBE" | "DESC" | "EXPLAIN")
+    matches!(verb(sql).as_str(), "SELECT" | "SHOW" | "DESCRIBE" | "DESC" | "EXPLAIN") && !sql.contains("/*!") && !sql.contains("/*M!")
+}
+
+/// Whether a deadlock leaves nothing of this change.
+pub fn taken_back(sql: &str) -> bool {
+    matches!(verb(sql).as_str(), "INSERT" | "UPDATE" | "DELETE" | "REPLACE")
 }
 
 /// The SQL on one line, cut short, for a log.
@@ -286,6 +308,22 @@ mod tests {
     }
 
     #[test]
+    fn comments_the_server_runs() {
+        for s in ["/*!BEGIN*/", " /*!50000 commit */", "/*M!100100 ROLLBACK*/", "/*! */ /* a */ ( BEGIN", "/*+ x */ START TRANSACTION"] {
+            assert!(refused(s).is_some(), "{s}");
+        }
+        assert!(!reads_only("/*!99999 SELECT 1 */ DELETE FROM a") && reads_only("/* a */ SELECT 1"));
+        assert_eq!(ok("/*Mom's*/ SELECT ?", Param::Int(1)).0.trim(), "SELECT ?");
+    }
+
+    #[test]
+    fn names_need_named_values() {
+        for p in [Param::Null, Param::Int(1), list(&[Param::Int(1)])] {
+            assert!(bind("SELECT :a, ?", &p, false).unwrap_err().contains(":a"));
+        }
+    }
+
+    #[test]
     fn lists_and_gaps() {
         let ids = list(&[Param::Int(1), Param::Int(2)]);
         assert_eq!(ok("a IN (?) AND b = ?", list(&[ids.clone(), Param::Null])).0, "a IN (?, ?) AND b = ?");
@@ -305,7 +343,7 @@ mod tests {
     fn missing_names_are_null_unless_the_statement_sets_them() {
         assert_eq!(ok("a = @a, b = :b", map(&[("a", Param::Int(1))])), ("a = ?, b = ?".into(), vec![Value::Int(1), Value::NULL]));
         assert_eq!(ok("SELECT @n := @n + :a", map(&[("a", Param::Int(1))])).0, "SELECT @n := @n + ?");
-        assert_eq!(ok("SELECT @n, :b", Param::List(vec![])).0, "SELECT @n, :b", "without names both are the server's to read");
+        assert_eq!(ok("SELECT @n", Param::List(vec![])).0, "SELECT @n", "without names it is the server's to read");
     }
 
     #[test]

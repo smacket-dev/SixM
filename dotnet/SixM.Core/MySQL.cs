@@ -48,7 +48,8 @@ namespace CitizenFX.Core
             if (ExportDictionary.Call("oxmysql", "awaitConnection") is Task<object?> wait) await wait;
         }
 
-        private static object? Given(object?[] values) => values.Length == 1 && values[0] is IDictionary names ? names : values;
+        // C# passes a lone null as no array at all.
+        private static object? Given(object?[]? values) => values == null ? new object?[] { null } : values.Length == 1 && values[0] is IDictionary names ? names : values;
 
         private static async Task<dynamic?> Ask(string kind, object sql, object? values)
         {

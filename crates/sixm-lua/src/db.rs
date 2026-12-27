@@ -31,8 +31,29 @@ const LOG: &str = "mysql";
 const SAME_ERROR: (u32, Duration) = (5, Duration::from_secs(10));
 /// Longest that answers hold up one tick; at least one is handed over.
 const PUMP: Duration = Duration::from_millis(4);
-/// Most placeholders one statement can have, and so the longest list that makes sense for it.
+/// The longest list of values, or of sets of them.
 const MAX_LIST: usize = 1 << 20;
+/// Most a call's values take together. A list's gaps count too: players' tables can reach a query.
+const MAX_BYTES: usize = 32 << 20;
+/// Most places that a call's lists skip together: a statement has no more placeholders.
+const MAX_GAPS: usize = u16::MAX as usize;
+
+/// What a call's values may still take.
+struct Room {
+    bytes: usize,
+    gaps: usize,
+}
+
+impl Room {
+    fn new() -> Self {
+        Room { bytes: MAX_BYTES, gaps: MAX_GAPS }
+    }
+
+    fn take(&mut self, bytes: usize) -> Result<(), String> {
+        self.bytes = self.bytes.checked_sub(bytes).ok_or_else(|| format!("the parameters are over {} MiB", MAX_BYTES >> 20))?;
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Debugged {
@@ -44,6 +65,8 @@ enum Debugged {
 
 /// What is to happen with an answer besides handing it over.
 struct Asked {
+    /// The resource's run that asked: after a restart there is nobody to answer.
+    run: u64,
     /// An error goes to the log.
     loud: bool,
     /// The resource it is really for, if one asked through the other's export.
@@ -233,9 +256,11 @@ impl Database {
         out
     }
 
-    /// What the log says about an answer: whether an error, and the text.
-    fn lines(&mut self, f: &Finished, alive: bool) -> Vec<(bool, String)> {
-        let asked = self.asked.remove(&f.id).unwrap_or(Asked { loud: true, caller: None });
+    /// Whether who asked still runs (`run`: the resource's run now), and what the log says about the answer: whether
+    /// an error, and the text.
+    fn lines(&mut self, f: &Finished, run: Option<u64>) -> (bool, Vec<(bool, String)>) {
+        let asked = self.asked.remove(&f.id).unwrap_or(Asked { run: 0, loud: true, caller: None });
+        let alive = run == Some(asked.run);
         let from = asked.caller.as_ref().map(|c| format!(" (for {c})")).unwrap_or_default();
         let mut out = Vec::new();
         let ms = f.took.as_millis();
@@ -264,7 +289,7 @@ impl Database {
         } {
             out.push((false, format!("database query{from}, {ms} ms: {}", f.what)));
         }
-        out
+        (alive, out)
     }
 }
 
@@ -273,7 +298,8 @@ fn with_sql(error: &str, sql: &str) -> String {
 }
 
 /// A script's value as a parameter. `depth` ends tables that hold themselves.
-fn param(v: &Value, depth: usize) -> Result<Param, String> {
+fn param(v: &Value, depth: usize, room: &mut Room) -> Result<Param, String> {
+    room.take(size_of::<Param>() + if let Value::String(s) = v { s.as_bytes().len() } else { 0 })?;
     Ok(match v {
         Value::Nil => Param::Null,
         Value::Boolean(b) => Param::Bool(*b),
@@ -285,27 +311,31 @@ fn param(v: &Value, depth: usize) -> Result<Param, String> {
             if t.metatable().is_some() && matches!(ScriptValue::from_lua(v), Ok(ScriptValue::Vec(_))) {
                 return Err("a parameter is a vector: store it as text with json.encode, or its x, y and z".into());
             }
-            table(t, depth)?
+            table(t, depth, room)?
         }
         other => return Err(format!("a {} can't be a parameter", other.type_name())),
     })
 }
 
-fn table(t: &Table, depth: usize) -> Result<Param, String> {
+fn table(t: &Table, depth: usize, room: &mut Room) -> Result<Param, String> {
     let (mut list, mut named, mut most) = (Vec::new(), Vec::new(), 0);
     for pair in t.pairs::<Value, Value>() {
         let (k, v) = pair.map_err(|e| e.to_string())?;
-        let v = param(&v, depth + 1)?;
+        let v = param(&v, depth + 1, room)?;
         match k {
             Value::Integer(i) if (1..=MAX_LIST as i64).contains(&i) => {
                 most = most.max(i as usize);
                 list.push((i as usize, v));
             }
-            Value::String(s) => named.push((s.to_string_lossy(), v)),
+            Value::String(s) => {
+                room.take(s.as_bytes().len())?;
+                named.push((s.to_string_lossy(), v));
+            }
             _ => return Err("the parameters are neither a list from 1 on nor names with values".into()),
         }
     }
     if named.is_empty() {
+        room.gaps = room.gaps.checked_sub(most - list.len()).ok_or("the parameters are a list with too many gaps")?;
         let mut out = vec![Param::Null; most];
         for (i, v) in list { out[i - 1] = v; }
         Ok(Param::List(out))
@@ -326,7 +356,8 @@ fn text(v: &Value, what: &str) -> Result<String, String> {
 /// A transaction's queries: strings that share `params`, `{ query =, values = }` or `{ sql, params }`.
 fn queries(all: &Value, params: &Value) -> Result<Vec<(String, Param)>, String> {
     let Value::Table(all) = all else { return Err("a transaction takes a list of queries".into()) };
-    let shared = param(params, 0)?;
+    let mut room = Room::new();
+    let shared = param(params, 0, &mut room)?;
     let mut out = Vec::new();
     for i in 1..=all.raw_len() {
         let get = |t: &Table, k: &str| t.raw_get::<Value>(k).unwrap_or(Value::Nil);
@@ -334,13 +365,16 @@ fn queries(all: &Value, params: &Value) -> Result<Vec<(String, Param)>, String> 
         out.push(match all.raw_get::<Value>(i).unwrap_or(Value::Nil) {
             Value::Table(q) if !get(&q, "query").is_nil() => {
                 let values = Some(get(&q, "values")).filter(|v| !v.is_nil()).unwrap_or_else(|| get(&q, "parameters"));
-                (text(&get(&q, "query"), &what)?, param(&values, 0)?)
+                (text(&get(&q, "query"), &what)?, param(&values, 0, &mut room)?)
             }
             Value::Table(q) => {
                 let at = |i: i64| q.raw_get::<Value>(i).unwrap_or(Value::Nil);
-                (text(&at(1), &what)?, param(&at(2), 0)?)
+                (text(&at(1), &what)?, param(&at(2), 0, &mut room)?)
             }
-            one => (text(&one, &what)?, shared.clone()),
+            one => {
+                room.take(shared.size())?;
+                (text(&one, &what)?, shared.clone())
+            }
         });
     }
     if out.is_empty() {
@@ -354,7 +388,7 @@ fn work(kind: &str, sql: &Value, params: &Value) -> Result<Work, String> {
         return Ok(Work::Transaction(queries(sql, params)?));
     }
     let kind = Kind::parse(kind).ok_or_else(|| format!("{kind:?} is no kind of query"))?;
-    Ok(Work::One { kind, sql: text(sql, "the SQL")?, params: param(params, 0)? })
+    Ok(Work::One { kind, sql: text(sql, "the SQL")?, params: param(params, 0, &mut Room::new())? })
 }
 
 /// Registers the natives.
@@ -364,7 +398,7 @@ pub(crate) fn install(n: &Table, lua: &Lua, side: Weak<ServerSide>, res: &ResHan
         r.check()?;
         let side = w.upgrade().ok_or_else(|| lua_err("the script runtime has shut down"))?;
         let work = work(&kind, &sql, &params);
-        let asked = Asked { loud: loud.unwrap_or(false), caller: caller.filter(|c| c != r.name()).map(|c| c.chars().filter(|c| !c.is_control()).take(64).collect()) };
+        let asked = Asked { run: r.run(), loud: loud.unwrap_or(false), caller: caller.filter(|c| c != r.name()).map(|c| c.chars().filter(|c| !c.is_control()).take(64).collect()) };
         let id = side.db.borrow_mut().submit(r.name(), work, asked);
         Ok(id)
     })?)?;
@@ -426,8 +460,8 @@ pub(crate) fn pump(side: &ServerSide, engine: &mut Engine) {
     loop {
         // The handler may ask for more, so nothing stays borrowed while it runs.
         let Some(f) = side.db.borrow_mut().poll() else { break };
-        let alive = engine.resources().contains(&f.owner);
-        for (error, line) in side.db.borrow_mut().lines(&f, alive) {
+        let (alive, lines) = side.db.borrow_mut().lines(&f, engine.resource_run(&f.owner));
+        for (error, line) in lines {
             engine.log(&f.owner, error, line);
         }
         let (value, error) = match f.result {
@@ -457,7 +491,7 @@ pub(crate) fn finish(side: &ServerSide, engine: &mut Engine, most: Duration) -> 
         engine.log(LOG, error, line);
     }
     for f in &done {
-        for (error, line) in d.lines(f, false) {
+        for (error, line) in d.lines(f, None).1 {
             engine.log(&f.owner, error, line);
         }
     }
