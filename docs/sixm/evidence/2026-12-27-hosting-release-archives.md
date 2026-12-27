@@ -75,7 +75,9 @@ asks up to three times.
 
 ## Load
 
-See [CAPACITY.md](../CAPACITY.md#2026-12-27-release-archives-under-load).
+Both archives ran 30 minutes with 64 bots and 30 minutes with 32 bots and changing entities, in
+[a second run](https://github.com/smacket-dev/SixM/actions/runs/52083045545). No tick started late and queues didn't grow. The numbers
+are in [CAPACITY.md](../CAPACITY.md#2026-12-27-release-archives-under-load).
 
 ## What the v1.0 gates still lack
 

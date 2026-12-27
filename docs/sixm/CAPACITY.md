@@ -549,8 +549,9 @@ client should extrapolate distant players for longer, needs in-game observation 
 
 ## 2026-12-27 release archives under load
 
-The Windows and Linux archives of `0.0.92-sixm.7` (`8da963c`, protocol 32), [soak.py](../../bot/soak/soak.py) for 30 minutes
-a row, seed 1, in the [hosting proof](TESTING.md#hosting-proof-on-two-machines) workflow. Each row had a GitHub machine with
+The Windows and Linux archives of `0.0.92-sixm.7` (`2c8a9be`, protocol 33), [soak.py](../../bot/soak/soak.py) for 30 minutes
+a row, seed 1, in the [hosting proof](TESTING.md#hosting-proof-on-two-machines) workflow
+([run](https://github.com/smacket-dev/SixM/actions/runs/52083045545)). Each row had a GitHub machine with
 4 logical CPUs to itself, which ran the server and all bots over loopback. The usual churn runs throughout: crashes, leaves,
 rejoins, joiners past the limit, and 40% of the bots on links with 5 to 30% loss and 20 to 200 ms delay. In the entity rows a
 script keeps 300 vehicles, peds and props alive, replaces 20 a second, moves 150 a second and writes their state. A
@@ -563,10 +564,10 @@ python3 bot/soak/soak.py --server sixm-server --bot revived-bot --minutes 30 --l
 
 | Load | System, processor | Players (mean) | Tick mean (µs) | p95 median / worst (µs) | p99 median / worst (µs) | Tick max (µs) | Late ticks | Server CPU | Server out (B/s) | Server in (B/s) | Problems |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 64 bots | Windows Server 2025, EPYC 9V45 | 63.8 | 4,311 | 5,380 / 6,683 | 6,140 / 11,812 | 16,545 | 0 | 10.6% | 2,574,392 | 167,779 | 0 |
-| 64 bots | Ubuntu 24.04, EPYC 7763 | 63.8 | 5,733 | 7,128 / 7,465 | 7,304 / 7,894 | 11,297 | 0 | 14.3% | 2,544,480 | 166,768 | 0 |
-| 32 bots, entities | Windows Server 2025, EPYC 9V74 | 31.8 | 1,969 | 2,957 / 3,920 | 3,225 / 8,241 | 25,282 | 0 | 8.4% | 1,372,407 | 87,395 | 0 |
-| 32 bots, entities | Ubuntu 24.04, Xeon 6975P-C | 31.8 | 1,664 | 2,451 / 2,791 | 2,724 / 3,470 | 3,766 | 0 | 10.9% | 1,387,214 | 87,381 | 0 |
+| 64 bots | Windows Server 2025, EPYC 9V74 | 63.9 | 4,923 | 6,005 / 7,919 | 6,707 / 14,089 | 26,313 | 0 | 10.3% | 2,470,830 | 168,299 | 0 |
+| 64 bots | Ubuntu 24.04, EPYC 7763 | 63.8 | 6,278 | 7,791 / 8,248 | 8,065 / 8,822 | 12,240 | 0 | 15.6% | 2,540,841 | 170,324 | 0 |
+| 32 bots, entities | Windows Server 2025, EPYC 7763 | 31.9 | 2,546 | 3,896 / 4,951 | 4,340 / 13,779 | 55,848 | 0 | 13.4% | 1,396,105 | 86,842 | 0 |
+| 32 bots, entities | Ubuntu 24.04, Xeon Platinum 8573C | 31.8 | 2,618 | 3,765 / 4,047 | 4,150 / 5,229 | 8,311 | 0 | 16.7% | 1,414,017 | 86,940 | 0 |
 
 The p95 and p99 of each 10 s window are taken first; the table has the median and the worst of the 180 windows. "Problems" is
 counted as in the [soaks at 32 and 48](#2026-12-22-bot-soaks-at-32-and-48). The processors differ, so the rows don't compare
@@ -574,18 +575,21 @@ Windows with Linux.
 
 | Load | System | Resident memory, mean of each fifth of the run (MB) | Peak (MB) | Most events waiting, one player: first / last third |
 | --- | --- | --- | --- | --- |
-| 64 bots | Windows | 22.2, 20.7, 20.3, 18.2, 19.9 | 26.6 | 189 / 182 |
-| 64 bots | Linux | 22.7, 22.8, 23.4, 23.3, 23.2 | 23.7 | 188 / 180 |
-| 32 bots, entities | Windows | 16.6, 16.2, 16.1, 16.0, 15.7 | 20.0 | 540 / 470 |
-| 32 bots, entities | Linux | 18.9, 19.0, 19.2, 19.2, 19.3 | 19.4 | 510 / 512 |
+| 64 bots | Windows | 21.2, 21.0, 20.6, 19.7, 19.4 | 25.6 | 176 / 178 |
+| 64 bots | Linux | 22.0, 21.9, 22.0, 22.0, 21.8 | 22.3 | 194 / 179 |
+| 32 bots, entities | Windows | 16.5, 16.9, 16.6, 16.4, 16.2 | 20.6 | 457 / 478 |
+| 32 bots, entities | Linux | 19.1, 19.5, 19.4, 19.6, 19.5 | 19.7 | 516 / 486 |
 
-- **No late tick in 36,000 per row.** The worst took 25 ms, half of the 50 ms budget.
-- **Memory barely grows** after the first minutes: by 0.5 MB on Linux and not at all on Windows, through about 32,000 entities made and 58 or 59 resource restarts. The
-  restarting resource used 0.4 MiB after every start. A longer run would show whether that ends.
+- **No late tick in 36,000 per row**, where late means starting more than 50 ms behind schedule. One tick in the Windows entity
+  row took 56 ms, over the 50 ms budget, so the next one started a few milliseconds behind. No more than two ticks in any 10 s
+  window of that row took longer than 14 ms. The cause wasn't looked into. The longest tick of the other rows took 26 ms.
+- **Memory doesn't keep growing** after the first minutes: the last fifth is within 0.4 MB of the first on Linux and lower than it
+  on Windows, through about 32,000 entities made and 58 or 59 resource restarts. The restarting resource used 0.5 MiB after every
+  start.
 - **Queues don't grow** over the run, but stay long for the slowest links. The first try-outs of the entity load found two faults, both fixed in this build: a late joiner could
   wait for the world without end, and changes piled up without end for a player on a slow link
   ([evidence](evidence/2026-12-27-hosting-release-archives.md)).
-- **Upload:** 64 clustered bots need about 2.6 MB/s (21 Mbit/s before IP and UDP headers). 32 with the entity load need 1.4 MB/s.
+- **Upload:** 64 clustered bots need about 2.5 MB/s (20 Mbit/s before IP and UDP headers). 32 with the entity load need 1.4 MB/s.
 
-These are bots on one machine, not players. Entity and resource load above 32 bots wasn't measured. No session with real players has been measured, so these rows don't set a supported
+The build is from before [protocol 34](protocol.md), which changed resource restarts and permissions. These are bots on one machine, not players. Entity and resource load above 32 bots wasn't measured. No session with real players has been measured, so these rows don't set a supported
 player count.
