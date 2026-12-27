@@ -22,6 +22,8 @@ perf_every = 0
 health_port = 0
 # SixM v0.4 (docs/sixm/http.md): also serve resources' SetHttpHandler under /<resource>/ on that port.
 http_handlers = false
+# docs/sixm/server-info.md: /info.json, /players.json and /dynamic.json on the game's TCP port, for websites and server lists.
+info_pages = true
 restart_times = ""
 restart_warnings = "30, 15, 10, 5, 4, 3, 2, 1"
 # SixM v0.6 (docs/sixm/updates.md): signed server updates from an https address or folder ("" = off).

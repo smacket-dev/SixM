@@ -406,6 +406,7 @@ impl Server {
             w.client_files = self.client_files.clone();
             w.client_convars = self.client_convars.clone();
             w.chat_to_scripts = self.chat_to_scripts; // SixM v0.4: stock chat
+            w.limits = self.limits.clone();
             w.script_gate = self.script_gate; // SixM v0.2: its hits and pickups wait for scripts too
             let global: Vec<(String, statebag::Entry)> = self.state.keys(BagId::Global).map(|(k, e)| (k.to_owned(), e.clone())).collect();
             for (k, e) in global {
@@ -625,6 +626,10 @@ impl Server {
             return false;
         }
         let (mut p, bag) = self.world_mut(from).detach_player(id, now_us).expect("world_of found it");
+        if from != 0 {
+            let lines = std::mem::take(&mut self.world_mut(from).log);
+            self.log.extend(lines); // SixM: scripts hear that it left their scopes before that it moved
+        }
         p.placed = true;
         p.position_epoch = super::next_position_epoch();
         p.position_receipts = 0;
@@ -642,6 +647,7 @@ impl Server {
         self.voice_end_listener(id);
         // SixM v0.2 (protocol 15): its sounds end here, and it stops hearing this world's.
         self.sounds_player_leaves(id, true);
+        self.leaves_scopes(id);
         let mut p = self.players.remove(&id)?;
         self.by_addr.remove(&p.addr);
         // SixM v0.2 (protocol 18): its fires and looped effects end here, and it forgets this world's.

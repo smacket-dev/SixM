@@ -78,6 +78,11 @@ impl Assets {
         self.server.uploads.clone()
     }
 
+    /// SixM: `/info.json` and the others (info_pages.rs).
+    pub fn pages(&self) -> &sixm_assets::pages::Pages {
+        &self.server.pages
+    }
+
     pub fn stats(&self) -> &sixm_assets::ServeStats {
         &self.server.stats
     }

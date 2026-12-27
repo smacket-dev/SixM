@@ -33,7 +33,7 @@
 use std::collections::BTreeMap;
 use std::sync::mpsc;
 
-use revived_net::proto::netevent::{FUNC_CALL_EVENT, FUNC_DROP_EVENT, FUNC_REPLY_EVENT, FUNC_RESET_EVENT};
+use revived_net::proto::netevent::{pack, Arg, FUNC_CALL_EVENT, FUNC_DROP_EVENT, FUNC_REPLY_EVENT, FUNC_RESET_EVENT, HANDOVER_EVENT, HANDOVER_PART, MAX_HANDOVER_JSON};
 use revived_net::proto::BagId;
 use sixm_lua::{Bag, ConnectOutcome, ConsoleCall, ConvarKind, LuaRuntime, ScriptValue, WorldOp};
 
@@ -89,6 +89,10 @@ pub struct Scripting {
     ace_key: Option<(u64, Vec<(u8, String)>)>,
     /// SixM v0.4: the convars' revision the server was last given.
     convars_at: u64,
+    /// SixM: the blocked game events it was last given.
+    blocked_at: crate::limiters::Blocked,
+    /// SixM: when the public pages were last written (info_pages.rs).
+    pages_at: Option<u64>,
 }
 
 /// SixM v0.6: scripts' copy of the access list and each player's principals.
@@ -123,6 +127,46 @@ impl sixm_lua::AceCheck for AceView {
     }
 }
 
+/// Player scope changes, for server scripts (player_scope.rs): entered, left.
+const SCOPE_EVENTS: [&str; 2] = ["playerEnteredScope", "playerLeftScope"];
+
+/// Sends the loading screens of players who just joined their `deferrals.handover` data and which screens show a cursor.
+/// Nothing goes out while no running resource has a loading screen.
+fn hand_over(console: &Console<LuaRuntime>, server: &mut Server, joined: &[u8], out: &mut Vec<String>) {
+    let Some(m) = &console.resources else { return };
+    let screens = || m.running().into_iter().filter(|n| m.deployed(n).and_then(|r| r.manifest.as_ref()).is_some_and(|m| m.loadscreen.is_some()));
+    if screens().next().is_none() {
+        return;
+    }
+    let cursor: Vec<&str> = screens().filter(|n| m.deployed(n).and_then(|r| r.manifest.as_ref()).is_some_and(|m| m.loadscreen_cursor)).collect();
+    for &id in joined {
+        // Whoever joined may be gone and the ID taken again, with scripts not told yet: this is the last player's data then.
+        // The next player's turn comes with their own `Joined` line.
+        if server.log.iter().any(|l| matches!(l, LogLine::Left { id: gone, .. } if *gone == id)) {
+            continue;
+        }
+        let mut json = m.runtime().handover_json(Some(id), &cursor);
+        if json.len() > MAX_HANDOVER_JSON {
+            out.push(format!("player {id}: deferrals.handover data takes {} bytes as JSON, at most {MAX_HANDOVER_JSON} reach the loading screen; it gets none", json.len()));
+            json = m.runtime().handover_json(None, &cursor);
+        }
+        let mut parts = Vec::new();
+        let mut rest = json.as_str();
+        while !rest.is_empty() {
+            let (part, after) = rest.split_at(rest.floor_char_boundary(HANDOVER_PART));
+            parts.push(part);
+            rest = after;
+        }
+        for (n, part) in parts.iter().enumerate() {
+            let payload = pack(&[Arg::Int(n as i64), Arg::Int(parts.len() as i64), Arg::Str(part.as_bytes().to_vec())]);
+            if let Err(why) = server.trigger_client_event(EventTarget::Player(id), HANDOVER_EVENT, &payload) {
+                out.push(format!("player {id}: the loading screen's handover data was not sent: {why}"));
+                break;
+            }
+        }
+    }
+}
+
 impl Scripting {
     /// Starts listening to `server`'s state bag changes.
     pub fn attach(server: &mut Server) -> Self {
@@ -132,7 +176,7 @@ impl Scripting {
         });
         // SixM v0.2 (protocol 7): hits, explosions and projectiles wait for the scripts' verdict (one pass).
         server.set_script_gate(true);
-        Self { changes: rx, unregistered_events: 0, malformed_events: 0, client_sig: Vec::new(), client_files: BTreeMap::new(), world: Default::default(), now_us: 0, deferrals: false, http: None, assets: None, audit: None, captures: Default::default(), ace_key: None, convars_at: 0 }
+        Self { changes: rx, unregistered_events: 0, malformed_events: 0, client_sig: Vec::new(), client_files: BTreeMap::new(), world: Default::default(), now_us: 0, deferrals: false, http: None, assets: None, audit: None, captures: Default::default(), ace_key: None, convars_at: 0, blocked_at: Default::default(), pages_at: None }
     }
 
     /// SixM v0.4: passes requests from `rx` to resources' `SetHttpHandler` handlers on every pump.
@@ -153,6 +197,12 @@ impl Scripting {
             LogLine::Moved { id, from, to } => {
                 let args = vec![ScriptValue::str(&id.to_string()), ScriptValue::Int(i64::from(*to)), ScriptValue::Int(i64::from(*from))];
                 m.runtime_mut().trigger_player_event(*id, "onPlayerBucketChange", args);
+            }
+            // FiveM's `playerEnteredScope` and `playerLeftScope`: one table with both players as strings, and no `source`.
+            LogLine::Scope { entered, id, of } => {
+                let pair = |k, v: u8| (ScriptValue::str(k), ScriptValue::str(&v.to_string()));
+                let data = ScriptValue::Table(vec![pair("player", *id), pair("for", *of)]);
+                m.runtime_mut().trigger_event(SCOPE_EVENTS[usize::from(!entered)], vec![data]);
             }
             // SixM v0.3 (protocol 8): playerConnecting with deferrals, and the end of a join that never got in.
             LogLine::Connecting { temp, name, identifiers, .. } => m.runtime_mut().player_connecting(*temp, name, identifiers.clone()),
@@ -212,6 +262,14 @@ impl Scripting {
     pub fn pump(&mut self, console: &mut Console<LuaRuntime>, server: &mut Server, now_ms: Option<u64>) -> Vec<String> {
         let mut out = Vec::new();
         self.sync_convars(console, server);
+        // SixM: /info.json, /players.json and /dynamic.json (info_pages.rs).
+        if let (Some(a), Some(now)) = (&self.assets, now_ms) {
+            let now_us = now.saturating_mul(1000);
+            if self.pages_at.is_none_or(|t| now_us.saturating_sub(t) >= crate::info_pages::EVERY_US) {
+                self.pages_at = Some(now_us);
+                a.pages().set(crate::info_pages::content(server, console, now_us));
+            }
+        }
         // SixM v0.3 (protocol 9): server scripts' voice natives reach the server's channels.
         if let Some(m) = &mut console.resources {
             if !m.runtime_mut().has_voice_host() {
@@ -450,6 +508,12 @@ impl Scripting {
                 console.drops.push(crate::console::Drop { id, reason, why });
             }
             let rt = console.resources.as_mut().expect("checked above").runtime_mut();
+            let joined = rt.take_joined();
+            if !joined.is_empty() {
+                busy = true;
+                hand_over(console, server, &joined, &mut out);
+            }
+            let rt = console.resources.as_mut().expect("checked above").runtime_mut();
             for e in rt.take_client_events() {
                 busy = true;
                 // SixM v0.6: runtime-owned names (screenshot requests...) can't be sent by scripts.
@@ -678,6 +742,11 @@ impl Scripting {
     /// SixM v0.4 (protocol 28): gives the server the convars players may read and its public details, when any changed.
     fn sync_convars(&mut self, console: &Console<LuaRuntime>, server: &mut Server) {
         let vars = &console.convars;
+        let limits = (vars.revision() != self.convars_at || console.blocked_events != self.blocked_at).then(|| crate::limiters::Limits::of(vars, console.blocked_events));
+        if let Some(limits) = limits {
+            self.blocked_at = console.blocked_events;
+            server.set_limits(limits);
+        }
         if vars.revision() != self.convars_at {
             self.convars_at = vars.revision();
             server.set_client_convars(vars.replicated().map(|c| (c.name.as_str(), c.value.as_str())), self.now_us);

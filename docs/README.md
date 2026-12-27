@@ -12,7 +12,7 @@
 - [Joining and the queue](sixm/joining.md) and [server identity](sixm/server-identity.md)
 - [Client mod policy](sixm/client-mods.md)
 - [Game hosts: VODKA and larp in one session](sixm/hosts.md)
-- [Server directory and invite codes](sixm/directory.md)
+- [Server directory and invite codes](sixm/directory.md) and [server information over HTTP](sixm/server-info.md)
 - [Setup wizard](sixm/dashboard.md#setup), [config editing](sixm/dashboard.md#settings) and [backups](sixm/backups.md)
 - [Health checks and restarts](sixm/monitoring.md) and [server updates](sixm/updates.md)
 - [Cheat detection](sixm/anticheat.md)

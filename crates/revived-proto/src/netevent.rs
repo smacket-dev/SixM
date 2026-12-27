@@ -41,6 +41,13 @@ pub const MAX_LATENT_OPEN_BYTES: usize = 2 * MAX_LATENT_PAYLOAD;
 pub const MAX_CLIENT_LATENT_OPEN_BYTES: usize = MAX_LATENT_PAYLOAD;
 /// Event names starting so belong to SixM's runtime. They never travel as latent events.
 pub const INTERNAL_NAME_PREFIX: &str = "__sixm_internal:";
+/// Server to client after a join: a part of what the loading screen gets, `(number from 0, how many, JSON text)`. Together
+/// they are `{ "data": {window.nuiHandoverData}, "cursor": [resources with loadscreen_cursor 'yes'] }`. Clients from
+/// before it ignore it.
+pub const HANDOVER_EVENT: &str = "__sixm_internal:handover";
+/// Bytes of JSON text in one part, and in all of them.
+pub const HANDOVER_PART: usize = 8 * 1024;
+pub const MAX_HANDOVER_JSON: usize = 256 * 1024;
 /// SixM v0.4 (protocol 33): most functions the arguments of one event, call or answer may hold.
 pub const MAX_EVENT_FUNCS: usize = 256;
 /// Protocol 33: calls a function the other side sent: `(function, call, [arguments])`. `call` names the answer, 0: none wanted.

@@ -487,6 +487,10 @@ impl GameHost for TickHost {
     fn frozen(&self, e: Entity) -> bool {
         self.0.borrow().frozen.contains(&e)
     }
+    #[cfg(windows)]
+    fn cursor_position(&self) -> Option<(i32, i32)> {
+        crate::sixm::capture::cursor()
+    }
     fn capture_screen(&mut self) -> HostResult<sixm_lua_client::Frame> {
         self.0.borrow().on_or_queue(Feature::Screenshot)?;
         #[cfg(windows)]
@@ -1221,7 +1225,10 @@ impl Scripts {
     pub fn on_link_event(&mut self, ev: &LinkEvent) {
         self.rt.files_coming(crate::sixm::assets::COMING.load(Relaxed));
         match ev {
-            LinkEvent::Joined { .. } => self.rt.set_server(SERVER_KEY.lock().map_or(None, |k| *k)),
+            LinkEvent::Joined { .. } => {
+                self.rt.set_server(SERVER_KEY.lock().map_or(None, |k| *k));
+                self.rt.set_server_address(crate::sixm::uploads::SERVER.lock().map_or(None, |a| *a));
+            }
             LinkEvent::Event(Event::Health { .. } | Event::Explosion { .. } | Event::Fire { .. } | Event::FireClear { .. } | Event::Ptfx { .. } | Event::Pickup { .. } | Event::PlayerOrder { .. } | Event::Dress { .. } | Event::NetSpawn { .. }) => self.fx_seen = true,
             LinkEvent::Closed(_) => {
                 self.fx_seen = false;
@@ -1511,10 +1518,18 @@ pub(crate) mod tests {
             });
             snap
         };
+        // Joined, with the server's data for the loading screen there.
+        let join = |s: &mut Scripts| {
+            s.rt.with_nui(|n| {
+                n.session_started();
+                n.set_handover(Default::default());
+            })
+        };
         let opens = |s: &Scripts| s.nui_held.iter().filter(|c| matches!(c, sixm_lua_client::sixm_nui::Command::Open { .. })).count();
         let mut s = Scripts::new(None);
         s.nui_wanted = true;
         s.rt.nui_snapshot(page());
+        join(&mut s);
         s.tick(None, None, 1_000);
         s.tick(None, None, 2_000);
         assert!(!s.nui_tried);
@@ -1528,10 +1543,12 @@ pub(crate) mod tests {
         // A busy game can receive both the disconnect and the next welcome in one tick.
         let mut s = Scripts::new(None);
         s.rt.nui_snapshot(page());
+        join(&mut s);
         s.tick(None, None, 1_000);
         assert_eq!(opens(&s), 1);
         s.on_link_event(&LinkEvent::Closed(revived_net::CloseReason::Silent));
         s.on_link_event(&LinkEvent::Joined { player_id: 2, players: vec![] });
+        join(&mut s);
         s.tick(None, None, 2_000);
         assert_eq!(opens(&s), 1, "the replacement loading page must survive the previous shutdown");
         assert!(s.nui_wanted && !s.nui_tried);

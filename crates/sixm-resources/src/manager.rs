@@ -152,6 +152,14 @@ pub trait Runtime {
     /// `GetConvar`. Default: ignored.
     fn convar(&mut self, _name: &str, _value: &str) {}
 
+    /// `add_convar_permission`: from the first one on, only resources permitted this way read convar `name`.
+    fn permit_convar(&mut self, _resource: &str, _name: &str) {}
+
+    /// Whether convar `name` is kept to some resources that way.
+    fn convar_is_kept(&self, _name: &str) -> bool {
+        false
+    }
+
     /// A command a script registered (`RegisterCommand`): `Some(restricted)`. A restricted
     /// command needs the ACE `command.<name>`. Default: no script commands.
     fn command(&self, _name: &str) -> Option<bool> {

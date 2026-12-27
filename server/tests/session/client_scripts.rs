@@ -51,7 +51,7 @@ end)
 pub(super) struct Setup {
     pub(super) w: World,
     pub(super) console: Console<LuaRuntime>,
-    s: Scripting,
+    pub(super) s: Scripting,
     pub(super) res: std::path::PathBuf,
     /// Where the players stand.
     pub(super) at: PlayerState,

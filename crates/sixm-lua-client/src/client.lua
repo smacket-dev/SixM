@@ -745,6 +745,7 @@ function SetNuiFocus(hasFocus, hasCursor) N.nui_focus(hasFocus == true, hasCurso
 function SetNuiFocusKeepInput(keepInput) N.nui_keep_input(keepInput == true) end
 function IsNuiFocused() return N.nui_focused() end
 function IsNuiFocusKeepingInput() return N.nui_keeping_input() end
+function GetNuiCursorPosition() return N.nui_cursor() end
 function SendLoadingScreenMessage(jsonString) return N.nui_send_raw('SendLoadingScreenMessage', tostring(jsonString)) end
 -- SixM extension. nil when this resource has no active loading page.
 function SixMIsLoadingScreenReady() return N.nui_loadscreen_ready() end

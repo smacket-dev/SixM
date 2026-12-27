@@ -198,6 +198,10 @@ against its size. None is planned until the [roadmap](../ROADMAP.md) says so.
 | 23 | Banners and an icon in the server list; the mouse wheel and the other missing key mappers | S each |
 | 24 | `stream_enhanced/`, `/gameBuild`, `getMapDirectives`, `sessionInitialized`, `playerActivated`, `baseevents` on the way to a car | S each |
 
+Items 3, 4, 5 and 19 of this list, and `add_convar_permission` of item 6, were built later the same day: [scope events](../scoped-sync.md#scope-events),
+[server information pages](../server-info.md), [loading screens](../nui.md#loading-screens) and [owner settings](../console.md#limits). The tables above
+show the state before that. The current state is in [FEATURE-PARITY](../FEATURE-PARITY.md).
+
 ## Pages without a row, and why
 
 | Pages | Why |

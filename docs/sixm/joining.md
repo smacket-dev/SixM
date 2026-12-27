@@ -80,9 +80,9 @@ end)
 - **`deferrals.presentCard(card, cb)`** shows the card's text for now: every `text` and `title` of
   an Adaptive Card given as a table or a JSON string. The callback is never called, because SixM
   has no card input yet.
-- **`deferrals.handover(table)`** keeps data for the player (up to 16 KiB). FiveM hands it to the
-  loading screen, which SixM doesn't have yet. Server scripts read it with `GetPlayerHandoverData(id)`
-  after the join (a SixM function).
+- **`deferrals.handover(table)`** gives the player's [loading screen](nui.md#loading-screens) data (up to 16 KiB), which its page reads as
+  `window.nuiHandoverData`. Anyone can look into a page on their own PC, so hand over nothing the player may not know. Server
+  scripts read the same data with `GetPlayerHandoverData(id)` after the join (a SixM function).
 - **Time limit.** A join whose scripts haven't finished after `deferral_timeout` seconds (120) is
   refused, so a script that never calls `done()` can't hold anyone. A handler that deferred and then
   errors refuses the join at once. A resource that stops while it defers a join refuses it.
