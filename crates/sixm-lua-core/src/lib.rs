@@ -973,19 +973,34 @@ impl Shared {
         self.free_released();
         let r = FuncRef::new(&owner.name, owner.incarnation, id, &self.released);
         owner.refs.borrow_mut().insert(&r, ptr);
-        if owner.refs.borrow().len() > MAX_REFS + refs::REFS_SLACK {
+        if owner.refs.borrow_mut().grown() {
+            self.make_room(owner);
+        }
+        r
+    }
+
+    /// `owner` gave out many functions: lets go of what is past the limits, those only players have apart from the rest,
+    /// so players can't push out what resources here hold.
+    fn make_room(&self, owner: &Rc<Res>) {
+        let mut given = self.only_given(&owner.name);
+        if owner.refs.borrow().len() - given.len() > MAX_REFS + refs::REFS_SLACK {
             // Holders in Lua let go only when Lua collects.
             let all: Vec<Rc<Res>> = self.resources.borrow().values().cloned().collect();
             for res in all {
                 let _ = res.lua.gc_collect();
             }
             self.free_released();
-            while owner.refs.borrow().len() > MAX_REFS {
-                let Some(old) = owner.refs.borrow().oldest() else { break };
-                self.forget_ref(owner, old);
+            given = self.only_given(&owner.name);
+            let over = (owner.refs.borrow().len() - given.len()).saturating_sub(MAX_REFS);
+            let old = owner.refs.borrow().oldest(over, &given);
+            for id in old {
+                self.forget_ref(owner, id);
             }
         }
-        r
+        if given.len() > netref::MAX_GIVEN_RESOURCE {
+            self.take_back(&given, netref::MAX_GIVEN_RESOURCE);
+            self.free_released();
+        }
     }
 
     /// Lets go of the functions whose references nobody holds any more.

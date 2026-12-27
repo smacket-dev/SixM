@@ -15,7 +15,7 @@
 //!   [`MAX_PEER_CALLS`] calls of one resource may wait for one peer.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::{Rc, Weak as RcWeak};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -33,6 +33,13 @@ pub const MAX_GIVEN_SERVER: usize = 4096;
 pub const MAX_HELD: usize = 1024;
 /// Most calls of one resource waiting for one peer's answer. Past it calls are still sent, but not answered.
 pub const MAX_PEER_CALLS: usize = 256;
+/// Most functions of one resource kept only because players have them. Past it the player with the most loses its oldest.
+pub const MAX_GIVEN_RESOURCE: usize = 16_384;
+/// Most functions of one peer remembered as let go until it can be told. Past it the lowest numbers are forgotten: it
+/// keeps no more than this itself, and takes the oldest back first.
+const MAX_DROPS: usize = MAX_GIVEN_SERVER;
+/// Most answers to one peer that wait for room to say that they were lost.
+const MAX_UNSENT: usize = 256;
 /// What functions let go of are saved up for, in milliseconds.
 const DROP_EVERY_MS: u64 = 1000;
 /// Functions one [`FUNC_DROP_EVENT`] names.
@@ -58,8 +65,10 @@ pub struct NetOut {
 enum Kind {
     #[default]
     Event,
+    /// By its number, 0 for one whose answer nobody awaits.
     Call(u64),
-    Reply,
+    /// (session, call).
+    Reply(u64, u64),
     Drops(u64, Vec<(u64, u32)>),
 }
 
@@ -92,6 +101,20 @@ struct Peer {
     given: BTreeSet<u64>,
     /// The newest function taken back from it to make room. It may still call that one or an older one in good faith.
     taken_back: u64,
+    /// Calls whose answer didn't fit into its queue. It is told that they failed as soon as there is room.
+    unsent: VecDeque<u64>,
+    /// Its queue was full the last time: one event a second is tried until one goes through.
+    stuck: bool,
+}
+
+impl Peer {
+    fn let_go(&mut self, token: u64, times: u32) {
+        let d = self.drops.entry(token).or_default();
+        *d = d.saturating_add(times);
+        if self.drops.len() > MAX_DROPS {
+            self.drops.pop_first();
+        }
+    }
 }
 
 struct Pending {
@@ -338,7 +361,7 @@ impl Shared {
             return s;
         }
         let session = self.next_id();
-        let p = Peer { session, held: HashMap::new(), drops: BTreeMap::new(), given: BTreeSet::new(), taken_back: 0 };
+        let p = Peer { session, held: HashMap::new(), drops: BTreeMap::new(), given: BTreeSet::new(), taken_back: 0, unsent: VecDeque::new(), stuck: false };
         self.net.borrow_mut().peers.insert(peer, p);
         session
     }
@@ -382,7 +405,7 @@ impl Shared {
             let mut net = self.net.borrow_mut();
             let p = net.peers.get_mut(&peer).expect("opened above");
             for t in came {
-                *p.drops.entry(t).or_default() += 1;
+                p.let_go(t, 1);
             }
             return Err(format!("scripts already hold {MAX_HELD} functions of {}", self.peer_name(peer)));
         }
@@ -407,7 +430,7 @@ impl Shared {
         if self.net.borrow().collected.is_some_and(|at| now < at + 1000) {
             return;
         }
-        self.net.borrow_mut().collected = Some(now);
+        let started = std::time::Instant::now();
         let all: Vec<Rc<Res>> = self.resources.borrow().values().cloned().collect();
         for res in all {
             let _ = res.lua.gc_collect();
@@ -417,6 +440,9 @@ impl Shared {
                 }
             }
         }
+        // A peer can bring this on, so it may take 2% of the time at most.
+        let pause = started.elapsed().as_millis() as u64 * 50;
+        self.net.borrow_mut().collected = Some(now + pause);
         self.free_released();
     }
 
@@ -429,8 +455,7 @@ impl Shared {
             if p.held.get(&n.token).is_some_and(|(id, _)| *id == n.id) {
                 p.held.remove(&n.token);
             }
-            let d = p.drops.entry(n.token).or_default();
-            *d = d.saturating_add(n.count);
+            p.let_go(n.token, n.count);
         }
     }
 
@@ -443,6 +468,11 @@ impl Shared {
             }
         }
         if !to.is_empty() {
+            if let Kind::Drops(session, _) | Kind::Reply(session, _) = kind {
+                if let Some(p) = self.net.borrow_mut().peers.values_mut().find(|p| p.session == session) {
+                    p.stuck = false;
+                }
+            }
             return;
         }
         match kind {
@@ -455,13 +485,22 @@ impl Shared {
             Kind::Drops(session, list) => {
                 let mut net = self.net.borrow_mut();
                 if let Some(p) = net.peers.values_mut().find(|p| p.session == session) {
+                    p.stuck = true;
                     for (token, n) in list {
-                        let d = p.drops.entry(token).or_default();
-                        *d = d.saturating_add(n);
+                        p.let_go(token, n);
                     }
                 }
             }
-            Kind::Event | Kind::Reply => {}
+            Kind::Reply(session, call) => {
+                let mut net = self.net.borrow_mut();
+                if let Some(p) = net.peers.values_mut().find(|p| p.session == session) {
+                    p.stuck = true;
+                    if call != 0 && p.unsent.len() < MAX_UNSENT {
+                        p.unsent.push_back(call);
+                    }
+                }
+            }
+            Kind::Event => {}
         }
     }
 
@@ -482,6 +521,36 @@ impl Shared {
             let old = *p.given.first().expect("not empty");
             p.taken_back = p.taken_back.max(old);
             net.revoke(peer, old);
+        }
+    }
+
+    /// The functions of `resource` that are kept only because peers have them, oldest first.
+    pub(crate) fn only_given(&self, resource: &str) -> BTreeSet<u64> {
+        let net = self.net.borrow();
+        net.given.iter().filter(|(_, g)| g.func.owner() == resource && g.func.is_sole()).map(|(t, _)| *t).collect()
+    }
+
+    /// Takes functions back until `resource` has at most `most` of `only`, those kept only for peers. The peer with the
+    /// most of them loses its oldest first, so one player can't use up what the others have.
+    pub(crate) fn take_back(&self, only: &BTreeSet<u64>, most: usize) {
+        let mut net = self.net.borrow_mut();
+        let mut by_peer: BTreeMap<u8, VecDeque<u64>> = BTreeMap::new();
+        for token in only {
+            for peer in net.given.get(token).into_iter().flat_map(|g| g.holders.keys()) {
+                by_peer.entry(*peer).or_default().push_back(*token);
+            }
+        }
+        let mut left = only.len();
+        while left > most {
+            let Some((peer, list)) = by_peer.iter_mut().max_by_key(|(_, l)| l.len()) else { return };
+            let Some(token) = list.pop_front() else { return };
+            if let Some(p) = net.peers.get_mut(peer) {
+                p.taken_back = p.taken_back.max(token);
+            }
+            net.revoke(*peer, token);
+            if !net.given.contains_key(&token) {
+                left -= 1;
+            }
         }
     }
 
@@ -543,7 +612,7 @@ impl Shared {
                 Kind::Call(call)
             } else {
                 net.failed.push((settle, format!("{MAX_PEER_CALLS} calls are waiting for {who} already, so this one's answer isn't awaited")));
-                Kind::Reply
+                Kind::Call(0)
             }
         };
         self.ext.send_net(peer, &caller.name, FUNC_CALL_EVENT, payload, NetOut { funcs, kind });
@@ -609,7 +678,7 @@ impl Shared {
         let args = self.args_in(peer, args);
         let refuse = |why: &str| {
             if call != 0 {
-                self.ext.send_net(peer, "sixm", FUNC_REPLY_EVENT, failure(call, why), NetOut { funcs: Vec::new(), kind: Kind::Reply });
+                self.ext.send_net(peer, "sixm", FUNC_REPLY_EVENT, failure(call, why), NetOut { funcs: Vec::new(), kind: Kind::Reply(session, call) });
             }
         };
         let gone = "the function is gone: its resource stopped or restarted";
@@ -720,7 +789,7 @@ impl Shared {
             }
         };
         if call != 0 && self.session(peer) == Some(session) {
-            self.ext.send_net(peer, owner, FUNC_REPLY_EVENT, payload, NetOut { funcs, kind: Kind::Reply });
+            self.ext.send_net(peer, owner, FUNC_REPLY_EVENT, payload, NetOut { funcs, kind: Kind::Reply(session, call) });
         }
     }
 
@@ -760,17 +829,28 @@ impl Shared {
         for (peer, session, call) in ended {
             if self.session(peer) == Some(session) {
                 let payload = failure(call, "the function ended without an answer");
-                self.ext.send_net(peer, "sixm", FUNC_REPLY_EVENT, payload, NetOut { funcs: Vec::new(), kind: Kind::Reply });
+                self.ext.send_net(peer, "sixm", FUNC_REPLY_EVENT, payload, NetOut { funcs: Vec::new(), kind: Kind::Reply(session, call) });
             }
         }
         if self.now() < self.net.borrow().drops_at {
             return;
         }
         self.net.borrow_mut().drops_at = self.now() + DROP_EVERY_MS;
-        let mut out = Vec::new();
+        let (mut out, mut lost) = (Vec::new(), Vec::new());
         for (peer, p) in &mut self.net.borrow_mut().peers {
-            let all: Vec<(u64, u32)> = std::mem::take(&mut p.drops).into_iter().collect();
-            out.extend(all.chunks(DROP_BATCH).map(|c| (*peer, p.session, c.to_vec())));
+            let mut room = if p.stuck { 1 } else { usize::MAX };
+            let calls = p.unsent.len().min(room);
+            lost.extend(p.unsent.drain(..calls).map(|call| (*peer, p.session, call)));
+            room -= calls;
+            while room > 0 && !p.drops.is_empty() {
+                let batch: Vec<(u64, u32)> = std::iter::from_fn(|| p.drops.pop_first()).take(DROP_BATCH).collect();
+                out.push((*peer, p.session, batch));
+                room -= 1;
+            }
+        }
+        for (peer, session, call) in lost {
+            let payload = failure(call, "the answer couldn't be sent");
+            self.ext.send_net(peer, "sixm", FUNC_REPLY_EVENT, payload, NetOut { funcs: Vec::new(), kind: Kind::Reply(session, call) });
         }
         for (peer, session, list) in out {
             let args: Vec<Arg> = list.iter().flat_map(|(t, n)| [Arg::Int(*t as i64), Arg::Int(i64::from(*n))]).collect();

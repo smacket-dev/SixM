@@ -352,7 +352,7 @@ pub(super) fn natives(cx: &Rc<Ctx>, lua: &Lua, n: &Table) -> mlua::Result<()> {
         if disable {
             side.blocked.borrow_mut().disable(c.res.name(), pad, control, related);
         } else {
-            side.blocked.borrow_mut().enable(pad, control);
+            side.blocked.borrow_mut().enable(c.res.name(), pad, control);
         }
         let native = if disable { "DisableControlAction" } else { "EnableControlAction" };
         if c.host(native, |h| h.feature(Feature::Controls).map_err(HostError::Unsupported))?.is_some()

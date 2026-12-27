@@ -55,7 +55,7 @@ fn uses_additions(src: &[u8]) -> bool {
         match t.kind {
             Kind::End => return false,
             Kind::Name if !t.is(b"local") => {}
-            _ => local = t.is(b"local") || (local && t.is(b",")),
+            _ => local = t.is(b"local") || (local && [",", "<", ">"].iter().any(|o| t.is(o.as_bytes()))),
         }
         before = t;
     }
@@ -499,10 +499,15 @@ impl Parser<'_> {
             Kind::Hash => {
                 self.blank();
                 let hash = joaat(&self.tok.text[1..self.tok.text.len() - 1]);
-                // `a-`x`` must not turn into a comment.
-                let text = if hash < 0 { format!("({hash})") } else { hash.to_string() };
+                self.skip()?;
+                // `a-`x`` must not turn into a comment, and Lua would read a `)` before a `(` on the next line as a call.
+                let text = match hash {
+                    0.. => hash.to_string(),
+                    _ if self.tok.is(b"^") => format!("({hash})"),
+                    _ => format!(" {hash}"),
+                };
                 self.put(text.as_bytes());
-                self.skip()
+                Some(())
             }
             _ if self.tok.is(b"{") => self.table(),
             _ if self.tok.is(b"function") => {
@@ -649,7 +654,7 @@ impl Parser<'_> {
             self.put(b" if __t then __t");
             self.put(last);
             self.put(&b" end".repeat(marks.len() + 1));
-        } else if plain_name && !calls && marks.len() == 1 {
+        } else if plain_name && !calls && marks.len() == 1 && !object.contains(&b'\n') && memchr::memmem::find(object, b"--").is_none() {
             self.put(b"(");
             self.put(object);
             self.put(b" and ");
@@ -682,7 +687,7 @@ impl Parser<'_> {
         if let Some(op) = compound(self.tok.text).filter(|_| self.tok.kind == Kind::Op) {
             let target = self.out.split_off(start);
             // Written twice, unless that would call something twice, or carry a line or a comment along.
-            let once = target.iter().any(|c| matches!(c, b'(' | b'\n' | b'"' | b'\'' | b'{')) || memchr::memmem::find(&target, b"--").is_some();
+            let once = target.iter().any(|c| matches!(c, b'(' | b'\n' | b'"' | b'\'' | b'{')) || [&b"--"[..], b"[[", b"[="].iter().any(|s| memchr::memmem::find(&target, s).is_some());
             match ends {
                 Ends::Name | Ends::Index(_) if !once => {
                     self.put(&target);
@@ -717,7 +722,7 @@ impl Parser<'_> {
             self.put(b" (");
             self.skip()?;
             self.expression()?;
-            self.put(if once { b") end" } else { b")" });
+            self.put(if once { b") end" } else { b");" });
             return Some(());
         }
         if ends == Ends::Call || (ends == Ends::Paren && self.out[start..].starts_with(b"do local")) {
@@ -774,6 +779,15 @@ mod tests {
     }
 
     #[test]
+    fn a_line_may_start_with_a_bracket() {
+        assert_eq!(run("local x, n = 1, 0 local function f() n += 1 return n end\nx += 1\n(function() f() end)()\nlocal h = `weapon_unarmed`\n(function() f() end)() return x, n, h, 3 < `weapon_unarmed`, `weapon_unarmed` ^ 0"),
+            format!("2 2 {} false 1", joaat(b"weapon_unarmed")));
+        assert_eq!(run("local a = { b = 4 } local c = a -- which\n?.b return c"), "4");
+        assert_eq!(run("local n, t = 0, { 1 } local function f() n = n + 1 return 1 end t[f[[x]]] += 1 t[f[=[x]=]] += 1 return n, t[1]"), "2 3");
+        assert_eq!(run("local t = { a = 1, b = 2 } local a <const>, b in t return a, b"), "1 2");
+    }
+
+    #[test]
     fn unpacking_sets_and_comments() {
         assert_eq!(run("local t = { a = 1, b = 2 } local a, b in t local t in { t = 'inner' } return a, b, t"), "1 2 inner");
         assert_eq!(run("local s = { .a, .b, c = 3, 4; .5 } return s.a, s.b, s.c, s[1], s[2]"), "true true 3 4 0.5");
@@ -794,7 +808,7 @@ mod tests {
         let all = "local x = `a`\nlocal function f(a, ...) while a do break end repeat local z = 1 until z end\nfunction f2() end t = {} function t.a.b:c(...) if a then return elseif b then return 1, 2; else x = 1, 2 end end\n\
             for i = 1, 2, 3 do end for k, v in next, {} do ; end goto l ::l:: a.b[1], c = -1, not #x ~ ~y local z <const> = function() end f'x':g{}[1](2).h = 0x.1p-3 .. 1e-5 return f(...)";
         let hash = joaat(b"a").to_string();
-        assert_eq!(String::from_utf8_lossy(&plain(all.as_bytes())), all.replace("`a`", &if hash.starts_with('-') { format!("({hash})") } else { hash }));
+        assert_eq!(String::from_utf8_lossy(&plain(all.as_bytes())), all.replace("`a`", &if hash.starts_with('-') { format!(" {hash}") } else { hash }));
     }
 
     #[test]

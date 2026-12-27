@@ -243,8 +243,8 @@ pub(crate) struct Blocked {
     all: BTreeMap<i32, BTreeSet<String>>,
     /// By group and control; whether to turn related actions off too.
     off: BTreeMap<(i32, i64), (bool, BTreeSet<String>)>,
-    /// Exceptions to `all`.
-    on: BTreeSet<(i32, i64)>,
+    /// Exceptions to `all`, and whose: each only from what its own resource turned off.
+    on: BTreeMap<(i32, i64), BTreeSet<String>>,
 }
 
 /// Most controls scripts may turn off or on in a frame: more than FiveM has, for every group.
@@ -259,7 +259,7 @@ impl Blocked {
     /// `DisableControlAction(pad, control, true)`.
     pub fn disable(&mut self, res: &str, pad: i64, control: i64, related: bool) {
         let at = (group(pad), control);
-        self.on.remove(&at);
+        self.except(res, |o| o != at);
         if self.off.len() < MAX_BLOCKED || self.off.contains_key(&at) {
             let (r, by) = self.off.entry(at).or_default();
             *r |= related;
@@ -270,22 +270,45 @@ impl Blocked {
     /// `DisableAllControlActions(pad)`.
     pub fn disable_all(&mut self, res: &str, pad: i64) {
         let g = group(pad);
-        self.on.retain(|(o, _)| *o != g);
+        self.except(res, |o| o.0 != g);
         self.all.entry(g).or_default().insert(res.to_string());
     }
 
-    /// `EnableControlAction(pad, control, true)`: whoever turned it off this frame.
-    pub fn enable(&mut self, pad: i64, control: i64) {
+    /// `EnableControlAction(pad, control, true)`: takes back what `res` turned off this frame.
+    pub fn enable(&mut self, res: &str, pad: i64, control: i64) {
         let at = (group(pad), control);
-        self.off.remove(&at);
-        if self.all.contains_key(&at.0) && self.on.len() < MAX_BLOCKED {
-            self.on.insert(at);
+        if let Some((_, by)) = self.off.get_mut(&at) {
+            by.remove(res);
+            if by.is_empty() {
+                self.off.remove(&at);
+            }
+        }
+        if self.all.get(&at.0).is_some_and(|by| by.contains(res)) && (self.on.len() < MAX_BLOCKED || self.on.contains_key(&at)) {
+            self.on.entry(at).or_default().insert(res.to_string());
+        }
+    }
+
+    /// Keeps only those exceptions of `res` that `keep` says.
+    fn except(&mut self, res: &str, keep: impl Fn((i32, i64)) -> bool) {
+        self.on.retain(|at, by| {
+            if !keep(*at) {
+                by.remove(res);
+            }
+            !by.is_empty()
+        });
+    }
+
+    /// Whether everybody who turned `at`'s whole group off made an exception for it.
+    fn excepted(&self, at: (i32, i64)) -> bool {
+        match (self.all.get(&at.0), self.on.get(&at)) {
+            (Some(all), Some(on)) => all.is_subset(on),
+            _ => false,
         }
     }
 
     /// Whether a control is off in this frame, in any group: scripts mix them, and a key has one state.
     pub fn is_off(&self, control: i64) -> bool {
-        (0..3).any(|g| self.off.contains_key(&(g, control)) || (self.all.contains_key(&g) && !self.on.contains(&(g, control))))
+        (0..3).any(|g| self.off.contains_key(&(g, control)) || (self.all.contains_key(&g) && !self.excepted((g, control))))
     }
 
     /// A resource stopped: what only it turned off comes back.
@@ -298,17 +321,17 @@ impl Blocked {
             by.remove(res);
             !by.is_empty()
         });
-        let all = &self.all;
-        self.on.retain(|(g, _)| all.contains_key(g));
+        self.except(res, |_| false);
     }
 
     /// The frame is over: what the game is to turn off, and a new frame.
     pub fn take(&mut self) -> BlockedControls {
         let b = std::mem::take(self);
+        let on = b.on.keys().filter(|at| b.excepted(**at) && !b.off.contains_key(at)).filter_map(|(g, c)| Some((*g, action(*c)?))).collect();
         BlockedControls {
             all: b.all.into_keys().collect(),
             off: b.off.into_iter().filter_map(|((g, c), (related, _))| Some((g, action(c)?, related))).collect(),
-            on: b.on.into_iter().filter_map(|(g, c)| Some((g, action(c)?))).collect(),
+            on,
         }
     }
 }
@@ -342,13 +365,18 @@ mod tests {
         b.disable("b", 0, 24, false);
         b.disable("a", 2, 37, true);
         b.disable_all("a", 1);
-        b.enable(1, 25);
+        b.enable("b", 1, 25);
+        assert!(b.is_off(25), "another resource's exception");
+        b.enable("a", 1, 25);
         assert!(b.is_off(24) && b.is_off(37) && b.is_off(1) && b.is_off(9999) && !b.is_off(25));
         b.forget("a");
         assert!(b.is_off(24) && !b.is_off(37) && !b.is_off(1));
         b.disable_all("b", 7);
-        b.enable(0, 24);
-        b.enable(0, 37);
+        b.disable_all("a", 0);
+        b.enable("b", 0, 24);
+        assert!(b.is_off(24), "a turned it off too");
+        b.enable("a", 0, 24);
+        b.enable("b", 0, 37);
         let (attack, off) = (action(24).unwrap(), b.is_off(24));
         assert!(!off);
         // 37 has no action in GTA VI.

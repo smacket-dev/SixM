@@ -470,16 +470,27 @@ do
     -- fn, which returns a promise, over a list's items one after the other.
     function promise.map(list, fn)
         local out, results = promise.new(), {}
-        local function step(i)
-            if i > #list then return out:resolve(results) end
-            local p = fn(list[i])
-            if not thenable(p) then p = promise.new():resolve(p) end
-            p:next(function(v)
-                results[i] = v
-                step(i + 1)
-            end):next(nil, function(e) out:reject(e) end)
+        local function from(i)
+            -- Items that are settled at once go on in this loop, so a long list doesn't call itself deeper and deeper.
+            while i <= #list do
+                local ok, p = pcall(fn, list[i])
+                if not ok then return out:reject(p) end
+                local here, settled = true, false
+                if thenable(p) then
+                    p:next(function(v)
+                        results[i] = v
+                        if here then settled = true else from(i + 1) end
+                    end, function(e) out:reject(e) end)
+                else
+                    results[i], settled = p, true
+                end
+                here = false
+                if not settled then return end
+                i = i + 1
+            end
+            out:resolve(results)
         end
-        step(1)
+        from(1)
         return out
     end
 

@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use revived_net::latent::{LatentReceiver, LatentSender};
-use revived_net::proto::netevent::{split, FUNC_CALL_EVENT, FUNC_REPLY_EVENT, FUNC_RESET_EVENT, ChunkHead, LatentPart, SendError, MAX_EVENT_PAYLOAD};
+use revived_net::proto::netevent::{split, unpack_event, Arg, FUNC_CALL_EVENT, FUNC_REPLY_EVENT, FUNC_RESET_EVENT, ChunkHead, LatentPart, SendError, MAX_EVENT_PAYLOAD};
 use sixm_lua::LatentProgress;
 
 use crate::combat::Bucket;
@@ -335,7 +335,8 @@ impl Server {
     /// [`Self::trigger_client_event`], returning which players it was queued for.
     pub fn send_client_event(&mut self, target: EventTarget, name: &str, payload: &[u8]) -> Result<Vec<u8>, SendError> {
         let chunks = split(name, payload)?;
-        let calls = name == FUNC_CALL_EVENT;
+        // A call numbered 0 wants no answer.
+        let calls = name == FUNC_CALL_EVENT && !matches!(unpack_event(payload).as_deref(), Ok([_, Arg::Int(0), ..]));
         let mut sent = Vec::new();
         let mut full = false;
         let root_bucket = self.bucket_id;

@@ -767,11 +767,12 @@ and C#, and at any depth in a table.
   that made them runs. A made-up or borrowed reference is refused and logged. It can't be sent on over the network; wrap it in
   a function of your own.
 - **On the server, never trust it.** A player's function returns whatever that player likes, or never answers. Check
-  `source` and the values as in any event, and don't hold something important open while awaiting a player. Calls and
-  answers count against the player's event budget, so an answer over it is lost and that call never ends.
+  `source` and the values as in any event, and don't hold something important open while awaiting a player. A player's calls count
+  against their event budget, and one over it is lost: its promise never ends. Answers the server asked for don't.
 - **Limits.** 256 functions in one event; 1,024 of a player's held at once by the server; 1,024 of the server's kept for a player, where
   the oldest go first (a game keeps 4,096 for the server); 256 calls of a resource waiting for one player.
-  Functions nobody holds any more are let go within seconds, and all of a player's when they leave.
+  A resource keeps up to 16,384 for all players together, apart
+  from the 4,096 for other resources. Functions nobody holds any more are let go within seconds, and all of a player's when they leave.
 
 **Exports from the manifest.** `export 'getMoney'` (client) and `server_export 'getMoney'` in `fxmanifest.lua` offer the
 global function of that name, as in FiveM's older resources. An `exports('getMoney', fn)` in a script wins.

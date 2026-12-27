@@ -397,7 +397,8 @@ Behaviour follows FiveM's public documentation of network events (`TriggerClient
   sends at most 256 waiting reliable events' worth of script events.
 - **Functions (protocol 33).** The extension holds a big-endian u64, the number the sender gave its function; at most 256 in
   one event. It is good only between the sender and the peer it went to. Three events, which only the runtimes send and
-  no script can send or handle, go with it, both ways and in the same budgets:
+  no script can send or handle, go with it, both ways and in the same budgets, except that a client's answers to the
+  server's calls are free:
   - `__sixm_internal:funcCall` `(function, call, [arguments])`. `call` is the caller's number for the answer, 0 for none.
   - `__sixm_internal:funcReply` `(call, true, [results])` or `(call, false, reason)`. The server gives players no reason
     from its scripts' errors.

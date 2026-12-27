@@ -10,7 +10,8 @@ use std::fmt;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-/// Most function references one resource keeps for others. Past it (and [`REFS_SLACK`]), those nobody holds are
+/// Most function references one resource keeps for others here (players' come on top,
+/// [`MAX_GIVEN_RESOURCE`](crate::netref::MAX_GIVEN_RESOURCE)). Past it (and [`REFS_SLACK`]), those nobody holds are
 /// collected, and if that isn't enough the oldest are let go.
 pub const MAX_REFS: usize = 4096;
 /// How far past [`MAX_REFS`] the table may grow before a collection, which is slow, makes room.
@@ -113,6 +114,11 @@ impl FuncRef {
         }
     }
 
+    /// Whether this is the only copy.
+    pub(crate) fn is_sole(&self) -> bool {
+        Arc::strong_count(&self.0) == 1
+    }
+
     pub(crate) fn downgrade(&self) -> WeakRef {
         WeakRef(Arc::downgrade(&self.0))
     }
@@ -158,6 +164,8 @@ pub(crate) struct RefTable {
     by_fn: HashMap<usize, u64>,
     /// By id, so oldest first.
     kept: BTreeMap<u64, Kept>,
+    /// Fewest there were since [`Self::grown`] last said yes.
+    low: usize,
 }
 
 impl RefTable {
@@ -180,22 +188,34 @@ impl RefTable {
         self.kept.contains_key(&id)
     }
 
+    /// The oldest `n` that aren't in `but`.
+    pub(crate) fn oldest(&self, n: usize, but: &std::collections::BTreeSet<u64>) -> Vec<u64> {
+        self.kept.keys().filter(|id| !but.contains(id)).take(n).copied().collect()
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.kept.len()
+    }
+
+    /// Whether the table is past its size and grew by [`REFS_SLACK`] since this was last true: looking who holds what is slow.
+    pub(crate) fn grown(&mut self) -> bool {
+        let n = self.kept.len();
+        let yes = n > MAX_REFS + REFS_SLACK && n > self.low + REFS_SLACK;
+        if yes {
+            self.low = n;
+        }
+        yes
     }
 
     /// Forgets `id`. Returns whether it was there.
     pub(crate) fn remove(&mut self, id: u64) -> bool {
         let Some(k) = self.kept.remove(&id) else { return false };
+        self.low = self.low.min(self.kept.len());
         if let Some(p) = k.ptr {
             if self.by_fn.get(&p) == Some(&id) {
                 self.by_fn.remove(&p);
             }
         }
         true
-    }
-
-    pub(crate) fn oldest(&self) -> Option<u64> {
-        self.kept.keys().next().copied()
     }
 }

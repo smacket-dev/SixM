@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use sixm_lua::{Limits, LuaRuntime, WorldOp};
+use revived_proto::netevent::{pack, unpack_event, Arg, FUNC_CALL_EVENT, FUNC_REPLY_EVENT};
+use sixm_lua::{ClientEvent, ClientEventTarget, Limits, LuaRuntime, WorldOp};
 use sixm_resources::{Manager, Runtime};
 
 /// A fresh resources folder. Each resource is (name, [(file, text)]); `fxmanifest.lua` is
@@ -670,4 +671,107 @@ fn objects_that_hold_themselves_cross_without_that_part() {
         print(o.Point.new(5).x)
     "#)]);
     assert_eq!(log(&mut m), ["t: nil\t4\tnil\tkid\tnil\t2\t2\tnil", "t: 5"]);
+}
+
+/// Hands every event that waits to `sent`, which says who got it. Returns the function calls, answers and drops among them.
+fn send(m: &mut Manager<LuaRuntime>, sent: impl Fn(&ClientEvent) -> Vec<u8>) -> Vec<(String, Vec<Arg>)> {
+    let mut out = Vec::new();
+    for e in m.runtime_mut().take_client_events() {
+        let to = sent(&e);
+        if e.out.is_internal() {
+            out.push((e.name.clone(), unpack_event(&e.payload).unwrap()));
+        }
+        m.runtime_mut().net_sent(e.out, &to);
+    }
+    out
+}
+
+#[test]
+fn a_player_who_takes_no_events_costs_no_more_with_time() {
+    let mut m = started(&[("svc", "a.lua", "RegisterNetEvent('ask', function(f) f(function() return 'here' end) end)")]);
+    let mut number = 0;
+    for second in 1..=60 {
+        for _ in 0..4 {
+            let args: Vec<Arg> = (0..256).map(|i| Arg::Func(number + i)).collect();
+            number += 256;
+            m.runtime_mut().net_args(1, &pack(&args)).unwrap();
+        }
+        m.runtime_mut().tick(second * 1001);
+        let tried = send(&mut m, |_| Vec::new());
+        assert!(tried.len() <= if second == 1 { 2 } else { 1 }, "second {second}: {} events", tried.len());
+    }
+    // Once there is room it hears about the newest: it can't have kept more itself.
+    let mut told = Vec::new();
+    for second in 61..=64 {
+        m.runtime_mut().tick(second * 1001);
+        for (_, list) in send(&mut m, |_| vec![1]) {
+            told.extend(list.chunks(2).map(|c| c[0].clone()));
+        }
+    }
+    let newest: Vec<Arg> = (number as i64 - 4096..number as i64).map(Arg::Int).collect();
+    told.sort_by_key(|a| if let Arg::Int(i) = a { *i } else { -1 });
+    assert_eq!(told, newest);
+}
+
+#[test]
+fn an_answer_that_couldnt_be_sent_fails_later_instead_of_never() {
+    let mut m = started(&[("svc", "a.lua", "RegisterNetEvent('ask', function() TriggerClientEvent('f', source, function() return 'secret' end) end)")]);
+    m.runtime_mut().trigger_net_event(1, "ask", Vec::new());
+    let events = m.runtime_mut().take_client_events();
+    let [e] = &events[..] else { panic!("{events:?}") };
+    let Some([Arg::Func(f)]) = unpack_event(&e.payload).ok().as_deref().map(|a| <&[Arg; 1]>::try_from(a).unwrap().clone()) else { panic!() };
+    m.runtime_mut().net_sent(e.out.clone(), &[1]);
+    let call = pack(&[Arg::Int(f as i64), Arg::Int(7), Arg::Array(Vec::new())]);
+    m.runtime_mut().net_function(1, FUNC_CALL_EVENT, &call).unwrap();
+    m.runtime_mut().tick(1);
+    assert_eq!(send(&mut m, |_| Vec::new()).len(), 1, "the answer, refused");
+    let failed = |m: &mut Manager<LuaRuntime>, to: &[u8]| {
+        let sent = send(m, |_| to.to_vec());
+        sent.iter().any(|(n, a)| n == FUNC_REPLY_EVENT && a[..2] == [Arg::Int(7), Arg::Bool(false)])
+    };
+    m.runtime_mut().tick(2000);
+    assert!(failed(&mut m, &[]), "tried and refused again");
+    m.runtime_mut().tick(4000);
+    assert!(failed(&mut m, &[1]));
+    m.runtime_mut().tick(6000);
+    assert!(!failed(&mut m, &[1]), "once is enough");
+}
+
+#[test]
+fn players_cant_push_out_what_resources_hold() {
+    let mut m = started_with(patient(), &[
+        ("t", "a.lua", r#"
+            exports('get', function() return function() return 'still here' end end)
+            RegisterNetEvent('ask', function() for i = 1, 100 do TriggerClientEvent('f', source, function() return i end) end end)
+        "#),
+        ("u", "b.lua", "local f = exports.t:get() AddEventHandler('check', function() print(f()) end)"),
+    ]);
+    for round in 0..10 {
+        for player in 1..=20 {
+            // Player 20 asks twice as often as it should.
+            for _ in 0..if player == 20 { 2 } else { 1 } {
+                m.runtime_mut().trigger_net_event(player, "ask", Vec::new());
+                send(&mut m, |e| if let ClientEventTarget::Player(p) = e.target { vec![p] } else { Vec::new() });
+            }
+        }
+        m.runtime_mut().tick(round * 10);
+    }
+    let kept = m.runtime().net_counts().0;
+    assert!((16_000..=16_384 + 256).contains(&kept), "{kept}");
+    m.runtime_mut().trigger_event("check", Vec::new());
+    assert_eq!(log(&mut m), ["u: still here"]);
+}
+
+#[test]
+fn a_long_list_is_mapped_without_calling_itself_deeper() {
+    let mut m = started(&[("lua", "a.lua", r#"
+        local list = {} for i = 1, 5000 do list[i] = i end
+        promise.map(list, function(v) return v * 2 end):next(function(r) print(#r, r[5000]) end)
+        promise.map({ 1, 2, 3 }, function(v)
+            local p = promise.new() SetTimeout(5, function() p:resolve(v + 1) end) return p
+        end):next(function(r) print(r[1], r[2], r[3]) end)
+        promise.map({ 1, 2 }, function(v) if v == 2 then error('two', 0) end return v end):next(nil, print)
+    "#)]);
+    ticks(&mut m, 0, 100);
+    assert_eq!(log(&mut m), ["lua: 5000\t10000", "lua: two", "lua: 2\t3\t4"]);
 }
