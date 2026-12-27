@@ -47,9 +47,14 @@ SetHttpHandler(function(req, res)
 end)
 """
 OUT_LUA = r"""
-local function call(name, ok, url, method, data, headers, options)
+local call
+function call(name, ok, url, method, data, headers, options, again)
     PerformHttpRequest(url, function(status, body, head, err)
         body = body or ''
+        -- A busy public service gets two more chances.
+        if status == 0 and tostring(err):find('timed out', 1, true) and (again or 0) < 2 then
+            return call(name, ok, url, method, data, headers, options, (again or 0) + 1)
+        end
         if ok(status, body, tostring(err), head) then print('OUT ok ' .. name .. ' ' .. status)
         else print('OUT FAILED ' .. name .. ' ' .. status .. ' ' .. tostring(err) .. ' ' .. body:sub(1, 200)) end
     end, method or 'GET', data or '', headers or {}, options)
