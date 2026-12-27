@@ -7,11 +7,11 @@ bucket.1 = "Ari, Bea"
 bucket.2 = "Cam, Dee"
 ```
 
-Ari and Bea play together. Cam and Dee share another world. Everyone else joins bucket 0. Remove all bucket lines and restart to restore a single world. No client configuration or protocol update is required.
+Ari and Bea play together. Cam and Dee share another world. Everyone else joins bucket 0. Remove all bucket lines and restart to restore a single world. Players' games need no settings for it.
 
 ## Assignment
 
-- Use bucket numbers 1 through 15. Bucket 0 is implicit. The server rejects repeated bucket numbers, repeated names, empty list entries and names longer than 24 UTF-8 bytes.
+- Use bucket numbers 1 through 15 here; scripts can use up to 255. Bucket 0 is implicit. The server rejects repeated bucket numbers, repeated names, empty list entries and names longer than 24 UTF-8 bytes.
 - The server trims names and ignores ASCII case. A comma separates names. Names containing commas cannot be assigned through this format.
 - Assignment happens at join time. To change groups, disconnect and reconnect under a name assigned to the desired world. A connected endpoint cannot switch worlds by resending a different Hello. After an unclean disconnect the old endpoint may need to time out first.
 - With name assignments configured, players must supply a nonempty name so generated names cannot collide with them.
@@ -34,13 +34,34 @@ The [FiveM routing bucket design](https://docs.fivem.net/docs/cookbook/2020/11/2
 
 A late joiner receives only their world's history, even when two worlds have changed the same object at the same coordinates. World object history survives an empty bucket until server restart. The same [distance-based replication and streaming](scoped-sync.md) settings can be used within each group.
 
+## What crosses buckets
+
+Only this reaches players in every bucket:
+
+| What | Note |
+| --- | --- |
+| `GlobalState` | Entity and player state bags stay in their bucket. |
+| `TriggerClientEvent` and `TriggerLatentClientEvent` to `-1` | As in FiveM. To reach one bucket, send to its players one by one. |
+| Announcements by the server, such as before a restart | Players' chat stays in their bucket. |
+| [Replicated convars](convars.md) (`setr`) | |
+| The clock, and which client resources run | |
+| Player IDs and names | A script can see them all. `GetPlayers` on the server lists every bucket. |
+| [Voice channel](voice.md) membership | Two players in one channel hear each other only in the same bucket. |
+
+Everything else stays inside: movement, chat, voice, weapons and damage, animations, explosions, fire and particles, sounds, pickups,
+entities and their state bags, vehicles, map state, wanted levels, weather and ambient traffic. A server script that names a player
+reaches them in any bucket. The test `isolation::` sends on each channel in one bucket and checks that players in another hear nothing,
+with and without `scoped_sync`.
+
 ## What the server shares
 
-All worlds share the UDP socket, clock settings, build checks, password, configured rules and player limit. The default ceiling remains **16 simultaneous players total**. Player IDs are unique across worlds so the existing recorder can distinguish players. A released ID can be reused in any bucket.
+All worlds share the UDP socket, clock settings, build checks, password, configured rules and player limit. `max_players` counts players in all buckets together (default 16). Player IDs are unique across worlds so the existing recorder can distinguish players. A released ID can be reused in any bucket.
 
 Discovery shows total occupancy and capacity. With buckets enabled it omits player names because a discovery query has no world assignment. The operator can see grouped rosters in the periodic console output. Logs and optional recordings cover all worlds.
 
 ## Verification
+
+Run `cargo test -p revived-server --test session isolation::` for the channels above.
 
 Run `cargo test -p revived-server --test session routing::` for assignment validation, same-position isolation, independent hosts and late-join history, shared capacity, password checks, disconnects, timeouts and slot reuse.
 

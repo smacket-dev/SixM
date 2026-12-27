@@ -157,6 +157,15 @@ impl Orders {
         true
     }
 
+    /// The vehicles it is still to be put into.
+    pub(crate) fn warps(&self) -> Vec<NetId> {
+        self.sent.iter().chain(&self.queue).filter_map(|e| if let PlayerOrder::Warp { net, .. } = e.order { Some(net) } else { None }).collect()
+    }
+
+    pub(crate) fn warps_to(&self, net: NetId) -> bool {
+        self.sent.iter().chain(&self.queue).any(|e| !e.refused && matches!(e.order, PlayerOrder::Warp { net: n, .. } if n == net))
+    }
+
     /// A new session of the same player (its game restarted or came back): scripts don't hear of it, so what lasts
     /// and what wasn't carried out goes to the new game, in its old order.
     pub(crate) fn restart(&mut self) {
@@ -258,6 +267,9 @@ impl Server {
             return true;
         }
         o.enqueue(order, resource, place);
+        if let PlayerOrder::Warp { net, .. } = order {
+            self.ask_for(id, net, now_us); // SixM: ahead of the order
+        }
         self.orders_hold(id);
         true
     }

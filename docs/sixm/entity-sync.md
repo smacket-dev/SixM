@@ -59,6 +59,7 @@ The server chooses the owner:
 3. An entity whose owner is more than 350 m away goes to the nearest player within 300 m, if there is one. A
    vehicle someone drives stays with its driver.
 4. When the owner leaves, it goes to the nearest player. With nobody in the bucket, it waits on the server.
+5. With [`scoped_sync`](scoped-sync.md#network-entities), what a server script made has an owner only while someone has it in scope.
 
 Clients can't ask for an entity. `NetworkRequestControlOfEntity` answers whether this player has it now, so FiveM's usual
 loop (ask, wait, ask again) works for the driver and goes on for anyone else.
@@ -78,7 +79,7 @@ script's move.
 | --- | --- |
 | `NetworkGetEntityFromNetworkId`, `NetToVeh`, `NetToPed`, `NetToObj`, `NetToEnt` | this game's handle, or 0 |
 | `NetworkGetNetworkIdFromEntity`, `VehToNet`, `PedToNet`, `ObjToNet` | the network ID, or 0 for an entity only this game has |
-| `NetworkDoesNetworkIdExist` | whether the server has it, near or far |
+| `NetworkDoesNetworkIdExist` | whether the server has it, near or far. With [`scoped_sync`](scoped-sync.md#network-entities), whether it is in scope |
 | `NetworkDoesEntityExistWithNetworkId` | whether it is in this game now |
 | `NetworkGetEntityIsNetworked`, `NetworkGetEntityIsLocal` | what kind of entity a handle is |
 | `NetworkGetEntityOwner`, `NetworkHasControlOfEntity`, `NetworkHasControlOfNetworkId` | who owns it (a server ID; -1 for none) |

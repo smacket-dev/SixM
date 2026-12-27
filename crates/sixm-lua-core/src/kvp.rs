@@ -100,7 +100,8 @@ pub enum KvpValue {
 }
 
 impl KvpValue {
-    pub(crate) fn len(&self) -> usize {
+    #[allow(clippy::len_without_is_empty)]
+    pub fn len(&self) -> usize {
         match self {
             KvpValue::Str(s) => s.len(),
             KvpValue::Int(_) | KvpValue::Float(_) => 4,
@@ -241,6 +242,61 @@ fn walk_records_while(
         at += 8 + len;
     }
     at
+}
+
+/// Every record of a damaged log that is still whole, in order: after bytes that aren't one, the search goes on at the
+/// next byte that starts one. Returns them and how many bytes were passed over.
+#[allow(clippy::type_complexity)]
+fn salvage(data: &[u8], max_payload: usize) -> (Vec<(Vec<u8>, Option<KvpValue>)>, u64) {
+    let (mut out, mut lost, mut at) = (Vec::new(), 0, if data.starts_with(MAGIC) { MAGIC.len() } else { 0 });
+    while at < data.len() {
+        let whole = data.get(at..at + 8).and_then(|head| {
+            let len = u32::from_le_bytes(head[..4].try_into().unwrap()) as usize;
+            let p = data.get(at + 8..(at + 8).checked_add(len)?).filter(|_| len <= max_payload)?;
+            // The checksum last: it reads the whole payload.
+            let found = parse(p).filter(|(k, _)| !k.is_empty())?;
+            (crc32(p) == u32::from_le_bytes(head[4..].try_into().unwrap())).then_some((found, 8 + len))
+        });
+        match whole {
+            Some((found, len)) => {
+                out.push(found);
+                at += len;
+            }
+            None => {
+                lost += 1;
+                at += 1;
+            }
+        }
+    }
+    (out, lost)
+}
+
+/// What follows the last whole record is nothing, or the start of one that a crash cut short.
+fn unfinished(rest: &[u8], max_payload: usize) -> bool {
+    let cut = rest.get(..4).is_none_or(|len| {
+        let len = u32::from_le_bytes(len.try_into().unwrap()) as usize;
+        len <= max_payload && rest.len() < 8 + len
+    });
+    cut && salvage(rest, max_payload).0.is_empty()
+}
+
+/// Copies a damaged log beside itself, under a name that is still free: an earlier copy may be the better one. After
+/// nine the last is replaced.
+fn set_aside(path: &Path, data: &[u8]) -> io::Result<PathBuf> {
+    let mut last = Err(io::ErrorKind::AlreadyExists.into());
+    for i in 1..=9 {
+        let aside = path.with_extension(if i == 1 { "kvp.damaged".to_owned() } else { format!("kvp.damaged.{i}") });
+        let file = OpenOptions::new().write(true).create_new(i < 9).create(true).truncate(true).open(&aside);
+        match file.and_then(|mut f| f.write_all(data).and_then(|()| f.sync_all())) {
+            Ok(()) => return Ok(aside),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Err(e),
+            Err(e) => {
+                let _ = std::fs::remove_file(&aside); // a part of a copy helps nobody
+                return Err(e);
+            }
+        }
+    }
+    last
 }
 
 /// Maximum size of one explicitly selected cold log the offline checker reads.
@@ -409,6 +465,41 @@ impl KvpStore {
             store.compact()?;
         }
         Ok((store, report))
+    }
+
+    /// Like [`KvpStore::open`], for the server's own stores: a log with damage anywhere, or something else under its
+    /// name, is copied to `<file>.damaged` first, and every record that is still whole is kept, those after the
+    /// damage included. The line says what was lost. A last record that isn't finished is what a crash leaves, and only
+    /// dropped, as [`KvpStore::open`] does. Fails only when the file can't be read or opened for writing.
+    pub fn open_salvaged(dir: &Path, name: &str, limits: KvpLimits) -> io::Result<(Self, Option<String>)> {
+        let path = dir.join(file_name(name));
+        let data = match std::fs::read(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            r => r?,
+        };
+        let most = limits.key + limits.value + 4;
+        if MAGIC.starts_with(&data) || (data.starts_with(MAGIC) && unfinished(&data[walk_records(&data, |_, _| {})..], most)) {
+            return Ok((Self::open(dir, name, limits)?.0, None));
+        }
+        let aside = set_aside(&path, &data);
+        let (records, lost) = salvage(&data, most);
+        // The good records go over the damaged log in one step (`compact`), so stopping here loses nothing either.
+        let file = OpenOptions::new().read(true).write(true).open(&path)?;
+        let mut store = KvpStore { path, limits, map: BTreeMap::new(), bytes: 0, file: Some(file), log_len: data.len() as u64, pending: Vec::new(), broken: None };
+        for (key, value) in records {
+            store.apply(key, value);
+        }
+        let found = format!("{} was damaged: {lost} bytes can't be read, {} entries are kept", store.path.display(), store.len());
+        let line = match aside {
+            // If this fails, the damage is still there, and new records behind it are found the same way.
+            Ok(aside) => {
+                let _ = store.compact();
+                format!("{found}; a copy of it is in {}", aside.display())
+            }
+            // Without a copy the file stays as it is until it grows too large.
+            Err(e) => format!("{found}; no copy could be made: {e}"),
+        };
+        Ok((store, Some(line)))
     }
 
     fn apply(&mut self, key: Vec<u8>, value: Option<KvpValue>) {

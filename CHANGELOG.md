@@ -1,5 +1,15 @@
 # SixM changelog
 
+## Unreleased
+
+- Server scripts can save vehicles, peds and props, which then come back after a server restart or crash with their place, bucket and
+  state bag: `SixM.SaveEntity`, `GetSavedEntity`, `GetSavedEntities` and `ForgetEntity` (docs/sixm/saved-entities.md). A save that is
+  cut short never loses the one before it, and backups include them. Not verified in game.
+- **Changed:** with `scoped_sync` on, players hear of network entities and their state bags only while they are in scope
+  (docs/sixm/scoped-sync.md). Far entities used to come once a second. With it off, nothing changes. No protocol change.
+- A test sends on every channel and checks that nothing reaches another routing bucket. docs/sixm/routing-buckets.md lists what is
+  global on purpose.
+
 ## 0.0.92-sixm.7 (experimental) · Launcher 3.0.9
 
 An experimental test build with everything made since 0.0.92-sixm.6.
