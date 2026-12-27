@@ -301,3 +301,29 @@ Pull request numbers and commits from here on refer to this repository.
   `(ped, slot)` and its maximum with `0x9B2B5774602469A3`, both floats, and set with `0xC3357AF4A6E5DEC9`
   `(ped, value, slot)`, slot 0. A reading that can't be armour, or that is the ped's health, turns armour off with a log line.
 - What to check in game is listed in [weapons.md](../weapons.md#in-the-game).
+
+## 2026-12-27 — 0.0.92-sixm.7
+
+- [v0.0.92-sixm.7](https://github.com/smacket-dev/SixM/releases/tag/v0.0.92-sixm.7), a prerelease with launcher 3.0.9 and
+  protocol 34, built from `32b6537a` by the
+  [release workflow](https://github.com/smacket-dev/SixM/actions/runs/52113624274).
+- Windows: 1,739 workspace and 99 launcher tests passed, with 4 and 6 ignored. The four bot sessions, the package and tamper
+  checks passed, and the launcher's own code installed the finished archive.
+- Before publishing, a [build of the same files](https://github.com/smacket-dev/SixM/actions/runs/52105856080) with publishing
+  off went through the [hosting proof](../TESTING.md#hosting-proof-on-two-machines). The published archives come from a second
+  build and didn't go through it themselves.
+- The [first proof run](https://github.com/smacket-dev/SixM/actions/runs/52108426479) failed in its hosting part: GitHub's
+  request limit refused the test's own calls to `api.github.com`. The hosting part
+  [ran again](https://github.com/smacket-dev/SixM/actions/runs/52109019300) on the same archives and passed. The test can fail
+  this way again. The first run's four 30-minute load tests ended without problems or late ticks. The longest tick was 75 ms, on
+  Windows with 64 bots.
+- Downloaded from the public release page on Linux: both archives match the release notes and GitHub's digests, and GitHub's
+  build record names the release workflow and `32b6537a`. The record's signature wasn't verified there.
+- Update: the launcher code of 0.0.92-sixm.6 (3.0.8) installs the public Windows archive. The 3.0.9 code went from
+  sixm.6 to sixm.7, back and forward again with the server's settings kept (`public_release_rollback`). Both ran as tests on
+  Linux, without a launcher window.
+- Server: one folder ran under the public Linux servers of sixm.6, sixm.7 and sixm.6 again, and its script data stayed. A
+  sixm.6 server refuses a config with a newer setting such as `movement_rate`.
+- SHA-256: `23f5d52acef4e241dfb587c3dd36c2a5a9731dc85e57ca3e9f9a75d97ef44fda` (Windows),
+  `c546f766f185bd3f3f36e4809d22dc80e576a9e0e66b6c1484e8619b0ae29c49` (Linux).
+- Not verified when it was published: anything in game, an update from inside the launcher window, or two PCs.

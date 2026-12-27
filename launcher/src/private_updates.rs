@@ -167,8 +167,8 @@ mod tests {
     fn public_release_rollback() {
         exercise_install(
             update::fetch_releases().unwrap(),
-            ("v0.0.92-sixm.5".into(), "10010bd81749e193488b5e52f2ce191b50168fd579d0eeca7bd71a78cfea3305".into()),
-            Some(("v0.0.92-sixm.6".into(), "a8fcf0c7d4cebbe022dd996934498d2926e00a5cc45b7d210d266effabab8fa9".into())),
+            ("v0.0.92-sixm.6".into(), "a8fcf0c7d4cebbe022dd996934498d2926e00a5cc45b7d210d266effabab8fa9".into()),
+            Some(("v0.0.92-sixm.7".into(), "23f5d52acef4e241dfb587c3dd36c2a5a9731dc85e57ca3e9f9a75d97ef44fda".into())),
             |asset, path| update::download(&asset.url, path),
         );
     }

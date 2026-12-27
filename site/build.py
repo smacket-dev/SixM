@@ -22,8 +22,8 @@ sys.path.insert(0, str(ROOT / "tools" / "sixm"))
 import progress_score  # noqa: E402
 
 # Pin both platforms to one published release. Update together after testing.
-VERSION = "0.0.92-sixm.6"
-WINDOWS_BYTES = 12963748
+VERSION = "0.0.92-sixm.7"
+WINDOWS_BYTES = 17679461
 
 SOURCES = ("index.html", "404.html", "style.css")
 REPO_LINK = re.compile(r'href="https://github\.com/smacket-dev/SixM/(?:blob|tree)/main/([^"#?]+)')
