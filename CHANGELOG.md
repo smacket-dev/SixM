@@ -6,6 +6,7 @@
   synced. SixM read the game's weapon list too early and kept an empty one. The client log now lists the game's weapons
   with their hashes, as GTA VI doesn't know GTA V's weapon names.
 - **Fixed:** weather set by scripts and the admin menu stays. The game used to move on to its next weather after a few minutes.
+- **Fixed:** `TaskWarpPedIntoVehicle` and `TaskEnterVehicle` left the player standing. They used another of the game's vehicle tasks.
 - **Fixed:** the key that closes a browser page, such as Escape, no longer reaches the game too, where it opened the pause menu.
 - **New:** players can type in chat. T opens a text box, and a line that starts with `/` runs a command. The key can be changed in
   F8 > Settings > Server key bindings.

@@ -136,12 +136,11 @@ pub(super) fn group_off(f: Feature) -> bool {
 
 /// Checks the game commands each group of natives calls (handler and command-table entry, as `install` does).
 pub(super) fn validate(base: usize) {
-    let groups: [(Feature, Vec<viper_rt::layout::Command>); 9] = [
+    let groups: [(Feature, Vec<viper_rt::layout::Command>); 8] = [
         (Feature::Health, vec![g::SET_ENTITY_HEALTH]),
         (Feature::Weapons, vec![g::REMOVE_WEAPON_FROM_PED, g::SET_CURRENT_PED_WEAPON]),
         (Feature::Ammo, vec![g::GET_PED_AMMO_TYPE_FROM_WEAPON, g::SET_PED_AMMO_BY_TYPE, g::GET_AMMO_IN_PED_WEAPON]),
         (Feature::Revive, vec![g::RESURRECT_PED]),
-        (Feature::EnterVehicle, vec![g::TASK_ENTER_VEHICLE]),
         (Feature::LeaveVehicle, vec![g::TASK_LEAVE_VEHICLE]),
         (Feature::PlayerModel, vec![g::CHANGE_PLAYER_PED]),
         (Feature::Clock, vec![g::GET_CLOCK_HOURS, g::GET_CLOCK_MINUTES, g::GET_CLOCK_SECONDS, g::SET_CLOCK_TIME]),
@@ -337,6 +336,9 @@ impl World {
                 off.insert(Feature::Animations, format!("SIXM_NATIVE_TASK_PLAY_ANIM {h:#018x} isn't in this game"));
             }
             _ => {}
+        }
+        if let Some(why) = missing(self, &[(N_TASK_ENTER_VEHICLE, "TASK_ENTER_VEHICLE")]) {
+            off.insert(Feature::EnterVehicle, why);
         }
         if let Some(why) = missing(self, &[(N_TASK_START_SCENARIO_IN_PLACE, "TASK_START_SCENARIO_IN_PLACE")]) {
             off.insert(Feature::ScenarioTasks, why);
@@ -1299,8 +1301,12 @@ impl World {
             let (Some((ped, _)), Some((veh, EntityKind::Vehicle))) = (self.script_ent(local, p), self.script_ent(local, v)) else { continue };
             let ready = self.test_cars.iter_mut().find(|c| c.ptr == veh && c.live()).is_some_and(|c| c.settle() && c.born.elapsed() >= Duration::from_millis(600));
             if ready {
-                // (ped, vehicle, timeout ms, seat, move blend ratio, flags)
-                cmd::call(&g::TASK_ENTER_VEHICLE, Args::new().handle(Handle(engine::script_handle(ped))).handle(Handle(engine::script_handle(veh))).i32(10_000).i32(seat).f32(2.0).u32(if warp { 16 } else { 0 }), 0);
+                // The same as the F8 spawner's. viper-rt's `TASK_ENTER_VEHICLE` is another task (the native database calls
+                // it `_TASK_BOARD_VEHICLE`): in the game on 2026-12-27 it left the player standing.
+                if let Some(n) = self.native(N_TASK_ENTER_VEHICLE) {
+                    // (ped, vehicle, timeout ms, seat, move blend ratio, flags)
+                    cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ped))).handle(Handle(engine::script_handle(veh))).i32(10_000).i32(seat).f32(2.0).i32(if warp { 16 } else { 0 }), 0);
+                }
             } else if since.elapsed() < ENTER_TIMEOUT {
                 self.script.entering.push((p, v, seat, warp, since));
             } else {
