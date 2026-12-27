@@ -153,7 +153,10 @@
     // Commands.
     g.RegisterCommand = (name, fn, restricted) => {
         needFn(fn, 'RegisterCommand');
-        N.register_command(String(name), fn, !!restricted);
+        return N.register_command(String(name), fn, !!restricted);
+    };
+    g.UnregisterCommand = (id) => {
+        if (Number.isSafeInteger(id) && id > 0) N.off(id);
     };
 
     // Exports: `exports('name', fn)` offers a function to other resources, Lua or JavaScript;

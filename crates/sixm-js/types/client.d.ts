@@ -4,7 +4,7 @@
 /** Sends `eventName` to the server. */
 declare function emitNet(eventName: string, ...args: SixMValue[]): void;
 declare function TriggerServerEvent(eventName: string, ...args: SixMValue[]): void;
-/** Sends up to 4 MiB of arguments little by little, `bps` bytes a second (0: as fast as it goes, at most 64 KiB). Returns the event's id. */
+/** Sends up to 4 MiB of arguments little by little, `bps` bytes a second (0 or less: 25000; at most 64 KiB). Returns the event's id. */
 declare function TriggerLatentServerEvent(eventName: string, bps: number, ...args: SixMValue[]): number;
 
 /** The local player's state bag (writable; replicated writes go to the server). */

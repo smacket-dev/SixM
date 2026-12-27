@@ -2386,3 +2386,20 @@ fn scripts_order_players_games_in_lua_and_javascript() {
     assert_eq!(got(&w, a).len(), 10);
     assert!(got(&w, b).is_empty(), "nobody else hears of any of it");
 }
+
+#[test]
+fn scripts_hear_when_a_player_or_an_entity_changes_bucket() {
+    let (mut w, mut console, mut s) = setup_scripts("bucket-events", r#"
+AddEventHandler('onPlayerBucketChange', function(player, bucket, old) print('player', type(player), player, source, bucket, old, GetPlayerRoutingBucket(player)) end)
+AddEventHandler('onEntityBucketChange', function(entity, bucket, old) print('entity', entity, bucket, old, GetEntityRoutingBucket(entity)) end)
+RegisterCommand('car', function() print('made', CreateVehicle(1, 1.0, 2.0, 3.0, 0.0)) end)
+"#, None);
+    let a = w.add(cfg("Ari", ""));
+    run(&mut w, &mut console, &mut s, 10);
+    let id = w.clients[a].link.player_id().unwrap();
+    assert_eq!(cmd(&mut w, &mut console, &mut s, &format!("pbucket {id} 4")), [format!("[garage] player\tstring\t{id}\t{id}\t4\t0\t4")]);
+    assert!(cmd(&mut w, &mut console, &mut s, &format!("pbucket {id} 4")).is_empty(), "nothing changed");
+    let h = handle(&cmd(&mut w, &mut console, &mut s, "car"));
+    assert_eq!(cmd(&mut w, &mut console, &mut s, &format!("ebucket {h} 2")), [format!("[garage] entity\t{h}\t2\t0\t2")]);
+    assert!(cmd(&mut w, &mut console, &mut s, &format!("ebucket {h} 2")).is_empty(), "nothing changed");
+}

@@ -104,13 +104,17 @@ pub struct Current {
     pub base: String,
 }
 
-/// A startup file's command on this line, if it isn't a comment.
+/// A startup file's command on this line, if it isn't a comment. `sv_hostname "x"` is `set sv_hostname "x"`.
 fn command(line: &str) -> Option<(String, Vec<String>)> {
     let l = line.trim_start_matches('\u{feff}').trim();
     if l.starts_with('#') || l.starts_with("//") {
         return None;
     }
-    let mut words = crate::console::tokenize(l).ok()?.into_iter();
+    let mut words = crate::console::tokenize(crate::console::without_comment(l)).ok()?;
+    if words.len() == 2 && crate::console::is_setting(&words[0]) {
+        words.insert(0, "set".into());
+    }
+    let mut words = words.into_iter();
     Some((words.next()?.to_ascii_lowercase(), words.collect()))
 }
 
@@ -134,7 +138,9 @@ fn set_convar(text: &str, name: &str, value: &str) -> String {
     text.split_inclusive('\n')
         .map(|line| match command(line) {
             Some((c, a)) if crate::convar::Kind::from_command(&c).is_some() && a.len() == 2 && a[0].eq_ignore_ascii_case(name) => {
-                format!("{c} {} \"{value}\"{}", a[0], line_end(line))
+                let kept = crate::console::without_comment(line);
+                let comment = if kept.len() < line.len() { format!(" {}", line[kept.len()..].trim_end()) } else { String::new() };
+                format!("{c} {} \"{value}\"{comment}{}", a[0], line_end(line))
             }
             _ => line.to_string(),
         })
@@ -204,7 +210,7 @@ fn ensure_stock(text: &str, wanted: &BTreeSet<String>) -> String {
 
 const NEW_CFG_HEAD: &str = "\
 # server.cfg: console commands the server runs when it starts (docs/sixm/console.md).
-# A comment needs a line of its own. The name, password and player limit are in sixm-server.toml.
+# The name, password and player limit are in sixm-server.toml.
 
 # SixM's stock resources. Keep them in this order.
 ";

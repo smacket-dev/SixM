@@ -149,6 +149,11 @@ impl Scripting {
                 m.runtime_mut().player_joined_from(*id, name, *temp);
             }
             LogLine::Left { id, why, .. } => m.runtime_mut().player_dropped(*id, why),
+            // FiveM's `onPlayerBucketChange(player, bucket, oldBucket)`: the player as a string, like GetPlayers gives.
+            LogLine::Moved { id, from, to } => {
+                let args = vec![ScriptValue::str(&id.to_string()), ScriptValue::Int(i64::from(*to)), ScriptValue::Int(i64::from(*from))];
+                m.runtime_mut().trigger_player_event(*id, "onPlayerBucketChange", args);
+            }
             // SixM v0.3 (protocol 8): playerConnecting with deferrals, and the end of a join that never got in.
             LogLine::Connecting { temp, name, identifiers, .. } => m.runtime_mut().player_connecting(*temp, name, identifiers.clone()),
             LogLine::ConnectEnded { temp, .. } => m.runtime_mut().connect_ended(*temp),
@@ -499,7 +504,7 @@ impl Scripting {
             for call in calls {
                 match call {
                     ConsoleCall::Line { resource, line } => {
-                        let shown = crate::dashboard::audit::redact_console(&line); // a convar's value may be a secret
+                        let shown = console.shown(&line); // a convar's value may be a secret
                         for l in console.run(Source::Script(&resource), &line) {
                             out.push(format!("[{resource}] ExecuteCommand {shown:?}: {l}"));
                         }

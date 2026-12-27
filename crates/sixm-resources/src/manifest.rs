@@ -102,7 +102,7 @@ pub struct Manifest {
     pub dependencies: Vec<String>,
     /// `provide`: resources this one stands in for when they aren't there.
     pub provides: Vec<String>,
-    /// `server_only 'yes'`: players are sent nothing of the resource.
+    /// `server_only` with any value but 'no' or 'false': players are sent nothing of the resource.
     pub server_only: bool,
     /// `permission(s)`, a SixM directive: ACE objects the resource's scripts need. It asks; only the operator grants.
     pub permissions: Vec<String>,
@@ -242,19 +242,12 @@ impl Builder {
         self.metadata.push(MetadataEntry { key: key.into(), value: value.into() });
     }
 
-    /// A directive that is `'yes'` or `'no'`.
-    fn yes_or_no(&mut self, d: &Directive) -> Option<bool> {
-        let v = self.single(d)?;
-        let on = match v.to_ascii_lowercase().as_str() {
-            "yes" | "true" => true,
-            "no" | "false" => false,
-            _ => {
-                self.err(d.line, format!("`{}` must be 'yes' or 'no', not `{v}`", d.name));
-                return None;
-            }
-        };
+    /// A directive that turns something on. FiveM takes any value for on; here 'no' and 'false' mean what they say.
+    fn turned_on(&mut self, d: &Directive) -> bool {
+        let Some(v) = self.single(d) else { return false };
+        let on = !["no", "false"].iter().any(|no| v.eq_ignore_ascii_case(no));
         self.meta(singular(&d.name), v);
-        Some(on)
+        on
     }
 
     /// Flattens string arguments and list tables into strings.
@@ -426,11 +419,7 @@ impl Builder {
             }
             // SixM v0.5: map files load with the rest of `stream/` when the game starts, so nothing depends on this.
             "this_is_a_map" => {
-                let Some(v) = self.single(d) else { return };
-                if !matches!(v.to_ascii_lowercase().as_str(), "yes" | "no") {
-                    self.err(d.line, format!("`this_is_a_map` must be 'yes' or 'no', not `{v}`"));
-                }
-                self.meta(key, v);
+                self.turned_on(d);
             }
             "loadscreen_manual_shutdown" => {
                 let Some(v) = self.single(d) else { return };
@@ -471,7 +460,7 @@ impl Builder {
                     self.meta(key, name);
                 }
             }
-            "server_only" => self.m.server_only = self.yes_or_no(d).unwrap_or_default(),
+            "server_only" => self.m.server_only = self.turned_on(d),
             // SixM's own: FiveM reads it as metadata.
             "permission" => {
                 for object in self.strings(d) {
@@ -651,8 +640,10 @@ my_data 'one' { two = 42 }
         assert!(m.server_only);
         assert_eq!(m.permissions, ["command.add_principal", "command.ensure"]);
         assert_eq!(m.metadata("permission").count(), 2);
+        // FiveM's docs: "can be any value". 'no' and 'false' still mean no.
         assert!(!ok(&format!("{HEAD}server_only 'no'")).server_only);
-        for (bad, says) in [("provide '../x'", "valid resource name"), ("server_only 'maybe'", "'yes' or 'no'"), ("permission 'command add'", "ACE object"), ("permission 'command.'", "ACE object")] {
+        assert!(ok(&format!("{HEAD}server_only 'maybe'\nthis_is_a_map '1'")).server_only);
+        for (bad, says) in [("provide '../x'", "valid resource name"), ("permission 'command add'", "ACE object"), ("permission 'command.'", "ACE object")] {
             assert!(errors(&format!("{HEAD}{bad}"))[0].contains(says), "{bad}");
         }
     }

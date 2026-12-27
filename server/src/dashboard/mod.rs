@@ -102,11 +102,23 @@ pub struct Job {
 /// [`Source::Dashboard`]. `Err`: refused.
 pub fn run_job<R: Runtime>(console: &mut Console<R>, job: &Job) -> Result<Vec<String>, String> {
     authorize(console.perms.acl(), &job.operator, job.role, &job.object)?;
+    if crate::console::tokenize(&job.line).is_ok_and(|w| console.sets_bare(&w)) {
+        authorize(console.perms.acl(), &job.operator, job.role, "command.set")?;
+    }
     Ok(console.run(Source::Dashboard(&job.operator), &job.line))
 }
 
-/// How the dashboard reaches the main loop.
-pub type Exec = Box<dyn FnMut(Job) -> Result<Vec<String>, String> + Send>;
+/// What became of a [`Job`].
+#[derive(Clone, Debug)]
+pub struct Ran {
+    /// The line for the audit ([`Console::shown`]).
+    pub shown: String,
+    /// What [`run_job`] answered.
+    pub result: Result<Vec<String>, String>,
+}
+
+/// How the dashboard reaches the main loop. `Err`: it didn't answer.
+pub type Exec = Box<dyn FnMut(Job) -> Result<Ran, String> + Send>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlayerRow {
@@ -729,12 +741,21 @@ impl Dashboard {
 
     /// Checks `object`, then hands the line to the main loop and answers with what it printed.
     fn job(&mut self, s: &Session, action: &str, object: &str, line: String) -> Response {
-        let detail = audit::redact_console(&line);
+        let words = audit::words_of(&line);
+        // Until the main loop answers, a word that isn't built in may be a convar with its value.
+        let detail = match &words[..] {
+            [first, _, ..] if !crate::console::is_command(first) => format!("{first} <value hidden>"),
+            _ => audit::redact_console(&line),
+        };
         if let Err(r) = self.allow(s, object, action) {
             return r;
         }
         let job = Job { operator: s.operator.clone(), role: s.role, object: object.to_string(), line };
-        match (self.exec)(job) {
+        let (detail, result) = match (self.exec)(job) {
+            Ok(ran) => (ran.shown, ran.result),
+            Err(e) => (detail, Err(e)),
+        };
+        match result {
             Ok(out) => {
                 let failed = out.iter().any(|l| l.starts_with("Error:"));
                 self.record(&s.operator, action, if failed { Outcome::Failed } else { Outcome::Ok }, &detail);
