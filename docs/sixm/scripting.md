@@ -158,7 +158,8 @@ How SixM applies them:
   resource registered is refused. `cmdlist` lists script commands too.
 - **`ExecuteCommand`** runs the line right after the script yields, with what the operator let the resource run: a
   built-in or restricted command needs `command.<name>` on [`resource.<name>`](permissions.md#resources). A refusal is
-  logged with the line that would allow it.
+  logged with the line that would allow it. In a client script it runs a client script's own command, and sends any other
+  line (up to 199 bytes) to the server as if the player had typed it, with the player's permissions.
 - **`DropPlayer`** removes the player after the script yields; the player sees the reason, and
   `playerDropped` gets `dropped by a script: <reason>`. An unknown ID does nothing.
   `GetPlayerIdentifiers` returns `sixm:<hex>`, `ip:<address>` and `license:<hex>`. The last is the same number as `sixm:`

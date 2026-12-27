@@ -55,6 +55,8 @@ const WAKE_CLASS: PCWSTR = windows::core::w!("SixMNuiWake");
 /// The overlay's class (client/src/overlay/win.rs): never mistaken for the game's window.
 const OVERLAY_CLASS: &str = "ReVIvedOverlay";
 const FOLLOW_TIMER: usize = 1;
+/// Runs while a page's keys are still held after it gave the keyboard back.
+const GIVE_BACK_TIMER: usize = 3;
 /// To the wake window: a name was looked up ([`Check`]).
 const WM_CHECKED: u32 = WM_APP + 1;
 /// Names looked up at once. More page openings than that are refused.
@@ -134,6 +136,8 @@ struct State {
     next_request: u64,
     focus: FocusState,
     cursor_shown: bool,
+    /// The game gets the keyboard once these keys are up.
+    letting_go: Option<super::LettingGo>,
     game: Option<HWND>,
     rect: RECT,
     events: mpsc::Sender<Event>,
@@ -193,6 +197,7 @@ fn run(cmds: mpsc::Receiver<Command>, events: mpsc::Sender<Event>, ready: mpsc::
         next_request: 1,
         focus: FocusState::default(),
         cursor_shown: false,
+        letting_go: None,
         game: None,
         rect: RECT::default(),
         events,
@@ -282,6 +287,12 @@ extern "system" fn wake_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT
         }
         WM_TIMER if w.0 == FOLLOW_TIMER => {
             follow();
+            LRESULT(0)
+        }
+        WM_TIMER if w.0 == GIVE_BACK_TIMER => {
+            if let Some(st) = shared() {
+                give_back(&mut st.borrow_mut());
+            }
             LRESULT(0)
         }
         WM_TIMER if w.0 == CAPTURE_TIMER => {
@@ -993,7 +1004,6 @@ fn close(st: &Shared, view: &ViewId) {
 fn focus(st: &Shared, f: FocusState) {
     let mut s = st.borrow_mut();
     let had_keyboard = s.focus.view.is_some() && s.focus.keyboard && !s.focus.keep_input;
-    let game = s.game;
     for (id, v) in s.views.iter_mut().filter(|(_, v)| v.offscreen.is_none()) {
         let mine = f.view.as_ref() == Some(id);
         let interactive = mine && (f.keyboard || f.cursor);
@@ -1026,13 +1036,31 @@ fn focus(st: &Shared, f: FocusState) {
         }
     }
     let has_keyboard = f.view.is_some() && f.keyboard && !f.keep_input;
-    if had_keyboard && !has_keyboard {
-        if let Some(g) = game {
+    if has_keyboard {
+        s.letting_go = None;
+    } else if had_keyboard {
+        s.letting_go = Some(super::LettingGo::new(crate::sixm::input::held_vks()));
+        // SAFETY: a timer on our own message window; `give_back` ends it.
+        unsafe { SetTimer(Some(s.wake), GIVE_BACK_TIMER, 15, None) };
+        give_back(&mut s);
+    }
+    s.focus = f;
+}
+
+/// Gives the game the keyboard back once the keys held at that moment are up.
+fn give_back(s: &mut State) {
+    if s.letting_go.as_mut().is_some_and(|l| !l.done(crate::sixm::input::vk_down)) {
+        return;
+    }
+    // SAFETY: ends the timer `focus` started.
+    let _ = unsafe { KillTimer(Some(s.wake), GIVE_BACK_TIMER) };
+    // The player may have left for another program meanwhile: it stays in front.
+    if s.letting_go.take().is_some() && crate::sixm::input::foreground() {
+        if let Some(g) = s.game {
             // SAFETY: giving the foreground back to the game's own window.
             unsafe {
                 let _ = SetForegroundWindow(g);
             }
         }
     }
-    s.focus = f;
 }

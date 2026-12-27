@@ -174,7 +174,7 @@ pub(super) fn validate(base: usize) {
     off.insert(Feature::Spectate, "GTA VI's spectator camera isn't mapped for build 1.0.2.1 yet".into());
     off.insert(Feature::PlayerControl, "SET_PLAYER_CONTROL isn't named for GTA VI yet".into());
     SUBTITLES_OK.store([g::SUBTITLE_MGR_READ, g::SUBTITLE_REC_INIT, g::SUBTITLE_ADD, g::SUBTITLE_REMOVE].iter().all(site_ok), Relaxed);
-    for site in [g::WEATHER_INDEX, g::WEATHER_CLEAR_PERSIST] {
+    for site in [g::WEATHER_INDEX, g::WEATHER_CLEAR_PERSIST, g::WEATHER_RESET_FORCED, g::WEATHER_SET_NOW_PERSIST] {
         let mut bytes = vec![0; site.bytes.len()];
         if !site.is_known() || !crate::game::mem::read_into(base + site.rva as usize, &mut bytes) || bytes != site.bytes {
             off.insert(Feature::Weather, format!("the game's {} differs from the 1.0.2.1 build SixM checks", site.name));
@@ -225,6 +225,8 @@ pub(super) struct ScriptGame {
     /// Model requests scripts hold: full hash -> request word.
     requests: BTreeMap<u64, u16>,
     models: Option<Arc<ModelIndex>>,
+    /// When the lists here were last read.
+    lists_read: Option<Instant>,
     weapon_types: Arc<BTreeSet<u32>>,
     weather_types: Arc<BTreeSet<u32>>,
     applied: u64,
@@ -368,6 +370,11 @@ impl World {
         if !self.script.active {
             self.script.active = true;
             self.script_read_lists();
+        } else if self.script.weapon_types.is_empty() && self.script.lists_read.is_some_and(|t| t.elapsed() >= Duration::from_secs(5)) {
+            // Scripts start while the game loads: its weapons weren't there yet (seen in the game on 2026-12-27), and
+            // without the list no weapon of the server's reaches the player.
+            self.script.models = None;
+            self.script_read_lists();
         }
         let ops = bridge::OPS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         let off = self.script_off();
@@ -449,6 +456,7 @@ impl World {
 
     /// Reads the model, weapon and weather lists once (a few ms, the first time scripts run).
     fn script_read_lists(&mut self) {
+        self.script.lists_read = Some(Instant::now());
         if self.script.models.is_none() {
             let mut index = ModelIndex::default();
             for (hash, kind) in engine::all_models() {
@@ -474,7 +482,13 @@ impl World {
             self.script.models = Some(Arc::new(index));
         }
         if self.script.weapon_types.is_empty() {
-            self.script.weapon_types = Arc::new(engine::weapon_items().into_iter().map(|w| w.hash).collect());
+            let items = engine::weapon_items();
+            // GTA VI's weapons keep few of GTA V's names, so a server's owner needs the list.
+            let named: Vec<String> = items.iter().map(|w| format!("{:#010x} {}", w.hash, engine::text(w.name_label).unwrap_or_default())).collect();
+            for some in named.chunks(20) {
+                self.script.log.push(format!("scripts: the game's weapons: {}", some.join(", ")));
+            }
+            self.script.weapon_types = Arc::new(items.into_iter().map(|w| w.hash).collect());
         }
         if self.script.weather_types.is_empty() && OFF.get().is_some_and(|o| !o.contains_key(&Feature::Weather)) {
             self.script.weather_types = Arc::new(engine::weather_types().into_iter().collect());
@@ -509,6 +523,9 @@ impl World {
         }
         self.script_block(BlockedControls::default());
         bridge::CLOCK_HELD.store(false, Relaxed);
+        if let Ok(mut want) = bridge::WEATHER_WANT.lock() {
+            *want = None;
+        }
         if bridge::WEATHER_HELD.swap(false, Relaxed) {
             engine::clear_weather();
         }
@@ -885,12 +902,23 @@ impl World {
                     return Err(format!("weather {w:08x}: no such weather type"));
                 }
                 bridge::WEATHER_HELD.store(true, Relaxed);
-                let blend = *secs > 0.0;
-                // (weather, now, hold, blend, seconds, false, false)
-                cmd::call(&g::SET_WEATHER_TYPE, Args::new().u32(*w).bool(!blend).bool(true).bool(blend).f32(*secs).bool(false).bool(false), 0);
+                let secs = if secs.is_finite() { secs.clamp(0.0, 3600.0) } else { 0.0 };
+                if let Ok(mut want) = bridge::WEATHER_WANT.lock() {
+                    *want = Some((*w, Instant::now() + Duration::from_secs_f32(secs)));
+                }
+                if secs > 0.0 {
+                    // (weather, now, hold, blend, seconds, false, false)
+                    cmd::call(&g::SET_WEATHER_TYPE, Args::new().u32(*w).bool(false).bool(true).bool(true).f32(secs).bool(false).bool(false), 0);
+                } else {
+                    // Seen in the game on 2026-12-27: `SET_WEATHER_TYPE` with its hold flag didn't keep the weather.
+                    engine::set_weather(*w);
+                }
                 self.script.sky = None;
             }
             Op::ReleaseWeather => {
+                if let Ok(mut want) = bridge::WEATHER_WANT.lock() {
+                    *want = None;
+                }
                 if bridge::WEATHER_HELD.swap(false, Relaxed) {
                     engine::clear_weather();
                 }

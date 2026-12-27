@@ -9,7 +9,7 @@ use revived_net::proto::netevent::{pack, split, Arg};
 use revived_net::proto::resource::{self, FileList};
 use revived_net::proto::{Event, PlayerState};
 use revived_net::LinkEvent;
-use sixm_lua_client::{ClientScripts, Limits, MockHost};
+use sixm_lua_client::{ClientScripts, Limits, MockHost, TextBoxEnd};
 
 const CHAT: &str = include_str!("../../../resources/[sixm]/chat/client.lua");
 const SPAWN: &str = include_str!("../../../resources/[sixm]/spawnmanager/client.lua");
@@ -428,4 +428,34 @@ fn another_players_ped_can_be_read() {
     c.set_remote_players([]);
     c.run_command("look");
     assert!(c.take_log()[0].starts_with("[look] false\t0.0\t0"));
+}
+
+#[test]
+fn chat_opens_with_a_key_and_sends_what_was_typed() {
+    let (mut c, host) = setup();
+    let mut t = 0;
+    deliver(&mut c, "chat", CHAT);
+    deliver(&mut c, "other", "RegisterCommand('wave', function(src, args) print('waved', src, args[1]) end)");
+    run(&mut c, &mut t, 100);
+    assert!(c.key_mappings().iter().any(|m| m.command == "chat"));
+
+    let mut typed = |c: &mut ClientScripts, end: TextBoxEnd| {
+        assert!(c.run_command("/chat"));
+        run(c, &mut t, 100);
+        assert!(host.borrow().text_box.is_some(), "the box is open");
+        host.borrow_mut().text_box_end = Some(end);
+        run(c, &mut t, 200)
+    };
+    let out = typed(&mut c, TextBoxEnd::Accepted("  hello all ".into()));
+    let sent: Vec<_> = out.iter().filter(|e| matches!(e, Event::ScriptEvent { .. })).collect();
+    assert_eq!(sent.len(), 1, "{out:?}");
+    assert!(format!("{sent:?}").contains("_chat:messageEntered"), "{sent:?}");
+
+    assert!(typed(&mut c, TextBoxEnd::Cancelled(String::new())).is_empty());
+    assert!(typed(&mut c, TextBoxEnd::Accepted("   ".into())).is_empty());
+    typed(&mut c, TextBoxEnd::Accepted("/wave 7".into()));
+    typed(&mut c, TextBoxEnd::Accepted("/kick 3 bye".into()));
+    let log = c.take_log();
+    assert!(log.iter().any(|l| l.contains("waved\t4\t7")), "{log:?}");
+    assert_eq!(host.borrow().commands, ["/kick 3 bye"]);
 }

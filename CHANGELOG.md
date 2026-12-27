@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Fixed:** weapons given by server scripts never reached players who joined while their game was loading, and their ammo wasn't
+  synced. SixM read the game's weapon list too early and kept an empty one. The client log now lists the game's weapons
+  with their hashes, as GTA VI doesn't know GTA V's weapon names.
+- **Fixed:** weather set by scripts and the admin menu stays. The game used to move on to its next weather after a few minutes.
+- **Fixed:** the key that closes a browser page, such as Escape, no longer reaches the game too, where it opened the pause menu.
+- **New:** players can type in chat. T opens a text box, and a line that starts with `/` runs a command. The key can be changed in
+  F8 > Settings > Server key bindings.
+- **Fixed:** `ExecuteCommand` did nothing in client scripts. It now runs a client script's command, or sends the line to the server.
 - Server scripts can save vehicles, peds and props, which then come back after a server restart or crash with their place, bucket and
   state bag: `SixM.SaveEntity`, `GetSavedEntity`, `GetSavedEntities` and `ForgetEntity` (docs/sixm/saved-entities.md). A save that is
   cut short never loses the one before it, and backups include them. Not verified in game.

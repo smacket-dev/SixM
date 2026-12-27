@@ -159,6 +159,12 @@ mod win {
 
 pub use win::{foreground, pad_bits, vk_down};
 
+/// Every key and mouse button held now.
+pub fn held_vks() -> Vec<i32> {
+    // 0x10-0x12 are Shift, Ctrl and Alt without a side; the sided ones follow at 0xA0.
+    (1..0xFF).filter(|vk| !(0x10..=0x12).contains(vk) && vk_down(*vk)).collect()
+}
+
 /// Whether `k` is held now: false while the game isn't in front or the menu has the keys.
 pub fn key_down(k: &Key, pad: u32) -> Result<bool, String> {
     if let Some(why) = unreadable(k) {
