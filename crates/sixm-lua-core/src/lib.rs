@@ -1758,7 +1758,7 @@ fn natives(sh: &Rc<Shared>, lua: &Lua, me: &str) -> mlua::Result<Table> {
             Ok(rel) => rel,
             Err(e) => return refuse(e.to_string()),
         };
-        match files::Disk::new(&sh, &res).save(&format!("@{resource}/{rel}"), &bytes[..n]) {
+        match files::Disk::new(&sh, &res).patient().save(&format!("@{resource}/{rel}"), &bytes[..n]) {
             Ok(()) => Ok(true),
             Err(e) => refuse(e.to_string()),
         }

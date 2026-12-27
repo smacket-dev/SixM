@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::folder::{clean, Folder, FsError, Kind, Mode, Result, Stat};
 use super::{FileSource, Host, Res, Shared, Side, MAX_RESOURCE_FILE};
@@ -264,17 +264,25 @@ pub struct Disk {
     res: String,
     /// When the resource's code that runs now has to end.
     deadline: Rc<Cell<Option<Instant>>>,
+    /// How far past that work may still begin.
+    grace: Duration,
 }
 
 impl Disk {
     pub(crate) fn new(sh: &Rc<Shared>, res: &Res) -> Self {
-        Self { sh: Rc::downgrade(sh), res: res.name.clone(), deadline: res.deadline.clone() }
+        Self { sh: Rc::downgrade(sh), res: res.name.clone(), deadline: res.deadline.clone(), grace: Duration::ZERO }
+    }
+
+    /// For `SaveResourceFile`, which waits for the disk: after a few saves on a slow one, the last still counts.
+    pub(crate) fn patient(mut self) -> Self {
+        self.grace = Duration::from_secs(1);
+        self
     }
 
     /// Whether the resource's code has used up its time. The engines notice only between a script's own steps, so
     /// each piece of work here asks first.
     pub fn late(&self) -> bool {
-        self.deadline.get().is_some_and(|at| Instant::now() > at)
+        self.deadline.get().is_some_and(|at| Instant::now() > at + self.grace)
     }
 
     fn in_time(&self) -> Result<()> {
@@ -645,7 +653,7 @@ impl Host {
     /// `res`'s way to files. Every call fails where scripts have none (on clients).
     pub fn disk(&self, res: &str) -> Disk {
         let deadline = self.sh.upgrade().and_then(|sh| sh.resources.borrow().get(res).map(|r| r.deadline.clone())).unwrap_or_default();
-        Disk { sh: self.sh.clone(), res: res.to_string(), deadline }
+        Disk { sh: self.sh.clone(), res: res.to_string(), deadline, grace: Duration::ZERO }
     }
 }
 
