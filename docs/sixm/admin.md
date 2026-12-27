@@ -86,7 +86,8 @@ it, affects later joins only. Use `kick` to remove someone who is playing.
 Server Lua has FiveM's `DropPlayer(source, reason)`, `GetPlayerIdentifiers(source)`,
 `GetNumPlayerIdentifiers`, `GetPlayerIdentifier(source, index)` and
 `GetPlayerIdentifierByType(source, 'sixm')` (see [scripting.md](scripting.md)). A script bans
-with `ExecuteCommand('ban ' .. id .. ' 1d reason')`, which runs as the console.
+with `ExecuteCommand('ban ' .. id .. ' 1d reason')`, once `server.cfg` has
+`add_ace resource.<name> command.ban allow` ([permissions.md](permissions.md#resources)).
 `playerDropped` gets the same reason the log shows, such as `kicked by Kim: spam`.
 
 ## Limits
@@ -95,5 +96,5 @@ with `ExecuteCommand('ban ' .. id .. ' 1d reason')`, which runs as the console.
   line breaks turned into spaces.
 - There is no immunity: a moderator can kick an admin. Use ACE denies to limit who can run what.
 - The [in-game admin menu](admin-menu.md) kicks, warns and bans from the game.
-- Not yet: a remote console (rcon), and bans by hardware or other identifier
-  types, which SixM doesn't have.
+- The [remote console](console.md#remote-console) runs these commands too, once you turn it on.
+- Not yet: bans by hardware or other identifier types, which SixM doesn't have.

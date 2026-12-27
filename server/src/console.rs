@@ -751,6 +751,15 @@ impl<R: Runtime> Console<R> {
                 if refreshed {
                     out.extend(m.discovery().errors().map(ToString::to_string));
                 }
+                // What a manifest's `permission` asks for is the operator's to give.
+                for e in &outcome.events {
+                    let Event::Started(name) = e else { continue };
+                    let asks = m.deployed(name).and_then(|r| r.manifest.as_ref()).map(|m| &m.permissions[..]).unwrap_or_default();
+                    for object in asks.iter().filter(|o| !self.perms.resource_allowed(name, o)) {
+                        let who = resource_principal(name);
+                        out.push(format!("Warning: {name} asks for {object}, which it doesn't have. To allow it, put this in server.cfg before it starts: add_ace {who} {object} allow"));
+                    }
+                }
                 out
             }
             Err(e) => vec![format!("Error: {e}")],
@@ -841,6 +850,16 @@ mod tests {
         let out = c.run(Source::Script("base"), "exec @base/cfg/perms.cfg");
         assert!(out.iter().any(|l| l.contains("base may not run `set`")), "{out:?}");
         assert_eq!(c.convars.value("from_base"), Some("0"));
+    }
+
+    #[test]
+    fn what_a_manifest_asks_for_is_said_and_never_given() {
+        let asks = format!("{MANIFEST}permissions {{ 'command.ensure', 'command.kick' }}\n");
+        let mut c = console(&[("resources/greet/fxmanifest.lua", &asks)], &["add_ace resource.greet command.kick allow"]);
+        let out = c.run(Source::Console, "ensure greet");
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(out[1].starts_with("Warning: greet asks for command.ensure") && out[1].ends_with("add_ace resource.greet command.ensure allow"), "{out:?}");
+        assert!(c.run(Source::Script("greet"), "ensure greet")[0].contains("may not run"));
     }
 
     #[test]

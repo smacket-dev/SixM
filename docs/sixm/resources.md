@@ -4,12 +4,13 @@ SixM reads resources the way FiveM's public
 [introduction to resources](https://docs.fivem.net/docs/scripting-manual/introduction/introduction-to-resources/)
 and [resource manifest reference](https://docs.fivem.net/docs/scripting-reference/resource-manifest/resource-manifest/)
 describe them. The [`sixm-resources`](../../crates/sixm-resources) crate was written from those
-two pages only and has no third-party dependencies.
+two pages only. The server builds it with Lua 5.4 (through `mlua`, MIT) for manifests that use the language; without that
+feature it has no third-party dependencies.
 
 Roadmap v0.4 item 1 is discovery and checking, and item 2 is starting and stopping
 (see [Starting and stopping](#starting-and-stopping)). Item 3 runs server-side Lua: starting a
-resource loads its `shared_scripts` and `server_scripts` (see [scripting.md](scripting.md)).
-Client scripts and the JavaScript runtime come later.
+resource loads its `shared_scripts` and `server_scripts` and sends its client scripts to players (see
+[scripting.md](scripting.md)).
 
 ## Checking a resources folder
 
@@ -37,8 +38,7 @@ status 1 if there is any error.
 
 ## Manifest syntax
 
-Manifests are read declaratively, not run as Lua. A manifest is a list of
-directives, each a name followed by Lua call arguments:
+Most manifests are a list of directives, each a name followed by Lua call arguments:
 
 ```lua
 fx_version 'cerulean'
@@ -48,11 +48,28 @@ data_value('a', 2, true)          -- parenthesised calls work too
 my_data 'one' { two = 42 }        -- chained calls add arguments
 ```
 
-Values are strings (all Lua quote and long-bracket forms and escapes), numbers, `true`,
-`false`, `nil` and tables. Comments work as in Lua. Anything that needs Lua to run is
-refused with the line number: `local`, `if`, functions, assignments, variables,
-concatenation and other operators, and `exports.x` style access. Manifests over 1 MiB and
-tables nested more than 32 deep are refused.
+Such a file is read without running anything. Values are strings (all Lua quote and long-bracket forms and escapes),
+numbers, `true`, `false`, `nil` and tables. Comments work as in Lua. Manifests over 1 MiB and tables nested more than 32
+deep are refused.
+
+A manifest that uses the language, with variables, conditions, loops, functions or operators, runs as Lua 5.4:
+
+```lua
+fx_version 'cerulean'
+game 'gta6'
+for _, part in ipairs { 'core', 'jobs', 'shop' } do
+    server_script('server/' .. part .. '.lua')
+end
+```
+
+It runs in a sandbox of its own that is gone afterwards:
+
+- It has Lua's own functions and `string`, `table`, `math` and `utf8`. It has no files, network, other code, environment,
+  clock or random numbers, and no script functions such as `GetConvar`: using one is an error that names it. So the same
+  manifest always means the same thing.
+- It stops after 5 million instructions, half a second, 16 MiB of memory, 4,096 directives, 65,536 values or 4 MiB of text,
+  and the resource is refused.
+- What it lists is checked exactly like a plain manifest, paths included, and errors name the line that called the directive.
 
 ## Supported directives
 
@@ -69,6 +86,11 @@ tables nested more than 32 deep are refused.
 | `loadscreen_manual_shutdown` | `'yes'` keeps the loading screen until `ShutdownLoadingScreenNui()`. |
 | `this_is_a_map` | `'yes'` or `'no'`. Accepted for FiveM resources; map files load with the rest of `stream/` ([add-ons](addons.md)). |
 | `dependency`, `dependencies` | Resource names. Missing dependencies and cycles block the resource and everything that needs it. |
+| `provide`, `provides` | Names this resource stands in for, up to 32. Dependencies, exports, `GetResourceState` and `@name/file.lua` for a provided name reach this resource. A real resource of that name wins, and so does the first by name when several provide it. |
+| `server_only` | `'yes'` keeps everything of the resource on the server: players get neither its files nor its name. |
+| `permission(s)` | ACE objects its scripts need, such as `command.ensure`. They are never given by the manifest: the console warns at the start about each one that `resource.<name>` doesn't hold, with the line that [grants it](permissions.md#resources). |
+| `convar_category` | FiveM's settings page data. Checked and kept as metadata; SixM has no page for it. |
+| `escrow_ignore`, `node_version`, `clr_disable_task_scheduler`, `resource_manifest_version` | Accepted, sometimes with a warning, and without effect: nothing in SixM depends on them. |
 | `lua54` | Warning only. It is deprecated in FiveM, and all Lua is 5.4. |
 | `use_experimental_fxv2_oal` | Accepted; there is nothing to switch. |
 | Any other key | Custom metadata, as in FiveM: `pizza_topping 'pineapple'`. A table argument is stored as JSON under `<key>_extra`. |
@@ -80,7 +102,7 @@ singular name (`client_scripts` becomes `client_script`), ready for a later
 ### Paths and globs
 
 Paths are relative to the resource folder; `\` is treated as `/`. Absolute paths and `..`
-are refused, and `@resource/file` references to other resources work in script lines only. Files must exist and stay
+are refused, also when Lua put them together, and `@resource/file` references to other resources work in script lines only. Files must exist and stay
 inside the resource folder after links are followed. Globs follow the manifest page:
 `*.lua` matches the resource folder only, `dir/*.lua` matches `dir` only, and `**/*.lua`
 or `**.lua` match recursively. A glob that matches nothing is a warning. Globs do not
@@ -93,13 +115,7 @@ resource never starts with part of its behaviour silently missing.
 
 | Directive | Why |
 | --- | --- |
-| `provide` | Resource aliasing is not supported yet. |
 | `data_file(s)`, `replace_level_meta`, `before_level_meta`, `after_level_meta` | The game can't add data files or level metadata. [Add-on files](addons.md) in `stream/` need none. |
-| `server_only` | Not supported yet. |
-| `escrow_ignore` | Asset escrow does not exist in SixM. |
-| `node_version`, `clr_disable_task_scheduler` | FiveM runtime options with no SixM equivalent yet. |
-| `convar_category` | Not supported yet. |
-| `resource_manifest_version` | Deprecated in FiveM. Use `fx_version`. |
 | Dependency constraints such as `/gameBuild:h4` | Only resource names are supported. `/onesync`, `/server:...` and `/native:...` are a warning: they say nothing about SixM. |
 | `@other/file` in `files` or `ui_page`, or with a pattern | Only script lines may name another resource's file, one at a time. |
 
@@ -133,7 +149,7 @@ them into the server console (its standard input) or put them in `server.cfg`, o
 `start`, `stop`, `restart` and `ensure` also accept a category, such as `start [cars]`,
 meaning every resource in that category folder at any depth. Command words ignore case.
 `server.cfg` lines starting with `#` or `//` are comments. `server.cfg` also takes convars
-(`set`, `setr`, `sets`), ACE lines and `exec`; see [console.md](console.md). A failed line
+(`set`, `seta`, `setr`, `sets`), ACE lines and `exec`; see [console.md](console.md). A failed line
 is reported with its line number and does not stop the lines after it. Players can run these
 commands from chat (`/ensure race`) when they hold `command.<name>`.
 
@@ -149,31 +165,20 @@ SixM rules, decided where FiveM's page says nothing:
   stopped. A changed `fxmanifest.lua` takes effect after `refresh` and then `restart`.
 - **All or nothing.** If a resource or a dependency started for it fails, every resource
   that command started is stopped again, and the command reports why.
-- **What a failed reload preserves.** After `refresh`, `restart` and `ensure` refuse changes
-  that fail resource discovery or dependency checks before stopping the running copy. If startup
-  itself returns an error after teardown, the manager tries the previous manifest and restarts
-  its dependents; it still reads script files from disk, so this is not a backup of edited source.
-  A Lua or JavaScript script error is logged, but it does not fail resource startup. A malformed
-  edit can therefore report `started` while leaving its handlers unavailable. Restore valid source
-  and restart the affected resource. This starts fresh script state.
-  **Remaining work:** validate JavaScript in its exact global-script mode without executing it.
-- **Restart entry preparation.** Before stopping a directly restarted resource, the server reads
-  the declared shared and server Lua and JavaScript entries for the target and the dependencies
-  that its activation will have to start. Dependencies that will stay running are not reread.
-  Preparation is bounded to 32 resources (including the target), 4,096 dependency edges, 256
-  entries, 16 MiB per entry, and the smaller of 32 MiB or half the configured runtime memory budget
-  in total. An isolated compiler checks Lua syntax; JavaScript is staged, not syntax-checked or run.
-  A preparation failure leaves the live target and its dependents untouched. Host stdin
-  `restart --check <name>` shares this check and shows the planned stop order without stopping
-  or running scripts; it does not retain the preview's bytes. `ensure` of a running resource uses
-  the same guard. Actual target activation uses the exact ordered entries prepared by that command.
-  The same resource, entry and byte limits also cover already-running dependents that will
-  stop and have a startable declaration in the latest scan. The guard checks their direct
-  Lua entries before teardown, but discards those prepared bytes: dependent starts still
-  read from disk normally. It does not prepare newly needed dependencies of those
-  dependents or change fallback for blocked or removed declarations. Client entries,
-  dynamically read files, modules and assets are not snapshotted. Startup and
-  previous-copy fallback can still fail; this is not an atomic restart or source rollback.
+- **A failed restart brings the working copy back.** Before `restart` or `ensure` stops anything, the server reads the
+  new scripts of the resource, of the dependencies it will start and of the dependents that stop with it, and checks their Lua
+  and JavaScript for syntax errors. A mistake refuses the restart, and what runs goes on untouched. If the new copy fails
+  while it starts, everything it made is removed and the copy from before starts again **from the sources it was started
+  with**, not from the edited files, and so do its dependents. The preparation is limited to 32 resources, 4,096
+  dependency links, 256 scripts, 16 MiB per script, and in total the smaller of 32 MiB or half the runtime's memory budget.
+- **What a restart doesn't undo.** A script that raises an error while it loads is logged and doesn't fail the
+  resource, as in FiveM. A copy that came back starts with fresh script state. Files it sends to players or streams come from
+  disk, so they are the edited ones until you restore them. Rows in a database and files written by scripts stay.
+- **Nothing is left behind.** A stopped resource leaves no event handlers, exports, commands, threads, timers, pages, blips,
+  entities, pickups or database calls. A test restarts one 500 times and watches the memory
+  ([results](evidence/2026-12-27-resource-restarts.md)).
+- **Looking first.** `restart --check <name>` on the server's own stdin runs the same checks and shows the stop order without
+  stopping or running anything.
 - **Shutdown.** `quit` stops every resource, newest first, after players get the Bye.
 
 For tests and tools, the crate's `Manager` runs the same commands. Its `Runtime` trait is

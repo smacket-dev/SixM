@@ -11,7 +11,7 @@ and on a schedule. Nothing leaves the machine.
 
 | Part | Files |
 | --- | --- |
-| Settings | The config (`sixm-server.toml`), the `.cfg` files in the server's folder and the one `server_cfg` names |
+| Settings | The config (`sixm-server.toml`), the `.cfg` files in the server's folder, [archived convars](console.md#archived-convars) among them, and the one `server_cfg` names |
 | Resources | The whole resources folder |
 | Bans and allowlist | `sixm-bans.txt`, `sixm-allowlist.txt` |
 | Stored data | What resources saved with KVP (`sixm-kvp/`) |

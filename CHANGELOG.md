@@ -2,6 +2,22 @@
 
 ## 0.0.92-sixm.7 (experimental) · Launcher 3.0.9
 
+- Resources, permissions and the console work much more like FiveM's (docs/sixm/resources.md, permissions.md, console.md),
+  **protocol 34** (provided names in file lists; protocols 0-33 are refused). Not verified in game.
+  - **Changed:** `ExecuteCommand` from a script needs `add_ace resource.<name> command.<command> allow` for built-in and
+    restricted commands, as in FiveM. Without it the command is refused, and the log has the line to add. `StartResource` and
+    `StopResource` need nothing, and SixM's own resources are set up already.
+  - Manifests may use Lua: variables, conditions, loops and functions, in a sandbox without files or network and with limits.
+  - `provide`, `server_only`, `permission` and `convar_category` work, and directives without a meaning here no longer refuse a
+    resource.
+  - A restart whose new copy fails leaves nothing behind and brings the working copy back with its own sources, also when the
+    files were edited. JavaScript is checked for syntax errors before anything stops, like Lua.
+  - `IsPrincipalAceAllowed` and `IsAceAllowed`, `resource.<name>` and `player.<ID>` principals, and `/role` and `/perms` for players.
+  - `exec @resource/file.cfg`, `seta` for convars that survive a restart, and `+set`, `+exec` and other commands on the command line.
+  - A remote console for programs that speak `rcon`, off until `rcon_password` is set and for the server's own machine unless you
+    allow more. Weak passwords are refused, guessing locks out, and every command is audited. It isn't encrypted.
+  - Convars that hold a secret no longer print their value anywhere.
+- The launcher shows what a server says about itself (`sets`) in its details.
 - Server scripts can keep their data in MySQL or MariaDB (docs/sixm/database.md). A stock resource named `oxmysql` has the
   functions oxmysql documents, for Lua, JavaScript and C#. Off until `mysql_connection_string` is set. No protocol change.
   - Values always travel apart from the SQL, queries run beside the game tick with limits on time, size and number, slow ones are

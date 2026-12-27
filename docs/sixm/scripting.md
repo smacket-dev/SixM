@@ -82,7 +82,7 @@ the server log as `[hello] ...`.
 | Commands | `RegisterCommand(name, fn(source, args, rawCommand), restricted)`, `ExecuteCommand(line)` |
 | Convars | `GetConvar(name, default)`, `GetConvarInt`, `GetConvarFloat`, `GetConvarBool`, `AddConvarChangeListener(filter, fn(name, reserved))`, `RemoveConvarChangeListener(cookie)`, and on the server `SetConvar(name, value)`, `SetConvarReplicated`, `SetConvarServerInfo` |
 | State bags | `GlobalState.key`, `GlobalState:set(key, value, replicated)`, `Player(id).state` and server `Entity(handle).state` (same), client `Entity(handle).state` for [network entities](entity-sync.md#client-functions), `AddStateBagChangeHandler(key, bagName, fn(bagName, key, value, reserved, replicated))`, `RemoveStateBagChangeHandler` |
-| Players and resources | `GetPlayers` (IDs as strings), `GetPlayerName`, `GetPlayerTimeOnline`, `GetPlayerIdentifiers`, `GetNumPlayerIdentifiers`, `GetPlayerIdentifier`, `GetPlayerIdentifierByType`, `DropPlayer(source, reason)` ([admin.md](admin.md)), `IsPlayerAceAllowed(source, object)` ([admin-menu.md](admin-menu.md#new-script-functions)), `SixM.AuditLog`, `GetCurrentResourceName`, `GetInvokingResource`, `GetResourceState` (`missing` for one the server doesn't have), `GetNumResources`, `GetResourceByFindIndex` (the running resources only), `IsDuplicityVersion`, `GetGameName`; on the server `StartResource`, `StopResource`, `SetGameType`, `SetMapName` |
+| Players and resources | `GetPlayers` (IDs as strings), `GetPlayerName`, `GetPlayerTimeOnline`, `GetPlayerIdentifiers`, `GetNumPlayerIdentifiers`, `GetPlayerIdentifier`, `GetPlayerIdentifierByType`, `DropPlayer(source, reason)` ([admin.md](admin.md)), `IsPlayerAceAllowed(source, object)`, `IsPrincipalAceAllowed(principal, object)`, `IsAceAllowed(object)` ([permissions.md](permissions.md#from-scripts)), `SixM.AuditLog`, `GetCurrentResourceName`, `GetInvokingResource`, `GetResourceState` (`missing` for one the server doesn't have), `GetNumResources`, `GetResourceByFindIndex` (the running resources only), `IsDuplicityVersion`, `GetGameName`; on the server `StartResource`, `StopResource`, `SetGameType`, `SetMapName` |
 | [Players' peds](player-control.md) | `SetEntityCoords`, `SetEntityHeading`, `FreezeEntityPosition`, `IsEntityPositionFrozen`, `SetEntityVelocity`, `SetPlayerModel`, `SetPlayerControl`, `TaskWarpPedIntoVehicle`, `SetPedIntoVehicle`, `TaskLeaveVehicle`, `GetVehiclePedIsIn` |
 | Entities | `CreateVehicle`, `CreateVehicleServerSetter`, `CreatePed`, `CreateObject`/`CreateObjectNoOffset`, `GetAllVehicles`, `GetAllPeds`, `GetAllObjects`, `DeleteEntity`, `DoesEntityExist`, `GetEntityCoords`, `SetEntityCoords`, `GetEntityHeading`, `SetEntityHeading`, `GetEntityModel`, `GetEntityType`, `GetPlayerPed`, `NetworkGetNetworkIdFromEntity`, `NetworkGetEntityFromNetworkId`, `NetworkGetEntityOwner`, `GetHashKey`, `vector3` |
 | Boats, aircraft and trains ([vehicles.md](vehicles.md)) | `CreateVehicleServerSetter`'s type, `GetVehicleType`, `GetLandingGearState`, `GetIsVehicleEngineRunning`, `GetHeliMainRotorHealth`, `GetHeliTailRotorHealth`, `GetHeliRearRotorHealth`, `IsHeliTailBoomBroken`, `GetTrainCarriageEngine`, `GetTrainCarriageIndex`, `GetTrainTrackIndex`, `GetTrainDirection`, `GetTrainCruiseSpeed`, `DoesTrainStopAtStations`, `GetTrainForwardCarriage`, `GetTrainBackwardCarriage`, `IsTrainCaboose`; SixM's `GetHeliBladesSpeed`, `GetVehicleFlightNozzlePosition`, `IsBoatAnchored` |
@@ -155,7 +155,9 @@ How SixM applies them:
   ID. A command is open to everyone unless it was registered as restricted; then it needs
   the ACE `command.<name>`. Built-in console commands can't be replaced, and a name another
   resource registered is refused. `cmdlist` lists script commands too.
-- **`ExecuteCommand`** runs the line as the server console, right after the script yields.
+- **`ExecuteCommand`** runs the line right after the script yields, with what the operator let the resource run: a
+  built-in or restricted command needs `command.<name>` on [`resource.<name>`](permissions.md#resources). A refusal is
+  logged with the line that would allow it.
 - **`DropPlayer`** removes the player after the script yields; the player sees the reason, and
   `playerDropped` gets `dropped by a script: <reason>`. An unknown ID does nothing.
   `GetPlayerIdentifiers` returns `sixm:<hex>`, `ip:<address>` and `license:<hex>`. The last is the same number as `sixm:`
@@ -165,7 +167,7 @@ How SixM applies them:
   else reads as the default. `SetConvar`, `SetConvarReplicated` and `SetConvarServerInfo` do what `set`, `setr` and `sets` do,
   with [the same limits](console.md#who-reads-a-convar): the last one decides who reads the convar, so `SetConvar` on a
   replicated one takes it away from clients. A script reads back what it wrote at once. A write the server refuses, such
-  as `sixm_http*` or `sv_maxClients`, is logged, and scripts read the old value again. A listener runs after the value
+  as `sixm_http*`, `rcon_password` or `sv_maxClients`, is logged, and scripts read the old value again. A listener runs after the value
   changed, on the side it was added; its filter is a name, a pattern such as `hud:*`, or nil for all.
   Frameworks ask for `onesync`: server scripts read `on`, as the server always holds the world's state, and `gamename` is `gta6`.
 - **State bags.** Reads see the server's value. Writes replicate unless

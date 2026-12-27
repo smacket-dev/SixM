@@ -3,7 +3,7 @@
 SixM runs every console line through one dispatcher,
 [`server/src/console.rs`](../../server/src/console.rs). The same code reads lines typed into
 the server console (standard input), lines in `server.cfg` and the files it runs with `exec`,
-and players' chat commands. It is written only from FiveM's public
+`+` commands on the command line, the [remote console](#remote-console), resources' `ExecuteCommand` and players' chat commands. It is written only from FiveM's public
 [server commands](https://docs.fivem.net/docs/server-manual/server-commands/) and
 [convars](https://docs.fivem.net/docs/scripting-reference/convars/) pages. Convars live in
 [`server/src/convar.rs`](../../server/src/convar.rs).
@@ -16,10 +16,11 @@ This is roadmap v0.4 item 4 (commands and convars). Replicated convars reach cli
 | --- | --- |
 | `start`, `stop`, `restart`, `ensure <name or [category]>`, `refresh` | Resource commands. See [resources.md](resources.md#starting-and-stopping). |
 | `set <name> <value>` | Sets a server-only convar. |
+| `seta <name> <value>` | Sets a server-only convar and [keeps it for the next start](#archived-convars). |
 | `setr <name> <value>` | Sets a replicated convar, which every client's scripts may read. Only the server changes it. See [below](#who-reads-a-convar). |
 | `sets <name> <value>` | Sets a server info convar, shown in the server's public status answer. |
 | `<name>` | Prints a convar's value and kind, such as `game_mode = "race" (replicated)`. |
-| `exec <file>` | Runs each line of a file as console commands. Paths start in the server's working folder (its data folder). |
+| `exec <file>`, `exec @<resource>/<file>` | Runs each line of a file as console commands. Paths start in the server's working folder (its data folder), or in the folder of a resource, which need not run and may be named by what it `provide`s. A resource's file can't be outside its folder. |
 | `add_ace`, `remove_ace`, `add_principal`, `remove_principal`, `test_ace`, `list_aces`, `list_principals` | Access control. See [permissions.md](permissions.md). |
 | `status`, `clientkick`/`kick`, `ban`, `unban`, `banlist`, `allowlist` | Player management. See [admin.md](admin.md). |
 | `resmon [resource]` | Lists running resources with their time per tick and memory, the busiest first. See [resource-limits.md](resource-limits.md). |
@@ -102,6 +103,25 @@ exec cfg/permissions.cfg
 ensure race
 ```
 
+### On the command line
+
+`+` commands work as with FiveM's server, after or between SixM's own `--` options:
+
+```
+sixm-server --port 7777 +set sv_hostname "Drift night" +setr game_mode race +exec server.cfg +ensure race
+```
+
+`+set`, `+seta`, `+setr` and `+sets` run before `server.cfg`, which can change what they set. `+exec` and every other
+command run after it, in order. `+exec` of the file that `server_cfg` names doesn't run it twice. They run again after each
+restart by the supervisor. Other people on the machine may see a command line, so set passwords in a file.
+
+### Archived convars
+
+`seta` keeps a convar in `sixm-convars.cfg`, in the server's data folder, and the next start sets it first: a `+set` or a line
+in `server.cfg` wins over it. The last command decides: `set` on an archived convar stops keeping it. SixM writes the file
+within a second of a change, replaces it in one step, and reads nothing but `seta` lines from it. [Backups](backups.md)
+include it. Convars that hold a secret, such as `rcon_password`, can't be archived.
+
 Three convars change the server:
 
 - `sv_hostname` is the name in the launcher's server list. It replaces `name` from
@@ -124,14 +144,14 @@ Three convars change the server:
 - **exec loops.** A file that is already running (`a.cfg` runs `b.cfg`, which runs `a.cfg`)
   is skipped with the chain in the error, and so is nesting deeper than 16 files. The rest of
   each file still runs.
-- **Not yet.** `exec @resource/file.cfg` is refused until resource files can be addressed.
-  `seta` and `+set` on the command line are not supported.
+- **Secrets stay hidden.** Typing the name of `rcon_password`, `mysql_connection_string`, `steam_webApiKey` or an `sv_` or
+  `sixm_` convar that names a password, secret, token or key says that it is set, not what it is.
 
 ## Who reads a convar
 
 | Set with | Server scripts | Client scripts | Status answer |
 | --- | --- | --- | --- |
-| `set`, `SetConvar` | Yes | No | No |
+| `set`, `seta`, `SetConvar` | Yes | No | No |
 | `setr`, `SetConvarReplicated` | Yes | Yes | No |
 | `sets`, `SetConvarServerInfo` | Yes | No | Yes |
 
@@ -144,14 +164,43 @@ Three convars change the server:
 - **Limits.** Replicated names and values take at most 32 KiB together, and a `setr` past that is refused. Changes go out
   at up to 8 KiB a second per player: a convar that changes faster is sent less often, and its last value always arrives.
 - **Status answer.** Up to 24 `sets` convars with values of up to 128 bytes, 512 bytes together, and fewer when the
-  description and player names already fill the answer. The launcher doesn't show them yet.
+  description and player names already fill the answer. The launcher shows them under
+  Server details, with plain names for `sv_projectName`, `sv_projectDesc`, `locale` and `tags`.
 - **Scripts** read, change and watch convars with the functions in [scripting.md](scripting.md#functions). They can't
-  change `sixm_http*`, `mysql_*` or `sixm_mysql*` convars, by `SetConvar` or `ExecuteCommand`.
+  change `sixm_http*`, `mysql_*`, `sixm_mysql*`, `sixm_rcon*` or `rcon_password`, by `SetConvar` or `ExecuteCommand`, and can't
+  read `rcon_password`.
+
+## Remote console
+
+Programs that speak Quake's and FiveM's `rcon` can run console commands. It is **off** until you set a password:
+
+```cfg
+set rcon_password "<a long random password>"
+```
+
+> **The password and every answer travel unencrypted.** Keep it to programs on the server's own machine, which is the
+> default, or reach it through a VPN or an SSH tunnel. The [dashboard](dashboard.md) is the safer way to manage a server.
+
+- **Password.** At least 12 letters, digits or signs, with 6 different ones, no spaces, and not an obvious word or row. A
+  weaker one is refused with a line in the console. The remote console stays as it was: off, if none was set before.
+- **Who.** Only the machine the server runs on. `set sixm_rconAllowed "25.1.2.3, 10.8.0.0/24"` adds addresses and
+  networks. Everyone else gets no answer, as if it were off. It doesn't work through a relay.
+- **Guessing.** Five wrong passwords lock the address out for a minute, and each further lockout is twice as long, up to an
+  hour. While locked out, even the right password gets no answer. All other machines together get 60 wrong passwords a minute.
+  Someone on your network who can fake an allowed address can cause a lockout there, but not on the server's own machine.
+- **Commands.** What the server console runs, except `quit` and the commands marked for stdin. It can't change
+  `rcon_password` or `sixm_rcon*`. At most 5 commands a second (20 at once), 1,024 bytes each. Answers are cut at 16 KiB.
+  What a script command prints right away is part of the answer.
+- **Records.** Every command, wrong password and lockout goes to the log and to `sixm-audit.log`, as `remote console`.
+  Values of convars and passwords, right or wrong, are never written.
+
+A request is one UDP datagram to the game port: four `0xFF` bytes, then `rcon <password> <command>`. Each answer datagram is
+four `0xFF` bytes, `print ` and text. The tests use a plain socket; no third-party rcon program has been tried yet.
 
 ## Player commands
 
 A player runs the same commands from chat with a `/`, such as `/ensure race`. The server
-takes a chat line as a command only when its first word is a built-in command, so other `/`
+takes a chat line as a command only when its first word is a built-in command, `role` or `perms`, so other `/`
 lines, which clients use for their own commands, are relayed as before. Commands that running
 resources registered with `RegisterCommand` are taken too (see [scripting.md](scripting.md)).
 For the same reason a bare convar name in chat is relayed, not read.
