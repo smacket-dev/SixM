@@ -433,6 +433,33 @@ impl Server {
         Ok(net)
     }
 
+    /// Every value in the state bag `bag` of `bucket`'s world.
+    pub fn bag_in(&self, bucket: u8, bag: BagId) -> impl Iterator<Item = (&str, &statebag::Entry)> {
+        self.world(bucket).into_iter().flat_map(move |w| w.state.keys(bag))
+    }
+
+    /// Every entity of `bucket`'s world.
+    pub fn entities_in(&self, bucket: u8) -> impl Iterator<Item = &netid::NetEntity> {
+        self.world(bucket).into_iter().flat_map(|w| w.net.entities())
+    }
+
+    /// A script's saved entity as [`crate::saved_entities`] stored it, made again. Its state is news to the server's
+    /// handlers. Errors like [`Server::create_entity_in`].
+    pub(crate) fn restore_entity(&mut self, e: crate::saved_entities::SavedEntity, now_us: u64) -> Result<NetId, u8> {
+        let net = self.create_entity_in(e.bucket, e.kind, e.model, e.pos, e.heading, now_us)?;
+        let w = self.world_mut(e.bucket);
+        if let Some(class) = e.class {
+            let _ = w.net.set_vehicle(0, net, 0, netid::VehicleInfo { class, ext: Default::default(), engine: NetId::NONE });
+        }
+        for (key, s) in e.state {
+            if w.apply_state(BagId::Entity(net), &key, Some(s.value), s.replicated, None, 0).is_ok() {
+                w.state.keep_writer(BagId::Entity(net), &key, s.by_client);
+            }
+        }
+        self.dispatch_state_changes();
+        Ok(net)
+    }
+
     pub fn delete_entity_in(&mut self, bucket: u8, net: NetId, now_us: u64) -> bool {
         self.world(bucket).is_some() && self.world_mut(bucket).delete_entity(net, now_us)
     }

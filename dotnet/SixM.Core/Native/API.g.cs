@@ -489,6 +489,18 @@ namespace CitizenFX.Core.Native
             /// <summary>SixM v0.6: the cheat checks ignore the player's speed and teleports for up to 60 s (0 ends it).</summary>
             /// <remarks>From server.d.ts: <c>SixM.ExemptPlayerMovement(player: number | string, seconds: number): boolean</c></remarks>
             public static bool ExemptPlayerMovement(object player, object seconds) => Native.Invoke<bool>("SixM.ExemptPlayerMovement", new object?[] { player, seconds });
+            /// <summary>SixM: keeps a vehicle, ped or object this resource created across server restarts, under a name of its own: another entity saved under the same name replaces it. False when it can't be saved (the log says why).</summary>
+            /// <remarks>From server.d.ts: <c>SixM.SaveEntity(entity: number, key: string): boolean</c></remarks>
+            public static bool SaveEntity(object entity, string key) => Native.Invoke<bool>("SixM.SaveEntity", new object?[] { entity, key });
+            /// <summary>SixM: the entity saved under `key`, or 0. After a restart it is there before the resource's scripts run; wait for DoesEntityExist before reading it.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.GetSavedEntity(key: string): number</c></remarks>
+            public static int GetSavedEntity(string key) => Native.Invoke<int>("SixM.GetSavedEntity", new object?[] { key });
+            /// <summary>SixM: this resource's saved entities by key.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.GetSavedEntities(): Record&lt;string, number&gt;</c></remarks>
+            public static dynamic GetSavedEntities() => Native.Invoke<dynamic>("SixM.GetSavedEntities", System.Array.Empty<object?>());
+            /// <summary>SixM: stops saving an entity, named by its key or handle. The entity stays until its resource stops.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.ForgetEntity(entityOrKey: number | string): boolean</c></remarks>
+            public static bool ForgetEntity(object entityOrKey) => Native.Invoke<bool>("SixM.ForgetEntity", new object?[] { entityOrKey });
             /// <summary>SixM v0.2 (protocol 25): hashes of the long guns a player shows on its back.</summary>
             /// <remarks>From server.d.ts: <c>SixM.GetPlayerBackWeapons(player: number | string): number[]</c></remarks>
             public static dynamic GetPlayerBackWeapons(object player) => Native.Invoke<dynamic>("SixM.GetPlayerBackWeapons", new object?[] { player });

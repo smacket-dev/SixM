@@ -243,6 +243,33 @@ fn walk_records_while(
     at
 }
 
+/// Every record of a damaged log that is still whole, in order: after bytes that aren't one, the search goes on at the
+/// next byte that starts one. Returns them and how many bytes were passed over.
+#[allow(clippy::type_complexity)]
+fn salvage(data: &[u8], max_payload: usize) -> (Vec<(Vec<u8>, Option<KvpValue>)>, u64) {
+    let (mut out, mut lost, mut at) = (Vec::new(), 0, if data.starts_with(MAGIC) { MAGIC.len() } else { 0 });
+    while at < data.len() {
+        let whole = data.get(at..at + 8).and_then(|head| {
+            let len = u32::from_le_bytes(head[..4].try_into().unwrap()) as usize;
+            let p = data.get(at + 8..(at + 8).checked_add(len)?).filter(|_| len <= max_payload)?;
+            // The checksum last: it reads the whole payload.
+            let found = parse(p).filter(|(k, _)| !k.is_empty())?;
+            (crc32(p) == u32::from_le_bytes(head[4..].try_into().unwrap())).then_some((found, 8 + len))
+        });
+        match whole {
+            Some((found, len)) => {
+                out.push(found);
+                at += len;
+            }
+            None => {
+                lost += 1;
+                at += 1;
+            }
+        }
+    }
+    (out, lost)
+}
+
 /// Maximum size of one explicitly selected cold log the offline checker reads.
 pub const BACKUP_CHECK_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -409,6 +436,32 @@ impl KvpStore {
             store.compact()?;
         }
         Ok((store, report))
+    }
+
+    /// Like [`KvpStore::open`], for the server's own stores: a log with damage anywhere, or something else under its
+    /// name, is copied to `<file>.damaged` first, and every record that is still whole is kept, those after the
+    /// damage included. The line says what was lost.
+    pub fn open_salvaged(dir: &Path, name: &str, limits: KvpLimits) -> io::Result<(Self, Option<String>)> {
+        let path = dir.join(file_name(name));
+        let data = match std::fs::read(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            r => r?,
+        };
+        if MAGIC.starts_with(&data) || (data.starts_with(MAGIC) && walk_records(&data, |_, _| {}) == data.len()) {
+            return Ok((Self::open(dir, name, limits)?.0, None));
+        }
+        let aside = path.with_extension("kvp.damaged");
+        std::fs::write(&aside, &data).and_then(|()| File::open(&aside)?.sync_all())?;
+        let (records, lost) = salvage(&data, limits.key + limits.value + 4);
+        // The good records go over the damaged log in one step (`compact`), so stopping here loses nothing either.
+        let file = OpenOptions::new().read(true).write(true).open(&path)?;
+        let mut store = KvpStore { path, limits, map: BTreeMap::new(), bytes: 0, file: Some(file), log_len: data.len() as u64, pending: Vec::new(), broken: None };
+        for (key, value) in records {
+            store.apply(key, value);
+        }
+        store.compact()?;
+        let line = format!("{} was damaged: {lost} bytes can't be read, {} entries are kept; a copy of it is in {}", store.path.display(), store.len(), aside.display());
+        Ok((store, Some(line)))
     }
 
     fn apply(&mut self, key: Vec<u8>, value: Option<KvpValue>) {

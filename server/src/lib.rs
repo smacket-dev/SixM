@@ -42,6 +42,7 @@ mod scope; // SixM: per-recipient replication
 mod snapshot;
 pub mod routing; // SixM: isolated worlds on one endpoint
 pub mod scripting; // SixM v0.4: the Lua runtime's link to the server
+pub mod saved_entities; // SixM: entities scripts keep across restarts
 pub mod script_world; // SixM v0.4: scripts' entities, players and routing buckets
 pub mod statebag; // SixM v0.2: state bags (protocol 2)
 pub mod weapons; // SixM v0.2: weapons and damage (protocol 7)

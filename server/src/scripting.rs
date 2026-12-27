@@ -35,7 +35,7 @@ use std::sync::mpsc;
 
 use revived_net::proto::netevent::{FUNC_CALL_EVENT, FUNC_DROP_EVENT, FUNC_REPLY_EVENT, FUNC_RESET_EVENT};
 use revived_net::proto::BagId;
-use sixm_lua::{Bag, ConnectOutcome, ConsoleCall, ConvarKind, LuaRuntime, ScriptValue};
+use sixm_lua::{Bag, ConnectOutcome, ConsoleCall, ConvarKind, LuaRuntime, ScriptValue, WorldOp};
 
 use crate::console::{Console, Source};
 use crate::convar::Kind;
@@ -385,37 +385,22 @@ impl Scripting {
             let Some(m) = &mut console.resources else { break };
             let rt = m.runtime_mut();
             // SixM v0.4: entities and routing buckets first, so state written to a new entity's bag finds it.
-            let (lines, moved) = self.world.apply(rt, server, self.now_us);
-            if moved { crate::script_world::sync_observations(rt, server, self.now_us); }
-            busy |= moved;
-            out.extend(lines);
-            for pending in rt.take_ordered_state_writes() {
-                busy = true;
-                let scoped = pending.is_scoped_entity_write();
-                if scoped && !rt.admits_scoped_entity_write(&pending) {
-                    continue;
-                }
-                let w = pending.write;
-                let (bucket, bag) = match w.bag {
-                    Bag::Global => (0, BagId::Global),
-                    Bag::Player(id) => (0, BagId::Player(id)),
-                    Bag::Entity(handle) => {
-                        let Some((bucket, id)) = self.world.live_entity(handle, server) else {
-                            rt.world_entity(handle, None);
-                            continue;
-                        };
-                        (bucket, BagId::Entity(id))
-                    }
-                };
-                let value = w.value.as_ref().and_then(|v| v.to_state().ok());
-                if let Err(code) = server.set_state(bucket, bag, &w.key, value, w.replicated) {
-                    out.push(format!("[{}] state bag write {}.{} refused (code {code})", w.resource, w.bag, w.key));
-                    if !scoped {
-                        let now = server.state(bucket, bag, &w.key).map(|e| ScriptValue::from_state(&e.value));
-                        rt.set_state_value(w.bag, &w.key, now);
-                    }
-                }
+            let mut ops = rt.take_world_ops();
+            let mut writes = rt.take_ordered_state_writes();
+            busy |= !ops.is_empty() || !writes.is_empty();
+            let moved = !ops.is_empty();
+            // SixM: what a stopping resource last wrote to its saved entities comes before they are noted and go.
+            if let Some(i) = ops.iter().position(|op| matches!(op, WorldOp::Release { .. })) {
+                let going: std::collections::BTreeSet<u32> = ops.iter().filter_map(|op| if let WorldOp::Release { handle } = op { Some(*handle) } else { None }).collect();
+                let rest = ops.split_off(i);
+                out.extend(self.world.apply_ops(std::mem::replace(&mut ops, rest), rt, server, self.now_us));
+                let last;
+                (last, writes) = writes.into_iter().partition(|w| matches!(w.write.bag, Bag::Entity(h) if going.contains(&h)));
+                self.state_writes(last, rt, server, &mut out);
             }
+            out.extend(self.world.apply_ops(ops, rt, server, self.now_us));
+            if moved { crate::script_world::sync_observations(rt, server, self.now_us); }
+            self.state_writes(writes, rt, server, &mut out);
             while let Ok(c) = self.changes.try_recv() {
                 busy = true;
                 let bag = match c.bag {
@@ -527,6 +512,7 @@ impl Scripting {
                 break;
             }
         }
+        self.saved_entities(console, server, &mut out);
         if let Some(m) = &mut console.resources {
             self.world.sync(m.runtime_mut(), server);
             let audits = m.runtime_mut().take_audits();
@@ -543,6 +529,59 @@ impl Scripting {
             out.extend(a.take_log());
         }
         server.set_script_commands(console.script_commands());
+        out
+    }
+
+    fn state_writes(&self, writes: Vec<sixm_lua::QueuedStateWrite>, rt: &mut LuaRuntime, server: &mut Server, out: &mut Vec<String>) {
+        for pending in writes {
+            let scoped = pending.is_scoped_entity_write();
+            if scoped && !rt.admits_scoped_entity_write(&pending) {
+                continue;
+            }
+            let w = pending.write;
+            let (bucket, bag) = match w.bag {
+                Bag::Global => (0, BagId::Global),
+                Bag::Player(id) => (0, BagId::Player(id)),
+                Bag::Entity(handle) => {
+                    let Some((bucket, id)) = self.world.live_entity(handle, server) else {
+                        rt.world_entity(handle, None);
+                        continue;
+                    };
+                    (bucket, BagId::Entity(id))
+                }
+            };
+            let value = w.value.as_ref().and_then(|v| v.to_state().ok());
+            if let Err(code) = server.set_state(bucket, bag, &w.key, value, w.replicated) {
+                out.push(format!("[{}] state bag write {}.{} refused (code {code})", w.resource, w.bag, w.key));
+                if !scoped {
+                    let now = server.state(bucket, bag, &w.key).map(|e| ScriptValue::from_state(&e.value));
+                    rt.set_state_value(w.bag, &w.key, now);
+                }
+            }
+        }
+    }
+
+    /// SixM: the saved entities' turn (docs/sixm/saved-entities.md): what the operator asked, and what changed.
+    fn saved_entities(&mut self, console: &mut Console<LuaRuntime>, server: &Server, out: &mut Vec<String>) {
+        for ask in std::mem::take(&mut console.saved_entities) {
+            match ask {
+                None => out.extend(self.world.saved.report()),
+                Some(resource) => {
+                    self.world.saved.forget(&resource, None);
+                    if let Some(m) = &mut console.resources {
+                        m.runtime_mut().world_unsaved(&resource, None);
+                    }
+                    out.push(format!("saved entities: nothing of {resource} is saved any more"));
+                }
+            }
+        }
+        out.extend(self.world.autosave(server, self.now_us));
+    }
+
+    /// SixM: after the resources stopped, as the server stops: their saved entities as they were, on the disk.
+    pub fn finish(&mut self, console: &mut Console<LuaRuntime>, server: &mut Server) -> Vec<String> {
+        let mut out = self.pump(console, server, None);
+        out.extend(self.world.saved.finish());
         out
     }
 

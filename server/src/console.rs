@@ -71,7 +71,7 @@ const CONVAR: &[&str] = &["set", "seta", "setr", "sets"];
 const RESOURCES_OFF: &str = "Error: resources are off; set resources = \"FOLDER\" in sixm-server.toml";
 /// Never run for a player.
 const CONSOLE_ONLY: &[&str] =
-    &["exec", "quit", "resource_limit", "add_ace", "remove_ace", "add_principal", "remove_principal", "test_ace", "list_aces", "list_principals"];
+    &["exec", "quit", "resource_limit", "saved_entities", "add_ace", "remove_ace", "add_principal", "remove_principal", "test_ace", "list_aces", "list_principals"];
 /// What a player's role is and may do ([`Perms::command`]). Players only: the console has the ACE commands.
 const ROLES: &[&str] = &["role", "perms"];
 const OTHER: &[&str] = &["cmdlist", "resmon"];
@@ -282,6 +282,8 @@ pub struct Console<R: Runtime> {
     pub updates: Vec<UpdateCmd>,
     /// SixM v0.6: `screenshot` requests, drained by the script pump (`crate::captures`).
     pub screenshots: Vec<crate::captures::ShotRequest>,
+    /// SixM: `saved_entities` (`None`) and `saved_entities clear <resource>`, for the script host to carry out.
+    pub saved_entities: Vec<Option<String>>,
 }
 
 impl<R: Runtime> Console<R> {
@@ -299,6 +301,7 @@ impl<R: Runtime> Console<R> {
             restarts: Vec::new(),
             updates: Vec::new(),
             screenshots: Vec::new(),
+            saved_entities: Vec::new(),
         }
     }
 
@@ -523,6 +526,18 @@ impl<R: Runtime> Console<R> {
                 v.dedup();
                 vec![format!("commands: {}; type a convar's name to read it", v.join(", "))]
             }
+            // SixM: what scripts keep across restarts (docs/sixm/saved-entities.md). The next pump answers.
+            "saved_entities" => match args {
+                [] => {
+                    self.saved_entities.push(None);
+                    Vec::new()
+                }
+                [verb, resource] if verb == "clear" => {
+                    self.saved_entities.push(Some(resource.clone()));
+                    Vec::new()
+                }
+                _ => vec!["Error: usage: saved_entities [clear <resource>]".into()],
+            },
             // SixM: per-resource time and memory (docs/sixm/resource-limits.md).
             "resmon" | "resource_limit" => {
                 let Some(m) = &mut self.resources else { return vec![RESOURCES_OFF.into()] };

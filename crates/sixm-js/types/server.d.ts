@@ -233,6 +233,14 @@ declare namespace SixM {
     function RevivePlayer(player: number | string): void;
     /** SixM v0.6: the cheat checks ignore the player's speed and teleports for up to 60 s (0 ends it). */
     function ExemptPlayerMovement(player: number | string, seconds: number): boolean;
+    /** SixM: keeps a vehicle, ped or object this resource created across server restarts, under a name of its own: another entity saved under the same name replaces it. False when it can't be saved (the log says why). */
+    function SaveEntity(entity: number, key: string): boolean;
+    /** SixM: the entity saved under `key`, or 0. After a restart it is there before the resource's scripts run; wait for DoesEntityExist before reading it. */
+    function GetSavedEntity(key: string): number;
+    /** SixM: this resource's saved entities by key. */
+    function GetSavedEntities(): Record<string, number>;
+    /** SixM: stops saving an entity, named by its key or handle. The entity stays until its resource stops. */
+    function ForgetEntity(entityOrKey: number | string): boolean;
     /** SixM v0.2 (protocol 25): hashes of the long guns a player shows on its back. */
     function GetPlayerBackWeapons(player: number | string): number[];
     /** SixM v0.2 (protocol 18): AddExplosion, StartScriptFire and StopFireInRange in another routing bucket. */

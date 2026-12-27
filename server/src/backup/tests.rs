@@ -428,6 +428,29 @@ fn a_store_with_nothing_in_it_yet_or_a_damaged_one_does_not_spoil_a_backup() {
     fs::remove_dir_all(&src.dir).unwrap();
 }
 
+/// Entities scripts saved are in a store of their own beside the resources'.
+#[test]
+fn saved_entities_are_in_a_backup_and_come_back() {
+    use crate::saved_entities::{SavedEntities, FILE};
+    let src = server("entities");
+    let set = Settings::default();
+    let mut live = crate::Server::new(Config::default(), [0, 0, 0]);
+    let car = live.create_entity_in(3, revived_net::proto::net_kind::VEHICLE, 7, [1.0, 2.0, 3.0], 0.0, 0).unwrap();
+    let (mut saved, _) = SavedEntities::open(&src.dir.join(KVP_DIR));
+    saved.save(1, "mine", "car", &live, 3, car);
+    saved.finish();
+    let made = archive::create(&src, &set, Kind::Manual, NOW).unwrap();
+    let c = archive::read(&archive::find(&src.dir, &made.file).unwrap(), &set, None).unwrap();
+    assert!(c.files.contains_key(&format!("kvp/{FILE}")) && made.notes.is_empty(), "{made:?}");
+    fs::write(src.dir.join(KVP_DIR).join(FILE), "gone").unwrap();
+    restore::stage(&src, &set, &made.file, &[Part::Kvp], "alex").unwrap();
+    assert!(restore::apply_pending(&src, &set, NOW + 60).unwrap().last.ok);
+    let (saved, log) = SavedEntities::open(&src.dir.join(KVP_DIR));
+    let e = saved.entity("mine", "car").unwrap();
+    assert!(log.is_empty() && (e.model, e.bucket) == (7, 3), "{e:?} {log:?}");
+    fs::remove_dir_all(&src.dir).unwrap();
+}
+
 #[test]
 fn a_finished_restore_that_could_not_be_cleaned_up_never_runs_again() {
     for ended in ["done", "undone"] {

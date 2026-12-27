@@ -138,6 +138,29 @@ impl Value {
         Ok(Value::Packed(bytes))
     }
 
+    /// The whole value as bytes, for storing it ([`Value::from_bytes`]). On the wire a large one goes in pieces instead.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        if let Value::Packed(b) = self {
+            return [&[7], b.as_slice()].concat();
+        }
+        let mut w = Writer::default();
+        encode_value(&mut w, &Some(self.clone()));
+        w.buf
+    }
+
+    /// What [`Value::to_bytes`] made, or `None` if that isn't a valid value.
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        let v = match b.split_first()? {
+            (7, packed) => Value::Packed(packed.to_vec()),
+            _ => {
+                let mut r = Reader::new(b);
+                let v = decode_value(&mut r).ok()??;
+                Some(v).filter(|_| r.remaining() == 0)?
+            }
+        };
+        v.is_valid().then_some(v)
+    }
+
     /// The value in [`Value::Packed`] bytes, or `None` if they aren't one.
     pub fn unpack(bytes: &[u8]) -> Option<Arg> {
         if bytes.len() > MAX_STATE_PACKED {

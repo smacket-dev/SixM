@@ -24,8 +24,10 @@ use std::rc::Weak;
 
 mod control;
 mod pickups;
+mod saved;
 pub use control::ControlInfo;
 pub use pickups::{PickupChange, PickupReward, PickupSpec};
+pub use saved::{MAX_SAVED, MAX_SAVED_KEY, MAX_SAVED_PER_RESOURCE};
 
 use sixm_lua_core::mlua::{self, IntoLuaMulti, Lua, MultiValue, Table, Value};
 
@@ -68,6 +70,14 @@ pub enum WorldOp {
     /// Create a network entity for handle `handle` in `bucket`. `heading` in degrees.
     Create { handle: u32, resource: String, kind: u8, model: u32, pos: [f64; 3], heading: f32, bucket: u8 },
     Delete { handle: u32 },
+    /// SixM: `SixM.SaveEntity`: the entity behind `handle` outlives the server as `resource`'s `key`.
+    Save { handle: u32, resource: String, key: String },
+    /// SixM: `SixM.ForgetEntity`: it doesn't any more. The entity itself stays.
+    Forget { resource: String, key: String },
+    /// SixM: `resource` starts: make its saved entity `key` again, for `handle`.
+    Restore { handle: u32, resource: String, key: String },
+    /// SixM: the resource of a saved entity stopped: note how it is now, then delete it.
+    Release { handle: u32 },
     /// Move an entity (only the fields given).
     Move { handle: u32, pos: Option<[f64; 3]>, heading: Option<f32> },
     EntityBucket { handle: u32, bucket: u8 },
@@ -270,6 +280,8 @@ pub(crate) struct World {
     /// SixM v0.2: ambient NPCs and cars a host's game is making, by handle, while their `entityCreating` handlers
     /// run (and only then): what the host reported, and FiveM's population type for `GetEntityPopulationType`.
     creating: BTreeMap<u32, (EntityInfo, u8)>,
+    /// SixM: what `SixM.SaveEntity` saved (saved.rs).
+    saved: saved::Saved,
 }
 
 /// SixM v0.2: FiveM's population type for entities scripts made (`POPTYPE_MISSION`).
@@ -370,7 +382,9 @@ impl World {
                 }
             }
             None => {
-                self.entities.remove(&handle);
+                if let Some(e) = self.entities.remove(&handle) {
+                    self.saved.gone(&e.resource, handle, e.pending);
+                }
             }
         }
     }
@@ -395,7 +409,8 @@ impl World {
         let mine: Vec<u32> = self.entities.iter().filter(|(_, e)| e.resource == resource).map(|(h, _)| *h).collect();
         for h in mine {
             self.entities.remove(&h);
-            self.ops.push(WorldOp::Delete { handle: h });
+            // SixM: a saved one comes back when the resource starts again.
+            self.ops.push(if self.saved.gone(resource, h, true) { WorldOp::Release { handle: h } } else { WorldOp::Delete { handle: h } });
         }
         // SixM v0.2 (protocol 18): and its fires go out.
         let fires: Vec<u32> = self.fires.iter().filter(|(_, r)| r.as_str() == resource).map(|(h, _)| *h).collect();
@@ -529,6 +544,8 @@ pub(crate) fn install(n: &Table, lua: &Lua, sh: Weak<Shared>, handle: &ResHandle
         Ok(Value::Table(out))
     })?)?;
 
+    saved::install(n, lua, ctx.clone(), handle)?;
+
     n.set("hash", lua.create_function(|_, s: mlua::LuaString| Ok(i64::from(hash_key(&s.as_bytes()))))?)?;
 
     let c = ctx.clone();
@@ -552,7 +569,8 @@ pub(crate) fn install(n: &Table, lua: &Lua, sh: Weak<Shared>, handle: &ResHandle
         let (sh, _) = c()?;
         let Some(h) = int(&e).and_then(|i| u32::try_from(i).ok()) else { return Ok(()) };
         let mut w = sh.world.borrow_mut();
-        if w.entities.remove(&h).is_some() {
+        if let Some(gone) = w.entities.remove(&h) {
+            w.saved.gone(&gone.resource, h, false);
             w.ops.push(WorldOp::Delete { handle: h });
         } else if w.creating.contains_key(&h) {
             drop(w);

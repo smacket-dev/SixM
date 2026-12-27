@@ -11,6 +11,7 @@ use revived_net::proto::{net_refuse, NetId, PlayerOrder};
 use sixm_lua::{AnimTarget, CombatInfo, ControlInfo, EntityInfo, Lockdown, LuaRuntime, MapChange, PlayerInfo, WantedRules, WeaponOp, WorldOp};
 
 use crate::routing;
+use crate::saved_entities::SavedEntities;
 use crate::Server;
 
 /// Handle to (bucket, network ID) of every entity scripts made that the server still holds.
@@ -23,6 +24,8 @@ pub struct ScriptWorld {
     /// SixM v0.2 (protocol 18): fire handle to (bucket, the world's fire number). Fire numbers are never reused
     /// in a world, so a stale one names no fire.
     fires: BTreeMap<u32, (u8, u32)>,
+    /// SixM: the entities that outlive the server.
+    pub saved: SavedEntities,
 }
 
 #[derive(Clone, Copy)]
@@ -66,10 +69,11 @@ impl ScriptWorld {
     }
 
     pub(crate) fn retire_missing(&mut self, rt: &mut LuaRuntime, server: &Server) {
-        let identities = &mut self.by_identity;
+        let (identities, saved) = (&mut self.by_identity, &mut self.saved);
         self.handles.retain(|&handle, b| {
             if b.live(server).is_some() { return true }
             identities.remove(&b.identity);
+            saved.deleted(handle);
             rt.world_entity(handle, None);
             false
         });
@@ -79,6 +83,10 @@ impl ScriptWorld {
     pub fn apply(&mut self, rt: &mut LuaRuntime, server: &mut Server, now_us: u64) -> (Vec<String>, bool) {
         let ops = rt.take_world_ops();
         let busy = !ops.is_empty();
+        (self.apply_ops(ops, rt, server, now_us), busy)
+    }
+
+    pub(crate) fn apply_ops(&mut self, ops: Vec<WorldOp>, rt: &mut LuaRuntime, server: &mut Server, now_us: u64) -> Vec<String> {
         let mut out = Vec::new();
         for op in ops {
             match op {
@@ -96,7 +104,47 @@ impl ScriptWorld {
                         }
                     }
                 }
+                // SixM: entities that outlive the server.
+                WorldOp::Save { handle, resource, key } => match self.live_entity(handle, server) {
+                    Some((bucket, net)) => out.extend(self.saved.save(handle, &resource, &key, server, bucket, net)),
+                    // The server refused to make it. What the key held before stays.
+                    None if self.saved.entity(&resource, &key).is_none() => rt.world_unsaved(&resource, Some(&key)),
+                    None => {}
+                },
+                WorldOp::Forget { resource, key } => self.saved.forget(&resource, Some(&key)),
+                WorldOp::Restore { handle, resource, key } => {
+                    let Some(e) = self.saved.entity(&resource, &key) else {
+                        rt.world_entity(handle, None);
+                        rt.world_unsaved(&resource, Some(&key));
+                        continue;
+                    };
+                    let (bucket, model) = (e.bucket, e.model);
+                    match server.restore_entity(e, now_us) {
+                        Ok(net) => {
+                            let identity = server.entity_in(bucket, net).expect("freshly created entity").identity;
+                            self.handles.insert(handle, Binding { bucket, net, identity });
+                            self.by_identity.insert(identity, handle);
+                            self.saved.restored(handle, &resource, &key);
+                        }
+                        Err(code) => {
+                            self.refused += 1;
+                            out.push(format!("[{resource}] saved entity {key:?} (model {model:#010x}) is not back: {}. It stays saved", refusal(code)));
+                            rt.world_entity(handle, None);
+                        }
+                    }
+                }
+                WorldOp::Release { handle } => {
+                    if let Some(b) = self.handles.remove(&handle) {
+                        self.by_identity.remove(&b.identity);
+                        if b.live(server).is_some() {
+                            out.extend(self.saved.released(handle, server, b.bucket, b.net));
+                            server.delete_entity_in(b.bucket, b.net, now_us);
+                        }
+                    }
+                    rt.world_entity(handle, None);
+                }
                 WorldOp::Delete { handle } => {
+                    self.saved.deleted(handle);
                     if let Some(b) = self.handles.remove(&handle) {
                         self.by_identity.remove(&b.identity);
                         if b.live(server).is_some() {
@@ -272,7 +320,17 @@ impl ScriptWorld {
                 ),
             }
         }
-        (out, busy)
+        out
+    }
+
+    /// SixM: notes how saved entities are now, a part of them on each call.
+    pub(crate) fn autosave(&mut self, server: &Server, now_us: u64) -> Vec<String> {
+        for (handle, resource, key) in self.saved.due(now_us) {
+            if let Some((bucket, net)) = self.live_entity(handle, server) {
+                self.saved.update(&resource, &key, server, bucket, net);
+            }
+        }
+        self.saved.take_log()
     }
 
     /// Tells the runtime what the server holds now: every handle's entity (or that it is gone: deleted by
