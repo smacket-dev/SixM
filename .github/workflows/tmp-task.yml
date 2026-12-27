@@ -1,0 +1,31 @@
+name: tmp task
+on:
+  push:
+    branches: [claude/project-thread-7vgqy6]
+    paths: [.github/workflows/tmp-task.yml]
+permissions: {contents: read, actions: read}
+env: {GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}"}
+jobs:
+  task:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults: {run: {shell: bash}}
+    steps:
+      - run: |
+          gh run download 52044356795 -n SixM-validation-b4115aa3be486d41011c045cee572e170d838806 -D zip; gh run download 52044356795 -n SixM-test-bot-b4115aa3be486d41011c045cee572e170d838806 -D bot
+          mkdir test; for f in Test-ReleaseHosting.py Test-PublicHttp.py udp_meet.py; do curl -sSf -o test/$f https://raw.githubusercontent.com/$GH_REPO/$GITHUB_SHA/tools/sixm/$f; done
+          curl -sSfO https://raw.githubusercontent.com/$GH_REPO/$GITHUB_SHA/docs/sixm/dedicated-server.md
+          cat > t.ps1 <<'X'
+          Expand-Archive (Get-ChildItem zip/*.zip) C:\SixM\x; Move-Item C:\SixM\x\* C:\SixM\program
+          mkdir C:\SixM\data | Out-Null
+          python test/Test-ReleaseHosting.py setup --server C:\SixM\program\server --bot (Get-ChildItem bot/*.exe).FullName --data C:\SixM\data --work C:\SixM\tests | select -Last 1
+          Get-Process sixm-server -ErrorAction SilentlyContinue
+          Get-Content C:\SixM\data\sixm-server.toml
+          icacls C:\SixM\data /grant '*S-1-5-19:(OI)(CI)M' /T | select -Last 1
+          $keep = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -AllowStartIfOnBatteries
+          $run = New-ScheduledTaskAction -Execute cmd.exe -Argument '/c C:\SixM\program\server\sixm-server.exe --supervise > C:\SixM\data\log.txt 2>&1' -WorkingDirectory C:\SixM\data
+          Register-ScheduledTask 'two' -Action $run -Settings $keep -User 'NT AUTHORITY\LOCAL SERVICE' | Out-Null
+          Start-ScheduledTask 'two'; Start-Sleep 8; Get-Content C:\SixM\data\log.txt; Get-ScheduledTaskInfo 'two' | Format-List LastTaskResult
+          & (Get-ChildItem bot/*.exe) --server 127.0.0.1:7777 --name x --password 'first night 7' --seconds 3
+          X
+          powershell -NoProfile -File t.ps1 2>&1 | sed -E 's/[0-9a-f]{40}/<hex>/g'
