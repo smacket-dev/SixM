@@ -716,6 +716,7 @@ impl Server {
         if let Some(ev) = p.back_event() {
             self.broadcast(ev, None);
         }
+        p.dress.show(); // SixM v0.4 (protocol 35): and its outfit
         let name = p.name.clone();
         self.by_addr.insert(p.addr, id);
         self.players.insert(id, p);

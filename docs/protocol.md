@@ -4,7 +4,11 @@ Implemented in `crates/revived-proto` (encoding) and `crates/revived-net` (acks,
 clock sync, interpolation). Any wire change bumps `PROTO` (`revived_proto::PROTO`) in the same commit
 as this file. Client and server refuse a different `PROTO`.
 
-**SixM protocol 34 (v0.4 stand-in resources):** `PROTO` is 34. A resource's file list ends with the other names it answers
+**SixM protocol 35 (v0.4 clothing from scripts):** `PROTO` is 35. Adds events 122 (Dress) and 123 (Dressed; below,
+"Outfits from scripts"): the outfit a server script puts on a player. The server passes a player's Outfit on at most twice a
+second. Older builds (protocols 0-34) are refused with WrongVersion in their own version.
+
+**SixM protocol 34 (v0.4 stand-in resources):** `PROTO` was 34. A resource's file list ends with the other names it answers
 to, its manifest's `provide` lines (below, "Client resources"). Older builds (protocols 0-33) are refused with
 WrongVersion in their own version.
 
@@ -295,6 +299,8 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 115 | StateChunk | u16 len 1-480, bytes. Both ways: bytes ahead of the packed value in the next StateSet or StateWrite (below, "State bags"; protocol 32) |
 | 120 | PlayerOrder | rev u16, order (below, "Player orders"). s→c to the player itself: a server script has its game do this (protocol 31) |
 | 121 | PlayerOrderRefused | rev u16, why u8, text str ≤ 120. c→s: the game didn't carry that order out (protocol 31) |
+| 122 | Dress | rev u16, count u8 (≤ 64), then count × (item hash u32, variant u32); no item 0 or 0x52564F31. s→c to the player itself: wear exactly this until told otherwise; count 0 = what it wore before (protocol 35; below, "Outfits from scripts") |
+| 123 | Dressed | rev u16, why u8, count u8 (≤ 64), count × item hash u32, text str ≤ 120. c→s: what came of that outfit, and the items the game doesn't have (protocol 35) |
 
 Ids in Chat, Outfit, Shot and Hit are the sender's: clients send 0, the server fills them in.
 
@@ -707,6 +713,20 @@ others drop), or change bucket (carried to the new bucket); and an entity's when
   NetSpawn has. On a bucket move ForgetWarps goes ahead of the
   NetDeletes of the old bucket.
 - A client's PlayerOrder is dropped.
+
+## Outfits from scripts (SixM v0.4, protocol 35; `revived_proto::outfit`, `server/src/dress.rs`, `crates/sixm-lua-client/src/outfit.rs`, docs/sixm/clothing.md)
+- The server holds at most one outfit for each player: the last one a script set. While it does, every other player gets that
+  list as the player's Outfit, whatever the player's game reports. The game's reports are kept and count again afterwards.
+- **Dress** names it to the player's game under a revision, one more than the last (from 1 with a session, skipping 0). A
+  newer outfit takes the place of one that wasn't sent yet, and there are at most four a second. A new session of the same
+  player gets the outfit held for it again.
+- The game puts it on, and again after a respawn, a model change or whatever else gives the player a new body.
+- **Dressed** says what came of a Dress with items: 0 worn, but for the items listed, which the game doesn't have; 1 this game
+  can't dress anyone (the server sends no more in this session); 2 it was tried and failed. The server takes the listed items
+  off the outfit it holds. After 1 or 2, or if no item is left, it holds none any more. A Dressed for any other revision than
+  the last one sent is dropped, and so is a client's Dress.
+- **Outfit** relays: a player's list goes to the others at most every 500 ms, the newest one then. A player who
+  arrives (in the session or in the bucket) gets everyone's at once, and the others get theirs.
 
 ## Replicated convars (SixM v0.4, protocol 28; `revived_proto::convar`, `server/src/convar_sync.rs`, docs/sixm/console.md)
 - Only convars set with `setr` are sent. Those set with `set`, every `sv_` name and names that hold secrets never leave

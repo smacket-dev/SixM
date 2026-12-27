@@ -1011,6 +1011,11 @@ impl LuaRuntime {
         self.side.world.borrow_mut().set_control(id, info);
     }
 
+    /// SixM v0.4 (protocol 35): what player `id` wears of its own, as its game said, and what scripts put on it.
+    pub fn world_clothes(&mut self, id: u8, own: Option<&[revived_proto::outfit::Item]>, held: Option<&[revived_proto::outfit::Item]>) {
+        self.side.world.borrow_mut().set_clothes(id, own, held);
+    }
+
     /// SixM v0.2 (protocol 17): player `id`'s wanted level as the server holds it now.
     pub fn world_wanted(&mut self, id: u8, level: u8) {
         self.side.world.borrow_mut().set_wanted(id, level);

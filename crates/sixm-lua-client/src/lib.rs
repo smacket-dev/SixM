@@ -44,6 +44,7 @@ const CLIENT_PRELUDE: &str = include_str!("client.lua");
 
 pub mod captures; // SixM v0.6: screenshots and crash reports
 mod voice; // SixM v0.3: voice natives (protocol 9)
+mod outfit; // SixM v0.4: what peds are to wear (protocol 35)
 mod orders; // SixM v0.4: what server scripts have this game do (protocol 31)
 mod fighter; // SixM v0.2: the server's health and weapons in this game
 mod entities; // SixM v0.2: the server's network entities in this game
@@ -138,6 +139,9 @@ pub(crate) struct ClientSide {
     fighter: RefCell<fighter::Fighter>,
     /// SixM v0.4 (protocol 31): what the server's scripts have this game do (orders.rs).
     orders: RefCell<orders::Orders>,
+    /// SixM v0.4 (protocol 35): what peds are to wear (outfit.rs), and what FiveM's clothing numbers stand for.
+    clothes: RefCell<outfit::Clothes>,
+    clothing: RefCell<sixm_lua_core::clothing::Clothing>,
     /// SixM v0.2 (protocol 17): other players' wanted levels as the server relays them, the wanted rules of this
     /// player's routing bucket (max, services off), and the limits client scripts set on top of them.
     wanted_seen: RefCell<BTreeMap<u8, u8>>,
@@ -402,6 +406,8 @@ impl ClientScripts {
             net: RefCell::default(),
             fighter: RefCell::default(),
             orders: RefCell::default(),
+            clothes: RefCell::default(),
+            clothing: RefCell::default(),
             wanted_seen: RefCell::new(BTreeMap::new()),
             wanted_server: Cell::new((revived_net::proto::MAX_WANTED_LEVEL, 0)),
             wanted_script: Cell::new((revived_net::proto::MAX_WANTED_LEVEL, 0)),
@@ -660,9 +666,18 @@ impl ClientScripts {
             _ => {}
         }
         match ev {
-            LinkEvent::Joined { .. } => self.side.orders.borrow_mut().reset(true),
-            LinkEvent::Closed(_) => self.side.orders.borrow_mut().reset(false),
-            LinkEvent::Event(e) => self.side.orders.borrow_mut().on_event(e),
+            LinkEvent::Joined { .. } => {
+                self.side.orders.borrow_mut().reset(true);
+                self.side.clothes.borrow_mut().reset(true);
+            }
+            LinkEvent::Closed(_) => {
+                self.side.orders.borrow_mut().reset(false);
+                self.side.clothes.borrow_mut().reset(false);
+            }
+            LinkEvent::Event(e) => {
+                self.side.orders.borrow_mut().on_event(e);
+                self.side.clothes.borrow_mut().on_event(e);
+            }
             _ => {}
         }
         match ev {
@@ -959,6 +974,8 @@ impl ClientScripts {
         self.side.fighter.borrow_mut().tick(&mut **self.side.host.borrow_mut(), now_ms, &mut self.outbox);
         self.log.append(&mut self.side.fighter.borrow_mut().log);
         self.side.orders.borrow_mut().tick(&mut **self.side.host.borrow_mut(), now_ms, &mut self.outbox);
+        self.side.clothes.borrow_mut().tick(&mut **self.side.host.borrow_mut(), now_ms, &mut self.outbox);
+        self.log.append(&mut self.side.clothes.borrow_mut().log);
         game::anim::tick(&self.side, now_ms);
         game::pickup::tick(&self.side, now_ms);
         self.log.append(&mut self.side.pickups.borrow_mut().log);

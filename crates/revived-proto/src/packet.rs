@@ -56,10 +56,11 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"RVV0");
 /// tables and longer strings (`Value::Packed`, in several pieces past [`crate::STATE_CHUNK`] bytes: `StateChunk`; event 115).
 /// 33 (SixM v0.4): functions in script events ([`crate::netevent::Arg::Func`]), called, answered and let go with the
 /// internal events of [`crate::netevent`] (`FUNC_CALL_EVENT` and the two after it), and exports in [`crate::resource::FileList`].
+/// 35 (SixM v0.4): outfits server scripts put on players ([`crate::outfit`]: `Dress`, `Dressed`; events 122-123).
 /// The header, Hello (kind 1) and Refuse (kind 4) keep their v0 layout in every version, so a
 /// server can read a Hello of any version and answer it with a Refuse the sender can read
 /// ([`Packet::decode_mismatched`], [`Packet::encode_as`]).
-pub const PROTO: u16 = 34;
+pub const PROTO: u16 = 35;
 /// Largest UDP payload we send or accept.
 pub const MAX_PACKET: usize = 1200;
 /// Header bytes before the reliable part and the body.
@@ -815,6 +816,12 @@ pub enum Event {
     /// SixM v0.4 (protocol 31), c→s: the game didn't carry order `rev` out: `why` ([`crate::order::refuse`]) and a
     /// reason for the server's log.
     PlayerOrderRefused { rev: u16, why: u8, text: String },
+    /// SixM v0.4 (protocol 35), s→c to the player itself: wear these items until told otherwise, also on a new body
+    /// (`None`: what it wore before). `rev` rises with each ([`crate::order::next_rev`]) and starts over with a session.
+    Dress { rev: u16, items: Option<Vec<crate::outfit::Item>> },
+    /// SixM v0.4 (protocol 35), c→s: what came of outfit `rev` ([`crate::outfit::dressed`]), the items this game doesn't
+    /// have, and a reason for the server's log.
+    Dressed { rev: u16, why: u8, refused: Vec<u32>, text: String },
 }
 
 /// SixM v0.2 (protocol 17): the highest wanted level (the game's own free-roam maximum is 6 in this build).
@@ -1014,6 +1021,8 @@ impl Event {
             Event::Convars { .. } => 114,
             Event::PlayerOrder { .. } => 120,
             Event::PlayerOrderRefused { .. } => 121,
+            Event::Dress { .. } => 122,
+            Event::Dressed { .. } => 123,
         }
     }
 
@@ -1152,6 +1161,16 @@ impl Event {
                 w.u16(*rev);
                 w.u8(*why);
                 w.str(text, crate::order::MAX_ORDER_WHY);
+            }
+            Event::Dress { rev, items } => {
+                w.u16(*rev);
+                crate::outfit::encode(w, items.as_deref());
+            }
+            Event::Dressed { rev, why, refused, text } => {
+                w.u16(*rev);
+                w.u8(*why);
+                crate::outfit::encode_refused(w, refused);
+                w.str(text, crate::outfit::MAX_WHY);
             }
             Event::VoiceMuted { id, muted } => {
                 w.u8(*id);
@@ -1659,6 +1678,8 @@ impl Event {
             114 => Event::Convars { parts: crate::convar::decode(r)? },
             120 => Event::PlayerOrder { rev: r.u16()?, order: crate::order::PlayerOrder::decode(r)? },
             121 => Event::PlayerOrderRefused { rev: r.u16()?, why: r.u8()?, text: r.str(crate::order::MAX_ORDER_WHY)? },
+            122 => Event::Dress { rev: r.u16()?, items: crate::outfit::decode(r)? },
+            123 => Event::Dressed { rev: r.u16()?, why: r.u8()?, refused: crate::outfit::decode_refused(r)?, text: r.str(crate::outfit::MAX_WHY)? },
             80 => {
                 let (id, sound, at) = (r.u8()?, r.u16()?, crate::sound::SoundAt::decode(r)?);
                 let (name, set) = (r.str(crate::sound::MAX_SOUND_NAME)?, r.str(crate::sound::MAX_SOUND_NAME)?);
@@ -2173,6 +2194,10 @@ mod tests {
             Event::PlayerOrder { rev: 8, order: PlayerOrder::Control { on: false, flags: 256 } },
             Event::PlayerOrder { rev: u16::MAX, order: PlayerOrder::ForgetWarps },
             Event::PlayerOrderRefused { rev: 8, why: crate::order::refuse::OFF, text: "it isn't in this game".into() },
+            Event::Dress { rev: 1, items: Some(vec![[0xDEAD_BEEF, 2]; MAX_OUTFIT]) },
+            Event::Dress { rev: 2, items: None },
+            Event::Dressed { rev: 1, why: crate::outfit::dressed::WORN, refused: vec![0xDEAD_BEEF, 7], text: String::new() },
+            Event::Dressed { rev: 2, why: crate::outfit::dressed::OFF, refused: vec![], text: "not in this game".into() },
             crate::convar::convar_events([("game_mode", Some("race")), ("old", None), ("empty", Some(""))]).remove(0),
             Event::SoundPlay { id: 0, sound: 7, at: crate::sound::SoundAt::Coord([1.0, -2.5, 30.0]), name: "Beep".into(), set: "HUD_SOUNDS".into(), range: 0.0 },
             Event::SoundPlay { id: 3, sound: 65535, at: crate::sound::SoundAt::Player { id: 3, pos: [4.0, 5.0, 6.0] }, name: "Horn".into(), set: String::new(), range: 500.0 },
