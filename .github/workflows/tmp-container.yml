@@ -1,0 +1,26 @@
+name: tmp container
+on:
+  push:
+    branches: [claude/project-thread-7vgqy6]
+    paths: [.github/workflows/tmp-container.yml]
+permissions: {contents: read, actions: read}
+env: {GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}"}
+jobs:
+  c:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - shell: powershell
+        run: |
+          gh run download 52072261605 -n (gh api repos/$env:GH_REPO/actions/runs/52072261605/artifacts --jq '.artifacts[].name|select(startswith(\"SixM-validation\"))') -D zip
+          Expand-Archive (Get-ChildItem zip/*.zip) C:\x; Move-Item C:\x\* C:\p
+          & (Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | select -First 1) /dependents C:\p\server\sixm-server.exe
+          mkdir C:\d | Out-Null; Set-Content C:\d\sixm-server.toml "bind = `"0.0.0.0`"`nport = 7777" -Encoding ascii
+          Set-Service docker -StartupType Manual; Start-Service docker
+          $i = 'mcr.microsoft.com/windows/servercore:ltsc2025'
+          docker pull -q $i
+          docker run -di --name c -v C:\p\server:C:\program -v C:\d:C:\data -w C:\data $i C:\program\sixm-server.exe --supervise
+          Start-Sleep 10; docker ps -a; docker logs c
+          docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.State.Error}} {{json .NetworkSettings.Networks}}' c
+          docker run --rm -v C:\p\server:C:\program -v C:\d:C:\data -w C:\data $i cmd /c "C:\program\sixm-server.exe --check-config sixm-server.toml & echo code %errorlevel%"
+          exit 0
