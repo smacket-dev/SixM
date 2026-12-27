@@ -208,6 +208,8 @@ pub fn parse_log(text: &str) -> Stats {
             st.disconnect = Some(reason.chars().filter(|c| !c.is_control()).take(160).collect());
             add_error(&mut st, msg);
         } else if let Some(reason) = msg.strip_prefix("dedicated disabled: ") {
+            // The bytes that were found instead are for whoever reads the log.
+            let reason = reason.split(" (found ").next().unwrap_or(reason);
             st.bodies_disabled = Some(reason.chars().filter(|c| !c.is_control()).take(160).collect());
             add_error(&mut st, msg);
         } else if msg.starts_with("dedicated: ") {
@@ -412,7 +414,7 @@ mod tests {
 
     #[test]
     fn body_validation_failure_is_independent_of_network_and_world_entry() {
-        let s = parse_log("[0.043] dedicated disabled: mapped title differs at LOCK_ENTER\n\
+        let s = parse_log("[0.043] dedicated disabled: mapped title differs at LOCK_ENTER (found [e9, 01])\n\
             [1] joined as #1; already in: []\n[10] joined as #1, in world true, sent 5, snapshots 40, rtt 2 ms");
         assert_eq!(s.world_observed, Some(true));
         assert_eq!(s.bodies_disabled.as_deref(), Some("mapped title differs at LOCK_ENTER"));
