@@ -43,6 +43,18 @@ pub const MAX_PENDING: usize = 64;
 pub const CALLBACK_TIMEOUT_MS: u64 = 10_000;
 /// The longest a loading screen stays up, even with `loadscreen_manual_shutdown`, so nobody is stuck on it.
 pub const LOADSCREEN_CAP_MS: u64 = 5 * 60_000;
+/// How long a loading screen waits for the server's handover data after joining. A server from before SixM had it
+/// sends none, and its loading screen opens without.
+pub const HANDOVER_WAIT_MS: u64 = 1_500;
+
+/// What the server says about loading screens as a player joins.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Handover {
+    /// `window.nuiHandoverData`: what scripts gave `deferrals.handover`, and `serverAddress`.
+    pub data: serde_json::Map<String, serde_json::Value>,
+    /// Resources with `loadscreen_cursor 'yes'`.
+    pub cursor: Vec<String>,
+}
 
 /// One browser view: a resource's page, its loading screen or an in-world page.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -230,6 +242,16 @@ pub struct Nui {
     loadscreen_done: bool,
     /// The session is over: no loading screen until the next one.
     ended: bool,
+    /// Joined. A loading screen opens from here on, as in FiveM: before, the player reads the queue's messages.
+    joined: bool,
+    /// The player is in the world, so the game needs no keys to get there and a loading screen may take them.
+    in_world: bool,
+    handover: Option<Handover>,
+    /// When a loading screen opens without the handover data.
+    handover_late_ms: Option<u64>,
+    /// The newest download progress, and scripts' messages, for a loading screen that opens later.
+    progress: Option<f64>,
+    early: Vec<String>,
     pub stats: NuiStats,
 }
 
@@ -328,9 +350,34 @@ impl Nui {
 
     /// SixM: joined. After an earlier session this one gets its own loading screen.
     pub fn session_started(&mut self) {
+        self.joined = true;
         if std::mem::take(&mut self.ended) {
             self.loadscreen_done = false;
+        }
+        self.reconcile();
+    }
+
+    /// The server's handover data came: the loading screen can open.
+    pub fn set_handover(&mut self, handover: Handover) {
+        if self.joined {
+            self.handover = Some(handover);
             self.reconcile();
+        }
+    }
+
+    /// A part of the handover data came and the rest is on its way: a slow connection gets the time it needs.
+    pub fn handover_coming(&mut self) {
+        if self.joined {
+            self.handover_late_ms = Some(self.now.saturating_add(HANDOVER_WAIT_MS));
+        }
+    }
+
+    /// Whether the player is in the world: only then do loading screens take the keyboard and mouse, so the game's own
+    /// menus keep working while it starts.
+    pub fn set_in_world(&mut self, in_world: bool) {
+        if self.in_world != in_world {
+            self.in_world = in_world;
+            self.apply_focus();
         }
     }
 
@@ -343,16 +390,45 @@ impl Nui {
     /// Download progress for the loading screen, 0..1, sent as FiveM's `loadProgress` message.
     pub fn loading_progress(&mut self, fraction: f64) {
         let f = if fraction.is_finite() { fraction.clamp(0.0, 1.0) } else { 0.0 };
-        let json = format!("{{\"eventName\":\"loadProgress\",\"loadFraction\":{f}}}");
+        self.progress = Some(f);
+        let json = progress_message(f);
         let ids: Vec<ViewId> = self.views.keys().filter(|v| v.loadscreen).cloned().collect();
         for v in ids {
             self.post_to(v, json.clone());
         }
     }
 
+    /// The loading screen to show in this session, whether or not its handover data came: the first resource's, as in
+    /// FiveM.
+    fn loadscreen(&self) -> Option<(ViewId, String)> {
+        let e = self.snap.ui.loadscreens().next()?;
+        let show = self.gone.is_none() && self.joined && !self.loadscreen_done && (self.loading || e.manual_shutdown);
+        let url = self.snap.page_url(&e.resource, true).filter(|_| show)?;
+        let id = ViewId::loadscreen(&e.resource);
+        (self.failed.get(&id) != Some(&url)).then_some((id, url))
+    }
+
+    /// A loading screen opens as soon as its handover data comes.
+    fn loadscreen_waits(&self) -> bool {
+        self.loadscreen().is_some_and(|(id, _)| !self.views.contains_key(&id))
+    }
+
+    /// Whether `resource`'s loading screen has loaded; `None` when it has none open and none about to open.
+    pub fn loadscreen_ready(&self, resource: &str) -> Option<bool> {
+        let (id, _) = self.loadscreen()?;
+        (id.resource == resource).then(|| self.views.get(&id).is_some_and(|v| matches!(v.state, ViewState::Ready)))
+    }
+
     /// `SendLoadingScreenMessage`: a JSON message to the loading screen, if one shows.
     pub fn post_loadscreen(&mut self, resource: &str, json: String) -> bool {
         let Some(v) = self.views.keys().find(|v| v.loadscreen).cloned() else {
+            if json.len() <= MAX_MESSAGE && self.early.len() < MAX_QUEUED && self.loadscreen_waits() {
+                let bytes: usize = self.early.iter().map(String::len).sum();
+                if bytes + json.len() <= MAX_QUEUED_BYTES {
+                    self.early.push(json);
+                    return true;
+                }
+            }
             self.note_once(format!("noload:{resource}"), resource, "SendLoadingScreenMessage: no loading screen shows; the message was dropped");
             return false;
         };
@@ -441,9 +517,9 @@ impl Nui {
         self.apply_focus();
     }
 
-    /// `IsNuiFocused`: does any page have the keyboard or cursor?
+    /// `IsNuiFocused`: does any page have the keyboard or cursor from `SetNuiFocus`? A loading screen doesn't count.
     pub fn is_focused(&self) -> bool {
-        self.focus.view.is_some() && (self.focus.keyboard || self.focus.cursor)
+        self.focus.view.as_ref().is_some_and(|v| !v.loadscreen) && (self.focus.keyboard || self.focus.cursor)
     }
 
     fn drop_focus(&mut self, resource: &str) {
@@ -461,6 +537,14 @@ impl Nui {
             if ready && (w.focus || w.cursor) {
                 next = FocusState { view: Some(id), keyboard: w.focus, cursor: w.cursor, keep_input: w.keep_input };
                 break;
+            }
+        }
+        // As in FiveM, a loading screen always has the keyboard and mouse, and shows a cursor only when it asks for one.
+        if next.view.is_none() && self.in_world {
+            let shown = self.views.iter().find(|(id, v)| id.loadscreen && matches!(v.state, ViewState::Ready));
+            if let Some((id, _)) = shown {
+                let cursor = self.handover.as_ref().is_some_and(|h| h.cursor.contains(&id.resource));
+                next = FocusState { view: Some(id.clone()), keyboard: true, cursor, keep_input: false };
             }
         }
         if next != self.focus {
@@ -490,6 +574,8 @@ impl Nui {
                     self.note(&r, format!("page {view} closed: {why}{}", if view.surface.is_none() { "; focus goes back to the game" } else { "" }));
                     if !view.loadscreen && view.surface.is_none() {
                         self.drop_focus(&r);
+                    } else if view.loadscreen {
+                        self.apply_focus();
                     }
                 }
             }
@@ -542,7 +628,12 @@ impl Nui {
     /// Once a frame: unanswered callbacks time out, and a loading screen past its cap closes.
     pub fn tick(&mut self, now_ms: u64) {
         self.now = now_ms;
-        if self.duis.any_waiting() {
+        let waits = self.joined && self.handover.is_none();
+        let late_before = self.handover_late_ms;
+        if waits && late_before.is_none() {
+            self.handover_late_ms = Some(now_ms.saturating_add(HANDOVER_WAIT_MS));
+        }
+        if self.duis.any_waiting() || (waits && late_before.is_some_and(|t| t <= now_ms)) {
             self.reconcile();
         }
         let late: Vec<(u64, String)> = self.pending.iter().filter(|(_, p)| p.deadline <= now_ms).map(|(id, p)| (*id, p.resource.clone())).collect();
@@ -575,6 +666,11 @@ impl Nui {
         self.callbacks.clear();
         self.duis.clear();
         self.ended = true;
+        self.joined = false;
+        self.handover = None;
+        self.handover_late_ms = None;
+        self.progress = None;
+        self.early.clear();
         self.apply_focus();
         self.out.push(Command::Shutdown);
     }
@@ -591,15 +687,9 @@ impl Nui {
             for (id, url) in self.duis.wanted(&self.snap, self.now) {
                 want.insert(id, url);
             }
-            let manual = self.snap.ui.loadscreens().next().is_some_and(|e| e.manual_shutdown);
-            let show = !self.ended && !self.loadscreen_done && (self.loading || manual);
-            if show {
-                // One loading screen, as in FiveM: the first resource's.
-                if let Some(e) = self.snap.ui.loadscreens().next() {
-                    if let Some(url) = self.snap.page_url(&e.resource, true) {
-                        want.insert(ViewId::loadscreen(&e.resource), url);
-                    }
-                }
+            let handed_over = self.handover.is_some() || self.handover_late_ms.is_some_and(|t| t <= self.now);
+            if handed_over {
+                want.extend(self.loadscreen());
             }
         }
         let close: Vec<ViewId> = self.views.iter().filter(|(k, v)| want.get(*k) != Some(&v.url)).map(|(k, _)| k.clone()).collect();
@@ -611,8 +701,17 @@ impl Nui {
             if self.views.contains_key(&id) || self.failed.get(&id) == Some(&url) {
                 continue;
             }
-            self.out.push(Command::Open { view: id.clone(), url: url.clone(), init_script: shim::init_script(&id.resource), size: self.duis.size(&id) });
-            self.views.insert(id, View { url, state: ViewState::Loading { queue: VecDeque::new(), bytes: 0 }, opened_ms: self.now });
+            let mut init_script = shim::init_script(&id.resource);
+            let progress = self.progress.filter(|_| id.loadscreen).map(progress_message);
+            if id.loadscreen {
+                init_script.push_str(&shim::handover_script(&self.handover.clone().unwrap_or_default().data));
+            }
+            self.out.push(Command::Open { view: id.clone(), url: url.clone(), init_script, size: self.duis.size(&id) });
+            self.views.insert(id.clone(), View { url, state: ViewState::Loading { queue: VecDeque::new(), bytes: 0 }, opened_ms: self.now });
+            let early = if id.loadscreen { std::mem::take(&mut self.early) } else { Vec::new() };
+            for json in progress.into_iter().chain(early) {
+                self.post_to(id.clone(), json);
+            }
         }
         // Pages that can't open, said once.
         for (r, why) in self.duis.waiting(&self.snap) {
@@ -624,6 +723,11 @@ impl Nui {
         }
         self.apply_focus();
     }
+}
+
+/// FiveM's download progress message for loading screens.
+fn progress_message(fraction: f64) -> String {
+    format!("{{\"eventName\":\"loadProgress\",\"loadFraction\":{fraction}}}")
 }
 
 #[cfg(test)]

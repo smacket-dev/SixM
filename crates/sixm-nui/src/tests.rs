@@ -184,8 +184,7 @@ fn callbacks_reach_their_resource_and_are_answered_once() {
 
 #[test]
 fn loading_screen_closes_when_joined_or_when_told() {
-    let mut n = Nui::new();
-    n.set_snapshot(snap(vec![entry("welcome", "index.html", true, false)]));
+    let mut n = joined(vec![entry("welcome", "index.html", true, false)]);
     assert_eq!(opened(&cmds(&mut n)), vec!["welcome (loading screen)"], "shows while joining, without the resource running");
     n.loading_progress(0.5);
     n.on_event(Event::Loaded(ViewId::loadscreen("welcome")));
@@ -195,16 +194,14 @@ fn loading_screen_closes_when_joined_or_when_told() {
     n.set_loading(false);
     assert_eq!(cmds(&mut n), vec![Command::Close { view: ViewId::loadscreen("welcome") }]);
 
-    let mut n = Nui::new();
-    n.set_snapshot(snap(vec![entry("welcome", "index.html", true, true)]));
+    let mut n = joined(vec![entry("welcome", "index.html", true, true)]);
     cmds(&mut n);
     n.set_loading(false);
     assert!(cmds(&mut n).is_empty(), "manual shutdown keeps it");
     n.shutdown_loadscreen();
     assert_eq!(cmds(&mut n), vec![Command::Close { view: ViewId::loadscreen("welcome") }]);
 
-    let mut n = Nui::new();
-    n.set_snapshot(snap(vec![entry("welcome", "index.html", true, true)]));
+    let mut n = joined(vec![entry("welcome", "index.html", true, true)]);
     cmds(&mut n);
     n.set_loading(false);
     n.tick(LOADSCREEN_CAP_MS);
@@ -252,6 +249,7 @@ fn a_lost_session_leaves_no_loading_screen_until_the_player_is_back() {
         assert!(opened(&cmds(&mut n)).is_empty(), "the player plays on while SixM tries to get back");
         n.session_started();
         n.set_loading(true);
+        n.set_handover(Handover::default());
         assert_eq!(opened(&cmds(&mut n)), ["welcome (loading screen)"]);
         n.set_loading(false);
         // The first session's own start changes nothing.
@@ -260,5 +258,131 @@ fn a_lost_session_leaves_no_loading_screen_until_the_player_is_back() {
         n.set_loading(true);
         cmds(&mut n);
         assert!(n.views().is_empty(), "closed for this session");
+    }
+}
+
+/// Joined, with the server's handover data there.
+fn joined(entries: Vec<UiEntry>) -> Nui {
+    let mut n = Nui::new();
+    n.set_snapshot(snap(entries));
+    n.session_started();
+    n.set_handover(Handover::default());
+    n
+}
+
+fn loading_script(c: &[Command]) -> Option<String> {
+    c.iter().find_map(|c| if let Command::Open { view, init_script, .. } = c { view.loadscreen.then(|| init_script.clone()) } else { None })
+}
+
+#[test]
+fn a_loading_screen_opens_with_the_handover_data() {
+    let mut n = Nui::new();
+    n.set_snapshot(snap(vec![entry("welcome", "index.html", true, true), entry("hud", "hud.html", false, false)]));
+    n.loading_progress(0.25);
+    n.tick(1_000);
+    assert!(opened(&cmds(&mut n)).is_empty(), "the queue's messages show until the player is in");
+    assert_eq!(n.loadscreen_ready("welcome"), None);
+    assert!(!n.post_loadscreen("any", "0".into()));
+
+    n.session_started();
+    n.tick(1_010);
+    assert!(opened(&cmds(&mut n)).is_empty(), "the data is on its way");
+    assert_eq!(n.loadscreen_ready("welcome"), Some(false), "a script that waits for the page goes on waiting");
+    assert_eq!(n.loadscreen_ready("hud"), None);
+    assert!(n.post_loadscreen("any", "1".into()), "kept for the page");
+    let data = serde_json::json!({ "name": "Ann", "serverAddress": "25.1.2.3:4200" });
+    n.set_handover(Handover { data: data.as_object().unwrap().clone(), cursor: vec![] });
+    n.resource_started("hud");
+    let c = cmds(&mut n);
+    assert!(loading_script(&c).unwrap().contains(r#"nuiHandoverData = JSON.parse("{\"name\":\"Ann\",\"serverAddress\":\"25.1.2.3:4200\"}")"#), "{c:?}");
+    assert!(c.iter().all(|c| !matches!(c, Command::Open { view, init_script, .. } if !view.loadscreen && init_script.contains("nuiHandoverData"))), "only a loading screen gets it");
+    n.on_event(Event::Loaded(ViewId::loadscreen("welcome")));
+    let posts: Vec<String> = cmds(&mut n).into_iter().filter_map(|c| if let Command::Post { json, .. } = c { Some(json) } else { None }).collect();
+    assert_eq!(posts, [r#"{"eventName":"loadProgress","loadFraction":0.25}"#, "1"], "in order, once the page is there");
+
+    // The same session starting over leaves the page alone.
+    n.session_started();
+    n.set_handover(Handover::default());
+    assert!(cmds(&mut n).is_empty());
+
+    // The next session's page doesn't see this one's data.
+    n.shutdown();
+    n.set_handover(Handover { data: data.as_object().unwrap().clone(), cursor: vec![] });
+    n.session_started();
+    n.tick(2_000);
+    n.tick(2_000 + HANDOVER_WAIT_MS);
+    assert!(!loading_script(&cmds(&mut n)).unwrap().contains("Ann"));
+}
+
+#[test]
+fn a_loading_screen_opens_without_data_from_an_older_server() {
+    let mut n = Nui::new();
+    n.set_snapshot(snap(vec![entry("welcome", "index.html", true, false)]));
+    n.session_started();
+    for t in [5_000, 5_100, 5_000 + HANDOVER_WAIT_MS - 1] {
+        n.tick(t);
+        assert!(opened(&cmds(&mut n)).is_empty(), "at {t}");
+    }
+    n.tick(5_000 + HANDOVER_WAIT_MS);
+    assert!(loading_script(&cmds(&mut n)).unwrap().contains("nuiHandoverData = JSON.parse(\"{}\")"));
+
+    // A part of the data gives the rest more time.
+    let mut slow = Nui::new();
+    slow.set_snapshot(snap(vec![entry("welcome", "index.html", true, false)]));
+    slow.session_started();
+    slow.tick(5_000);
+    slow.tick(6_000);
+    slow.handover_coming();
+    slow.tick(5_000 + HANDOVER_WAIT_MS);
+    assert!(opened(&cmds(&mut slow)).is_empty());
+    slow.tick(6_000 + HANDOVER_WAIT_MS);
+    assert_eq!(opened(&cmds(&mut slow)).len(), 1);
+
+    // Data that comes after all changes nothing.
+    n.set_handover(Handover::default());
+    assert!(cmds(&mut n).is_empty());
+
+    // Closed before it could open: it stays closed.
+    let mut n = Nui::new();
+    n.set_snapshot(snap(vec![entry("welcome", "index.html", true, true)]));
+    n.session_started();
+    n.shutdown_loadscreen();
+    n.set_handover(Handover::default());
+    assert!(cmds(&mut n).iter().all(|c| matches!(c, Command::Snapshot(_))));
+}
+
+#[test]
+fn a_loading_screen_has_the_keyboard_and_a_cursor_if_it_asks() {
+    for cursor in [false, true] {
+        let mut n = Nui::new();
+        n.set_snapshot(snap(vec![entry("welcome", "index.html", true, true), entry("hud", "hud.html", false, false)]));
+        n.session_started();
+        let with = if cursor { vec!["welcome".to_string()] } else { vec!["other".to_string()] };
+        n.set_handover(Handover { cursor: with, ..Default::default() });
+        n.on_event(Event::Loaded(ViewId::loadscreen("welcome")));
+        assert_eq!(n.focus(), &FocusState::default(), "the game's menus have the keys until the player is in the world");
+        n.set_in_world(true);
+        let on_screen = FocusState { view: Some(ViewId::loadscreen("welcome")), keyboard: true, cursor, keep_input: false };
+        assert_eq!(n.focus(), &on_screen);
+        assert!(n.focus().blocks_game_input());
+        assert!(!n.is_focused(), "IsNuiFocused is about SetNuiFocus");
+
+        // A page that takes focus is above it, and gives it back.
+        n.resource_started("hud");
+        n.on_event(Event::Loaded(ViewId::page("hud")));
+        n.set_focus("hud", true, true);
+        assert_eq!(n.focus().view, Some(ViewId::page("hud")));
+        assert!(n.is_focused());
+        n.set_focus("hud", false, false);
+        assert_eq!(n.focus(), &on_screen);
+
+        // However it goes, the game gets its input back.
+        cmds(&mut n);
+        if cursor {
+            n.shutdown_loadscreen();
+        } else {
+            n.on_event(Event::Failed { view: ViewId::loadscreen("welcome"), why: "crashed".into() });
+        }
+        assert_eq!(cmds(&mut n), vec![Command::Close { view: ViewId::loadscreen("welcome") }, Command::Focus(FocusState::default())]);
     }
 }

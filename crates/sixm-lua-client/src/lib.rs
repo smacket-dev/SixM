@@ -26,7 +26,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 
 use revived_net::latent::{LatentReceiver, LatentSender};
-use revived_net::proto::netevent::{pack, split, unpack, Arg, Reassembly, AMBIENT_REMOVE_EVENT, FUNC_CALL_EVENT, FUNC_DROP_EVENT, FUNC_REPLY_EVENT, MAX_EVENT_PAYLOAD};
+use revived_net::proto::netevent::{pack, split, unpack, Arg, Reassembly, AMBIENT_REMOVE_EVENT, FUNC_CALL_EVENT, FUNC_DROP_EVENT, FUNC_REPLY_EVENT, HANDOVER_EVENT, MAX_EVENT_PAYLOAD, MAX_HANDOVER_JSON};
 use revived_net::proto::convar::ConvarView;
 use revived_net::proto::{BagId, EntityWrite, Event, NetId, PlayerState};
 use revived_net::resources::{ClientResources, ResourceAction};
@@ -357,6 +357,10 @@ pub struct ClientScripts {
     /// Where resources' key-value stores go, a folder for each server, and the key this server proved.
     kvp: Option<PathBuf>,
     server: Option<[u8; 32]>,
+    /// The address this client reaches the server at, for `window.nuiHandoverData.serverAddress`.
+    server_address: Option<std::net::SocketAddr>,
+    /// The handover data as it comes, and the part expected next.
+    handover: (String, i64),
 }
 
 /// SixM v0.6: the player's crash reports and their choice about sending them.
@@ -444,6 +448,8 @@ impl ClientScripts {
             crash: None,
             kvp: None,
             server: None,
+            server_address: None,
+            handover: Default::default(),
         }
     }
 
@@ -467,6 +473,47 @@ impl ClientScripts {
     fn tell(&mut self, text: &str) {
         self.side.host.borrow_mut().chat_line(text);
         self.log.push(text.to_string());
+    }
+
+    /// A part of the loading screen's handover data: its number, how many there are, and the JSON text.
+    fn handover_part(&mut self, args: &[Arg]) {
+        let [Arg::Int(n), Arg::Int(of), Arg::Str(piece)] = args else {
+            self.stats.malformed_events += 1;
+            return;
+        };
+        if *n == 0 {
+            self.handover = Default::default();
+        }
+        let (text, expected) = &mut self.handover;
+        let piece = std::str::from_utf8(piece).ok().filter(|p| n == expected && n < of && text.len() + p.len() <= MAX_HANDOVER_JSON);
+        let Some(piece) = piece else {
+            self.handover = Default::default();
+            self.stats.malformed_events += 1;
+            return;
+        };
+        text.push_str(piece);
+        *expected += 1;
+        if *expected < *of {
+            self.side.nui.borrow_mut().handover_coming();
+            return;
+        }
+        let (text, _) = std::mem::take(&mut self.handover);
+        let Ok(serde_json::Value::Object(mut all)) = serde_json::from_str(&text) else {
+            self.stats.malformed_events += 1;
+            return;
+        };
+        let mut data = match all.remove("data") {
+            Some(serde_json::Value::Object(d)) => d,
+            _ => Default::default(),
+        };
+        let cursor = match all.remove("cursor") {
+            Some(serde_json::Value::Array(names)) => names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect(),
+            _ => Vec::new(),
+        };
+        if let Some(addr) = self.server_address {
+            data.insert("serverAddress".into(), addr.to_string().into());
+        }
+        self.side.nui.borrow_mut().set_handover(sixm_nui::Handover { data, cursor });
     }
 
     /// SixM v0.6: a screenshot the server asked for: tell the player, capture, encode, queue the upload.
@@ -873,6 +920,7 @@ impl ClientScripts {
             match name {
                 captures::SCREENSHOT_EVENT => self.screenshot(&args),
                 captures::CRASH_TICKETS_EVENT => self.crash_tickets(&args),
+                HANDOVER_EVENT => self.handover_part(&args),
                 _ => self.stats.unregistered_events += 1,
             }
             self.flush();
@@ -1095,6 +1143,12 @@ impl ClientScripts {
         self.server = key;
     }
 
+    /// The address and port this client reaches the server at. Say it before [`LinkEvent::Joined`]: loading screens read
+    /// it as `window.nuiHandoverData.serverAddress`.
+    pub fn set_server_address(&mut self, addr: Option<std::net::SocketAddr>) {
+        self.server_address = addr;
+    }
+
     /// Loads the player's key bindings from `path` and saves changes there.
     pub fn with_key_bindings(self, path: PathBuf) -> Self {
         self.side.keys.borrow_mut().load(path);
@@ -1237,6 +1291,7 @@ impl ClientScripts {
         let joined = self.side.me.get().is_some();
         let loading = !(joined && self.side.assets_ready.get() && self.downloads.waiting().is_empty());
         let mut nui = self.side.nui.borrow_mut();
+        nui.set_in_world(self.side.host.borrow().local_player().is_some());
         nui.set_loading(loading);
         nui.tick(now_ms);
         drop(nui);

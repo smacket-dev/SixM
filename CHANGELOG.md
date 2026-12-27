@@ -23,6 +23,16 @@
   - Lua: `slerp`, `inv`, `vector`, `vector1`, `quat` from two directions, `q.angle`, `q.axis`, and `cross` with quaternions.
   - `server_only` and `this_is_a_map` are on with any value but 'no' and 'false'.
   - **Changed:** a latent event with a rate of 0 or less goes at 25,000 bytes a second, as in FiveM. It had no limit.
+- FiveM events and settings that were missing. No protocol change. Not verified in game.
+  - `playerEnteredScope` and `playerLeftScope` for server scripts (docs/sixm/scoped-sync.md), also with `scoped_sync` off.
+  - `/info.json`, `/players.json` and `/dynamic.json` on the game's port for websites and server lists, without addresses or secrets,
+    limited per address. `info_pages = false` turns them off (docs/sixm/server-info.md).
+  - Loading screens read `deferrals.handover` data as `window.nuiHandoverData`, and `loadscreen_cursor 'yes'` shows the mouse cursor.
+    `GetNuiCursorPosition` for client scripts (docs/sixm/nui.md).
+  - **Changed:** a loading screen opens once the player is admitted, not while they wait in the queue, and has the keyboard and mouse as in
+    FiveM. `IsNuiFocused` doesn't count it.
+  - `add_convar_permission`, `block_net_game_event`, `rateLimiter_` settings, `sv_requestParanoia` and
+    `sv_clientConnectedTimeoutMilliseconds` (docs/sixm/console.md). Settings that have nothing to control say so.
 
 ## 0.0.92-sixm.7 (experimental) · Launcher 3.0.9
 

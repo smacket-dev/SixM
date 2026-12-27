@@ -97,6 +97,8 @@ pub struct Manifest {
     /// SixM v0.5: `loadscreen_manual_shutdown 'yes'`: the loading screen stays until a client script calls
     /// `ShutdownLoadingScreenNui`.
     pub loadscreen_manual_shutdown: bool,
+    /// `loadscreen_cursor 'yes'`: the mouse cursor shows over the loading screen.
+    pub loadscreen_cursor: bool,
     /// Names of the running resources this one needs. A name another resource `provide`s is replaced by that
     /// resource's once every resource is known ([`crate::discover`]).
     pub dependencies: Vec<String>,
@@ -184,7 +186,7 @@ fn singular(name: &str) -> &str {
 #[cfg(feature = "lua")]
 const DIRECTIVES: &[&str] = &[
     "fx_version", "game", "author", "description", "version", "client_script", "server_script", "shared_script", "file",
-    "ui_page", "loadscreen", "loadscreen_manual_shutdown", "this_is_a_map", "dependency", "export", "server_export", "provide",
+    "ui_page", "loadscreen", "loadscreen_manual_shutdown", "loadscreen_cursor", "this_is_a_map", "dependency", "export", "server_export", "provide",
     "server_only", "permission", "convar_category", "lua54",
 ];
 
@@ -421,12 +423,20 @@ impl Builder {
             "this_is_a_map" => {
                 self.turned_on(d);
             }
-            "loadscreen_manual_shutdown" => {
+            "loadscreen_manual_shutdown" | "loadscreen_cursor" => {
                 let Some(v) = self.single(d) else { return };
-                match v.to_ascii_lowercase().as_str() {
-                    "yes" => self.m.loadscreen_manual_shutdown = true,
-                    "no" => self.m.loadscreen_manual_shutdown = false,
-                    _ => self.err(d.line, format!("`loadscreen_manual_shutdown` must be 'yes' or 'no', not `{v}`")),
+                let on = match v.to_ascii_lowercase().as_str() {
+                    "yes" => true,
+                    "no" => false,
+                    _ => {
+                        self.err(d.line, format!("`{key}` must be 'yes' or 'no', not `{v}`"));
+                        false
+                    }
+                };
+                if key == "loadscreen_cursor" {
+                    self.m.loadscreen_cursor = on;
+                } else {
+                    self.m.loadscreen_manual_shutdown = on;
                 }
                 self.meta(key, v);
             }
@@ -750,6 +760,9 @@ my_data 'one' { two = 42 }
         assert!(matches!(&m.loadscreen, Some(UiPage::File(p)) if p.pattern == "ls/index.html"));
         assert!(m.loadscreen_manual_shutdown);
         assert!(!ok(HEAD).loadscreen_manual_shutdown);
+        assert!(ok(&format!("{HEAD}loadscreen_cursor 'yes'")).loadscreen_cursor);
+        assert!(!ok(&format!("{HEAD}loadscreen_cursor 'no'")).loadscreen_cursor && !ok(HEAD).loadscreen_cursor);
+        assert!(errors(&format!("{HEAD}loadscreen_cursor 'maybe'"))[0].contains("'yes' or 'no'"));
         assert!(errors(&format!("{HEAD}loadscreen 'ls/*.html'"))[0].contains("one file"));
         assert!(errors(&format!("{HEAD}loadscreen 'a.html'\nloadscreen 'b.html'"))[0].contains("set twice"));
         assert!(errors(&format!("{HEAD}loadscreen_manual_shutdown 'maybe'"))[0].contains("'yes' or 'no'"));

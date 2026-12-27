@@ -112,6 +112,8 @@ struct ServerSide {
     connect_out: RefCell<Vec<ConnectOutcome>>,
     /// SixM v0.3: `deferrals.handover` data of joined players.
     handovers: RefCell<BTreeMap<u8, Vec<(ScriptValue, ScriptValue)>>>,
+    /// Players that joined since [`LuaRuntime::take_joined`].
+    joined: RefCell<Vec<u8>>,
     players: RefCell<BTreeMap<u8, String>>,
     /// When each of them joined (`GetPlayerTimeOnline`).
     joined_at: RefCell<BTreeMap<u8, Instant>>,
@@ -819,6 +821,7 @@ impl LuaRuntime {
         self.engine.net_reset(id);
         self.side.players.borrow_mut().insert(id, name.to_string());
         self.side.joined_at.borrow_mut().insert(id, Instant::now());
+        self.side.joined.borrow_mut().push(id);
         self.side.world.borrow_mut().player_joined(id);
         let mut args = Vec::new();
         if let Some(t) = temp {
@@ -830,6 +833,24 @@ impl LuaRuntime {
             args.push(ScriptValue::str(&t.to_string()));
         }
         self.engine.trigger_event_from(u32::from(id), "playerJoining", args);
+    }
+
+    /// Players that joined since the last call, whose loading screens wait for [`Self::handover_json`].
+    pub fn take_joined(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.side.joined.borrow_mut())
+    }
+
+    /// The JSON text of [`HANDOVER_EVENT`](revived_proto::netevent::HANDOVER_EVENT) for joined player `id` (none: without
+    /// anybody's data), with the resources whose loading screens show a cursor.
+    pub fn handover_json(&self, id: Option<u8>, cursor: &[&str]) -> String {
+        let pairs = id.and_then(|id| self.side.handovers.borrow().get(&id).cloned()).unwrap_or_default();
+        // A list stays an object: pages read this by name.
+        let data: serde_json::Map<_, _> = match ScriptValue::Table(pairs).to_json() {
+            serde_json::Value::Object(o) => o,
+            serde_json::Value::Array(a) => a.into_iter().zip(1..).map(|(v, i)| (i.to_string(), v)).collect(),
+            _ => Default::default(),
+        };
+        serde_json::json!({ "data": data, "cursor": cursor }).to_string()
     }
 
     /// SixM v0.3 (protocol 8): a player is connecting under temporary id `temp` (65536 and up): every running

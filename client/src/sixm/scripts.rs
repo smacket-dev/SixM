@@ -457,6 +457,10 @@ impl GameHost for TickHost {
     fn frozen(&self, e: Entity) -> bool {
         self.0.borrow().frozen.contains(&e)
     }
+    #[cfg(windows)]
+    fn cursor_position(&self) -> Option<(i32, i32)> {
+        crate::sixm::capture::cursor()
+    }
     fn capture_screen(&mut self) -> HostResult<sixm_lua_client::Frame> {
         self.0.borrow().on_or_queue(Feature::Screenshot)?;
         #[cfg(windows)]
@@ -1191,7 +1195,10 @@ impl Scripts {
     pub fn on_link_event(&mut self, ev: &LinkEvent) {
         self.rt.files_coming(crate::sixm::assets::COMING.load(Relaxed));
         match ev {
-            LinkEvent::Joined { .. } => self.rt.set_server(SERVER_KEY.lock().map_or(None, |k| *k)),
+            LinkEvent::Joined { .. } => {
+                self.rt.set_server(SERVER_KEY.lock().map_or(None, |k| *k));
+                self.rt.set_server_address(crate::sixm::uploads::SERVER.lock().map_or(None, |a| *a));
+            }
             LinkEvent::Event(Event::Health { .. } | Event::Explosion { .. } | Event::Fire { .. } | Event::FireClear { .. } | Event::Ptfx { .. } | Event::Pickup { .. } | Event::PlayerOrder { .. } | Event::NetSpawn { .. }) => self.fx_seen = true,
             LinkEvent::Closed(_) => {
                 self.fx_seen = false;

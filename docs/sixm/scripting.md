@@ -109,7 +109,8 @@ How SixM applies them:
 - **Net events.** Only handlers of resources that called `RegisterNetEvent` for that name
   run for an event from a player (`TriggerServerEvent` on the client), with `source` set to
   that player. An event no resource registered is dropped, and the server log says so.
-  Players are held to 20 events and 8 KiB a second (bursts of 50 and 32 KiB); see
+  Players are held to 20 events and 8 KiB a second (bursts of 50 and 32 KiB), which the owner can
+  [change](console.md#limits); see
   [the protocol](../protocol.md#network-events-sixm-v04-protocol-5-revived_protonetevent-revived_netnetevent-serversrcneteventrs).
 - **`SixM.TriggerBucketClientEvent(bucket, name, ...)`** is available to server Lua and
   JavaScript. It uses the same event and payload limits as `TriggerClientEvent` and sends only

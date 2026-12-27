@@ -33,7 +33,7 @@
 use std::collections::BTreeMap;
 use std::sync::mpsc;
 
-use revived_net::proto::netevent::{FUNC_CALL_EVENT, FUNC_DROP_EVENT, FUNC_REPLY_EVENT, FUNC_RESET_EVENT};
+use revived_net::proto::netevent::{pack, Arg, FUNC_CALL_EVENT, FUNC_DROP_EVENT, FUNC_REPLY_EVENT, FUNC_RESET_EVENT, HANDOVER_EVENT, HANDOVER_PART, MAX_HANDOVER_JSON};
 use revived_net::proto::BagId;
 use sixm_lua::{Bag, ConnectOutcome, ConsoleCall, ConvarKind, LuaRuntime, ScriptValue, WorldOp};
 
@@ -129,6 +129,38 @@ impl sixm_lua::AceCheck for AceView {
 
 /// Player scope changes, for server scripts (player_scope.rs): entered, left.
 const SCOPE_EVENTS: [&str; 2] = ["playerEnteredScope", "playerLeftScope"];
+
+/// Sends the loading screens of players who just joined their `deferrals.handover` data and which screens show a cursor.
+/// Nothing goes out while no running resource has a loading screen.
+fn hand_over(console: &Console<LuaRuntime>, server: &mut Server, joined: &[u8], out: &mut Vec<String>) {
+    let Some(m) = &console.resources else { return };
+    let screens = || m.running().into_iter().filter(|n| m.deployed(n).and_then(|r| r.manifest.as_ref()).is_some_and(|m| m.loadscreen.is_some()));
+    if screens().next().is_none() {
+        return;
+    }
+    let cursor: Vec<&str> = screens().filter(|n| m.deployed(n).and_then(|r| r.manifest.as_ref()).is_some_and(|m| m.loadscreen_cursor)).collect();
+    for &id in joined {
+        let mut json = m.runtime().handover_json(Some(id), &cursor);
+        if json.len() > MAX_HANDOVER_JSON {
+            out.push(format!("player {id}: deferrals.handover data takes {} bytes as JSON, at most {MAX_HANDOVER_JSON} reach the loading screen; it gets none", json.len()));
+            json = m.runtime().handover_json(None, &cursor);
+        }
+        let mut parts = Vec::new();
+        let mut rest = json.as_str();
+        while !rest.is_empty() {
+            let (part, after) = rest.split_at(rest.floor_char_boundary(HANDOVER_PART));
+            parts.push(part);
+            rest = after;
+        }
+        for (n, part) in parts.iter().enumerate() {
+            let payload = pack(&[Arg::Int(n as i64), Arg::Int(parts.len() as i64), Arg::Str(part.as_bytes().to_vec())]);
+            if let Err(why) = server.trigger_client_event(EventTarget::Player(id), HANDOVER_EVENT, &payload) {
+                out.push(format!("player {id}: the loading screen's handover data was not sent: {why}"));
+                break;
+            }
+        }
+    }
+}
 
 impl Scripting {
     /// Starts listening to `server`'s state bag changes.
@@ -470,6 +502,12 @@ impl Scripting {
                 let reason = crate::admin::clean_reason(&reason); // no control characters in the log; 200 bytes
                 let why = if reason.is_empty() { "dropped by a script".to_string() } else { format!("dropped by a script: {reason}") };
                 console.drops.push(crate::console::Drop { id, reason, why });
+            }
+            let rt = console.resources.as_mut().expect("checked above").runtime_mut();
+            let joined = rt.take_joined();
+            if !joined.is_empty() {
+                busy = true;
+                hand_over(console, server, &joined, &mut out);
             }
             let rt = console.resources.as_mut().expect("checked above").runtime_mut();
             for e in rt.take_client_events() {

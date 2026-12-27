@@ -28,13 +28,50 @@ ui_page 'html/index.html'
 | `SetNuiFocus(hasFocus, hasCursor)` | Gives this resource's page the keyboard and/or the mouse cursor; `(false, false)` gives them back. The newest page to ask gets them. |
 | `SetNuiFocusKeepInput(keep)` | While a page has focus, the game keeps its own controls too. |
 | `IsNuiFocused()`, `IsNuiFocusKeepingInput()` | The current state. |
-| `loadscreen 'file.html'` (+ `loadscreen_manual_shutdown 'yes'`) | A loading screen shown while the player joins. It gets FiveM's `{ eventName = 'loadProgress', loadFraction }` messages while files download. Without manual shutdown it closes once every resource has started. |
+| `GetNuiCursorPosition()` | The mouse cursor's x and y (in JavaScript `[x, y]`) in pixels from the game window's top left corner. A page's own coordinates differ when Windows scales the display. `0, 0` when it can't be read. |
+| `loadscreen 'file.html'` (+ `loadscreen_manual_shutdown 'yes'`, `loadscreen_cursor 'yes'`) | A [loading screen](#loading-screens) shown while the player joins. It gets FiveM's `{ eventName = 'loadProgress', loadFraction }` messages while files download. Without manual shutdown it closes once every resource has started. |
 | `SendLoadingScreenMessage(jsonText)`, `ShutdownLoadingScreenNui()` | Talk to and close the loading screen. |
-| `SixMIsLoadingScreenReady()` | SixM only. Whether this resource's loading screen has loaded: `true`, `false`, or `nil` when it has none open. |
+| `SixMIsLoadingScreenReady()` | SixM only. Whether this resource's loading screen has loaded: `true`, `false` (also while it is about to open), or `nil` when it has none. |
 
 On the page, `GetParentResourceName()` returns the resource's name. JavaScript client scripts have the same
 natives (`RegisterNuiCallback(name, (data, cb) => ...)`, `SendNUIMessage(object)`). Typings are in
 [`crates/sixm-js/types/client.d.ts`](../../crates/sixm-js/types/client.d.ts).
+
+## Loading screens
+
+The first started resource with a `loadscreen` shows it once the player is admitted. Before that, the player reads what
+[`playerConnecting`](joining.md#for-scripts) and the queue say.
+
+```lua
+-- fxmanifest.lua
+loadscreen 'load.html'
+loadscreen_cursor 'yes' -- shows the mouse cursor
+file 'load.html'
+server_script 'server.lua'
+
+-- server.lua
+AddEventHandler('playerConnecting', function(name, setKickReason, deferrals)
+    deferrals.handover({ name = name, tips = { 'Drive on the right.', 'Say hello with /me.' } })
+end)
+```
+
+```html
+<!-- load.html -->
+<h1 id="hello"></h1>
+<script>
+  // Names come from players: textContent shows them as text, innerHTML would run what is in them.
+  document.getElementById('hello').textContent = `Welcome, ${window.nuiHandoverData.name}`;
+</script>
+```
+
+- **`window.nuiHandoverData`** is there before the page's first script. It holds what every resource gave `deferrals.handover`, and
+  `serverAddress`, the address and port the player's game talks to. Each player's page gets that player's data only. Frames inside
+  the page don't get it. Lists arrive as arrays, an empty table as `{}` and a vector as `{ x, y, z }`.
+- **Keys and mouse** go to the loading screen, as in FiveM, once the player is in the world. Until then the game keeps them, so that
+  its own menus work. The cursor shows only with `loadscreen_cursor 'yes'`. `SetNuiFocus` puts a resource's page above it, and
+  `IsNuiFocused` tells only about `SetNuiFocus`.
+- **Older versions.** An older server sends no data: the page then opens after 1.5 seconds with only `serverAddress`, and without a cursor.
+  An older game client ignores the data.
 
 ## Rules SixM keeps
 
@@ -164,7 +201,10 @@ See [LEGAL.md](../../LEGAL.md) sections 8 and 10.
 
 - `cargo test -p sixm-nui`: routing (own files, other resources refused, callbacks, loopback, traversal),
   views opening and closing with resources, queued messages, focus order and its return on stop, failure,
-  browser loss and shutdown, callback answers, timeouts and limits, loading screens.
+  browser loss and shutdown, callback answers, timeouts and limits, loading screens. One test opens a loading screen in Chromium
+  and reads its handover data back (`SIXM_CHROMIUM` names the program; `SIXM_REQUIRE_CHROMIUM=1` makes a missing one a failure).
+- `cargo test -p revived-server --test session loading_screen`: `deferrals.handover` from a server script to the page's script, at 20%
+  packet loss with reordering, for several players and a reused ID.
 - `cargo test -p sixm-lua-client --test nui`: real Lua and JavaScript client scripts against a mock browser that
   routes through the same router; the example HUD's script.
 - The example pages were loaded in headless Chromium with the same init script, files at
@@ -181,5 +221,6 @@ See [LEGAL.md](../../LEGAL.md) sections 8 and 10.
 **Not verified in game yet.** To check on a VODKA PC: pages show over the game and are see-through; clicks pass
 through while unfocused; `/hud` gives the panel the keyboard and cursor and Done/Esc gives them back (does the
 game ignore keys while the page is in front?); alt-tab and minimise hide the pages; the loading screen shows
-while joining; opening the pause menu while a page has focus; and a PC without the WebView2 Runtime. The full
+while joining, with its handover data, takes keys and shows a cursor only when asked, and gives the game its input back;
+`GetNuiCursorPosition` follows the mouse; opening the pause menu while a page has focus; and a PC without the WebView2 Runtime. The full
 list is in [TESTING.md](TESTING.md#in-game-checks-browser-ui-screenshots-and-crash-reports).
