@@ -134,7 +134,7 @@ sudo systemctl stop sixm             # players get a goodbye
 $run = New-ScheduledTaskAction -Execute C:\SixM\program\server\sixm-server.exe -Argument '--supervise' -WorkingDirectory C:\SixM\data
 $keep = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -AllowStartIfOnBatteries
 Register-ScheduledTask 'SixM server' -Action $run -Settings $keep -Trigger (New-ScheduledTaskTrigger -AtStartup) -User 'NT AUTHORITY\LOCAL SERVICE'
-icacls C:\SixM\data /grant '*S-1-5-19:(OI)(CI)M'
+icacls C:\SixM\data /grant '*S-1-5-19:(OI)(CI)M' /T
 Start-ScheduledTask 'SixM server'
 ```
 

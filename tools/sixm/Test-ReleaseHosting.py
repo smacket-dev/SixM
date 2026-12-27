@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Follow docs/sixm/dedicated-server.md with an unpacked release, as a new owner would, and check every step.
 
-    Test-ReleaseHosting.py setup --server PROGRAM_FOLDER --bot revived-bot --data NEW_FOLDER
-    Test-ReleaseHosting.py play  --server PROGRAM_FOLDER --bot revived-bot --data THAT_FOLDER --through 127.0.0.1:7800
+    Test-ReleaseHosting.py setup --server PROGRAM_FOLDER --bot revived-bot --data EMPTY_FOLDER --work NEW_FOLDER
+    Test-ReleaseHosting.py play  --server PROGRAM_FOLDER --bot revived-bot --data THAT_FOLDER --work THAT_ONE --through 127.0.0.1:7800
 
 `setup` needs no source code: it sets a server up through the same requests the Setup page sends, tries wrong settings,
 joins a bot, crashes and restarts the server, manages players as host and moderator, and restores a backup in an empty
@@ -235,7 +235,7 @@ def backups(page):
 
 def new_host(exe, data, port, dash):
     """Steps 1 and 2 of the guide: an empty folder and --setup. Ports differ only so that two servers fit here."""
-    data.mkdir(parents=True)
+    data.mkdir(parents=True, exist_ok=True)
     (data / "sixm-server.toml").write_text(f"port = {port}\ndashboard_port = {dash}\n", encoding="utf-8")
     server = Program([exe, "--supervise", "--setup"], data)
     pin = re.search(r"setup PIN (\d{8})", server.wait("dashboard: setup PIN "))[1]
@@ -249,7 +249,7 @@ def setup(a):
     need(exe.is_file(), f"no {exe.name} in the program folder")
     need(not any((p / ".git").exists() for p in [a.server, *a.server.parents]), "the release must not be in a checkout")
     print("release", (a.server / "BUILD.txt").read_text().strip(), flush=True)
-    work = a.data.parent / (a.data.name + "-tests")
+    work = a.work
     work.mkdir(parents=True)
     dash, dash2, game2 = free_ports(3)
     server, page = new_host(exe, a.data, a.port, dash)
@@ -364,7 +364,7 @@ def setup(a):
 def play(a):
     """Two machines, each with a server and a bot for the other's."""
     server = start(a.server / f"sixm-server{EXE}", a.data)
-    work = a.data.parent / (a.data.name + "-tests")
+    work = a.work
     try:
         out = bot(a, work / "remote", a.through, "--chat", f"hello from {sys.platform}", "--client-scripts", "on",
                   name=f"far-{sys.platform}", seconds=a.seconds)
@@ -391,12 +391,13 @@ def main():
     ap.add_argument("--server", type=Path, required=True, help="the release's server folder")
     ap.add_argument("--bot", type=Path, required=True)
     ap.add_argument("--data", type=Path, required=True)
+    ap.add_argument("--work", type=Path, required=True, help="a folder for everything else, new for setup")
     ap.add_argument("--port", type=int, default=7777)
     ap.add_argument("--through")
     ap.add_argument("--seconds", type=int, default=60)
     ap.add_argument("--linger", type=int, default=30, help="keep the server up for the other machine's bot")
     a = ap.parse_args()
-    a.server, a.bot, a.data = a.server.resolve(), a.bot.resolve(), a.data.resolve()
+    a.server, a.bot, a.data, a.work = (p.resolve() for p in (a.server, a.bot, a.data, a.work))
     (setup if a.mode == "setup" else play)(a)
 
 

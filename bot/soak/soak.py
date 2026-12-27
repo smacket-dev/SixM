@@ -365,8 +365,8 @@ def soak_summary(o, srv_text):
         if not live or live[-1][1] <= o.entities or max(a for a, _ in live) > o.entities:
             problems.append(f"entity soak didn't keep going: {live[-1:]}")
     if o.restart_every:
-        restarts = len(re.findall(r"console: restarted cycle|: restarted cycle", srv_text))
-        used = [float(x) for x in re.findall(r"\bcycle\b.*?([\d.]+) MiB", srv_text)]
+        restarts = len(re.findall(r"console: started cycle", srv_text))
+        used = [float(x) for x in re.findall(r"console: cycle +[\d.]+ +[\d.]+ +\S+ +([\d.]+) ", srv_text)]
         out.append(f"resource soak: {restarts} restarts" + (f", its memory {used[0]} to {used[-1]} MiB, most {max(used)}" if used else ""))
         if not restarts:
             problems.append("the resource was never restarted")
