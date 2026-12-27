@@ -1,5 +1,11 @@
 # SixM known issues
 
+## Unreleased
+
+- **World sync.** Clients can't ask for ownership of an entity. Entities and their state bags are culled by distance only with
+  [`scoped_sync`](scoped-sync.md). [Saved entities](saved-entities.md) come back after a restart without animations,
+  attachments and vehicle details.
+
 ## Experimental 0.0.92-sixm.7
 
 - **Not verified in game.** Nobody has loaded this build's client in GTA VI, and it is the first with Microsoft's C++ runtime

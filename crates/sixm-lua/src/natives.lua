@@ -360,6 +360,12 @@ end
 -- 60; 0 ends it), for a script that moves the player on purpose. Returns false for an unknown player.
 SixM.ExemptPlayerMovement = N.exempt_movement
 
+-- SixM: entities that come back after a server restart (docs/sixm/saved-entities.md).
+SixM.SaveEntity = N.save_entity
+SixM.GetSavedEntity = N.saved_entity
+SixM.GetSavedEntities = N.saved_entities
+SixM.ForgetEntity = N.forget_entity
+
 -- SixM v0.2 (protocol 18): explosions and fires from the server (docs/sixm/effects.md). FiveM has these only as
 -- client natives; on SixM's server they take the same arguments, act in routing bucket 0 (an owned explosion:
 -- the owner's bucket), and every player there sees them. Explosion types are GTA VI's own numbers.
