@@ -125,6 +125,16 @@ pub(crate) fn decode_latent(r: &mut Reader) -> Result<Event> {
     Ok(Event::Latent { id, part, data: r.take(n)?.to_vec() })
 }
 
+/// SixM v0.4 (protocol 36), client to server: `(line)`: what the player typed into the game's console and the game has
+/// no command for. The server runs or refuses it and answers the player alone; it is never shown to others as chat is.
+pub const COMMAND_EVENT: &str = "__sixm_internal:command";
+/// SixM v0.4 (protocol 36), client to server: `(reason)`: why the player leaves, just before the Bye.
+pub const QUIT_EVENT: &str = "__sixm_internal:quit";
+/// The most bytes of a [`COMMAND_EVENT`]'s line.
+pub const MAX_COMMAND_LINE: usize = 1000;
+/// The most bytes of a [`QUIT_EVENT`]'s reason.
+pub const MAX_QUIT_REASON: usize = 128;
+
 /// A name scripts may use for a network event.
 pub fn valid_event_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_EVENT_NAME && !name.chars().any(char::is_control)

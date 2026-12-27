@@ -57,10 +57,12 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"RVV0");
 /// 33 (SixM v0.4): functions in script events ([`crate::netevent::Arg::Func`]), called, answered and let go with the
 /// internal events of [`crate::netevent`] (`FUNC_CALL_EVENT` and the two after it), and exports in [`crate::resource::FileList`].
 /// 35 (SixM v0.4): outfits server scripts put on players ([`crate::outfit`]: `Dress`, `Dressed`; events 122-123).
+/// 36 (SixM v0.4): lines of a player's own console ([`crate::netevent::COMMAND_EVENT`]) and the reason a player gives for
+/// leaving ([`crate::netevent::QUIT_EVENT`]), both internal events of [`crate::netevent`].
 /// The header, Hello (kind 1) and Refuse (kind 4) keep their v0 layout in every version, so a
 /// server can read a Hello of any version and answer it with a Refuse the sender can read
 /// ([`Packet::decode_mismatched`], [`Packet::encode_as`]).
-pub const PROTO: u16 = 35;
+pub const PROTO: u16 = 36;
 /// Largest UDP payload we send or accept.
 pub const MAX_PACKET: usize = 1200;
 /// Header bytes before the reliable part and the body.
