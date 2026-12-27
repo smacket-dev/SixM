@@ -91,6 +91,7 @@ the server log as `[hello] ...`.
 | Wanted levels and police ([wanted.md](wanted.md)) | `SetPlayerWantedLevel`, `ClearPlayerWantedLevel`, `GetPlayerWantedLevel`, `IsPlayerWantedLevelGreater`, `SetMaxWantedLevel`, `GetMaxWantedLevel`, `EnableDispatchService` (alias `SetDispatchServiceActive`), `IsDispatchServiceActive` (the last four per routing bucket: an optional last argument, default 0; server-side forms are SixM extras) |
 | Animations and attachments ([animations.md](animations.md)) | `TaskPlayAnim`, `StopAnimTask`, `ClearPedTasks`, `ClearPedTasksImmediately`, `ClearPedSecondaryTask`, `TaskStartScenarioInPlace`, `TaskStartScenarioAtPosition`, `AttachEntityToEntity`, `DetachEntity` |
 | Weapons and health | `GiveWeaponToPed`, `RemoveWeaponFromPed`, `RemoveAllPedWeapons`, `SetPedAmmo`, `SetPedArmour`, `GetSelectedPedWeapon`, `GetEntityHealth`, `GetEntityMaxHealth`, `GetPedArmour`, `GetPedCauseOfDeath`, `GetPedSourceOfDeath`, `SetEntityHealth`, `SixM.RevivePlayer`, `SixM.ExemptPlayerMovement` (players' peds; see [weapons.md](weapons.md) and [admin-menu.md](admin-menu.md#new-script-functions)) |
+| Saved entities | `SixM.SaveEntity`, `SixM.GetSavedEntity`, `SixM.GetSavedEntities`, `SixM.ForgetEntity`: entities that come back after a server restart ([saved-entities.md](saved-entities.md)) |
 | Routing buckets | `GetPlayerRoutingBucket`, `SetPlayerRoutingBucket`, `GetEntityRoutingBucket`, `SetEntityRoutingBucket`, `SetRoutingBucketEntityLockdownMode`, `SetRoutingBucketPopulationEnabled` ([population.md](population.md)) |
 | Pickups ([pickups.md](pickups.md)) | `CreatePickup`, `CreatePickupRotate`, `CreateAmbientPickup`, `RemovePickup`, `RemoveAllPickupsOfType`, `DoesPickupExist`, `HasPickupBeenCollected`, `GetPickupCoords`, `SetPickupRegenerationTime`, `ForcePickupRegenerate`, `GetWeaponTypeFromPickupType`; SixM's own `SetPickupReward`, `SetPickupCollectionRadius`, `SetPickupRoutingBucket`, `GetPickupRoutingBucket` |
 | Resource KVP | `SetResourceKvp`, `SetResourceKvpInt`, `SetResourceKvpFloat`, their `NoSync` forms, `GetResourceKvpString`/`Int`/`Float`, `DeleteResourceKvp`, `DeleteResourceKvpNoSync`, `FlushResourceKvp`, `StartFindKvp`, `FindKvp`, `EndFindKvp` (see [below](#resource-kvp)) |
@@ -557,7 +558,8 @@ end, false)
   [entity-sync.md](entity-sync.md), also for the client's side (`NetworkGetEntityFromNetworkId`, ownership,
   `Entity(handle).state`).
 - **Moves.** `SetEntityCoords` and `SetEntityHeading` update the server's entity and send the
-  new place to every player in its bucket, its owner included. The alive, dead, ragdoll and
+  new place to every player in its bucket, its owner included (with [`scoped_sync`](scoped-sync.md#network-entities), to those
+  it is in scope for). The alive, dead, ragdoll and
   clear-area flags do nothing yet.
 - **Network IDs** are `generation × 65536 + slot`, so an ID kept after its entity was deleted
   never names the slot's next entity.
@@ -584,7 +586,7 @@ end, false)
   sets and doors for every player of it, late joiners and players moving in included. See
   [map-state.md](map-state.md).
 - **Cleanup.** When a resource stops, every entity it created is deleted, for the server and
-  every player.
+  every player. [Saved ones](saved-entities.md) come back when it starts again.
 - **Vectors.** `GetEntityCoords` returns a Lua [`vector3`](#vectors), so `#(GetEntityCoords(a) - GetEntityCoords(b))` is
   the distance. Functions that take coordinates take a vector in their place.
 

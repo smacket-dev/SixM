@@ -34,7 +34,7 @@ The public [OneSync architecture guide](https://docs.fivem.net/docs/scripting-re
 | --- | --- |
 | Server view | The server keeps each player's latest full state. The per-recipient filter runs only when building snapshots. Recording, the roster, chat and game rules retain their existing inputs. |
 | Player focus | Each connection tracks distance in three dimensions, the stream state and the last send time for each peer. At 16 players there are at most 240 directed pairs per tick, at 128 there are 16,256. |
-| Network entities | An entity within the interest radius is sent whenever its owner writes it. One farther away is sent once a second, where it is by then (protocol 30), so maps and scripts still find it. |
+| Network entities | A player hears of an entity, its state bag and what it does only while it is in scope ([below](#network-entities)). |
 | Stream-in and stream-out | Protocol 4 `StreamIn`, `StreamOut` and `StreamPolicy` events (see [protocol](../protocol.md#player-streaming-sixm-v02-protocol-4-serversrcscopers-revived_netstream)). Leaving visibility is a stream-out; leaving the session is a `Leave`. |
 | Simulation ownership | The existing ambient area manager selects hosts and moves followers between them. A source change clears pending appearances and the recipient's revision history. |
 | Entity properties | The host's existing outfit and vehicle component revisions drive reliable updates. The server uses the same nearest-entity list as the ambient relay, including its distance and capacity limits. |
@@ -44,6 +44,27 @@ The public [OneSync architecture guide](https://docs.fivem.net/docs/scripting-re
 Every joiner hears its world's policy (`StreamPolicy`: radius, exit distance, distant interval). Every other player starts streamed in. The first sample is immediate. A receiver without a position gets normal 20 Hz updates and its peers keep their stream state. Peers within the radius (default 1,000 metres) get 20 Hz and stay at that rate through radius + hysteresis (default 1,100 metres) to avoid switching repeatedly at the boundary. A peer that goes past that distance is sent `StreamOut` and then a full sample every `distant_interval_ms` (default 200 ms), or nothing with 0. Returning within the radius sends `StreamIn` and restores full rate on that tick. A peer that leaves the session gets `Leave`, streamed out or not. A reused player id starts streamed in.
 
 A distant peer is due half a tick early, because real ticks start a little late: without that slack it was sent every 250 ms. Sparse samples are still lost: the [capacity measurements](CAPACITY.md) found 400–800 ms gaps at 5% loss and 1.2–1.4 s at 20%. Since protocol 4 the client knows a peer is streamed out and draws it `100 + 2 × interval` ms behind (500 ms at the default) with up to 1 s of extrapolation, so gaps are bridged instead of freezing the peer after 250 ms. Empty snapshot heartbeats and reliable event retries continue. Distance scheduling provides no privacy or session isolation; with `distant_interval_ms = 0` no positions of streamed-out players are sent, but their names and other events still are.
+
+## Network entities
+
+An entity comes into scope for a player at `stream_radius` and leaves it past `stream_radius + stream_hysteresis`, like players do. This
+covers the entities scripts and players' games make, not [ambient traffic](population.md).
+
+- **Coming in** sends the entity, its vehicle state, its state bag, and the animations and attachments on it, all as they are at that
+  moment. Someone who joins gets the same.
+- **While it is in scope** every change follows. A change made while the first news still waits replaces it, so a change handler never
+  sees an old value after a newer one.
+- **Leaving** removes the entity and its bag from the player's game. `Entity(handle).state` is empty from then on, and
+  `NetworkDoesNetworkIdExist` is false. Nothing about the entity is sent until it comes back.
+- **Owners** always have their entities in scope. What a server script made goes to the nearest player who has it in scope, and the
+  server holds it (`NetworkGetEntityOwner` is -1) while nobody does. What a player's game made stays that player's.
+- **Warping** a player into a far vehicle brings the vehicle into scope first.
+- **Sounds** on an entity a player doesn't have in scope play at its place instead.
+
+Scripts that need something at any distance, such as a blip for a far car, should send it with an event or put it in `GlobalState` or
+a player's state. FiveM's OneSync asks the same of scripts. With `scoped_sync` off, every entity in the bucket goes to every player.
+
+Games show network entities from 300 metres. A smaller `stream_radius` makes them appear later than that.
 
 ## Local player bodies
 
@@ -77,6 +98,10 @@ Distant players under loss (same layout, 60 s, `--scoped --loss L`): share of th
 | 20 %, 40 ms latency + 0–30 ms jitter (seed 7) | 1,400 ms | 12.82 % | 0.00 % |
 
 ## Verification
+
+`cargo test -p revived-server --test session entity_scope` covers entities and state bags coming into scope and leaving it at 20% loss
+with reordering, changes while a player joins, and owners. A [soak with 32 bots](evidence/2026-12-27-saved-entities.md) sent about half
+the entity traffic with `scoped_sync` on.
 
 Run `cargo test --workspace --exclude revived` (the session tests in `server/tests/session/scoped.rs` cover the policy per bucket, repeated boundary crossings under 20 % loss with reordering, stream-out then leave and slot reuse, and a player moving to another bucket) and `cargo test -p revived --lib streaming` for the client's body decisions. The encoded session test uses two groups of eight vehicle occupants separated by 2,000 metres. Each viewer receives 7 x 20 + 8 x 5 = 180 entries per second versus 15 x 20 = 300 at full rate. This counts player entries only. Packet headers, acknowledgments and reliable events also consume bandwidth.
 

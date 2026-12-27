@@ -434,7 +434,7 @@ fn saved_entities_are_in_a_backup_and_come_back() {
     use crate::saved_entities::{SavedEntities, FILE};
     let src = server("entities");
     let set = Settings::default();
-    let mut live = crate::Server::new(Config::default(), [0, 0, 0]);
+    let mut live = crate::Server::new(crate::Config::default(), [0, 0, 0]);
     let car = live.create_entity_in(3, revived_net::proto::net_kind::VEHICLE, 7, [1.0, 2.0, 3.0], 0.0, 0).unwrap();
     let (mut saved, _) = SavedEntities::open(&src.dir.join(KVP_DIR));
     saved.save(1, "mine", "car", &live, 3, car);

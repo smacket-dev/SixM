@@ -61,8 +61,9 @@
 - **Overlay.** The launcher starts the game with SixM's overlay off, so scripts' markers and drawn text don't show
   unless you add `SIXM_OVERLAY=1` to the launcher's extra settings.
 - **Linux server.** Its archive has no C# host. Lua and JavaScript resources work.
-- **World sync.** Client-requested ownership, culling of entities and state bags by distance,
-  and state that persists across restarts are open. Clients have no entity state bags.
+- **World sync.** Clients can't ask for ownership of an entity. Entities and their state bags are culled by distance only with
+  [`scoped_sync`](scoped-sync.md). [Saved entities](saved-entities.md) come back after a restart without animations,
+  attachments and vehicle details.
 - **Sounds.** Synced script sounds reach clients but don't play: no audio function is
   identified for this game build yet ([details](sounds.md)).
 - **HTTP.** [Script HTTP](http.md) is tested on loopback only, not behind public HTTPS.

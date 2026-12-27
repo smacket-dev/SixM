@@ -5,7 +5,8 @@
 //! entities it owns (never the global bag), and nothing at all in strict mode (`state_bag_strict`, FiveM's
 //! `sv_stateBagStrictMode`). Every accepted change gets a revision from the world's counter, so receivers can
 //! tell a late copy from a newer value. Bags are bounded per bag and per world. An entity's bag is removed with
-//! its network id; a player's with the player. Nothing is persisted across restarts (see KNOWN-ISSUES).
+//! its network id; a player's with the player. Only the bags of
+//! entities a script saved survive a restart ([`crate::saved_entities`]).
 
 use std::collections::BTreeMap;
 

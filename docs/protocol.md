@@ -202,7 +202,7 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 9 | Bye | both | reason u8 (0 leaving, 1 server shutdown, 2 removed by the server: kick, ban or script; SixM v0.5, no `PROTO` change since receivers already treat unknown reasons as an ended session) |
 | 10 | Pong | s→c | t0 u64 (echoed), t1 u64 (server time at reply). Client takes t3 on receipt: rtt = t3 − t0, offset = t1 − (t0 + t3)/2; the lowest-rtt of the last 8 samples wins |
 | 11 | Ambient | both | time u64 µs (sender's clock), count u8 (≤ 24), count × AmbientEntity (38 bytes; 12 and 60 before protocol 30). c→s only from the ambient host; s→c the host's entities near the receiver (B99) |
-| 12 | Entities | both | time u64 µs (sender's clock), count u8 (≤ 16), count × EntityWrite (60 bytes, below). c→s owner writes; s→c the accepted ones, to everyone else in the world, with `scoped_sync` once a second to those farther away than its radius (protocol 1) |
+| 12 | Entities | both | time u64 µs (sender's clock), count u8 (≤ 16), count × EntityWrite (60 bytes, below). c→s owner writes; s→c the accepted ones, to everyone else in the world, with `scoped_sync` only to those the entity is in scope for (protocol 1) |
 | 13 | AuthChallenge | s→c | scope (32 bytes: names the server), nonce (32 bytes, fresh, good once for 10 s). The answer to a Hello that passed the version, build and password checks (protocol 3) |
 | 14 | AuthProof | c→s | nonce (32, echoed), key (32: the player's Ed25519 public key for this scope), signature (64) over `"SixM join proof v2\0"` ‖ scope ‖ nonce ‖ channel id (protocol 3; the channel since 27), then the game's host (protocol 29): name (u8 len, ≤ 16), version (u8 len, ≤ 24), game version (u8 len, ≤ 16), features u32 (bit 0: a mod loader for add-ons). Texts hold only `a-z 0-9 . _ -`; anything else is refused as malformed |
 | 15 | Connecting | s→c | text (u8 len + utf8, ≤ 250), position u16, queued u16. The proof was accepted and the join waits: scripts' progress text, and the place in the queue (1 = next; both 0 while not queued). Sent on every change and as the answer to every resent proof (protocol 8) |
@@ -373,8 +373,9 @@ replicated or not, `sv_stateBagStrictMode`), not its source.
   can see (its own writes, the server's sets, a refusal that takes a write back).
 - **Server API** (for the scripting runtime): `set_state(bucket, bag, key, value, replicated)`, `state(...)`,
   `add_state_handler`, `remove_state_handler`.
-- **Not yet:** persistence across restarts (v0.2 item 4's second half), per-key client write permissions beyond
-  ownership, interest-based culling inside a world, nested keys (FiveM's `x:y` convention works as a plain key).
+- **Scope:** with `scoped_sync`, an entity's bag goes only to players the entity is in scope for. A NetSpawn is followed by
+  the bag's current keys, and a NetDelete ends the bag for that player ([details](sixm/scoped-sync.md#network-entities)).
+- **Not yet:** per-key client write permissions beyond ownership, nested keys (FiveM's `x:y` convention works as a plain key).
 
 ## Network events (SixM v0.4, protocol 5; `revived_proto::netevent`, `revived_net::netevent`, `server/src/netevent.rs`)
 Behaviour follows FiveM's public documentation of network events (`TriggerClientEvent` to a player or `-1`,
