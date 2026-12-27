@@ -117,8 +117,6 @@ namespace CitizenFX.Core.Native
         public static uint GetHashKey(string name) => Native.Invoke<uint>("GetHashKey", new object?[] { name });
         /// <remarks>From server.d.ts: <c>CreateVehicle(model: number | string, x: number, y: number, z: number, heading: number, isNetwork: boolean, netMissionEntity: boolean): number</c></remarks>
         public static int CreateVehicle(object model, object x, object y, object z, object heading, bool isNetwork, bool netMissionEntity) => Native.Invoke<int>("CreateVehicle", new object?[] { model, x, y, z, heading, isNetwork, netMissionEntity });
-        /// <remarks>From server.d.ts: <c>CreateVehicleServerSetter(model: number | string, type: string, x: number, y: number, z: number, heading: number): number</c></remarks>
-        public static int CreateVehicleServerSetter(object model, string type, object x, object y, object z, object heading) => Native.Invoke<int>("CreateVehicleServerSetter", new object?[] { model, type, x, y, z, heading });
         /// <remarks>From server.d.ts: <c>CreatePed(pedType: number, model: number | string, x: number, y: number, z: number, heading: number, isNetwork: boolean, bScriptHostPed: boolean): number</c></remarks>
         public static int CreatePed(object pedType, object model, object x, object y, object z, object heading, bool isNetwork, bool bScriptHostPed) => Native.Invoke<int>("CreatePed", new object?[] { pedType, model, x, y, z, heading, isNetwork, bScriptHostPed });
         /// <remarks>From server.d.ts: <c>CreateObject(model: number | string, x: number, y: number, z: number, isNetwork: boolean, netMissionEntity: boolean, doorFlag: boolean): number</c></remarks>
@@ -359,6 +357,8 @@ namespace CitizenFX.Core.Native
         /// <summary>SixM extra.</summary>
         /// <remarks>From server.d.ts: <c>IsDispatchServiceActive(dispatchService: number, bucket?: number): boolean</c></remarks>
         public static bool IsDispatchServiceActive(object dispatchService, object? bucket = null) => Native.Invoke<bool>("IsDispatchServiceActive", new object?[] { dispatchService, bucket });
+        /// <remarks>From server.d.ts: <c>CreateVehicleServerSetter(model: number | string, type: 'automobile' | 'bike' | 'boat' | 'heli' | 'plane' | 'submarine' | 'trailer' | 'train', x: number, y: number, z: number, heading: number): number</c></remarks>
+        public static int CreateVehicleServerSetter(object model, string type, object x, object y, object z, object heading) => Native.Invoke<int>("CreateVehicleServerSetter", new object?[] { model, type, x, y, z, heading });
         /// <remarks>From server.d.ts: <c>GetVehicleType(vehicle: number): string | undefined</c></remarks>
         public static dynamic GetVehicleType(object vehicle) => Native.Invoke<dynamic>("GetVehicleType", new object?[] { vehicle });
         /// <summary>0 deployed, 1 closing, 2 opening, 3 retracted, 4 broken.</summary>

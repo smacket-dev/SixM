@@ -1,7 +1,8 @@
 # Street race
 
 `resources/street-race` is a multiplayer race made only of scripts: a game mode to host as it is, or to copy and change.
-Several races can run at once, each in its own [routing bucket](routing-buckets.md). It uses no private SixM functions.
+Several races can run at once, each in its own [routing bucket](routing-buckets.md). It uses no private SixM functions. The same race is
+there twice, [in Lua and in JavaScript](#lua-or-javascript).
 
 **Not verified in game.** Bots have driven whole races in tests. The shipped route's coordinates come from known places on
 the map. Nobody has driven it, so check it first ([below](#check-in-the-game)) or record your own.
@@ -16,6 +17,22 @@ ensure street-race
 ```
 
 Players need no download beyond what the server sends them.
+
+## Lua or JavaScript
+
+The scripts exist in both languages, with the same rules, settings, routes, texts, HUD page, exports and saved results. Lua runs
+as shipped. For JavaScript, change these lines in `street-race/fxmanifest.lua`, then `restart street-race`:
+
+```lua
+-- server_scripts { 'lua/routes.lua', 'lua/server.lua', 'lua/recorder.lua' }
+-- client_script 'lua/client.lua'
+server_scripts { 'js/routes.js', 'js/server.js', 'js/recorder.js' }
+client_script 'js/client.js'
+```
+
+Only one pair of lines may be active. It makes no difference to other resources which one runs.
+
+The older `resources/race` and `resources/race-lua` are headless checkpoint samples for script authors, not races to play.
 
 ## Play it
 
@@ -123,8 +140,9 @@ A route with a mistake is left out, and the server log says what is wrong with i
 ## Change it
 
 - `html/` is the HUD, in SixM's colours. Replace them with your own.
-- `locales.lua` holds every text, in English and Spanish. The game's language decides which one a player reads.
-- `server.lua` decides everything that counts. `client.lua` only shows it, and asks to join, leave or reset.
+- `locales.json` holds every text, in English and Spanish. The game's language decides which one a player reads.
+- `lua/server.lua` or `js/server.js` decides everything that counts. `lua/client.lua` or `js/client.js` only shows it, and asks to
+  join, leave or reset. Delete the folder of the language you don't use.
 
 ## What the server checks
 
@@ -137,11 +155,13 @@ milliseconds of the server's own clock plus the driver's connection delay. A cha
 
 `cargo test -p revived-server --test session race::` plays the resource as shipped, with bots whose games run the real client
 scripts, at 20% packet loss: a whole race, two at once, a late joiner, leaving, a lost connection, a death, a wreck, a
-shortcut, a restart and a stop in the middle, broken routes and a recorded one.
+shortcut, a restart and a stop in the middle, broken routes and a recorded one, faults in other resources and in one race. Every
+test runs once for each language, and one switches the language between races.
 
 ## Check in the game
 
-One PC is enough: a server, the game, and a second player if there is one.
+One PC is enough: a server, the game, and a second player if there is one. Go through the list with the Lua race, then steps 1 to 6
+with the JavaScript one.
 
 1. `/race hamlet-sprint`. After 30 seconds you sit in a car on the road, on the ground, facing down the street, and it doesn't move.
 2. The countdown runs, and the car is let go at GO.

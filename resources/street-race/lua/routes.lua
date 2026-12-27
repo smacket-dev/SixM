@@ -12,11 +12,21 @@ end
 
 local function whole(v, default, low, high)
     if v == nil then return default end
-    v = math.tointeger(v)
+    v = type(v) == 'number' and math.tointeger(v)
     return v and v >= low and v <= high and v or nil
 end
 
 local function flat(a, b) return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) end
+
+-- An object without its null fields. Anything else as it is.
+local function present(v)
+    if type(v) ~= 'table' then return v end
+    local fields = {}
+    for k, f in pairs(v) do
+        if f ~= json.null then fields[k] = f end
+    end
+    return fields
+end
 
 -- A list's own length, or nil if it isn't a list of 1 to `most` entries.
 local function count(list, most)
@@ -29,15 +39,12 @@ end
 -- A checked copy of a route, or nil and what is wrong with it.
 function CheckRoute(raw)
     if type(raw) ~= 'table' then return nil, 'a route must be an object' end
-    local fields = {}
-    for k, v in pairs(raw) do
-        if v ~= json.null then fields[k] = v end
+    raw = present(raw)
+    if type(raw.id) ~= 'string' or #raw.id > 32 or not raw.id:find('^[%w_%-]+$') or raw.id == 'leave' or raw.id == 'reset' or raw.id == 'help' then
+        return nil, 'id must be 1 to 32 letters, digits, _ or -, and not leave, reset or help'
     end
-    raw = fields
-    if type(raw.id) ~= 'string' or #raw.id > 32 or not raw.id:find('^[%w_%-]+$') or raw.id == 'leave' or raw.id == 'reset' then
-        return nil, 'id must be 1 to 32 letters, digits, _ or -, and not leave or reset'
-    end
-    local r = { id = raw.id, label = tostring(raw.label or raw.id):sub(1, 64) }
+    local label = raw.label == nil and raw.id or tostring(raw.label)
+    local r = { id = raw.id, label = label:sub(1, (utf8.offset(label, 65) or #label + 1) - 1) }
     r.laps = whole(raw.laps, 1, 1, 50)
     r.lobbySeconds = whole(raw.lobbySeconds, 30, 0, 600)
     r.minPlayers = whole(raw.minPlayers, 1, 1, 32)
@@ -54,12 +61,14 @@ function CheckRoute(raw)
     if not count(raw.checkpoints, 128) then return nil, 'checkpoints must list 1 to 128 places' end
     r.grid, r.checkpoints = {}, {}
     for i, v in ipairs(raw.grid) do
+        v = present(v)
         local s = spot(v)
         if not s or not finite(v.heading or 0) then return nil, ('grid place %d needs numbers x, y, z and heading'):format(i) end
         s.heading = (v.heading or 0) % 360.0
         r.grid[i] = s
     end
     for i, v in ipairs(raw.checkpoints) do
+        v = present(v)
         local s = spot(v)
         local radius = s and (v.radius or 12.0)
         if not s or not finite(radius) or radius < 3 or radius > 100 then

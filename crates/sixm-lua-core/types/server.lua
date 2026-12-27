@@ -143,15 +143,6 @@ function GetHashKey(name) end
 ---@return number
 function CreateVehicle(model, x, y, z, heading, isNetwork, netMissionEntity) end
 
----@param model number|string
----@param type string
----@param x number
----@param y number
----@param z number
----@param heading number
----@return number
-function CreateVehicleServerSetter(model, type, x, y, z, heading) end
-
 ---@param pedType number
 ---@param model number|string
 ---@param x number
@@ -835,6 +826,15 @@ function SetDispatchServiceActive(dispatchService, toggle, bucket) end
 ---@param bucket? number
 ---@return boolean
 function IsDispatchServiceActive(dispatchService, bucket) end
+
+---@param model number|string
+---@param type 'automobile'|'bike'|'boat'|'heli'|'plane'|'submarine'|'trailer'|'train'
+---@param x number
+---@param y number
+---@param z number
+---@param heading number
+---@return number
+function CreateVehicleServerSetter(model, type, x, y, z, heading) end
 
 ---@param vehicle number
 ---@return string|nil

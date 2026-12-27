@@ -45,6 +45,29 @@ fn track(id: &str, y: f64, laps: u32) -> String {
     )
 }
 
+/// Which of the two races in `resources/street-race` runs.
+#[derive(Clone, Copy, PartialEq)]
+enum Language {
+    Lua,
+    JavaScript,
+}
+
+/// The manifest with the `--` moved to the other pair of lines, as docs/sixm/race.md tells hosts to do.
+fn switched(manifest: &str) -> String {
+    let mut moved = 0;
+    let lines = manifest.lines().map(|l| {
+        let script = |l: &str| l.starts_with("server_scripts") || l.starts_with("client_script");
+        match l.strip_prefix("-- ") {
+            Some(js) if script(js) => (moved += 1, js.to_owned()).1,
+            None if script(l) => (moved += 1, format!("-- {l}")).1,
+            _ => l.to_owned(),
+        }
+    });
+    let out = lines.collect::<Vec<_>>().join("\n");
+    assert_eq!(moved, 4, "{out}");
+    out
+}
+
 struct Tmp(PathBuf);
 impl Drop for Tmp {
     fn drop(&mut self) {
@@ -100,17 +123,23 @@ struct Course {
     d: Vec<Driver>,
     log: Vec<String>,
     root: PathBuf,
+    /// Whether a resource called `faulty` may throw.
+    faulty: bool,
     _dir: Tmp,
 }
 
 impl Course {
-    fn new() -> Self {
+    fn new(language: Language) -> Self {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let dir = Tmp(std::env::temp_dir().join(format!("sixm-race-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))));
         let _ = std::fs::remove_dir_all(&dir.0);
         let root = dir.0.join("resources");
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources");
         copy_dir(&repo.join("street-race"), &root.join("street-race"));
+        if language == Language::JavaScript {
+            let manifest = root.join("street-race/fxmanifest.lua");
+            std::fs::write(&manifest, switched(&std::fs::read_to_string(&manifest).unwrap())).unwrap();
+        }
         for r in ["spawnmanager", "baseevents"] {
             copy_dir(&repo.join("[sixm]").join(r), &root.join(r));
         }
@@ -128,7 +157,15 @@ impl Course {
         w.loss = 0.2;
         w.reorder = true;
         let s = Scripting::attach(&mut w.server);
-        Course { w, console, s, d: Vec::new(), log: Vec::new(), root, _dir: dir }
+        Course { w, console, s, d: Vec::new(), log: Vec::new(), root, faulty: false, _dir: dir }
+    }
+
+    fn resource(&self, name: &str, manifest: &str, files: &[(&str, &str)]) {
+        let dir = self.root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (f, t) in [("fxmanifest.lua", &*format!("fx_version 'cerulean'\ngame 'gta6'\n{manifest}\n"))].iter().chain(files) {
+            std::fs::write(dir.join(f), t).unwrap();
+        }
     }
 
     fn join(&mut self, name: &str, pos: [f64; 3], speed: f64) -> usize {
@@ -195,7 +232,7 @@ impl Course {
             self.s.player_event(&mut self.console, &l);
         }
         let new = self.s.pump(&mut self.console, &mut self.w.server, Some(self.w.now / 1000));
-        assert!(!new.iter().any(|l| l.contains("script error")), "{new:?}");
+        assert!(!new.iter().any(|l| l.contains("script error") && !(self.faulty && l.contains("faulty"))), "{new:?}");
         self.log.extend(new);
         for d in self.d.iter_mut().filter(|d| !d.gone) {
             let evs: Vec<LinkEvent> = self.w.clients[d.ci].events[d.seen..].to_vec();
@@ -237,7 +274,8 @@ impl Course {
                 self.w.put(None, addr, q);
             }
             for l in d.c.take_log() {
-                assert!(!l.contains("error") && !l.contains("unsupported"), "{}: {l}", d.name);
+                assert!(!l.contains("error") && !l.contains("unsupported") || self.faulty && l.contains("faulty"), "{}: {l}", d.name);
+                self.log.push(l);
             }
         }
     }
@@ -305,9 +343,8 @@ impl Course {
 }
 
 /// The route SixM ships, two laps, from the key at the marker to the saved result.
-#[test]
-fn a_whole_race_from_the_marker_to_the_results() {
-    let mut r = Course::new();
+fn a_whole_race_from_the_marker_to_the_results(l: Language) {
+    let mut r = Course::new(l);
     // A local endpoint that takes the results.
     let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     r.console.run(Source::Console, "set sixm_httpAllowPrivate true");
@@ -335,6 +372,7 @@ fn a_whole_race_from_the_marker_to_the_results() {
     assert!(r.d[ari].host.borrow().help.iter().any(|h| h.0.contains("[E]") && h.0.contains("Hamlet Sprint")), "{:?}", r.d[ari].host.borrow().help);
 
     assert!(r.d[ari].c.run_command("racejoin"));
+    r.until("Ari's place", 10, |r| r.told(ari, "lobby") > 0);
     assert!(r.d[bea].c.run_command("racejoin"));
     assert!(r.d[cy].c.run_command("racejoin"), "far from any marker: nothing happens");
     r.run(20);
@@ -385,9 +423,8 @@ fn a_whole_race_from_the_marker_to_the_results() {
 }
 
 /// The same streets at the same time: nobody sees the other race's drivers, cars, places or news.
-#[test]
-fn two_races_at_once_dont_see_each_other() {
-    let mut r = Course::new();
+fn two_races_at_once_dont_see_each_other(l: Language) {
+    let mut r = Course::new(l);
     let homes: Vec<[f64; 3]> = (0..4).map(|i| [500.0 + 3.0 * f64::from(i), 0.0, 5.0]).collect();
     for (i, n) in ["Ari", "Bea", "Cy", "Dee"].iter().enumerate() {
         r.join(n, homes[i], 30.0 - i as f64);
@@ -432,9 +469,8 @@ fn two_races_at_once_dont_see_each_other() {
 }
 
 /// Who comes late gets the next race; who leaves, or drops out, takes the car along and leaves the others racing.
-#[test]
-fn late_leaving_and_dropped_drivers() {
-    let mut r = Course::new();
+fn late_leaving_and_dropped_drivers(l: Language) {
+    let mut r = Course::new(l);
     let homes: Vec<[f64; 3]> = (0..4).map(|i| [500.0 + 3.0 * f64::from(i), 0.0, 5.0]).collect();
     for i in 0..3 {
         r.join(["Ari", "Bea", "Cy"][i], homes[i], if i == 0 { 8.0 } else { 20.0 });
@@ -473,9 +509,15 @@ fn late_leaving_and_dropped_drivers() {
 }
 
 /// A death, a burned-out car, a car left behind and the reset key: each goes on from the last checkpoint.
-#[test]
-fn a_dead_or_wrecked_driver_goes_on_from_the_last_checkpoint() {
-    let mut r = Course::new();
+fn a_dead_or_wrecked_driver_goes_on_from_the_last_checkpoint(l: Language) {
+    let mut r = Course::new(l);
+    // A host's own spawnmanager, with FiveM's exports only.
+    let path = r.root.join("spawnmanager/client.lua");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let own: Vec<_> = text.lines().filter(|l| !l.starts_with("exports('getAutoSpawn'")).collect();
+    assert_eq!(own.len() + 1, text.lines().count());
+    std::fs::write(&path, own.join("\n")).unwrap();
+    r.console.run(Source::Console, "restart spawnmanager");
     r.join("Ari", [500.0, 0.0, 5.0], 20.0);
     r.run(80);
     r.says(0, "race alpha");
@@ -532,9 +574,8 @@ fn a_dead_or_wrecked_driver_goes_on_from_the_last_checkpoint() {
 }
 
 /// Checkpoints are the server's: skipping one, or a jump over them, counts for nothing.
-#[test]
-fn a_shortcut_doesnt_count() {
-    let mut r = Course::new();
+fn a_shortcut_doesnt_count(l: Language) {
+    let mut r = Course::new(l);
     r.join("Ari", [500.0, 0.0, 5.0], 0.0);
     r.run(80);
     r.says(0, "race alpha");
@@ -557,9 +598,8 @@ fn a_shortcut_doesnt_count() {
 }
 
 /// A reload, a stop and another script's hands on a driver, all in the middle of a race.
-#[test]
-fn nobody_is_left_on_the_course() {
-    let mut r = Course::new();
+fn nobody_is_left_on_the_course(l: Language) {
+    let mut r = Course::new(l);
     let homes: Vec<[f64; 3]> = (0..2).map(|i| [500.0 + 3.0 * f64::from(i), 0.0, 5.0]).collect();
     r.join("Ari", homes[0], 10.0);
     r.join("Bea", homes[1], 10.0);
@@ -604,12 +644,12 @@ fn nobody_is_left_on_the_course() {
 }
 
 /// A route with a mistake is named in the log and left out; one driven in with /racerecord can be raced at once.
-#[test]
-fn broken_routes_are_skipped_and_recorded_ones_work() {
-    let mut r = Course::new();
+fn broken_routes_are_skipped_and_recorded_ones_work(l: Language) {
+    let mut r = Course::new(l);
     let broken = [
         ("a.json", track("alpha", 0.0, 1).replace(r#""radius":12},{"x":100"#, r#""radius":90},{"x":100"#), "tracks: skipped a route: checkpoints 1 and 2 overlap"),
         ("a.json", track("alpha", 0.0, 1).replace(r#""laps":1"#, r#""laps":0"#), "tracks: skipped a route: laps must be 1 to 50"),
+        ("a.json", track("alpha", 0.0, 1).replace(r#""laps":1"#, r#""laps":"1""#), "tracks: skipped a route: laps must be 1 to 50"),
         ("a.json", track("hamlet-sprint", 0.0, 1), "tracks: route hamlet-sprint is already listed by street-race"),
         ("a.json", "{".into(), "tracks: can't read route file a.json"),
     ];
@@ -620,16 +660,28 @@ fn broken_routes_are_skipped_and_recorded_ones_work() {
         r.run(3);
         assert!(r.log.iter().any(|l| l.ends_with(why)), "{why}: {:?}", r.log);
     }
+    // Nulls are fields left out, and a long label is cut between characters.
+    let odd = track("alpha", 0.0, 1).replace(r#""heading":0"#, r#""heading":null"#).replace(r#""radius":12"#, r#""radius":null"#);
+    let label = "x".repeat(63) + "\u{1F3C1}";
+    std::fs::write(r.root.join("tracks/a.json"), odd.replace("Track alpha", &format!("{label}\u{1F3C1} and more"))).unwrap();
+    r.console.run(Source::Console, "restart tracks");
     r.join("Ari", [0.0, 0.0, 5.0], 20.0);
     r.run(80);
+    assert_eq!(r.d[0].blips().len(), 3);
+    r.says(0, "race alpha");
+    r.until("the lobby", 5, |r| r.told(0, "lobby") > 0);
+    assert_eq!(r.d[0].told("lobby")[0]["label"], label);
+    r.says(0, "race leave");
+    r.run(20);
     let id = r.id(0);
     assert!(r.console.run(Source::Player(id, "Ari"), "racerecord start mine")[0].contains("access denied"));
     r.console.run(Source::Console, "add_ace builtin.everyone command.racerecord allow");
     let walk = |r: &mut Course, x: f64, line: &str| {
+        let before = r.d[0].host.borrow().notifications.len();
         r.d[0].host.borrow_mut().player.as_mut().unwrap().pos = [x, 0.0, 5.0];
         r.run(12);
         r.says(0, line);
-        r.run(6);
+        r.until(line, 5, |r| r.d[0].host.borrow().notifications.len() > before);
     };
     walk(&mut r, 0.0, "racerecord start mine 1");
     walk(&mut r, 5.0, "racerecord grid");
@@ -650,9 +702,8 @@ fn broken_routes_are_skipped_and_recorded_ones_work() {
 
 /// A finish counts even if its driver doesn't wait for the results, and a game that never gets into its car (or keeps
 /// asking for a new one) doesn't hold up the others.
-#[test]
-fn a_finished_time_stays_and_nobody_blocks_the_grid() {
-    let mut r = Course::new();
+fn a_finished_time_stays_and_nobody_blocks_the_grid(l: Language) {
+    let mut r = Course::new(l);
     let homes: Vec<[f64; 3]> = (0..3).map(|i| [500.0 + 3.0 * f64::from(i), 0.0, 5.0]).collect();
     r.join("Ari", homes[0], 30.0);
     r.join("Bea", homes[1], 20.0);
@@ -673,4 +724,112 @@ fn a_finished_time_stays_and_nobody_blocks_the_grid() {
     r.until("Bea's place", 5, |r| r.d[1].host.borrow().notifications.iter().any(|l| l == "Bea finished in place 2."));
     let saved = r.ask("saved alpha");
     assert_eq!(saved[0][0]["drivers"].as_array().unwrap().len(), 2);
+}
+
+/// Other resources with faults, before and during a race: a throwing handler, a throwing client script, a dependency
+/// that isn't there. None of it reaches the race.
+fn faults_of_others_dont_stop_a_race(l: Language) {
+    let mut r = Course::new(l);
+    r.faulty = true;
+    r.resource("faulty", "server_script 's.lua'\nserver_script 's.js'\nclient_script 'c.lua'", &[
+        ("s.lua", "AddEventHandler('race:ended', function() error('lua is broken') end)\nerror('broken from the start')"),
+        ("s.js", "on('race:ended', () => { throw new Error('js is broken'); });\nlet n = 0; setTick(() => { if (n++ % 50 === 0) throw new Error('tick'); });"),
+        ("c.lua", "RegisterNetEvent('race:go', function() error('client is broken') end)"),
+    ]);
+    r.resource("league", "dependency 'street-race'\ndependency 'not-there'\nserver_script 's.lua'", &[("s.lua", "print('league runs')")]);
+    r.resource("cup", "dependency 'street-race'\nserver_script 's.lua'", &[("s.lua", "print('cup runs', #exports['street-race']:getRoutes())")]);
+    r.console.run(Source::Console, "refresh");
+    r.console.run(Source::Console, "ensure faulty");
+    let home = [500.0, 0.0, 5.0];
+    r.join("Ari", home, 30.0);
+    r.run(80);
+    r.says(0, "race alpha");
+    r.until("the start", 40, |r| r.told(0, "go") > 0);
+    let out = r.console.run(Source::Console, "ensure league").join("\n");
+    assert!(out.contains("not-there"), "{out}");
+    r.console.run(Source::Console, "ensure cup");
+    r.until("the result", 60, |r| r.told(0, "results") > 0);
+    r.until("the way home", 40, |r| r.d[0].pos() == home);
+    r.run(40);
+    r.all_home(&[home]);
+    assert!(!r.log.iter().any(|l| l.contains("league runs")), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l.contains("cup runs\t3")), "{:?}", r.log);
+    assert!(r.log.iter().any(|l| l.starts_with("[tracks] ended\t")), "the handlers after the broken ones still ran");
+    for why in ["broken from the start", "tick", "client is broken", "lua is broken", "js is broken"] {
+        assert!(r.log.iter().any(|l| l.contains(why)), "{why}: {:?}", r.log);
+    }
+    // Stopping the race takes along who needs it, and nobody else.
+    let out = r.console.run(Source::Console, "stop street-race").join("\n");
+    assert!(out.contains("cup") && !out.contains("tracks"), "{out}");
+}
+
+/// A fault inside one race ends that race, says so, and brings its drivers home. The other race goes on.
+fn a_fault_in_one_race_leaves_the_other(l: Language) {
+    let (file, code) = match l {
+        Language::Lua => ("lua/server.lua", "RegisterCommand('sabotage', function() for _, h in pairs(heats) do if h.route.id == 'alpha' then h.route.checkpoints = nil end end end)"),
+        Language::JavaScript => ("js/server.js", "RegisterCommand('sabotage', () => { for (const h of heats.values()) if (h.route.id === 'alpha') h.route.checkpoints = null; });"),
+    };
+    let mut r = Course::new(l);
+    let path = r.root.join("street-race").join(file);
+    std::fs::write(&path, std::fs::read_to_string(&path).unwrap() + "\n" + code + "\n").unwrap();
+    r.console.run(Source::Console, "restart street-race");
+    let homes = [[500.0, 0.0, 5.0], [503.0, 0.0, 5.0]];
+    r.join("Ari", homes[0], 20.0);
+    r.join("Bea", homes[1], 20.0);
+    r.run(80);
+    r.says(0, "race alpha");
+    r.says(1, "race beta");
+    r.until("both starts", 40, |r| (0..2).all(|i| r.told(i, "go") > 0));
+    r.console.run(Source::Console, "sabotage");
+    r.until("Ari's way home", 20, |r| r.d[0].pos() == homes[0] && r.d[0].cars() == 0);
+    assert!(r.log.iter().any(|l| l.contains("on alpha was stopped: ")), "{:?}", r.log);
+    assert!(r.d[0].host.borrow().notifications.iter().any(|l| l == "The race was stopped."), "{:?}", r.d[0].host.borrow().notifications);
+    assert_eq!(r.told(1, "results"), 0);
+    r.until("Bea's result", 60, |r| r.told(1, "results") > 0);
+}
+
+/// A host who switches the language keeps every result and record, in both directions.
+#[test]
+fn saved_results_outlive_a_change_of_language() {
+    let mut r = Course::new(Language::Lua);
+    r.join("Ari", [500.0, 0.0, 5.0], 40.0);
+    r.run(80);
+    let manifest = r.root.join("street-race/fxmanifest.lua");
+    for races in 1..=3 {
+        r.d[0].page.clear();
+        r.says(0, "race alpha");
+        r.until("the result", 60, |r| r.told(0, "results") > 0);
+        let saved = r.ask("saved alpha");
+        assert_eq!(saved[0].as_array().unwrap().len(), races);
+        assert_eq!(saved[1]["name"], "Ari");
+        std::fs::write(&manifest, switched(&std::fs::read_to_string(&manifest).unwrap())).unwrap();
+        r.console.run(Source::Console, "refresh");
+        r.console.run(Source::Console, "restart street-race");
+        r.run(80);
+        assert_eq!(r.ask("saved alpha"), saved);
+    }
+}
+
+/// Every test above that takes a language, once for the Lua race and once for the JavaScript one.
+macro_rules! in_both_languages {
+    ($($name:ident)*) => {
+        mod lua {
+            $(#[test] fn $name() { super::$name(super::Language::Lua) })*
+        }
+        mod javascript {
+            $(#[test] fn $name() { super::$name(super::Language::JavaScript) })*
+        }
+    };
+}
+in_both_languages! {
+    a_whole_race_from_the_marker_to_the_results
+    two_races_at_once_dont_see_each_other
+    late_leaving_and_dropped_drivers
+    a_dead_or_wrecked_driver_goes_on_from_the_last_checkpoint
+    a_shortcut_doesnt_count
+    nobody_is_left_on_the_course
+    broken_routes_are_skipped_and_recorded_ones_work
+    a_finished_time_stays_and_nobody_blocks_the_grid
+    faults_of_others_dont_stop_a_race
+    a_fault_in_one_race_leaves_the_other
 }

@@ -1,4 +1,6 @@
-# Server JavaScript race example
+# Headless checkpoint sample in JavaScript
+
+**Not a playable race.** To host one, use [street-race](../../docs/sixm/race.md).
 
 This optional server resource offers the headless receipt-based race described in
 [the scripting guide](../../docs/sixm/scripting.md#server-received-position-observations).
