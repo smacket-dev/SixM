@@ -1039,8 +1039,8 @@ impl Runtime for LuaRuntime {
         for file in resource.shared_scripts.iter().chain(resource.scripts(ScriptKind::Server)) {
             let lower = file.to_ascii_lowercase();
             let lua_file = lower.ends_with(".lua");
-            if !lua_file && !lower.ends_with(".js") { continue; }
-            let check = if lua_file { "Lua restart preflight" } else { "JavaScript restart staging" };
+            let js_file = lower.ends_with(".js");
+            let check = if lua_file { "Lua restart preflight" } else if js_file { "JavaScript restart staging" } else { "restart staging" };
             let bytes_left = budget.next_entry().map_err(|e| format!("{check}, {file}: {e}"))?;
             let text = resource.read_script(self.root(), file, bytes_left.min(sixm_lua_core::MAX_RESOURCE_FILE))
                 .map_err(|e| format!("{check}, {e}"))?;
@@ -1055,10 +1055,13 @@ impl Runtime for LuaRuntime {
                     .set_name(sixm_lua_core::chunk_name(&resource.name, file))
                     .set_mode(mlua::chunk::ChunkMode::Text).into_function()
                     .map_err(|e| format!("{check}, {file}: {e}"))?;
+            } else if js_file {
+                sixm_js::check_syntax(&text, &sixm_lua_core::chunk_name(&resource.name, file), limit)
+                    .map_err(|e| format!("{check}, {file}: {e}"))?;
             }
-            sources.push((file.clone(), text));
+            sources.push((file.clone(), text.into()));
         }
-        Ok((!sources.is_empty()).then(|| PreparedRestartSources::new(resource, sources)))
+        Ok(Some(PreparedRestartSources::new(resource, sources)))
     }
 
     fn start_prepared(&mut self, resource: &Resource, prepared: PreparedRestartSources) -> Result<(), String> {
@@ -1082,6 +1085,14 @@ impl Runtime for LuaRuntime {
 
     fn found(&mut self, names: Vec<String>) {
         self.engine.set_known_resources(names);
+    }
+
+    fn stand_ins(&mut self, provided: std::collections::BTreeMap<String, String>) {
+        self.engine.set_stand_ins(provided);
+    }
+
+    fn running_sources(&self, resource: &Resource) -> Option<PreparedRestartSources> {
+        Some(PreparedRestartSources::new(resource, self.engine.running_sources(&resource.name)?))
     }
 
     fn convar(&mut self, name: &str, value: &str) {

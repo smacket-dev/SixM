@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use crate::diag::Diagnostic;
 use crate::glob;
-use crate::manifest::{parse_manifest, Manifest, PathSpec, ScriptKind, UiPage};
+use crate::manifest::{parse_manifest, parse_plain_manifest, Manifest, PathSpec, ScriptKind, UiPage};
 use crate::{LEGACY_MANIFEST_FILE, MANIFEST_FILE, MAX_MANIFEST_BYTES};
 
 const MAX_DEPTH: usize = 32;
@@ -104,11 +104,22 @@ pub struct Discovery {
     /// Every problem found, in discovery order, then dependency problems.
     pub diagnostics: Vec<Diagnostic>,
     plan: ActivationPlan,
+    provided: BTreeMap<String, String>,
 }
 
 impl Discovery {
     pub fn get(&self, name: &str) -> Option<&Resource> {
         self.resources.iter().find(|r| r.name == name)
+    }
+
+    /// The resource that stands in for `name` (its manifest's `provide`), if no resource has that name.
+    pub fn provider(&self, name: &str) -> Option<&str> {
+        self.provided.get(name).map(String::as_str)
+    }
+
+    /// Every such name with its stand-in.
+    pub fn provided(&self) -> &BTreeMap<String, String> {
+        &self.provided
     }
 
     pub fn activation_plan(&self) -> &ActivationPlan {
@@ -223,9 +234,10 @@ fn discover_with(root: &Path, scan: &mut Scan) -> Result<Discovery, LayoutScanEr
     }
     if let Some(reason) = scan.stopped { return Err(reason); }
     check_duplicates(&mut resources, &mut diags);
-    find_borrowed(root, &mut resources, &mut diags);
+    let provided = stand_ins(&mut resources, &mut diags);
+    find_borrowed(root, &mut resources, &provided, &mut diags);
     let plan = plan(&resources, &mut diags);
-    Ok(Discovery { root: root.to_path_buf(), resources, diagnostics: diags, plan })
+    Ok(Discovery { root: root.to_path_buf(), resources, diagnostics: diags, plan, provided })
 }
 
 struct Walker<'a> {
@@ -379,7 +391,7 @@ fn load_resource(
             return Some(res);
         }
     };
-    let (manifest, found) = parse_manifest(&src);
+    let (manifest, found) = if scan.remaining.is_some() { parse_plain_manifest(&src) } else { parse_manifest(&src) };
     res.has_errors = found.iter().any(Diagnostic::is_error);
     diags.extend(found.into_iter().map(attach));
     let Some(manifest) = manifest else { return Some(res) };
@@ -445,8 +457,43 @@ fn load_resource(
     Some(res)
 }
 
+/// Which resource stands in for each name that manifests `provide` and no resource has, and dependencies on such a
+/// name turned into dependencies on that resource. With several, the first by name does it.
+fn stand_ins(resources: &mut [Resource], diags: &mut Vec<Diagnostic>) -> BTreeMap<String, String> {
+    let names: HashSet<String> = resources.iter().map(|r| r.name.clone()).collect();
+    let mut provided: BTreeMap<String, String> = BTreeMap::new();
+    let mut by_name: Vec<&Resource> = resources.iter().collect();
+    by_name.sort_by(|a, b| a.name.cmp(&b.name));
+    for r in by_name {
+        for name in r.manifest.iter().filter(|_| !r.has_errors).flat_map(|m| &m.provides) {
+            let why = if names.contains(name) {
+                format!("provides `{name}`, but there is a resource of that name, which is used")
+            } else if let Some(other) = provided.get(name) {
+                format!("provides `{name}`, but {other} does already")
+            } else {
+                provided.insert(name.clone(), r.name.clone());
+                continue;
+            };
+            diags.push(Diagnostic::warning(why).for_resource(&r.name).in_file(r.path.join(MANIFEST_FILE)));
+        }
+    }
+    for r in resources {
+        let Some(m) = &mut r.manifest else { continue };
+        let mut needs: Vec<String> = Vec::new();
+        for d in std::mem::take(&mut m.dependencies) {
+            let d = provided.get(&d).cloned().unwrap_or(d);
+            // A resource that needs what it provides itself has it.
+            if !needs.contains(&d) && (d != r.name || !m.provides.iter().any(|p| provided.get(p) == Some(&r.name))) {
+                needs.push(d);
+            }
+        }
+        m.dependencies = needs;
+    }
+    provided
+}
+
 /// Finds the scripts resources take from each other (`@resource/file.lua`).
-fn find_borrowed(root: &Path, resources: &mut [Resource], diags: &mut Vec<Diagnostic>) {
+fn find_borrowed(root: &Path, resources: &mut [Resource], provided: &BTreeMap<String, String>, diags: &mut Vec<Diagnostic>) {
     let folders: HashMap<String, PathBuf> = resources.iter().map(|r| (r.name.clone(), r.path.clone())).collect();
     for r in resources {
         let Some(m) = &r.manifest else { continue };
@@ -456,7 +503,7 @@ fn find_borrowed(root: &Path, resources: &mut [Resource], diags: &mut Vec<Diagno
             if r.borrowed.contains_key(&spec.pattern) {
                 continue;
             }
-            let why = match folders.get(other) {
+            let why = match folders.get(provided.get(other).map_or(other, String::as_str)) {
                 None => format!("`{}`: there is no resource `{other}`", spec.pattern),
                 Some(dir) => match crate::files::resolve_existing(&root.join(dir), file) {
                     Ok(Some(at)) if at.is_file() => {

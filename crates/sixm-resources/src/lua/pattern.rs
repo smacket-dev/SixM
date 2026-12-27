@@ -12,7 +12,8 @@ use std::time::Instant;
 
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
-use crate::BUDGET_ERROR;
+/// What a match that runs past the deadline raises.
+const BUDGET_ERROR: &str = "script ran past its time budget and was stopped (Wait in long loops)";
 
 /// Captures in one pattern, as in Lua.
 const MAX_CAPTURES: usize = 32;
@@ -21,7 +22,7 @@ const MAX_DEPTH: u32 = 200;
 /// Matching steps between two deadline checks.
 const CHECK_EVERY: u32 = 4096;
 
-type Deadline = Rc<Cell<Option<Instant>>>;
+pub type Deadline = Rc<Cell<Option<Instant>>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Len {
@@ -567,7 +568,7 @@ fn gmatch(lua: &Lua, deadline: &Deadline, args: (mlua::LuaString, mlua::LuaStrin
 }
 
 /// Replaces `string.find`, `string.match`, `string.gmatch` and `string.gsub` in `string`.
-pub(crate) fn install(lua: &Lua, string: &Table, deadline: Deadline, max_memory: Rc<Cell<usize>>) -> mlua::Result<()> {
+pub fn install(lua: &Lua, string: &Table, deadline: Deadline, max_memory: Rc<Cell<usize>>) -> mlua::Result<()> {
     let d = deadline.clone();
     string.raw_set("find", lua.create_function(move |lua, a| find_aux(lua, &d, a, true))?)?;
     let d = deadline.clone();

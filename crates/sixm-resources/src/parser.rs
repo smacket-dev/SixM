@@ -11,7 +11,7 @@
 //! ```
 //!
 //! Values are strings, numbers, booleans, `nil` and tables of values. Anything that needs
-//! a Lua runtime is refused.
+//! Lua to run is refused here; `crate::lua` runs those manifests.
 
 use crate::diag::Diagnostic;
 use crate::lexer::{tokenize, Tok, Token};
@@ -47,7 +47,7 @@ const LUA_KEYWORDS: &[&str] = &[
     "local", "not", "or", "repeat", "return", "then", "until", "while",
 ];
 
-const NO_RUNTIME: &str = "SixM reads manifests declaratively and has no Lua runtime yet";
+const NO_RUNTIME: &str = "this check reads plain directives and runs no Lua";
 
 pub fn parse_directives(src: &str) -> Result<Vec<Directive>, Diagnostic> {
     let toks = tokenize(src)?;
@@ -85,7 +85,7 @@ pub fn parse_directives(src: &str) -> Result<Vec<Directive>, Diagnostic> {
 
 /// Deepest table nesting a manifest may use. Parsing, JSON output and dropping a value all
 /// recurse per level, so an unbounded `{{{{...` could overflow the stack.
-const MAX_TABLE_DEPTH: usize = 32;
+pub(crate) const MAX_TABLE_DEPTH: usize = 32;
 
 struct Parser {
     toks: Vec<Token>,

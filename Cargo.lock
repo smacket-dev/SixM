@@ -1849,6 +1849,10 @@ dependencies = [
 [[package]]
 name = "sixm-resources"
 version = "0.0.92"
+dependencies = [
+ "memchr",
+ "mlua",
+]
 
 [[package]]
 name = "sixm-voice"

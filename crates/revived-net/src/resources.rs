@@ -27,6 +27,8 @@ pub enum ResourceAction {
         files: Vec<(String, Vec<u8>)>,
         /// The manifest's `export` lines.
         exports: Vec<String>,
+        /// The manifest's `provide` lines: other names it answers to.
+        provides: Vec<String>,
     },
     /// Stop resource `name` and drop all it made.
     Stop { name: String },
@@ -251,7 +253,7 @@ impl ClientResources {
             let mut used: Vec<Digest> = list.files.iter().map(|f| f.digest).collect();
             used.push(p.list);
             self.started.push((p.name.clone(), used));
-            out.push(ResourceAction::Start { name: p.name, files, exports: list.exports });
+            out.push(ResourceAction::Start { name: p.name, files, exports: list.exports, provides: list.provides });
         }
         self.forget_unused();
     }
@@ -321,7 +323,7 @@ mod tests {
         assert_eq!(c.announced().collect::<Vec<_>>(), ["a"]);
         assert!(feed(&mut c, &list).is_empty() && feed(&mut c, &files[0].1).is_empty());
         assert_eq!((c.waiting(), c.started()), (vec!["a"], vec![]));
-        assert_eq!(c.hold(false), vec![ResourceAction::Start { name: "a".into(), files, exports: vec![] }]);
+        assert_eq!(c.hold(false), vec![ResourceAction::Start { name: "a".into(), files, exports: vec![], provides: vec![] }]);
         assert!(c.hold(true).is_empty() && c.hold(false).is_empty());
         // A stop isn't held.
         c.hold(true);
@@ -345,7 +347,7 @@ mod tests {
         assert_eq!(wanted(&mut c).len(), 2);
         assert!(feed(&mut c, &afiles[0].1).is_empty());
         let out = feed(&mut c, &afiles[1].1);
-        assert_eq!(out, vec![ResourceAction::Start { name: "a".into(), files: afiles, exports: vec![] }, ResourceAction::Start { name: "b".into(), files: bfiles, exports: vec![] }]);
+        assert_eq!(out, vec![ResourceAction::Start { name: "a".into(), files: afiles, exports: vec![], provides: vec![] }, ResourceAction::Start { name: "b".into(), files: bfiles, exports: vec![], provides: vec![] }]);
         assert_eq!(c.started(), vec!["a", "b"]);
         // A stop, a restart (announced again), and a new session stopping everything.
         assert_eq!(c.on_link_event(&LinkEvent::Event(Event::ResourceStop { name: "b".into() })), vec![ResourceAction::Stop { name: "b".into() }]);
@@ -384,7 +386,7 @@ mod tests {
             assert!(c.on_link_event(&LinkEvent::Event(ev)).is_empty());
         }
         let out = feed(&mut c, &okfiles[0].1);
-        assert_eq!(out, vec![ResourceAction::Start { name: "ok".into(), files: okfiles, exports: vec![] }]);
+        assert_eq!(out, vec![ResourceAction::Start { name: "ok".into(), files: okfiles, exports: vec![], provides: vec![] }]);
     }
 
     #[test]
@@ -401,7 +403,7 @@ mod tests {
         // A fresh client (a restarted game) finds both blobs in the folder.
         let mut c = ClientResources::with_cache(dir.clone());
         let out = c.on_link_event(&LinkEvent::Event(a));
-        assert_eq!(out, vec![ResourceAction::Start { name: "a".into(), files: afiles, exports: vec![] }]);
+        assert_eq!(out, vec![ResourceAction::Start { name: "a".into(), files: afiles, exports: vec![], provides: vec![] }]);
         assert!(wanted(&mut c).is_empty());
         assert_eq!(c.stats.from_cache, 2);
         let _ = std::fs::remove_dir_all(&dir);

@@ -6,10 +6,9 @@
 //! and [introduction to resources](https://docs.fivem.net/docs/scripting-manual/introduction/introduction-to-resources/)
 //! describe them. It was written from those pages only.
 //!
-//! There is no Lua runtime yet. Manifests are read by a restricted, declarative parser
-//! that accepts directive calls with string, number, boolean and table literals, such as
-//! `client_scripts { 'a.lua', 'b.lua' }`. Anything that needs Lua to run (variables,
-//! `local`, functions, conditions, concatenation) is refused with a clear error.
+//! Plain manifests, such as `client_scripts { 'a.lua', 'b.lua' }`, are read as they stand. One with
+//! variables, conditions, loops or functions runs as Lua in a sandbox without files, network or
+//! clock and with limits on time, memory and what it may list ([`lua`]).
 //!
 //! Everything is checked before a resource may be activated: missing `fx_version` or
 //! `game`, unsupported directives, paths that leave the resource folder, missing files,
@@ -41,15 +40,17 @@ mod discover;
 pub mod files;
 mod glob;
 mod lexer;
+#[cfg(feature = "lua")]
+pub mod lua;
 mod manager;
 mod manifest;
 mod parser;
 
 pub use diag::{Diagnostic, Severity};
 pub use discover::{discover, discover_host_layout, ActivationPlan, Blocked, Discovery, LayoutScanError, Resource};
-pub use manager::{CfgProblem, Command, CommandError, Event, Manager, NoRuntime, Outcome, PreparedRestartSources, RestartPreview, RestartSourceBudget, Runtime};
+pub use manager::{CfgProblem, Command, CommandError, Event, Manager, NoRuntime, Outcome, PreparedRestartSources, RestartPreview, RestartSourceBudget, Runtime, Source};
 pub use manifest::{
-    parse_manifest, FxVersion, Game, Manifest, MetadataEntry, PathSpec, ScriptKind, UiPage,
+    parse_manifest, parse_plain_manifest, FxVersion, Game, Manifest, MetadataEntry, PathSpec, ScriptKind, UiPage,
 };
 pub use parser::{Directive, Table, Value};
 
