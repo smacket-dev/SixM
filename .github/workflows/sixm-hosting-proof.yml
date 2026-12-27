@@ -261,7 +261,7 @@ jobs:
         shell: bash
     env:
       SHA: ${{ needs.bot.outputs.sha }}
-      MINUTES: ${{ inputs.load_minutes || '52076338808' }}
+      MINUTES: ${{ inputs.load_minutes }}
     steps:
       - name: "${{ matrix.load.name }}: ${{ matrix.load.args }}"
         run: |
