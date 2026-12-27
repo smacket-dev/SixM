@@ -258,6 +258,9 @@ impl Server {
             return true;
         }
         o.enqueue(order, resource, place);
+        if let PlayerOrder::Warp { net, .. } = order {
+            self.ask_for(id, net, now_us); // SixM: ahead of the order
+        }
         self.orders_hold(id);
         true
     }

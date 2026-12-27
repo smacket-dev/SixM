@@ -216,9 +216,9 @@ fn a_firefight_does_not_hold_up_other_events() {
     }
 }
 
-/// With `scoped_sync`, an entity far from a player is sent to it once a second instead of on every write.
+/// With `scoped_sync`, an entity far from a player isn't sent to it, unless it is the player's own.
 #[test]
-fn far_entities_are_sent_now_and_then() {
+fn far_entities_are_not_sent() {
     let mut w = World::new(Config { scoped_sync: true, ..Config::default() });
     for name in ["owner", "near", "far"] {
         w.add(cfg(name, ""));
@@ -253,32 +253,21 @@ fn far_entities_are_sent_now_and_then() {
         w.clients[i].events.iter().filter_map(|e| match e { LinkEvent::Entities { writes, .. } => Some(writes.iter().map(|w| w.pos[0])), _ => None }).flatten().collect()
     };
     assert!((60..=61).contains(&got(&w, 1).len()), "every write, and maybe once more where it came to rest");
-    assert!((3..=5).contains(&got(&w, 2).len()), "{:?}", got(&w, 2));
-    assert_eq!(got(&w, 2).last(), Some(&59.0), "it ends where the entity is");
-    // A script moves it far from its owner (and from everyone, so it stays theirs): the owner hears of that at once, or it would write the old place back.
+    assert!(got(&w, 2).is_empty(), "nothing for whoever is far");
+    // A script moves it far from its owner: the owner hears of that at once, or it would write the old place back.
     w.clients.iter_mut().for_each(|c| c.events.clear());
     assert!(w.server.move_entity_in(0, net, Some([2000.0, 0.0, 10.0]), None, w.now));
     (0..2).for_each(|_| w.step(state));
     assert_eq!(got(&w, 0), [2000.0]);
-    // It drives on, and its owner changes before the far player was told: the last place comes with the new owner.
-    w.clients.iter_mut().for_each(|c| c.events.clear());
-    (0..41).for_each(|_| w.step(state));
-    let write = EntityWrite { net, epoch, pos: [70.0, 0.0, 10.0], rot: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
-    let a = w.clients[0].addr;
-    for q in w.clients[0].link.send_entities(&[write], w.now) {
-        w.put(None, a, q);
-    }
-    (0..2).for_each(|_| w.step(state));
-    w.clients.iter_mut().for_each(|c| c.events.clear());
+    // Given to the far player, it comes to that player as it is now.
     let far = id_of(&w.clients[2]);
     assert!(w.server.set_entity_owner(net, far));
     (0..3).for_each(|_| w.step(state));
-    let new = w.clients[2].events.iter().find_map(|e| match e {
-        LinkEvent::Event(Event::NetOwner { net: n, owner, epoch }) if *n == net && *owner == far => Some(*epoch),
+    let told = w.clients[2].events.iter().find_map(|e| match e {
+        LinkEvent::Event(Event::NetSpawn { net: n, owner, pos, .. }) if *n == net => Some((*owner, pos[0])),
         _ => None,
     });
-    let told = w.clients[2].events.iter().find_map(|e| match e { LinkEvent::Entities { writes, .. } => Some(writes[0]), _ => None });
-    assert_eq!(told.map(|w| (Some(w.epoch), w.pos[0])), Some((new, 70.0)));
+    assert_eq!(told, Some((far, 2000.0)));
 }
 
 /// The smallest `movement_rate` with a crowd of cars: the nearest alone overdraw it, and everyone still gets a turn.

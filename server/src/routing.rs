@@ -472,6 +472,11 @@ impl Server {
         Ok(new)
     }
 
+    /// A server script's animation, scenario or attachment on an entity or player of `bucket`. False: refused.
+    pub fn script_anim(&mut self, bucket: u8, ev: Event, now_us: u64) -> bool {
+        self.world(bucket).is_some() && self.world_mut(bucket).anim_from_script(ev, now_us)
+    }
+
     /// SixM v0.2 (protocol 11): a script sets vehicle `net`'s class state in `bucket` ([`netid::Registry::set_vehicle`]).
     pub fn set_vehicle_in(&mut self, bucket: u8, net: NetId, info: netid::VehicleInfo) -> bool {
         self.world(bucket).is_some() && self.world_mut(bucket).set_vehicle_info(net, info)
@@ -604,7 +609,7 @@ impl Server {
     /// Takes player `id` out of this world without a Leave in the log (it stays on the server).
     fn detach_player(&mut self, id: u8, now_us: u64) -> Option<(Player, Vec<(String, statebag::Entry)>)> {
         // Everything the player knows of this world goes, as if the world had emptied.
-        let entities: Vec<NetId> = self.net.entities().map(|e| e.id).collect();
+        let entities: Vec<NetId> = self.known_entities(id).unwrap_or_else(|| self.net.entities().map(|e| e.id).collect());
         // SixM v0.3 (protocol 9): nobody here keeps its voice, and it keeps none of this world's.
         self.voice_end_speaker(id);
         self.voice_end_listener(id);
@@ -626,8 +631,10 @@ impl Server {
         self.tell_sources(&changed);
         p.anims_carry = self.anim_take_player(id, now_us); // SixM v0.2 (protocol 13)
         let places: Vec<(u8, Option<[f64; 3]>)> = self.players.values().map(|o| (o.id, o.state.map(|(_, s)| s.pos))).collect();
+        self.release_unwatched(id); // SixM
         let changes = self.net.player_left(id, &places, now_us);
         self.net_changes(&changes);
+        p.forget_entities();
         p.backlog.clear(); // about this world, and not sent yet
         p.pvp_known.clear();
         p.orders_leave(); // SixM v0.4 (protocol 31): before the NetDeletes, and the next world's NetSpawns
@@ -690,8 +697,7 @@ impl Server {
         self.stance_bring(id); // SixM v0.2 (protocol 24)
         self.wanted_joiner(id); // SixM v0.2 (protocol 17): this bucket's wanted rules; its level, capped here
         self.bring_bag(BagId::Player(id), bag);
-        let adopted = self.net.adopt_orphans(id);
-        self.net_changes(&adopted);
+        self.adopt_orphans(id);
         self.pvp.join(&name, now_us);
         self.anim_bring_player(id, carried, now_us); // SixM v0.2 (protocol 13): its ped's animation and props
     }

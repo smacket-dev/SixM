@@ -456,13 +456,13 @@ impl Registry {
 
     /// SixM v0.2: up to `most` entities at rest after slot `after`, for `player` to hear of again: a write can get
     /// lost, and a joiner never got the last one (its spawn names no heading). Returns the writes and the slot to go on after.
-    pub fn refresh(&self, player: u8, after: u16, most: usize, now_us: u64, near: impl Fn([f64; 3]) -> bool) -> (Vec<EntityWrite>, u16) {
+    pub fn refresh(&self, player: u8, after: u16, most: usize, now_us: u64, tell: impl Fn(NetId) -> bool) -> (Vec<EntityWrite>, u16) {
         let mut out = Vec::new();
         for (index, e) in self.live.range(after.saturating_add(1)..) {
             let Some((at, w)) = e.state else { continue };
             // Its owner knows better, unless it has never written.
-            let tell = e.owner != player || e.placed || w.epoch != e.epoch;
-            if tell && now_us.saturating_sub(at) >= REFRESH_AFTER_US && near(e.pos) {
+            let news = e.owner != player || e.placed || w.epoch != e.epoch;
+            if news && now_us.saturating_sub(at) >= REFRESH_AFTER_US && tell(e.id) {
                 out.push(EntityWrite { epoch: e.epoch, vel: [0.0; 3], ..w });
                 if out.len() >= most {
                     return (out, *index);
@@ -681,13 +681,13 @@ mod tests {
             r.write(1, &EntityWrite { vel: [3.0; 3], ..w(*n, 1, i as f64) }, 0).unwrap();
         }
         r.write(1, &w(all[1], 1, 50.0), 1_900_000).unwrap();
-        let everywhere = |_: [f64; 3]| true;
+        let everywhere = |_: NetId| true;
         let (first, next) = r.refresh(2, 0, 2, 2_000_000, everywhere);
         assert_eq!(first.iter().map(|w| (w.pos[0], w.vel)).collect::<Vec<_>>(), [(0.0, [0.0; 3]), (2.0, [0.0; 3])], "not the one on the move");
         let (rest, next) = r.refresh(2, next, 2, 2_000_000, everywhere);
         assert_eq!((rest.len(), rest[0].pos[0], next), (1, 3.0, 0), "nor the one nobody has placed; then from the start");
         assert!(r.refresh(1, 0, 9, 2_000_000, everywhere).0.is_empty(), "its owner knows");
-        assert_eq!(r.refresh(2, 0, 9, 2_000_000, |p| p[0] > 2.5).0.len(), 1);
+        assert_eq!(r.refresh(2, 0, 9, 2_000_000, |n| n == all[3]).0.len(), 1);
         // What another player, or a script, last wrote is news to a new owner.
         r.set_owner(all[0], 2);
         assert_eq!(r.refresh(2, 0, 1, 2_000_000, everywhere).0[0].epoch, 2);

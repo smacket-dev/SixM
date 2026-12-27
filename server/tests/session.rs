@@ -1469,6 +1469,8 @@ mod full;
 #[path = "session/entity_sync.rs"]
 mod entity_sync;
 
+#[path = "session/entity_scope.rs"]
+mod entity_scope; // SixM: network entities and their state only for players in scope
 #[path = "session/rejoin.rs"]
 mod rejoin; // SixM: players coming back by themselves
 

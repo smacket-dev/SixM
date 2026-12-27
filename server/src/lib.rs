@@ -37,6 +37,7 @@ pub mod pvp;
 pub mod record;
 pub mod rcon; // SixM: the remote console, off by default
 pub mod restart; // SixM v0.6: scheduled restarts with warnings
+mod entity_scope; // SixM: network entities only for players in scope
 mod scope; // SixM: per-recipient replication
 mod snapshot;
 pub mod routing; // SixM: isolated worlds on one endpoint
@@ -101,8 +102,6 @@ const MAX_PENDING: usize = 2 * revived_net::proto::MAX_PLAYERS as usize;
 /// hundred players can't hold up everything else that player should hear.
 const SHOT_BEHIND: usize = revived_net::proto::MAX_RELIABLE_IN_FLIGHT;
 const SHOT_NEAR_M: f64 = 60.0;
-/// SixM v0.3: with `scoped_sync`, network entities out of a player's interest radius are sent to it this often.
-const FAR_ENTITIES_EVERY_US: u64 = 1_000_000;
 /// SixM v0.2: entities at rest a player is told of again each time ([`netid::Registry::refresh`]): one packet's worth
 /// a second, and more, more often, for the first [`REFRESH_QUICK_ROUNDS`] in a world, when it has heard of none.
 const REFRESH_EVERY_US: u64 = 250_000;
@@ -151,8 +150,8 @@ struct Player {
     scope: scope::Scope, // SixM: lifetime of this connection
     movement: snapshot::Budget, // SixM v0.3
     ambient_budget: snapshot::Budget,
-    /// SixM v0.3: network entities outside its interest radius that moved since it was last told.
-    far_entities: std::collections::BTreeSet<NetId>,
+    /// SixM: the network entities in its scope, with `scoped_sync`; `None`: it is told of all (entity_scope.rs).
+    entities: Option<entity_scope::EntityScope>,
     /// SixM v0.2: the slot its entity refresh goes on after, and rounds so far.
     refresh: (u16, u8),
     id: u8,
@@ -379,7 +378,9 @@ pub struct Server {
     last_clock_us: u64,
     /// A137: when PvP states were last checked.
     last_pvp_us: u64,
-    last_far_us: u64,
+    /// SixM: which players' entity scopes are due, and the clock of the last tick (entity_scope.rs).
+    scope_round: u8,
+    entity_clock_us: u64,
     /// SixM v0.2: when entities at rest were last repeated, and far owners looked for.
     last_refresh_us: u64,
     refresh_round: u8,
@@ -568,7 +569,8 @@ impl Server {
             auth_refused: VecDeque::new(),
             last_clock_us: 0,
             last_pvp_us: 0,
-            last_far_us: 0,
+            scope_round: 0,
+            entity_clock_us: 0,
             last_refresh_us: 0,
             refresh_round: 0,
             started_us: 0,
@@ -1192,7 +1194,12 @@ impl Server {
                 Event::Latent { id: event, part, data } => self.latent_part(id, event, part, data, now_us),
                 Event::ResourceWant { digests } => self.resource_want(id, digests),
                 // SixM v0.2 (protocol 11): a vehicle's owner reports its class, landing gear, rotors, anchor or train.
-                Event::NetVehicle { net, epoch, class, ext, engine } => {
+                Event::NetVehicle { net, epoch, class, ext, mut engine } => {
+                    // SixM: it can't name an engine out of its scope, so "none" doesn't uncouple that one.
+                    let coupled = self.net.get(net).and_then(|e| e.vehicle).map_or(NetId::NONE, |v| v.engine);
+                    if engine.is_none() && self.players.get(&id).is_some_and(|p| !p.knows(coupled)) {
+                        engine = coupled;
+                    }
                     if self.net.set_vehicle(id, net, epoch, netid::VehicleInfo { class, ext, engine }).is_err() {
                         self.dropped_events += 1;
                     }
@@ -1212,7 +1219,10 @@ impl Server {
     /// with the request number so it can bind its local entity.
     fn announce_spawn(&mut self, net: NetId, creator: Option<(u8, u16)>) {
         let Some(ev) = self.spawn_event(net) else { return };
-        for p in self.players.values_mut() {
+        let Some((owner, pos)) = self.net.get(net).map(|e| (e.owner, e.pos)) else { return };
+        let hear: Vec<u8> = self.players.values().filter(|p| p.id == owner || self.enters(p, pos)).map(|p| p.id).collect();
+        for p in self.players.values_mut().filter(|p| hear.contains(&p.id)) {
+            p.learns(net);
             let mut ev = ev.clone();
             if let (Event::NetSpawn { req, .. }, Some((c, r))) = (&mut ev, creator) {
                 if p.id == c {
@@ -1231,12 +1241,24 @@ impl Server {
     /// SixM v0.2: every live entity, for a joiner's (or restarted session's) backlog. SixM v0.2 (protocol 11):
     /// each vehicle's class state follows its spawn; engines go before their carriages, so a joiner never
     /// hears of a carriage linked to an engine it hasn't seen yet.
+    /// SixM: nothing with `scoped_sync`: it hears of what is near once it says where it is (entity_scope.rs).
     fn net_backlog(&self) -> Vec<Event> {
+        if self.cfg.scoped_sync {
+            return Vec::new();
+        }
         let mut out: Vec<Event> = self.net.entities().filter_map(|e| self.spawn_event(e.id)).collect();
         let mut vehicles: Vec<_> = self.net.entities().filter_map(|e| e.vehicle.map(|v| (e.id, e.epoch, v))).collect();
         vehicles.sort_by_key(|(_, _, v)| !v.engine.is_none());
         out.extend(vehicles.into_iter().map(|(net, epoch, v)| vehicle_event(net, epoch, v)));
         out
+    }
+
+    /// SixM v0.2: a player who arrived gets what nobody has. SixM: with `scoped_sync` only once it is near.
+    fn adopt_orphans(&mut self, id: u8) {
+        if !self.cfg.scoped_sync {
+            let adopted = self.net.adopt_orphans(id);
+            self.net_changes(&adopted);
+        }
     }
 
     /// SixM v0.2 (protocol 11): a script names or changes vehicle `net`'s class state (`CreateVehicleServerSetter`'s
@@ -1249,13 +1271,8 @@ impl Server {
     /// brought up to date (or dropped) first, so nobody learns an entity under a stale owner or epoch.
     fn net_changes(&mut self, changes: &[netid::Change]) {
         for c in changes {
-            // SixM v0.3: a new owner goes on from where the entity is, so nobody waits for that.
-            if let netid::Change::Owner { net, .. } = c {
-                if self.players.values().any(|p| p.far_entities.contains(net)) {
-                    self.last_far_us = 0;
-                }
-            }
-            for p in self.players.values_mut() {
+            let (netid::Change::Owner { net, .. } | netid::Change::Deleted { net }) = *c;
+            for p in self.players.values_mut().filter(|p| p.knows(net)) {
                 let mut pending = false;
                 match *c {
                     netid::Change::Owner { net, owner, epoch } => {
@@ -1271,14 +1288,15 @@ impl Server {
                         }
                     }
                     netid::Change::Deleted { net } => {
-                        p.backlog.retain(|ev| match ev {
-                            Event::NetSpawn { net: n, .. } | Event::NetVehicle { net: n, .. } => *n != net,
-                            Event::StateSet { bag, .. } => *bag != BagId::Entity(net), // SixM v0.2: its bag goes with it
-                            _ => !anims::about(ev, |e| e == revived_net::proto::EntityRef::Net(net)),
-                        });
+                        p.drop_pending(net); // SixM v0.2: its bag goes with it
+                        p.unlearns(net);
                         p.conn.send_event(Event::NetDelete { net });
                     }
                 }
+            }
+            // SixM: a new owner needs it, wherever it is.
+            if let netid::Change::Owner { net, owner, .. } = *c {
+                self.stream_in(owner, net);
             }
             // SixM v0.2: an entity's state bag is removed with its id.
             if let netid::Change::Deleted { net } = *c {
@@ -1290,7 +1308,7 @@ impl Server {
 
     /// SixM v0.2: state bag events for a joiner's (or restarted session's) backlog, after its NetSpawns.
     fn state_backlog(&self) -> Vec<Event> {
-        self.state.replay().into_iter().map(|(bag, key, rev, value)| Event::StateSet { bag, key, rev, value: Some(value) }).collect()
+        self.state.replay(!self.cfg.scoped_sync).into_iter().map(|(bag, key, rev, value)| Event::StateSet { bag, key, rev, value: Some(value) }).collect()
     }
 
     /// SixM v0.2: does `bag` exist in this world now?
@@ -1304,7 +1322,8 @@ impl Server {
 
     /// SixM v0.2: sends an accepted change to everyone in this world.
     fn publish_state(&mut self, bag: BagId, key: &str, rev: u64, value: Option<Value>) {
-        for p in self.players.values_mut() {
+        let to = |p: &Player| if let BagId::Entity(net) = bag { p.knows(net) } else { true }; // SixM: in scope
+        for p in self.players.values_mut().filter(|p| to(p)) {
             p.send_state(Event::StateSet { bag, key: key.to_owned(), rev, value: value.clone() });
         }
     }
@@ -1386,8 +1405,12 @@ impl Server {
     /// in the world when its owner leaves ([`netid::Orphan::Keep`]).
     pub fn create_entity(&mut self, kind: u8, model: u32, pos: [f64; 3], now_us: u64) -> Result<NetId, u8> {
         let net = self.net.create(0, kind, model, pos, netid::Orphan::Keep, now_us)?;
-        let d = |p: &Player| p.state.map_or(f64::INFINITY, |(_, s)| combat::dist(s.pos, pos));
-        let owner = self.players.values().min_by(|a, b| d(a).total_cmp(&d(b)).then(a.id.cmp(&b.id))).map(|p| p.id);
+        let owner = if self.cfg.scoped_sync {
+            self.nearest_in_scope(pos, 0) // SixM: else nobody's until someone comes near
+        } else {
+            let d = |p: &Player| p.state.map_or(f64::INFINITY, |(_, s)| combat::dist(s.pos, pos));
+            self.players.values().min_by(|a, b| d(a).total_cmp(&d(b)).then(a.id.cmp(&b.id))).map(|p| p.id)
+        };
         if let Some(owner) = owner {
             self.net.set_owner(net, owner);
         }
@@ -1682,6 +1705,7 @@ impl Server {
                     // as if it had left (it gets them back through its backlog, owned by whoever has them).
                     let places: Vec<(u8, Option<[f64; 3]>)> =
                         self.players.values().filter(|p| p.id != id).map(|p| (p.id, p.state.map(|(_, s)| s.pos))).collect();
+                    self.release_unwatched(id); // SixM
                     let changes = self.net.player_left(id, &places, now_us);
                     self.net_changes(&changes);
                     self.stance_restarted(id); // SixM v0.2 (protocol 24)
@@ -1709,7 +1733,7 @@ impl Server {
                     pl.backlog = backlog;
                     pl.pvp_known.clear();
                     pl.scope = Default::default(); // SixM: new receiver has no prior samples
-                    pl.far_entities.clear();
+                    pl.forget_entities();
                     pl.refresh = (0, 0);
                     // SixM v0.2 (protocol 7): the new session's game starts its health revisions over; give it ours.
                     pl.fighter.rev = 0;
@@ -1719,8 +1743,7 @@ impl Server {
                     pl.settling = Settling::Sending;
                     pl.bulk_broken = 0;
                     self.script_session_reset(id); // SixM v0.4: a half-sent script event died with the old session
-                    let adopted = self.net.adopt_orphans(id);
-                    self.net_changes(&adopted);
+                    self.adopt_orphans(id);
                     self.health_roster(id);
                     self.effects_restarted(id); // SixM v0.2 (protocol 18)
                     self.back_restarted(id); // SixM v0.2 (protocol 25): its game says again what it carries
@@ -1821,7 +1844,7 @@ impl Server {
         backlog.extend(self.anim_backlog(now_us)); // SixM v0.2 (protocol 13): animations and attachments
         backlog.extend(self.pickup_backlog()); // SixM v0.2 (protocol 26)
         self.broadcast(Event::Join { id, name: name.clone() }, None);
-        self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), movement: Default::default(), ambient_budget: Default::default(), far_entities: Default::default(), refresh: (0, 0), // SixM: fresh scope
+        self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), movement: Default::default(), ambient_budget: Default::default(), entities: self.cfg.scoped_sync.then(Default::default), refresh: (0, 0), // SixM: fresh scope
             id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, game_host: game_host.clone(), pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), state_write_bytes: combat::Bucket::new(statebag::WRITE_BYTE_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), settling: Settling::Sending, latent_turn: false, bulk_broken: 0,
             key, auth_nonce, identifiers: identifiers.clone(), placed: false, chat_muted: false,
             fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), stance: Default::default(), sounds: combat::Bucket::new(sound::SOUND_BURST), carried: Vec::new(), confiscated: Vec::new(), back: Vec::new(), loadout_reported: false, backs: combat::Bucket::new(carry::BACK_BURST), flying: None, controls: None, took_off_us: None, orders: Default::default() });
@@ -1832,8 +1855,7 @@ impl Server {
         self.health_roster(id); // SixM v0.2 (protocol 7)
         self.effects_roster(id); // SixM v0.2 (protocol 18): fires burning, looped effects playing
         self.wanted_joiner(id); // SixM v0.2 (protocol 17): the bucket's wanted rules, who is wanted here
-        let adopted = self.net.adopt_orphans(id);
-        self.net_changes(&adopted);
+        self.adopt_orphans(id);
         self.pvp.join(&name, now_us);
         self.log.push(LogLine::Joined { id, name, addr: from, identifiers, temp: Some(temp), game_host });
         out.push(self.welcome(id, now_us));
@@ -2068,6 +2090,7 @@ impl Server {
             self.anim_player_left(id); // SixM v0.2 (protocol 13): its props and what hung on it
             // SixM v0.2: its entities migrate to the nearest player or are cleaned up.
             let places: Vec<(u8, Option<[f64; 3]>)> = self.players.values().map(|p| (p.id, p.state.map(|(_, s)| s.pos))).collect();
+            self.release_unwatched(id); // SixM
             let changes = self.net.player_left(id, &places, now_us);
             self.net_changes(&changes);
             true
@@ -2206,22 +2229,13 @@ impl Server {
         }
         // SixM v0.2 (protocol 15): networked sounds follow what they're on; hearers come and go with range.
         self.sounds_tick(now_us);
-        // SixM v0.2: accepted owner writes since the last tick, to everyone but their owner.
+        self.entity_scope_tick(now_us); // SixM: before what is only for those in scope
+        // SixM v0.2: accepted owner writes since the last tick, to everyone but their owner. SixM: in scope.
         let writes = self.net.take_dirty();
         if !writes.is_empty() {
             for p in self.players.values_mut() {
-                let own = p.state.as_ref().filter(|_| self.cfg.scoped_sync).map(|(_, s)| s.pos);
-                let mut mine = Vec::new();
-                for (from, w) in writes.iter().filter(|(o, _)| *o != p.id) {
-                    // The owner must hear of a script's move at once, or it writes the old place back.
-                    let to_owner = *from == 0 && self.net.get(w.net).is_some_and(|e| e.owner == p.id);
-                    if to_owner || own.is_none_or(|own| self.cfg.streaming.interest().in_focus(true, own, w.pos)) {
-                        p.far_entities.remove(&w.net);
-                        mine.push(*w);
-                    } else {
-                        p.far_entities.insert(w.net); // SixM v0.3
-                    }
-                }
+                // The owner must hear of a script's move at once, or it writes the old place back.
+                let mine: Vec<EntityWrite> = writes.iter().filter(|(from, w)| *from != p.id && p.knows(w.net)).map(|(_, w)| *w).collect();
                 for chunk in mine.chunks(MAX_WRITES_PER_MSG) {
                     out.push((p.conn.build(Message::Entities { time_us: now_us, writes: chunk.to_vec() }), p.addr));
                 }
@@ -2234,35 +2248,14 @@ impl Server {
                 out.push((p.conn.build(Message::Entities { time_us: now_us, writes: chunk.to_vec() }), p.addr));
             }
         }
-        // SixM v0.3: what moved out of a player's interest radius, now and then, where it is by now.
-        if now_us.saturating_sub(self.last_far_us) >= FAR_ENTITIES_EVERY_US {
-            self.last_far_us = now_us;
-            for p in self.players.values_mut().filter(|p| !p.far_entities.is_empty()) {
-                let id = p.id;
-                let far: Vec<EntityWrite> = std::mem::take(&mut p.far_entities)
-                    .into_iter()
-                    .filter_map(|n| {
-                        let e = self.net.get(n)?;
-                        // Under today's epoch, or receivers refuse it. An owner that has written since needs none.
-                        let w = e.state.map(|(_, w)| w).filter(|w| e.owner != id || w.epoch != e.epoch)?;
-                        Some(EntityWrite { epoch: e.epoch, ..w })
-                    })
-                    .collect();
-                for chunk in far.chunks(MAX_WRITES_PER_MSG) {
-                    out.push((p.conn.build(Message::Entities { time_us: now_us, writes: chunk.to_vec() }), p.addr));
-                }
-            }
-        }
         // SixM v0.2: and what lies still, a few at a time: the write that put it there may have been lost.
         if now_us.saturating_sub(self.last_refresh_us) >= REFRESH_EVERY_US {
             self.last_refresh_us = now_us;
             self.refresh_round = self.refresh_round.wrapping_add(1);
             let slow = self.refresh_round % REFRESH_SLOW_ROUNDS == 0;
             for p in self.players.values_mut().filter(|p| p.backlog.is_empty() && (slow || p.refresh.1 < REFRESH_QUICK_ROUNDS)) {
-                let own = p.state.as_ref().filter(|_| self.cfg.scoped_sync).map(|(_, s)| s.pos);
-                let near = |pos| own.is_none_or(|own| self.cfg.streaming.interest().in_focus(true, own, pos));
                 let most = if p.refresh.1 < REFRESH_QUICK_ROUNDS { REFRESH_ENTITIES_QUICK } else { REFRESH_ENTITIES };
-                let (writes, next) = self.net.refresh(p.id, p.refresh.0, most, now_us, near);
+                let (writes, next) = self.net.refresh(p.id, p.refresh.0, most, now_us, |net| p.knows(net));
                 p.refresh = (next, p.refresh.1.saturating_add(1));
                 for chunk in writes.chunks(MAX_WRITES_PER_MSG) {
                     out.push((p.conn.build(Message::Entities { time_us: now_us, writes: chunk.to_vec() }), p.addr));
@@ -2270,6 +2263,9 @@ impl Server {
             }
             if slow {
                 self.owners_tick();
+                if self.cfg.scoped_sync {
+                    self.scoped_owners();
+                }
             }
         }
         self.pilots_tick(now_us); // SixM v0.2 (protocol 25)
@@ -2278,9 +2274,10 @@ impl Server {
         let vehicles = self.net.take_vehicle_dirty();
         for (skip, net, epoch, v) in vehicles {
             for p in self.players.values_mut() {
-                if p.id == skip {
+                if p.id == skip || !p.knows(net) {
                     continue;
                 }
+                let v = p.sees_vehicle(v);
                 // A joiner still waiting for this entity's spawn gets the newest state with its backlog.
                 if let Some(ev) = p.backlog.iter_mut().find(|e| matches!(e, Event::NetVehicle { net: n, .. } if *n == net)) {
                     *ev = vehicle_event(net, epoch, v);

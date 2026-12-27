@@ -193,10 +193,12 @@ impl StateBags {
 
     /// Replicated state a joiner should learn: global first, then players, then entities, as `StateSet` events
     /// (bag, key, rev, value). Past [`MAX_REPLAY`] the newest revisions win; within a bag kind, oldest first.
-    pub(crate) fn replay(&self) -> Vec<(BagId, String, u64, Value)> {
+    /// Without `entities`, their bags are left out (`scoped_sync`: they come with the entities).
+    pub(crate) fn replay(&self, entities: bool) -> Vec<(BagId, String, u64, Value)> {
         let mut all: Vec<(BagId, String, u64, Value)> = self
             .bags
             .iter()
+            .filter(|(bag, _)| entities || !matches!(bag, BagId::Entity(_)))
             .flat_map(|(bag, keys)| keys.iter().filter(|(_, e)| e.replicated).map(|(k, e)| (*bag, k.clone(), e.rev, e.value.clone())))
             .collect();
         if all.len() > MAX_REPLAY {
@@ -235,7 +237,7 @@ mod tests {
         assert_eq!(set(&mut s, BagId::Global, "k", Some(Value::Int(3)), false).unwrap().send, Some(None));
         assert_eq!(set(&mut s, BagId::Global, "k", Some(Value::Int(4)), false).unwrap().send, None);
         assert_eq!(s.get(BagId::Global, "k").unwrap().value, Value::Int(4));
-        assert!(s.replay().is_empty(), "local-only state is never replayed");
+        assert!(s.replay(true).is_empty(), "local-only state is never replayed");
         assert_eq!(s.changes.len(), 4);
     }
 
@@ -291,7 +293,7 @@ mod tests {
             }
         }
         set(&mut s, BagId::Global, "g", Some(Value::Int(0)), true).unwrap();
-        let r = s.replay();
+        let r = s.replay(true);
         assert_eq!(r.len(), MAX_REPLAY);
         assert_eq!(r[0].0, BagId::Global);
         assert!(r[1..].windows(2).all(|w| w[0].2 < w[1].2));
