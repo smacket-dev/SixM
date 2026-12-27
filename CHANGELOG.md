@@ -10,6 +10,8 @@
 - Fixed: the Linux server archive and Docker image didn't build.
 - Fixed: on a busy server or a slow connection, a player who joined late could wait for the rest of the world for as long as
   things kept changing. The world now arrives while it changes.
+- Fixed: when a server's scripts changed the world faster than a player's connection could carry, the changes piled up for that
+  player without end. Now only the newest value of each waits.
 - LarpMoreBetter: player bodies, the F8 menu and scripts' game control no longer turn off because this host replaces the
   game's lock function. Not verified in game.
 - The street race is also written in JavaScript, with the same rules, routes, texts and page. Four lines in its manifest choose

@@ -105,7 +105,7 @@ jobs:
       - name: Set up, use, break and restore a server
         run: |
           if [ $RUNNER_OS = Linux ]; then
-            (cd /srv/sixm && sudo -u sixm python3 /opt/sixm-test/Test-ReleaseHosting.py setup --server /opt/sixm --bot /opt/sixm-test/bot/revived-bot --data /srv/sixm --work /srv/sixm-tests/work)
+            (cd / && sudo -u sixm python3 /opt/sixm-test/Test-ReleaseHosting.py setup --server /opt/sixm --bot /opt/sixm-test/bot/revived-bot --data /srv/sixm --work /srv/sixm-tests/work)
           else
             python test/Test-ReleaseHosting.py setup --server 'C:\SixM\program\server' --bot test/bot/revived-bot.exe --data 'C:\SixM\data' --work 'C:\SixM\tests'
           fi
@@ -162,7 +162,7 @@ jobs:
           python test/udp_meet.py join --port 7001 --peer peer/server.txt --listen 7800 --seconds 200 > way.log 2>&1 &
           python test/udp_meet.py open --port 7777 --peer peer/bot.txt
           if [ $RUNNER_OS = Linux ]; then
-            (cd /srv/sixm && sudo -u sixm python3 /opt/sixm-test/Test-ReleaseHosting.py play --server /opt/sixm --bot /opt/sixm-test/bot/revived-bot --data /srv/sixm --work /srv/sixm-tests/work --through 127.0.0.1:7800 --seconds 90)
+            (cd / && sudo -u sixm python3 /opt/sixm-test/Test-ReleaseHosting.py play --server /opt/sixm --bot /opt/sixm-test/bot/revived-bot --data /srv/sixm --work /srv/sixm-tests/work --through 127.0.0.1:7800 --seconds 90)
           else
             python test/Test-ReleaseHosting.py play --server 'C:\SixM\program\server' --bot test/bot/revived-bot.exe --data 'C:\SixM\data' --work 'C:\SixM\tests' --through 127.0.0.1:7800 --seconds 90
           fi

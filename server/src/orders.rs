@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, VecDeque};
 use revived_net::proto::order::{next_rev, reached, refuse, PlayerOrder};
 use revived_net::proto::{flags, net_kind, Event, NetId, PlayerState};
 
-use crate::{LogLine, Player, Server};
+use crate::{LogLine, Player, Server, Settling};
 
 /// Orders on their way to one game at once. More wait here, where a newer one of the same kind takes their place.
 const IN_FLIGHT: usize = 8;
@@ -269,7 +269,11 @@ impl Server {
             self.next_seats_us = now_us + SEATS_EVERY_US;
         }
         for p in self.players.values_mut() {
-            while p.backlog.is_empty() && p.orders.sent.len() < IN_FLIGHT {
+            while !matches!(p.settling, Settling::Sending(_)) && p.orders.sent.len() < IN_FLIGHT {
+                let vehicle = p.orders.queue.front().and_then(|e| if let PlayerOrder::Warp { net, .. } = e.order { Some(net) } else { None });
+                if vehicle.is_some_and(|net| p.awaits_spawn(net)) {
+                    break;
+                }
                 let Some(e) = p.orders.queue.pop_front() else { break };
                 let vel = if let PlayerOrder::Velocity { vel } = e.order { Some(vel) } else { None };
                 let ev = p.orders.send(e);

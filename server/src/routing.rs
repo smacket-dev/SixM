@@ -673,7 +673,7 @@ impl Server {
         backlog.extend(self.anim_backlog(now_us)); // SixM v0.2 (protocol 13)
         backlog.extend(self.pickup_backlog()); // SixM v0.2 (protocol 26)
         p.backlog = backlog;
-        p.settling = crate::Settling::Sending;
+        p.settling = crate::Settling::Sending(p.backlog.len());
         p.refresh = (0, 0);
         let carried = std::mem::take(&mut p.anims_carry);
         p.roster = self.roster_for(id);

@@ -328,3 +328,37 @@ fn a_late_joiner_catches_up_while_the_world_keeps_changing() {
         assert_eq!(here, there, "loss {loss}");
     }
 }
+
+/// More changes than a link carries: the newest values wait for it, not every one there was.
+#[test]
+fn changes_do_not_pile_up_for_a_player_whose_link_is_too_slow() {
+    use revived_net::proto::{BagId, Value};
+    let mut w = World::new(Config::default());
+    let a = w.add(cfg("alice", ""));
+    w.run(40);
+    let mut made = std::collections::VecDeque::new();
+    for t in 0..400i64 {
+        for k in 0..60 {
+            w.server.set_state(0, BagId::Global, &format!("k{k}"), Some(Value::Int(t)), true).unwrap();
+        }
+        made.push_back(w.server.create_entity_in(0, net_kind::OBJECT, 8, [0.0, 0.0, 10.0], 0.0, w.now).unwrap());
+        if made.len() > 5 {
+            assert!(w.server.delete_entity_in(0, made.pop_front().unwrap(), w.now));
+        }
+        w.run(1);
+        let depth = w.server.queue_depth();
+        assert!(depth.reliable_max_one < 256 && depth.replay_max_one < 100, "tick {t}: {depth:?}");
+    }
+    w.run(60);
+    for k in 0..60 {
+        let got = w.clients[a].events.iter().rev().find_map(|e| match e {
+            revived_net::LinkEvent::Event(Event::StateSet { key, value, .. }) if *key == format!("k{k}") => Some(value.clone()),
+            _ => None,
+        });
+        assert_eq!(got, Some(Some(Value::Int(399))), "k{k}");
+    }
+    let (mut there, mut here) = (owners_on_server(&w), owners_seen(&w, a));
+    there.sort();
+    here.sort();
+    assert_eq!(here, there);
+}
