@@ -446,14 +446,14 @@ fn source_fields(out: &mut Out, source: Source) {
 }
 
 impl DnRes {
-    /// Sends `out` and serves the process's requests until it answers, within `budget` if nothing of
-    /// this resource's C# runs yet.
     /// How long `entry` may run. .NET compiles code when it first runs, which takes a few hundred milliseconds on a busy
     /// PC, and running out of time ends the process. So the first time gets longer.
     fn budget(&self, entry: Entry, call: Duration) -> Duration {
         if self.proc.ran.borrow_mut().insert(entry) { call.max(FIRST_CALL) } else { call }
     }
 
+    /// Sends `out` and serves the process's requests until it answers, within `budget` if nothing of
+    /// this resource's C# runs yet.
     fn exchange(&self, out: Out, budget: Duration) -> Result<Vec<ScriptValue>, String> {
         if let Some(why) = self.proc.dead.borrow().clone() {
             return Err(format!("its C# isn't running: {why}"));
