@@ -71,7 +71,7 @@ jobs:
       - name: Get the archive, the bot, the guide and the test scripts
         run: |
           mkdir test && cd test
-          for f in tools/sixm/{Test-ReleaseHosting,Test-PublicHttp,udp_meet}.py docs/sixm/dedicated-server.md; do curl -sSfO "$RAW/$f"; done
+          for f in tools/sixm/{Test-ReleaseHosting,Test-PublicHttp,udp_meet}.py docs/sixm/dedicated-server.md; do curl -sSfO --retry 6 --retry-all-errors "$RAW/$f"; done
           if [ $RUNNER_OS = Windows ]; then
             gh run download $RELEASE_RUN -n SixM-validation-$SHA -D zip; gh run download $RELEASE_RUN -n SixM-test-bot-$SHA -D bot
           else
@@ -135,7 +135,17 @@ jobs:
           sleep 8
           here=$(python -c 'from importlib import import_module; print(import_module("Test-ReleaseHosting").own_address())' | tr -d '\r')
           ./bot/revived-bot.exe --server $here:7777 --name task --password 'first night 7' --seconds 5 | grep 'joined as'
-          powershell -NoProfile -Command '$p = Get-CimInstance Win32_Process -Filter "Name=\"sixm-server.exe\""; "processes " + $p.Count; ($p | Invoke-CimMethod -MethodName GetOwner).User; Stop-ScheduledTask "SixM server"; Start-Sleep 5; $left = @(Get-Process sixm-server -ErrorAction SilentlyContinue).Count; "left after the stop: $left"; Disable-ScheduledTask "SixM server" | Out-Null; if ($left) { exit 1 }'
+          cat > stop.ps1 <<'EOF'
+          $ErrorActionPreference = "Stop"
+          $p = @(Get-CimInstance Win32_Process -Filter 'Name="sixm-server.exe"')
+          "processes $($p.Count), as " + (($p | Invoke-CimMethod -MethodName GetOwner).User -join ", ")
+          Stop-ScheduledTask "SixM server"; Start-Sleep 5
+          $left = @(Get-Process sixm-server -ErrorAction SilentlyContinue).Count
+          "left after the stop: $left"
+          Disable-ScheduledTask "SixM server" | Out-Null
+          if ($left -or $p.Count -ne 2) { exit 1 }
+          EOF
+          powershell -NoProfile -File stop.ps1
       - name: The archive's server on a system with nothing installed
         run: |
           mkdir -p test/clean; printf 'bind = "0.0.0.0"\nport = 7777\n' > test/clean/sixm-server.toml
@@ -144,6 +154,7 @@ jobs:
             docker run -di --name clean -v /opt/sixm:/program:ro -v "$PWD/test/clean:/data" -w /data $image /program/sixm-server --supervise
           else
             image=mcr.microsoft.com/windows/servercore:ltsc2025
+            powershell -NoProfile -Command 'Set-Service docker -StartupType Manual; Start-Service docker; docker version -f "{{.Server.Version}}"'
             MSYS_NO_PATHCONV=1 docker run -di --name clean -v 'C:\SixM\program\server:C:\program' -v "$(cygpath -w test/clean):C:\\data" -w 'C:\data' $image 'C:\program\sixm-server.exe' --supervise
           fi
           sleep 6; at=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' clean)
@@ -152,14 +163,17 @@ jobs:
           docker rm -f clean >/dev/null; grep 'joined as' visitor.log; echo "PASS a player joined the server in an empty $image"
       - name: Find this machine's public ports
         id: find
+        if: ${{ !cancelled() }}
         run: |
           mkdir me
           echo "SERVER_PORT=$(python test/udp_meet.py find --port 7777 --tries 20 --out me/server.txt | tr -d '\r')" | tee -a "$GITHUB_ENV"
           echo "BOT_PORT=$(python test/udp_meet.py find --port 7001 --tries 20 --out me/bot.txt | tr -d '\r')" | tee -a "$GITHUB_ENV"
           test -s me/server.txt; test -s me/bot.txt
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.find.outcome == 'success' }}
         with: {name: "ports-${{ runner.os }}", path: me, retention-days: 1}
       - name: Join the other machine's server while its bot joins this one
+        if: ${{ !cancelled() && steps.find.outcome == 'success' }}
         run: |
           for i in $(seq 400); do gh run download $GITHUB_RUN_ID -n ports-${{ matrix.peer }} -D peer 2>/dev/null && break; sleep 3; done
           python test/udp_meet.py join --port $BOT_PORT --peer peer/server.txt --listen 7800 --seconds 200 > way.log 2>&1 &
@@ -175,7 +189,7 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.find.outcome == 'success' }}
         run: |
           sudo apt-get install -y caddy >/dev/null; sudo systemctl stop caddy; caddy version
-          curl -sSfL -o cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64; chmod +x cloudflared; ./cloudflared --version
+          curl -sSfL --retry 6 --retry-all-errors -o cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64; chmod +x cloudflared; ./cloudflared --version
           python3 test/Test-PublicHttp.py serve --server /opt/sixm --work "$PWD/http" --cloudflared "$PWD/cloudflared" --out "$PWD/url.txt" --wait 1500 > serve.log 2>&1 &
           serve=$!
           while kill -0 $serve 2>/dev/null && [ ! -s url.txt ]; do sleep 1; done
@@ -216,7 +230,7 @@ jobs:
       - name: "${{ matrix.load.name }}: ${{ matrix.load.args }}"
         run: |
           [[ $MINUTES =~ ^[0-9]+$ ]]
-          curl -sSfO "$RAW/bot/soak/soak.py"
+          curl -sSfO --retry 6 --retry-all-errors "$RAW/bot/soak/soak.py"
           if [ $RUNNER_OS = Windows ]; then
             gh run download $RELEASE_RUN -n SixM-validation-$SHA -D zip; gh run download $RELEASE_RUN -n SixM-test-bot-$SHA -D bot
           else
