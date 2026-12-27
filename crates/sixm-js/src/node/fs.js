@@ -26,7 +26,7 @@ const flagsOf = (f) => {
     const x = f & c.O_EXCL ? 'x' : '';
     if (f & c.O_APPEND) return `a${x}${plus}`;
     if (f & c.O_TRUNC || (f & c.O_CREAT && x)) return `w${x}${plus}`;
-    return way === c.O_RDONLY ? 'r' : f & c.O_CREAT ? `a${plus}` : 'r+';
+    return way === c.O_RDONLY ? 'r' : f & c.O_CREAT ? 'r+c' : 'r+';
 };
 const notHere = (name) => () => { throw H.error(Error, 'ERR_SIXM_UNSUPPORTED', `fs.${name} isn't in SixM (docs/sixm/nodejs.md)`); };
 

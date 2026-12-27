@@ -105,6 +105,10 @@ pub struct Stat {
     pub created: f64,
     pub mode: u32,
     pub inode: u64,
+    /// Which file it is, whatever its name: the disk and the file's number there.
+    pub id: Option<(u64, u64)>,
+    /// How many names it has. None are left once it is deleted while open.
+    pub links: Option<u64>,
 }
 
 impl Stat {
@@ -131,7 +135,14 @@ impl Stat {
         let inode = m.ino();
         #[cfg(not(unix))]
         let inode = 0;
-        Self { kind, size: m.len(), modified, accessed: ms(m.accessed()), created: ms(m.created()), mode, inode }
+        #[cfg(unix)]
+        let (id, links) = (Some((m.dev(), m.ino())), Some(m.nlink()));
+        #[cfg(windows)]
+        let (id, links) = {
+            use cap_primitives::fs::_WindowsByHandle as ByHandle;
+            (ByHandle::volume_serial_number(m).map(u64::from).zip(ByHandle::file_index(m)), ByHandle::number_of_links(m).map(u64::from))
+        };
+        Self { kind, size: m.len(), modified, accessed: ms(m.accessed()), created: ms(m.created()), mode, inode, id, links }
     }
 }
 
@@ -170,6 +181,8 @@ impl Mode {
             match c {
                 '+' => (m.read, m.write) = (true, true),
                 'x' if m.create => m.exclusive = true,
+                // SixM's own: opens the file as it is and makes it if missing (Node.js's `O_CREAT` alone).
+                'c' if m.read && !m.create => m.create = true,
                 'b' | 't' | 's' => {}
                 _ => return None,
             }
@@ -421,7 +434,8 @@ mod tests {
         assert!(Mode::parse("r+").is_some_and(|m| m.read && m.write && !m.create));
         assert!(Mode::parse("wx").is_some_and(|m| m.exclusive && m.truncate));
         assert!(Mode::parse("a+b").is_some_and(|m| m.append && m.read));
-        for bad in ["", "x", "rx", "rw", "+"] {
+        assert!(Mode::parse("r+c").is_some_and(|m| m.create && m.write && !m.append && !m.truncate));
+        for bad in ["", "x", "rx", "rw", "+", "wc"] {
             assert_eq!(Mode::parse(bad), None, "{bad}");
         }
     }

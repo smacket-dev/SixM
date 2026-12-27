@@ -495,6 +495,151 @@ fn floods_meet_the_limits_and_a_restart_does_not_reset_them() {
     let _ = std::fs::remove_dir_all(base);
 }
 
+#[test]
+fn a_scripts_own_code_inside_a_native_does_no_harm() {
+    // Getters and setters of the script that run while SixM makes an error or reports a promise, and come back in.
+    let out = run(&[("main.js", r#"
+        const fs = require('fs');
+        Promise.reject({ get message() { Promise.reject(1); return 'x'; } });
+        const fd = fs.openSync('a.txt', 'w');
+        let ran = 0;
+        Object.defineProperty(Error.prototype, 'code', { configurable: true, set() { ran++; fs.fstatSync(fd); } });
+        try { fs.readSync(fd, Buffer.alloc(4)); } catch (e) {}
+        delete Error.prototype.code;
+        let deep = 0;
+        Object.defineProperty(Array.prototype, '0', { configurable: true, set() { if (deep++ < 1) fs.fstatSync(fd); } });
+        try { fs.fstatSync(fd); } catch (e) {}
+        delete Array.prototype[0];
+        Error.prepareStackTrace = () => { ran++; return String(fs.fstatSync(fd).size); };
+        try { fs.readSync(fd, Buffer.alloc(4)); } catch (e) { e.stack; }
+        console.log(ran > 0);
+    "#)]);
+    assert_eq!(out[0], "true", "{out:?}");
+    assert!(out[1..].iter().all(|l| l.starts_with("ERROR unhandled promise rejection: ")) && out.len() == 3, "{out:?}");
+}
+
+#[test]
+fn long_native_work_ends_with_the_time_budget() {
+    for work in [
+        "crypto.createHash('sha512').update(big).digest()",
+        "big.toString('latin1')",
+        "Buffer.from(text, 'base64')",
+        "fs.readdirSync('.')",
+        "try { crypto.createHash('md5').update(big).digest() } catch (e) {}",
+    ] {
+        let script = format!(
+            "const fs = require('fs'), crypto = require('crypto'), big = Buffer.alloc(1 << 20), text = 'A'.repeat(1 << 20);
+            setTimeout(() => {{ console.log('begin'); for (;;) {{ {work} }} }}, 0);"
+        );
+        let (base, mut m) = server(&[("main.js", &script)], Limits { start: Duration::from_secs(20), call: Duration::from_millis(100), ..Limits::default() });
+        assert!(m.run_line("ensure app").unwrap().unwrap().ok());
+        let at = Instant::now();
+        let mut out = Vec::new();
+        for t in 1..5 {
+            m.runtime_mut().tick(t * 10);
+            out.extend(log(&mut m));
+        }
+        assert!(at.elapsed() < Duration::from_secs(5), "{work}: {:?}", at.elapsed());
+        assert!(out.len() == 2 && out[0] == "begin" && out[1].contains("time budget"), "{work}: {out:?}");
+        let _ = std::fs::remove_dir_all(base);
+    }
+}
+
+#[test]
+fn deleting_an_open_file_wins_no_room() {
+    let (base, mut m) = server(&[("main.js", r#"
+        const fs = require('fs');
+        let kept = 0, why = '';
+        try {
+            for (; kept < 40; kept++) {
+                const fd = fs.openSync('tmp', 'w');
+                fs.ftruncateSync(fd, 64 << 20);
+                fs.unlinkSync('tmp');
+                fs.ftruncateSync(fd, 0);
+                fs.closeSync(fd);
+                fs.truncateSync(fs.writeFileSync(`kept${kept}`, '') || `kept${kept}`, 64 << 20);
+            }
+        } catch (e) { why = e.code; }
+        console.log(kept, why);
+        // What is deleted and closed gives its room back.
+        for (let i = 0; i < kept; i++) fs.unlinkSync(`kept${i}`);
+        const fd = fs.openSync('late', 'w');
+        fs.ftruncateSync(fd, 64 << 20);
+        fs.unlinkSync('late');
+        fs.closeSync(fd);
+        for (let i = 0; i < 15; i++) { fs.writeFileSync('again' + i, ''); fs.truncateSync('again' + i, 64 << 20); }
+        for (let i = 0; i < 15; i++) fs.unlinkSync('again' + i);
+        console.log('done');
+    "#)], slow());
+    assert!(m.run_line("ensure app").unwrap().unwrap().ok());
+    let out = log(&mut m);
+    assert_eq!(out, ["15 ENOSPC", "done"]);
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn streams_in_a_pipeline_with_functions_and_hashes() {
+    check(r#"
+        const { pipeline, Readable, Writable, Transform } = require('stream');
+        const { pipeline: wait } = require('stream/promises');
+        const assert = require('assert'), crypto = require('crypto'), fs = require('fs'), util = require('util');
+        (async () => {
+            const into = (list) => new Writable({ write(c, e, cb) { list.push(String(c)); cb(); } });
+            const upper = async function* (from) { for await (const c of from) yield String(c).toUpperCase(); };
+            let got = [];
+            await wait(Readable.from(['a', 'b']), upper, into(got));
+            assert.deepStrictEqual(got, ['A', 'B']);
+            assert.strictEqual(await wait(['a', 'b'], upper, async (from) => { let t = ''; for await (const c of from) t += c; return t; }), 'AB');
+            assert.strictEqual(await wait(async function* () { yield 'x'; yield 'y'; }, async (from) => { for await (const c of from) return c; }), 'x');
+            got = [];
+            await new Promise((ok, no) => pipeline(Readable.from(['q']), upper, new Transform({ transform(c, e, cb) { cb(null, c + '!'); } }), into(got), (e) => (e ? no(e) : ok())));
+            assert.deepStrictEqual(got, ['Q!']);
+            await assert.rejects(wait(Readable.from(['a']), async function* () { throw new Error('mine'); }, into([])), /mine/);
+            await assert.rejects(wait(Readable.from(['a']), async () => { throw new Error('last'); }), /last/);
+
+            const h = crypto.createHash('md5');
+            h.write('a');
+            h.end('bc');
+            assert.strictEqual(h.read().toString('hex'), '900150983cd24fb0d6963f7d28e17f72');
+            fs.writeFileSync('abc', 'abc');
+            const piped = fs.createReadStream('abc').pipe(crypto.createHash('md5').setEncoding('hex'));
+            assert.strictEqual(await new Promise((ok) => piped.on('data', ok)), '900150983cd24fb0d6963f7d28e17f72');
+            const hashed = crypto.createHash('md5');
+            await wait(fs.createReadStream('abc'), hashed);
+            assert.strictEqual(hashed.read().toString('hex'), '900150983cd24fb0d6963f7d28e17f72');
+
+            const calls = [];
+            const w = new Writable({ writev(items, cb) { calls.push(items.map((i) => String(i.chunk))); cb(); } });
+            w.cork(); w.write('a'); w.write('b'); w.uncork();
+            await new Promise((ok) => w.end(ok));
+            assert.deepStrictEqual(calls, [['a', 'b']]);
+
+            // Opened as it is, made if missing.
+            const c = fs.constants;
+            fs.writeFileSync('o', '0123');
+            for (const name of ['o', 'fresh']) {
+                const fd = fs.openSync(name, c.O_RDWR | c.O_CREAT);
+                fs.writeSync(fd, 'ab', 0);
+                fs.closeSync(fd);
+            }
+            assert.deepStrictEqual([fs.readFileSync('o', 'utf8'), fs.readFileSync('fresh', 'utf8')], ['ab23', 'ab']);
+            assert.strictEqual(util.format('%s', Object.create(null)), '[Object: null prototype] {}');
+            console.log('done');
+        })().catch((e) => console.error(e));
+    "#);
+}
+
+#[test]
+fn a_package_with_both_kinds_of_modules_gives_the_one_require_can_load() {
+    let out = run(&[
+        ("main.js", "console.log(require('both'));"),
+        ("node_modules/both/package.json", r#"{"exports": {".": {"module-sync": "./i.mjs", "require": "./i.cjs"}}}"#),
+        ("node_modules/both/i.mjs", "export default 1;"),
+        ("node_modules/both/i.cjs", "module.exports = 'common';"),
+    ]);
+    assert_eq!(out, ["common"]);
+}
+
 /// Answers `count` requests, one after the other, and gives what each sent.
 fn web(answers: Vec<Vec<u8>>) -> (u16, std::thread::JoinHandle<Vec<Vec<u8>>>) {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

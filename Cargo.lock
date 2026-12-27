@@ -1959,6 +1959,7 @@ dependencies = [
 name = "sixm-lua-core"
 version = "0.0.92"
 dependencies = [
+ "cap-primitives",
  "cap-std",
  "memchr",
  "mlua",

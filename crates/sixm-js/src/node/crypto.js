@@ -60,14 +60,26 @@ Hash.prototype.copy = function () {
     h.parts = [...this.parts];
     return h;
 };
-Hash.prototype._transform = function (data, encoding, done) {
-    this.update(data, encoding);
-    done();
+// As a stream, all at once: the digest is there when `end` returns, as in Node.js (`h.end(); h.read()`).
+Hash.prototype.write = function (chunk, encoding, cb) {
+    if (typeof encoding === 'function') [cb, encoding] = [encoding, undefined];
+    if (this._writableState.ending || this.destroyed || this.over) return Transform.prototype.write.call(this, chunk, encoding, cb);
+    this.update(chunk, encoding);
+    if (cb) queueMicrotask(() => cb(null));
+    return true;
 };
-Hash.prototype._flush = function (done) {
-    this.push(this.digest());
-    done();
+Hash.prototype.end = function (chunk, encoding, cb) {
+    if (typeof chunk === 'function') [cb, chunk] = [chunk, undefined];
+    else if (typeof encoding === 'function') [cb, encoding] = [encoding, undefined];
+    if (!this._writableState.ending && !this.destroyed) {
+        if (chunk !== undefined && chunk !== null) this.write(chunk, encoding);
+        if (this.over) return this.destroy(finished());
+        this.push(this.digest());
+        this.push(null);
+    }
+    return Transform.prototype.end.call(this, cb);
 };
+Hash.prototype._transform = function (data, encoding, done) { done(finished()); };
 
 const later = (cb, make) => {
     if (typeof cb !== 'function') return make();

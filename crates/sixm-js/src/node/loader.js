@@ -130,7 +130,7 @@
     };
 
     // `exports` and `imports` in package.json. Undefined: nothing matches; null: kept private.
-    const conditions = new Set(['node', 'require', 'module-sync', 'default']);
+    const conditions = new Set(['node', 'require', 'default']);
     const badTarget = (dir, target) => H.error(Error, 'ERR_INVALID_PACKAGE_TARGET', `Invalid target ${JSON.stringify(target)} in ${path.join(dir, 'package.json')}`);
     const pick = (dir, target, star, imports) => {
         if (typeof target === 'string') {

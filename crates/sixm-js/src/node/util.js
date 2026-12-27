@@ -185,7 +185,7 @@ const formatWithOptions = (options, ...args) => {
             switch (m) {
                 case '%s': return typeof v === 'string' ? v : typeof v === 'bigint' || Object.is(v, -0) ? primitive(v)
                     : v !== null && typeof v === 'object' && !(v instanceof Error) && v.toString === Object.prototype.toString ? inspect(v, { ...options, depth: 0 })
-                        : v !== null && typeof v === 'object' && Array.isArray(v) ? inspect(v, { ...options, depth: 0 }) : String(v);
+                        : v !== null && typeof v === 'object' && Array.isArray(v) ? inspect(v, { ...options, depth: 0 }) : typeof v === 'object' && v !== null && typeof v.toString !== 'function' ? inspect(v, { ...options, depth: 0 }) : String(v);
                 case '%d': return typeof v === 'bigint' ? `${v}n` : typeof v === 'symbol' || (v !== null && typeof v === 'object') ? 'NaN' : primitive(Number(v));
                 case '%i': return typeof v === 'bigint' ? `${v}n` : typeof v === 'symbol' || (v !== null && typeof v === 'object') ? 'NaN' : primitive(parseInt(v, 10));
                 case '%f': return typeof v === 'symbol' ? 'NaN' : primitive(parseFloat(v));

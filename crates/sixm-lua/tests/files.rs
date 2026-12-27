@@ -119,7 +119,7 @@ fn link_folder(to: &std::path::Path, at: &std::path::Path) {
     std::os::unix::fs::symlink(to, at).unwrap();
     #[cfg(windows)]
     {
-        let ok = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output().unwrap();
+        let ok = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).args([at, to].map(|p| p.to_string_lossy().replace('/', "\\"))).output().unwrap();
         assert!(ok.status.success(), "{ok:?}");
     }
 }
@@ -433,4 +433,27 @@ fn scripts_cannot_write_programs_the_server_would_run() {
     assert_eq!(out[..2], ["13\t13\ttheirs", "13\t13"], "{out:?}");
     assert_eq!(out.last().unwrap(), "false");
     assert!(!base.join("resources/a/z.net.dll").exists());
+}
+
+#[test]
+fn a_flood_of_lines_ends_with_the_time_budget() {
+    let (_base, mut m) = setup(&["a"]);
+    let out = eval(&mut m, "a", "io.write(('\\n'):rep(200000)) io.write(('x'):rep(20000), '\\n') print('after')");
+    assert_eq!(out.len(), 200_004);
+    assert_eq!(out[200_000..].iter().map(String::len).collect::<Vec<_>>(), [8192, 8192, 3616, 5]);
+}
+
+#[test]
+fn files_out_of_sight_are_closed_and_numbers_keep_their_kind() {
+    let (_base, mut m) = setup(&["a"]);
+    let out = eval(
+        &mut m,
+        "a",
+        r#"
+        for i = 1, 500 do assert(io.open('data/config.json')) end
+        local f = io.open('n', 'w') f:write('3.5e2 7 0x1F 0x1p4 -2 1e1') f:close()
+        print(io.open('n'):read('n', 'n', 'n', 'n', 'n', 'n'))
+        "#,
+    );
+    assert_eq!(out, ["350.0\t7\t31\t16.0\t-2\t10.0"]);
 }

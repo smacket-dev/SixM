@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 use rquickjs::allocator::{Allocator, RustAllocator};
 use rquickjs::context::EvalOptions;
 use rquickjs::function::{Opt, Rest};
-use rquickjs::{qjs, Array, Context, Ctx, Function, Object, Persistent, Runtime, Value};
+use rquickjs::{qjs, Array, Context, Ctx, Exception, Function, Object, Persistent, Runtime, Value};
 use sixm_lua_core::{Called, ConnectingAction, ConnectingScope, Foreign, FuncRef, Host, Limits, Reply, ScriptValue, Side, Source, Vector, MAX_DEPTH, MAX_ENTRIES};
 
 mod node;
@@ -257,6 +257,22 @@ impl JsRes {
             self.collect_when_nearly_full();
         }
         Ok(out)
+    }
+
+    /// Ends the script if its time is over. QuickJS looks at the clock only every few thousand steps of a script, and
+    /// not at all in native functions, so those that can take long ask first.
+    fn in_time(&self, ctx: &Ctx) -> rquickjs::Result<()> {
+        if self.deadline.get().is_none_or(|at| Instant::now() <= at) {
+            return Ok(());
+        }
+        if !self.tripped.replace(true) {
+            self.overruns.set(self.overruns.get() + 1);
+        }
+        let e = Exception::from_message(ctx.clone(), BUDGET_ERROR)?;
+        // SAFETY: the context is live, and the value is an error object this function holds. The call only marks it,
+        // so that no `catch` gets it, as with QuickJS's own interruption.
+        unsafe { qjs::JS_SetUncatchableError(ctx.as_raw().as_ptr(), e.as_value().as_raw()) };
+        Err(e.throw())
     }
 
     /// QuickJS looks for cyclic garbage only once the heap is half again as large as after the last time. With
@@ -566,8 +582,9 @@ impl JsRes {
         let (pending, _) = helpers.ok_or_else(|| err_js(ctx, "this resource has stopped"))?;
         let made: Array = pending.restore(ctx)?.call((all,))?;
         let settle = self.host.new_ref(&self.name).map_err(|e| err_js(ctx, e))?;
-        self.funcs.borrow_mut().insert(settle.id(), Persistent::save(ctx, made.get::<Function>(1)?));
-        Ok((made.get(0)?, settle))
+        let (promise, settles) = (made.get(0)?, made.get::<Function>(1)?);
+        self.funcs.borrow_mut().insert(settle.id(), Persistent::save(ctx, settles));
+        Ok((promise, settle))
     }
 
     /// What a call into another resource gives: undefined for no result, the value for one, an array for more, or a
@@ -998,8 +1015,8 @@ impl Foreign for JsRuntime {
             runtime.set_host_promise_rejection_tracker(Some(Box::new(move |_ctx, promise, reason, handled| {
                 // SAFETY: a promise is an object, whose value holds a pointer. It only tells promises apart here.
                 let at = unsafe { qjs::JS_VALUE_GET_PTR(promise.as_raw()) } as usize;
-                let mut all = rejected.borrow_mut();
                 if handled {
+                    let mut all = rejected.borrow_mut();
                     if let Some(i) = all.iter().rposition(|(p, _)| *p == at) {
                         all.remove(i);
                     }
@@ -1008,6 +1025,8 @@ impl Foreign for JsRuntime {
                         Some(m) => m,
                         None => show(&reason),
                     };
+                    // Borrowed only now: `message` and `toString` may be the script's own code, which rejects more.
+                    let mut all = rejected.borrow_mut();
                     if all.len() < MAX_REJECTED {
                         all.push((at, text));
                     } else {

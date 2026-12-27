@@ -186,8 +186,12 @@ impl Stream {
                     digits.push(c);
                     self.at += 1;
                 }
+                // `3.5e2` is a float, though a whole one.
+                let hex = digits.iter().any(|c| matches!(c, b'x' | b'X'));
+                let float = digits.iter().any(|c| matches!(c, b'.' | b'p' | b'P') || (!hex && matches!(c, b'e' | b'E')));
                 let s = Value::String(lua.create_string(&digits)?);
-                Ok(Ok(match lua.coerce_integer(s.clone())? {
+                let whole = if float { None } else { lua.coerce_integer(s.clone())? };
+                Ok(Ok(match whole {
                     Some(i) => Value::Integer(i),
                     None => lua.coerce_number(s)?.map_or(Value::Nil, Value::Number),
                 }))
@@ -237,6 +241,7 @@ struct Handle {
     stream: Stream,
     /// For `io.stdout` and `io.stderr`.
     say: Rc<dyn Fn(bool, String)>,
+    disk: Disk,
 }
 
 impl Handle {
@@ -245,11 +250,18 @@ impl Handle {
     }
 
     fn print(&mut self, error: bool, bytes: &[u8]) {
-        let s = &mut self.stream;
-        s.behind.extend_from_slice(bytes);
-        while let Some(end) = memchr::memchr(b'\n', &s.behind).or_else(|| (s.behind.len() >= LINE).then_some(LINE - 1)) {
-            let line: Vec<u8> = s.behind.drain(..=end).collect();
-            (self.say)(error, String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n']).to_string());
+        let mut text = std::mem::take(&mut self.stream.behind);
+        text.extend_from_slice(bytes);
+        let mut at = 0;
+        // What is left once the script's time is over goes unsaid: the script ends right after.
+        while !self.disk.late() {
+            let next = &text[at..text.len().min(at + LINE)];
+            let Some(end) = memchr::memchr(b'\n', next).or_else(|| (next.len() == LINE).then_some(LINE - 1)) else {
+                self.stream.behind = next.to_vec();
+                break;
+            };
+            (self.say)(error, String::from_utf8_lossy(&next[..=end]).trim_end_matches(['\r', '\n']).to_string());
+            at += end + 1;
         }
     }
 
@@ -404,9 +416,20 @@ fn listing(command: &str) -> Option<(String, bool)> {
     Some((path.unwrap_or_default(), only))
 }
 
+/// Opens a file. With too many open, those the script lost sight of are closed first.
+fn open(lua: &Lua, disk: &Disk, path: &str, mode: Mode) -> Result<OpenFile, FsError> {
+    match disk.open(path, mode) {
+        Err(e) if e.code == "EMFILE" => {
+            let _ = lua.gc_collect();
+            disk.open(path, mode)
+        }
+        r => r,
+    }
+}
+
 /// `io`, and what `os` has beyond the clock.
 pub(crate) fn install(lua: &Lua, sh: &Rc<Shared>, res: &Rc<Res>) -> mlua::Result<()> {
-    let disk = Disk::new(sh, &res.name);
+    let disk = Disk::new(sh, res);
     let say: Rc<dyn Fn(bool, String)> = {
         let (sh, name) = (Rc::downgrade(sh), res.name.clone());
         Rc::new(move |error, text| {
@@ -416,8 +439,10 @@ pub(crate) fn install(lua: &Lua, sh: &Rc<Shared>, res: &Rc<Res>) -> mlua::Result
         })
     };
     let handle = {
-        let say = say.clone();
-        move |lua: &Lua, file: Option<OpenFile>, ahead: Vec<u8>| lua.create_userdata(Handle { stream: Stream::new(file, None, ahead), say: say.clone() })
+        let (say, disk) = (say.clone(), disk.clone());
+        move |lua: &Lua, file: Option<OpenFile>, ahead: Vec<u8>| {
+            lua.create_userdata(Handle { stream: Stream::new(file, None, ahead), say: say.clone(), disk: disk.clone() })
+        }
     };
     let refused = lua.create_function(|lua, _: MultiValue| failed(lua, "", &FsError::denied()))?;
 
@@ -425,7 +450,7 @@ pub(crate) fn install(lua: &Lua, sh: &Rc<Shared>, res: &Rc<Res>) -> mlua::Result
     let (d, h) = (disk.clone(), handle.clone());
     io.set("open", lua.create_function(move |lua, (path, mode): (String, Option<String>)| {
         let mode = Mode::parse(mode.as_deref().unwrap_or("r")).filter(|m| !m.exclusive).ok_or_else(|| lua_err("bad argument #2 to 'open' (invalid mode)"))?;
-        match d.open(&path, mode) {
+        match open(lua, &d, &path, mode) {
             Ok(f) => h(lua, Some(f), Vec::new())?.into_lua_multi(lua),
             Err(e) => failed(lua, &path, &e),
         }
@@ -457,7 +482,7 @@ pub(crate) fn install(lua: &Lua, sh: &Rc<Shared>, res: &Rc<Res>) -> mlua::Result
     let (d, h) = (disk.clone(), handle);
     io.set("lines", lua.create_function(move |lua, (path, args): (Option<String>, MultiValue)| {
         let path = path.ok_or_else(|| lua_err("io.lines needs a file name: a server script has no standard input"))?;
-        let f = d.open(&path, Mode::READ).map_err(|e| lua_err(format!("{path}: {e}")))?;
+        let f = open(lua, &d, &path, Mode::READ).map_err(|e| lua_err(format!("{path}: {e}")))?;
         let file = h(lua, Some(f), Vec::new())?;
         (lines(lua, file.clone(), &args.into_vec(), true)?, Value::Nil, Value::Nil, file).into_lua_multi(lua)
     })?)?;
@@ -469,7 +494,7 @@ pub(crate) fn install(lua: &Lua, sh: &Rc<Shared>, res: &Rc<Res>) -> mlua::Result
     // There is no standard input. What a script writes to standard output goes to the log.
     io.set("read", lua.create_function(|_, _: MultiValue| Ok(Value::Nil))?)?;
     for (name, error) in [("stdout", false), ("stderr", true)] {
-        io.set(name, lua.create_userdata(Handle { stream: Stream::new(None, Some(error), Vec::new()), say: say.clone() })?)?;
+        io.set(name, lua.create_userdata(Handle { stream: Stream::new(None, Some(error), Vec::new()), say: say.clone(), disk: disk.clone() })?)?;
     }
     let out: AnyUserData = io.get("stdout")?;
     io.set("write", lua.create_function(move |_, args: MultiValue| {

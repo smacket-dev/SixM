@@ -397,20 +397,22 @@ const writable = {
 function drain(s) {
     const w = s._writableState;
     while (!w.busy && !s.destroyed && w.corked === 0) {
-        const item = w.queue.shift();
-        if (!item) break;
+        if (w.queue.length === 0) break;
+        // With `_writev`, all that waits goes at once.
+        const items = w.queue.splice(0, typeof s._writev === 'function' ? w.queue.length : 1);
         w.busy = true;
         let sync = true;
         const done = (e) => {
             const finish = () => {
                 w.busy = false;
-                w.length -= w.objectMode ? 1 : item.chunk.length;
+                for (const { chunk, cb } of items) {
+                    w.length -= w.objectMode ? 1 : chunk.length;
+                    if (cb) cb(e || null);
+                }
                 if (e) {
-                    if (item.cb) item.cb(e);
                     s.destroy(e);
                     return;
                 }
-                if (item.cb) item.cb(null);
                 if (w.needDrain && w.length === 0 && !w.ending) {
                     w.needDrain = false;
                     s.emit('drain');
@@ -420,7 +422,10 @@ function drain(s) {
             if (sync) soon(finish);
             else finish();
         };
-        try { s._write(item.chunk, item.encoding, done); } catch (e) { done(e); }
+        try {
+            if (items.length > 1) s._writev(items.map(({ chunk, encoding }) => ({ chunk, encoding })), done);
+            else s._write(items[0].chunk, items[0].encoding, done);
+        } catch (e) { done(e); }
         sync = false;
     }
     if (w.ending && !w.ended && !w.busy && w.queue.length === 0 && !s.destroyed) {
@@ -551,27 +556,54 @@ const finished = (s, options, cb) => {
     if ((!reads && !writes) || s.closed) soon(on.close);
     return stop;
 };
+// Streams, or functions: the first gives something to iterate, those after it take what the one before gives and give
+// more (async generators), and the last may give a promise, whose value goes to `cb`.
 const pipeline = (...streams) => {
     const cb = typeof streams[streams.length - 1] === 'function' ? streams.pop() : () => {};
-    const all = streams.flat().map((s, i) => (i === 0 && !s.pipe ? Readable.from(s) : s));
-    if (all.length < 2) throw H.error(TypeError, 'ERR_MISSING_ARGS', 'The "streams" argument must be specified');
-    let left = all.length, failure = null;
-    all.forEach((s, i) => {
-        finished(s, { readable: i < all.length - 1, writable: i > 0 }, (e) => {
-            if (e && !failure) {
-                failure = e;
-                for (const other of all) if (other !== s) other.destroy();
-            }
-            if (--left === 0) cb(failure || undefined);
-        });
+    const steps = streams.length === 1 && Array.isArray(streams[0]) ? streams[0] : streams;
+    if (steps.length < 2) throw H.error(TypeError, 'ERR_MISSING_ARGS', 'The "streams" argument must be specified');
+    const all = [], pipes = [];
+    let result = null, value, failure = null;
+    steps.forEach((step, i) => {
+        const before = all[all.length - 1];
+        if (typeof step === 'function') {
+            const made = before ? step(before.s) : step({});
+            if (before) before.eaten = true;
+            if (i === steps.length - 1 && made && typeof made.then === 'function') result = made;
+            else all.push({ s: made && made.pipe ? made : Readable.from(made), reads: true });
+            return;
+        }
+        const s = i === 0 && !step.pipe ? Readable.from(step) : step;
+        if (before) pipes.push([before.s, s]);
+        all.push({ s, reads: i < steps.length - 1 });
     });
-    // Streams broken by a neighbour have nobody else to tell.
-    for (const s of all) s.on('error', () => {});
-    return all.reduce((from, to) => from.pipe(to));
+    let left = all.length + (result ? 1 : 0);
+    const over = (e, from) => {
+        if (e && !failure) {
+            failure = e;
+            for (const { s } of all) if (s !== from) s.destroy();
+        }
+        if (--left === 0) cb(failure || undefined, value);
+    };
+    all.forEach(({ s, reads, eaten }, i) => {
+        // A function may stop reading before the end.
+        finished(s, { readable: reads, writable: i > 0 }, (e) => over(eaten && e && e.code === 'ERR_STREAM_PREMATURE_CLOSE' ? undefined : e, s));
+        // Streams broken by a neighbour have nobody else to tell.
+        s.on('error', () => {});
+    });
+    if (result) {
+        result.then((v) => {
+            value = v;
+            all[all.length - 1].s.destroy();
+            over();
+        }, over);
+    }
+    for (const [from, to] of pipes) from.pipe(to);
+    return all[all.length - 1].s;
 };
 const promises = {
     finished: (s, options = {}) => new Promise((resolve, reject) => finished(s, options, (e) => (e ? reject(e) : resolve()))),
-    pipeline: (...streams) => new Promise((resolve, reject) => pipeline(...streams, (e) => (e ? reject(e) : resolve()))),
+    pipeline: (...streams) => new Promise((resolve, reject) => pipeline(...streams, (e, value) => (e ? reject(e) : resolve(value)))),
 };
 const custom = Symbol.for('nodejs.util.promisify.custom');
 finished[custom] = promises.finished;

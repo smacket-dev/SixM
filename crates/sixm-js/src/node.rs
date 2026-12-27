@@ -231,11 +231,17 @@ pub fn natives<'js>(ctx: &Ctx<'js>, me: &Rc<JsRes>) -> rquickjs::Result<Object<'
     n.set("names", names)?;
 
     let w = me.me.clone();
-    let get = move |ctx: &Ctx| w.upgrade().ok_or_else(|| err_js(ctx, "this resource has stopped"));
+    // Every function here that can take long starts with this, which ends a script that is over its time.
+    let get = move |ctx: &Ctx| {
+        let r: Rc<JsRes> = w.upgrade().ok_or_else(|| err_js(ctx, "this resource has stopped"))?;
+        r.in_time(ctx).map(|()| r)
+    };
 
     // Compiles a module: gives a function of the three timers that gives the module's own function. The code starts on
     // the first line, so errors name the right one.
-    n.set("compile", Function::new(ctx.clone(), |ctx: Ctx<'js>, text: String, name: String| -> rquickjs::Result<Value<'js>> {
+    let g = get.clone();
+    n.set("compile", Function::new(ctx.clone(), move |ctx: Ctx<'js>, text: String, name: String| -> rquickjs::Result<Value<'js>> {
+        g(&ctx)?;
         const HEAD: &str = "(function(setTimeout,setInterval,setImmediate){return function(exports,require,module,__filename,__dirname){";
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         // `#!/usr/bin/env node` is no JavaScript here.
@@ -245,7 +251,9 @@ pub fn natives<'js>(ctx: &Ctx<'js>, me: &Rc<JsRes>) -> rquickjs::Result<Object<'
         opts.filename = Some(name);
         ctx.eval_with_options(format!("{HEAD}{text}\n}}}})"), opts)
     })?)?;
-    n.set("built_in", Function::new(ctx.clone(), |ctx: Ctx<'js>, name: String| -> rquickjs::Result<Value<'js>> {
+    let g = get.clone();
+    n.set("built_in", Function::new(ctx.clone(), move |ctx: Ctx<'js>, name: String| -> rquickjs::Result<Value<'js>> {
+        g(&ctx)?;
         let Some((name, text)) = BUILT_IN.iter().find(|(n, _)| *n == name) else { return Ok(Value::new_undefined(ctx)) };
         let mut opts = EvalOptions::default();
         opts.filename = Some(format!("node:{name}"));
@@ -338,35 +346,39 @@ pub fn natives<'js>(ctx: &Ctx<'js>, me: &Rc<JsRes>) -> rquickjs::Result<Object<'
         open.insert(fd, f);
         Ok(fd)
     });
-    macro_rules! fd_native {
-        ($name:literal, $call:literal, |$c:ident, $f:ident, $room:ident $(, $a:ident: $t:ty)*| -> $out:ty $body:block) => {
-            file_native!($name, |$c, r, d, fd: f64 $(, $a: $t)*| -> $out {
-                let _ = d;
-                let $room = r.memory.get().saturating_sub(r.heap.get());
-                let _ = $room;
-                let mut open = r.open_files.borrow_mut();
-                let $f = open.get_mut(&(fd as u32)).filter(|_| fd >= 0.0 && fd.fract() == 0.0).ok_or_else(|| throw(&$c, FsError::closed(), $call, None))?;
-                $body
-            })
-        };
+    // Work on an open file. The files stay borrowed only for `$work`, which calls nothing of JavaScript: an error or an
+    // array made meanwhile could run the script's own code, and that could come back here.
+    macro_rules! with_file {
+        ($c:ident, $r:ident, $fd:ident, $call:literal, |$f:ident| $work:expr) => {{
+            let done = match $r.open_files.borrow_mut().get_mut(&($fd as u32)).filter(|_| $fd >= 0.0 && $fd.fract() == 0.0) {
+                Some($f) => $work,
+                None => Err(FsError::closed()),
+            };
+            done.map_err(|e| throw(&$c, e, $call, None))
+        }};
     }
-    fd_native!("fd_read", "read", |ctx, f, room, want: f64, at: Option<f64>| -> TypedArray<'js, u8> {
+    file_native!("fd_read", |ctx, r, d, fd: f64, want: f64, at: Option<f64>| -> TypedArray<'js, u8> {
+        let _ = d;
+        let room = r.memory.get().saturating_sub(r.heap.get());
         let want = whole(&ctx, want)?.min(room as u64) as usize;
         let at = at.map(|at| whole(&ctx, at)).transpose()?;
-        let b = f.read(want, at).map_err(|e| throw(&ctx, e, "read", None))?;
+        let b = with_file!(ctx, r, fd, "read", |f| f.read(want, at))?;
         array(&ctx, &b)
     });
-    fd_native!("fd_write", "write", |ctx, f, room, data: TypedArray<'js, u8>, at: Option<f64>| -> () {
+    file_native!("fd_write", |ctx, r, d, fd: f64, data: TypedArray<'js, u8>, at: Option<f64>| -> () {
+        let _ = d;
         let at = at.map(|at| whole(&ctx, at)).transpose()?;
         let b = bytes(&ctx, &data)?;
-        f.write(&b, at).map_err(|e| throw(&ctx, e, "write", None))
+        with_file!(ctx, r, fd, "write", |f| f.write(&b, at))
     });
-    fd_native!("fd_truncate", "ftruncate", |ctx, f, room, len: f64| -> () {
+    file_native!("fd_truncate", |ctx, r, d, fd: f64, len: f64| -> () {
+        let _ = d;
         let len = whole(&ctx, len)?;
-        f.set_len(len).map_err(|e| throw(&ctx, e, "ftruncate", None))
+        with_file!(ctx, r, fd, "ftruncate", |f| f.set_len(len))
     });
-    fd_native!("fd_stat", "fstat", |ctx, f, room| -> Array<'js> {
-        let s = f.stat().map_err(|e| throw(&ctx, e, "fstat", None))?;
+    file_native!("fd_stat", |ctx, r, d, fd: f64| -> Array<'js> {
+        let _ = d;
+        let s = with_file!(ctx, r, fd, "fstat", |f| f.stat())?;
         stat(&ctx, &s)
     });
     let g = get.clone();
@@ -377,20 +389,28 @@ pub fn natives<'js>(ctx: &Ctx<'js>, me: &Rc<JsRes>) -> rquickjs::Result<Object<'
     })?)?;
 
     // Bytes and text.
-    n.set("encode", Function::new(ctx.clone(), |ctx: Ctx<'js>, text: String, encoding: String| -> rquickjs::Result<TypedArray<'js, u8>> {
+    let g = get.clone();
+    n.set("encode", Function::new(ctx.clone(), move |ctx: Ctx<'js>, text: String, encoding: String| -> rquickjs::Result<TypedArray<'js, u8>> {
+        g(&ctx)?;
         let b = encode(&text, &encoding).ok_or_else(|| err_js(&ctx, format!("Unknown encoding: {encoding}")))?;
         array(&ctx, &b)
     })?)?;
-    n.set("decode", Function::new(ctx.clone(), |ctx: Ctx<'js>, data: TypedArray<'js, u8>, encoding: String| -> rquickjs::Result<String> {
+    let g = get.clone();
+    n.set("decode", Function::new(ctx.clone(), move |ctx: Ctx<'js>, data: TypedArray<'js, u8>, encoding: String| -> rquickjs::Result<String> {
+        g(&ctx)?;
         decode(&bytes(&ctx, &data)?, &encoding).ok_or_else(|| err_js(&ctx, format!("Unknown encoding: {encoding}")))
     })?)?;
 
     // Hashes and random bytes.
-    n.set("digest", Function::new(ctx.clone(), |ctx: Ctx<'js>, name: String, key: Option<TypedArray<'js, u8>>, data: TypedArray<'js, u8>| -> rquickjs::Result<Option<TypedArray<'js, u8>>> {
+    let g = get.clone();
+    n.set("digest", Function::new(ctx.clone(), move |ctx: Ctx<'js>, name: String, key: Option<TypedArray<'js, u8>>, data: TypedArray<'js, u8>| -> rquickjs::Result<Option<TypedArray<'js, u8>>> {
+        g(&ctx)?;
         let key = key.map(|k| bytes(&ctx, &k)).transpose()?;
         digest(&name, key.as_deref(), &bytes(&ctx, &data)?).map(|b| array(&ctx, &b)).transpose()
     })?)?;
-    n.set("random", Function::new(ctx.clone(), |ctx: Ctx<'js>, count: f64| -> rquickjs::Result<TypedArray<'js, u8>> {
+    let g = get.clone();
+    n.set("random", Function::new(ctx.clone(), move |ctx: Ctx<'js>, count: f64| -> rquickjs::Result<TypedArray<'js, u8>> {
+        g(&ctx)?;
         let count = whole(&ctx, count)?;
         if count > 1 << 20 {
             return Err(err_js(&ctx, "at most 1 MiB of random bytes at once"));
@@ -401,14 +421,18 @@ pub fn natives<'js>(ctx: &Ctx<'js>, me: &Rc<JsRes>) -> rquickjs::Result<Object<'
     })?)?;
 
     // URLs, by the WHATWG rules. Null if it isn't one.
-    n.set("url", Function::new(ctx.clone(), |ctx: Ctx<'js>, text: String, base: Opt<Option<String>>| -> rquickjs::Result<Option<Array<'js>>> {
+    let g = get.clone();
+    n.set("url", Function::new(ctx.clone(), move |ctx: Ctx<'js>, text: String, base: Opt<Option<String>>| -> rquickjs::Result<Option<Array<'js>>> {
+        g(&ctx)?;
         let url = match base.0.flatten() {
             None => Url::parse(&text),
             Some(base) => Url::parse(&base).and_then(|b| b.join(&text)),
         };
         url.ok().map(|u| url_parts(&ctx, &u)).transpose()
     })?)?;
-    n.set("url_set", Function::new(ctx.clone(), |ctx: Ctx<'js>, href: String, part: String, value: String| -> rquickjs::Result<Option<Array<'js>>> {
+    let g = get.clone();
+    n.set("url_set", Function::new(ctx.clone(), move |ctx: Ctx<'js>, href: String, part: String, value: String| -> rquickjs::Result<Option<Array<'js>>> {
+        g(&ctx)?;
         let Ok(mut u) = Url::parse(&href) else { return Ok(None) };
         // A value that doesn't fit is ignored, as the standard has it.
         let _ = match part.as_str() {
@@ -425,8 +449,10 @@ pub fn natives<'js>(ctx: &Ctx<'js>, me: &Rc<JsRes>) -> rquickjs::Result<Object<'
         };
         url_parts(&ctx, &u).map(Some)
     })?)?;
-    n.set("domain", Function::new(ctx.clone(), |name: String, ascii: bool| -> String {
-        if ascii { quirks::domain_to_ascii(&name) } else { quirks::domain_to_unicode(&name) }
+    let g = get.clone();
+    n.set("domain", Function::new(ctx.clone(), move |ctx: Ctx<'js>, name: String, ascii: bool| -> rquickjs::Result<String> {
+        g(&ctx)?;
+        Ok(if ascii { quirks::domain_to_ascii(&name) } else { quirks::domain_to_unicode(&name) })
     })?)?;
     Ok(n)
 }

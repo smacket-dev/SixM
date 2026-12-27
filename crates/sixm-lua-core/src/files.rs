@@ -6,14 +6,14 @@
 //! A resource uses its own folder. Another's needs `add_filesystem_permission`. Nothing else on the disk exists for it.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 use super::folder::{clean, Folder, FsError, Kind, Mode, Result, Stat};
-use super::{FileSource, Host, Shared, Side, MAX_RESOURCE_FILE};
+use super::{FileSource, Host, Res, Shared, Side, MAX_RESOURCE_FILE};
 
 /// Largest a script may make a file it writes piece by piece.
 pub const MAX_FILE: u64 = 64 << 20;
@@ -147,12 +147,17 @@ impl Mount {
     }
 }
 
+/// Open files by [`Stat::id`].
+type Held = RefCell<HashMap<(u64, u64), usize>>;
+
 /// Every resource's folder, who may use which, and what each has used.
 #[derive(Default)]
 pub(crate) struct Files {
     mounts: RefCell<BTreeMap<String, Rc<Mount>>>,
     grants: RefCell<BTreeMap<(String, String), FileAccess>>,
     desks: RefCell<BTreeMap<String, Rc<Desk>>>,
+    /// Files scripts have open, and how often each is.
+    held: Rc<Held>,
     /// The server's own folder and files. Where a resource's folder holds one of them, scripts can't reach it.
     protected: RefCell<Vec<PathBuf>>,
 }
@@ -169,6 +174,17 @@ impl Files {
 
     fn mount_all(&self, folders: Vec<(String, PathBuf)>) {
         *self.mounts.borrow_mut() = folders.into_iter().map(|(name, dir)| (name.clone(), Rc::new(Mount::new(&name, &dir)))).collect();
+    }
+
+    /// Whether a script has this file open: its room is given back when it is closed, not when its name goes.
+    fn in_use(&self, s: &Stat) -> bool {
+        let held = self.held.borrow();
+        !held.is_empty() && s.id.is_none_or(|id| held.contains_key(&id))
+    }
+
+    /// Bytes given back when `s` is deleted or replaced.
+    fn frees(&self, s: &Stat) -> u64 {
+        ENTRY + if self.in_use(s) { 0 } else { s.size }
     }
 
     pub fn shown(&self, name: &str) -> Option<String> {
@@ -246,16 +262,33 @@ struct Place {
 pub struct Disk {
     sh: Weak<Shared>,
     res: String,
+    /// When the resource's code that runs now has to end.
+    deadline: Rc<Cell<Option<Instant>>>,
 }
 
 impl Disk {
-    pub(crate) fn new(sh: &Rc<Shared>, res: &str) -> Self {
-        Self { sh: Rc::downgrade(sh), res: res.to_string() }
+    pub(crate) fn new(sh: &Rc<Shared>, res: &Res) -> Self {
+        Self { sh: Rc::downgrade(sh), res: res.name.clone(), deadline: res.deadline.clone() }
+    }
+
+    /// Whether the resource's code has used up its time. The engines notice only between a script's own steps, so
+    /// each piece of work here asks first.
+    pub fn late(&self) -> bool {
+        self.deadline.get().is_some_and(|at| Instant::now() > at)
+    }
+
+    fn in_time(&self) -> Result<()> {
+        if self.late() { Err(FsError::busy().because("the script ran over its time")) } else { Ok(()) }
+    }
+
+    fn shared(&self) -> Result<Rc<Shared>> {
+        self.sh.upgrade().ok_or_else(FsError::denied)
     }
 
     /// The place, for one operation.
     fn place(&self, path: &str, access: FileAccess) -> Result<(Rc<Desk>, Place)> {
         let sh = self.sh.upgrade().filter(|sh| sh.side == Side::Server).ok_or_else(FsError::denied)?;
+        self.in_time()?;
         let desk = sh.disk.desk(&self.res);
         desk.op()?;
         let (mount, rel) = sh.disk.find(&self.res, path)?;
@@ -323,8 +356,13 @@ impl Disk {
         if mode.truncate {
             desk.shrinks(before.map_or(0, |s| s.size));
         }
+        let held = self.shared()?.disk.held.clone();
+        let id = Stat::of_open(&file)?.id;
+        if let Some(id) = id {
+            *held.borrow_mut().entry(id).or_insert(0) += 1;
+        }
         desk.open.set(desk.open.get() + 1);
-        Ok(OpenFile { file, mode, desk })
+        Ok(OpenFile { file, mode, desk, held, id })
     }
 
     /// Writes a whole file (or adds to it), as `mode` says.
@@ -339,8 +377,17 @@ impl Disk {
     pub(crate) fn save(&self, path: &str, data: &[u8]) -> Result<()> {
         let (desk, p) = self.place(path, FileAccess::Write)?;
         desk.writes(data.len() as u64)?;
-        let before = p.folder.look(&p.rel, false)?.map_or(0, |s| s.size + ENTRY);
-        let after = data.len() as u64 + ENTRY * if before == 0 { 1 + p.rel.matches('/').count() as u64 } else { 1 };
+        let sh = self.shared()?;
+        let before = p.folder.look(&p.rel, false)?.map_or(0, |s| sh.disk.frees(&s));
+        // The file, and the folders it needs.
+        let mut makes = 1;
+        for (end, _) in p.rel.rmatch_indices('/') {
+            if p.folder.look(&p.rel[..end], true)?.is_some() {
+                break;
+            }
+            makes += 1;
+        }
+        let after = data.len() as u64 + ENTRY * makes;
         desk.grows(after)?;
         match p.folder.replace(&p.rel, data) {
             Ok(()) => desk.shrinks(before),
@@ -386,13 +433,13 @@ impl Disk {
 
     pub fn remove_file(&self, path: &str) -> Result<()> {
         let (desk, p) = self.place(path, FileAccess::Write)?;
-        Self::unlink(&desk, &p.folder, &p.rel)
+        self.unlink(&desk, &p.folder, &p.rel)
     }
 
-    fn unlink(desk: &Desk, folder: &Folder, rel: &str) -> Result<()> {
-        let size = folder.stat(rel, false)?.size;
+    fn unlink(&self, desk: &Desk, folder: &Folder, rel: &str) -> Result<()> {
+        let frees = self.shared()?.disk.frees(&folder.stat(rel, false)?);
         folder.remove_file(rel)?;
-        desk.shrinks(size + ENTRY);
+        desk.shrinks(frees);
         Ok(())
     }
 
@@ -412,9 +459,10 @@ impl Disk {
         // Folders to look into (false), and to remove once what was in them is gone (true).
         let mut todo = vec![(p.rel.clone(), false)];
         if p.folder.stat(&p.rel, false)?.kind != Kind::Folder {
-            return Self::unlink(&desk, &p.folder, &p.rel);
+            return self.unlink(&desk, &p.folder, &p.rel);
         }
         while let Some((rel, empty)) = todo.pop() {
+            self.in_time()?;
             desk.op()?;
             if empty {
                 p.folder.remove_folder(&rel)?;
@@ -427,8 +475,9 @@ impl Disk {
                 if kind == Kind::Folder {
                     todo.push((below, false));
                 } else {
+                    self.in_time()?;
                     desk.op()?;
-                    Self::unlink(&desk, &p.folder, &below)?;
+                    self.unlink(&desk, &p.folder, &below)?;
                 }
             }
         }
@@ -439,7 +488,8 @@ impl Disk {
         let (desk, a) = self.place(from, FileAccess::Write)?;
         let (_, b) = self.place(to, FileAccess::Write)?;
         // What it takes the place of.
-        let over = b.folder.look(&b.rel, false)?.filter(|s| s.kind == Kind::File).map_or(0, |s| s.size + ENTRY);
+        let sh = self.shared()?;
+        let over = b.folder.look(&b.rel, false)?.filter(|s| s.kind == Kind::File).map_or(0, |s| sh.disk.frees(&s));
         let same = a.mount.name == b.mount.name && a.rel == b.rel;
         a.folder.rename(&a.rel, &b.folder, &b.rel)?;
         if !same {
@@ -465,6 +515,7 @@ impl Disk {
         }
         let mut b = self.open(to, Mode { write: true, create: true, truncate: true, exclusive, ..Mode::default() })?;
         loop {
+            self.in_time()?;
             let piece = a.read(1 << 20, None)?;
             if piece.is_empty() {
                 return Ok(());
@@ -486,10 +537,25 @@ pub struct OpenFile {
     file: std::fs::File,
     mode: Mode,
     desk: Rc<Desk>,
+    held: Rc<Held>,
+    id: Option<(u64, u64)>,
 }
 
 impl Drop for OpenFile {
     fn drop(&mut self) {
+        if let Some(id) = self.id {
+            let mut held = self.held.borrow_mut();
+            let left = held.get(&id).map_or(0, |n| n - 1);
+            if left == 0 {
+                held.remove(&id);
+                // Deleted while it was open: its bytes go now.
+                if let Some(s) = Stat::of_open(&self.file).ok().filter(|s| s.links == Some(0)) {
+                    self.desk.shrinks(s.size);
+                }
+            } else {
+                held.insert(id, left);
+            }
+        }
         self.desk.open.set(self.desk.open.get() - 1);
     }
 }
@@ -578,7 +644,8 @@ impl OpenFile {
 impl Host {
     /// `res`'s way to files. Every call fails where scripts have none (on clients).
     pub fn disk(&self, res: &str) -> Disk {
-        Disk { sh: self.sh.clone(), res: res.to_string() }
+        let deadline = self.sh.upgrade().and_then(|sh| sh.resources.borrow().get(res).map(|r| r.deadline.clone())).unwrap_or_default();
+        Disk { sh: self.sh.clone(), res: res.to_string(), deadline }
     }
 }
 
