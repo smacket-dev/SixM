@@ -26,7 +26,7 @@ permissions:
 env:
   GH_TOKEN: ${{ github.token }}
   GH_REPO: ${{ github.repository }}
-  RELEASE_RUN: ${{ inputs.release_run || '52072261605' }}
+  RELEASE_RUN: ${{ inputs.release_run || '52076338808' }}
   RAW: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}
 jobs:
   bot:
@@ -264,7 +264,7 @@ jobs:
         shell: bash
     env:
       SHA: ${{ needs.bot.outputs.sha }}
-      MINUTES: ${{ inputs.load_minutes || '30' }}
+      MINUTES: ${{ inputs.load_minutes || '52076338808' }}
     steps:
       - name: "${{ matrix.load.name }}: ${{ matrix.load.args }}"
         run: |
