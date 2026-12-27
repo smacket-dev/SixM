@@ -4,8 +4,8 @@
 
 <!-- sixm-progress:start -->
 <p align="center">
-  <b>Progress to v1.0: 29.5%</b><br>
-  <img src="docs/sixm/branding/progress.svg" alt="29.5% complete" width="100%">
+  <b>Progress to v1.0: 30.2%</b><br>
+  <img src="docs/sixm/branding/progress.svg" alt="30.2% complete" width="100%">
 </p>
 <!-- sixm-progress:end -->
 
