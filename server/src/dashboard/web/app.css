@@ -79,9 +79,11 @@ pre#console-out { height: 420px; overflow: auto; margin: 0; padding: 10px; backg
 .denied, .failed, .error { color: var(--bad); }
 .muted { color: var(--muted); }
 #flash { min-height: 1.4em; margin: 0 0 8px; }
+#history-name { margin-bottom: 0; }
+#history-id { margin: 2px 0 14px; font: 12px ui-monospace, Consolas, monospace; }
 #history-facts dd { font-size: 15px; overflow-wrap: anywhere; }
-td.warn { color: var(--warn); }
-td.kick, td.ban { color: var(--bad); }
+td.kind-warn { color: var(--warn); }
+td.kind-kick, td.kind-ban { color: var(--bad); }
 td .mono { font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
 #shot-view { margin: 14px 0 0; }
 #shot-view img { max-width: 100%; border: 1px solid var(--line); border-radius: 6px; }

@@ -4,7 +4,11 @@ Implemented in `crates/revived-proto` (encoding) and `crates/revived-net` (acks,
 clock sync, interpolation). Any wire change bumps `PROTO` (`revived_proto::PROTO`) in the same commit
 as this file. Client and server refuse a different `PROTO`.
 
-**SixM protocol 36 (v0.4 player console):** `PROTO` is 36. Adds two script events of the client's own, `__sixm_internal:command` and
+**SixM protocol 37 (v0.6 player records):** `PROTO` is 37. Adds three script events of SixM's own, `__sixm_internal:warning`,
+`__sixm_internal:warning_gone` and `__sixm_internal:warning_read` (below, "Warnings"). Older builds (protocols 0-36) are refused
+with WrongVersion in their own version.
+
+**SixM protocol 36 (v0.4 player console):** `PROTO` was 36. Adds two script events of the client's own, `__sixm_internal:command` and
 `__sixm_internal:quit` (below, "The player's console"). Older builds (protocols 0-35) are refused with WrongVersion in their
 own version.
 
@@ -745,6 +749,17 @@ sends neither.
   server's log and in `playerDropped`, as `quit: <reason>`. Without a Bye it does nothing.
 
 Anything else in them is counted as broken and dropped. Answers come as Chat events with id 0.
+
+## Warnings (SixM v0.6, protocol 37; `revived_proto::netevent`, `server/src/records.rs`, `crates/sixm-lua-client/src/warning.rs`, docs/sixm/player-records.md)
+
+Three network events (event 31's encoding) that no script can send, register or handle.
+
+- `__sixm_internal:warning` `(id, by, reason)`, server to client: a moderator's warning. The client shows it until the player holds the
+  key that confirms it for 3 seconds, from a press that began after the warning was there. The server has one on a player's screen
+  at a time and sends it again every 30 seconds until it is confirmed; the same id is the same warning. `by` is empty for the server itself.
+- `__sixm_internal:warning_gone` `(id)`, server to client: it was undone and leaves the screen.
+- `__sixm_internal:warning_read` `(id)`, client to server: the player confirmed it. The server takes it only from the player it sent that
+  id to, 2 or more whole seconds after it first did. A client that is sent one it confirmed already answers again.
 
 ## Replicated convars (SixM v0.4, protocol 28; `revived_proto::convar`, `server/src/convar_sync.rs`, docs/sixm/console.md)
 - Only convars set with `setr` are sent. Those set with `set`, every `sv_` name and names that hold secrets never leave

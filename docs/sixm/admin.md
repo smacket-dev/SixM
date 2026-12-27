@@ -20,6 +20,8 @@ without scripts. This is roadmap item "Live administration". It changes no wire 
 | `unban <identifier>` | Lifts a ban. |
 | `banlist` | Lists bans in force, newest first (50 at most; the file holds the rest). |
 | `allowlist add <id or identifier>`, `allowlist remove <id or identifier>`, `allowlist list` | Edits or shows the allowlist. |
+| `allowlist requests`, `allowlist accept <code>`, `allowlist refuse <code>` | [Who asks for a place](player-records.md#allowlist-requests), and the answer. |
+| `player find`, `show`, `note`, `warn`, `undo`, `export`, `delete` | [Player records](player-records.md): notes, warnings and each player's history. |
 
 `<id>` is a server ID from `status`. An identifier is `sixm:<40 hex digits>` (a player's
 proven key on this server, see [permissions.md](permissions.md#identity)), the same digits as `license:<40 hex digits>`
@@ -49,7 +51,7 @@ add_ace group.mod command.banlist allow
 ```
 
 `add_ace group.admin command allow` covers all of them. Deny wins as everywhere. Players see
-`status` without addresses. The log names who kicked or banned (`banned by Kim`).
+`status` without addresses, and `banlist` shows `ip:<hidden>` to who doesn't hold `players.ip`. The log names who kicked or banned (`banned by Kim`).
 
 ## What a removed player sees
 
@@ -81,13 +83,17 @@ identifier on the allowlist. `set sv_allowlist false` turns it off. The list is 
 it is on or off. A ban beats the allowlist. Turning the allowlist on, or removing someone from
 it, affects later joins only. Use `kick` to remove someone who is playing.
 
+Someone who isn't on the list is refused with a code. A moderator who gets it from them can
+[accept or refuse it](player-records.md#allowlist-requests).
+
 ## Scripts
 
 Server Lua has FiveM's `DropPlayer(source, reason)`, `GetPlayerIdentifiers(source)`,
 `GetNumPlayerIdentifiers`, `GetPlayerIdentifier(source, index)` and
 `GetPlayerIdentifierByType(source, 'sixm')` (see [scripting.md](scripting.md)). A script bans
-with `ExecuteCommand('ban ' .. id .. ' 1d reason')`, once `server.cfg` has
-`add_ace resource.<name> command.ban allow` ([permissions.md](permissions.md#resources)).
+with `SixM.BanPlayer(id, '1d', 'reason', 'who asked')`, once `server.cfg` has
+`add_ace resource.<name> command.ban allow` ([permissions.md](permissions.md#resources)). It and `SixM.KickPlayer` put
+who asked on the [player's record](player-records.md#scripts).
 `playerDropped` gets the same reason the log shows, such as `kicked by Kim: spam`.
 
 ## Limits

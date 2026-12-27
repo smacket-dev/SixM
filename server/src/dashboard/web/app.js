@@ -613,13 +613,14 @@ async function historyOne(id) {
   historyShows();
   // Time played moves while they are here: it must not rebuild the buttons.
   $("history-facts").replaceChildren(...[
-    ["Identifier", p.identifier], ["Names used", p.names.join(", ")], ["First here", time(p.first_visit)],
+    ["Names used", p.names.join(", ")], ["First here", time(p.first_visit)],
     ["Last here", p.online !== null ? `now, as #${p.online}` : time(p.last_visit)], ["Visits", p.visits], ["Played", played(p.played_seconds)],
   ].map(([k, v]) => { const d = el("div"); d.append(el("dt", k), el("dd", v)); return d; }));
   const key = JSON.stringify([p.identifier, p.name, p.online, p.history]);
   if (key === historyKey) return;
   historyKey = key;
   $("history-name").textContent = p.name;
+  $("history-id").textContent = p.identifier;
   const record = (verb, text) => act("/api/record/" + verb, { id, text });
   $("history-actions").replaceChildren(...[
     button("Add a note", "quiet", () => { const t = askFor("Note for moderators (the player doesn't see it):"); if (t) record("note", t); }),
@@ -644,7 +645,7 @@ async function historyOne(id) {
   ].filter(Boolean));
   const what = { note: "Note", warn: "Warning", kick: "Kick", ban: "Ban" };
   $("history-entries").replaceChildren(...[...p.history].reverse().map((a) => row([
-    time(a.at), el("td", what[a.type] || a.type, a.undone ? "muted" : a.type), a.by, a.reason, a.state, el("td", a.id, "mono"),
+    time(a.at), el("td", what[a.type] || a.type, a.undone ? "muted" : "kind-" + a.type), a.by, a.reason, a.state, el("td", a.id, "mono"),
     actions(...(a.undone ? [] : [button(a.type === "ban" ? "Lift" : "Undo", "", () => {
       if (confirm(`Undo ${a.id}? The entry stays, marked with your name.`)) act("/api/record/undo", { action: a.id });
     })])),

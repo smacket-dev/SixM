@@ -20,6 +20,8 @@
 - **Player console, client figures and profiler** haven't been [checked in the game](player-console.md#to-check-in-game). `connect` takes
   addresses, not invite codes, and can't load another server's add-ons without a restart of the game. Packet loss is measured only on
   the way to the player.
+- **Player records.** The warning window hasn't been [checked in the game](player-records.md#to-check-in-game). A game that crashes and is
+  back before the server noticed shows a waiting warning up to 30 seconds late. Deleting a record doesn't change logs and backups.
 - **Clothing from scripts** hasn't been [checked in the game](clothing.md#to-check-in-game). FiveM's clothing numbers do nothing until
   the server's owner fills in a [table](clothing.md#fivems-numbers), and hair and faces can't be changed.
 
