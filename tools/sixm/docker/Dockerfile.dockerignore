@@ -10,6 +10,7 @@
 !dotnet
 !resources
 !server
+!site/assets
 !tools/sixm/Pack-Server.py
 !tools/sixm/sixm-server.example.toml
 **/target
