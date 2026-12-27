@@ -164,12 +164,12 @@ fn missing_dependencies_and_cycles() {
 fn legacy_manifest_and_parse_errors_are_reported() {
     let r = Root::new();
     r.file("old/__resource.lua", "resource_manifest_version '44febabe-d386-4d18-afbe-5e627f4af937'")
-        .file("broken/fxmanifest.lua", "fx_version 'cerulean'\ngame 'gta6'\nlocal x = 1\n")
+        .file("broken/fxmanifest.lua", "fx_version 'cerulean'\ngame 'gta6'\nlocal x = = 1\n")
         .file("gta5/fxmanifest.lua", "fx_version 'cerulean'\ngame 'gta5'\n");
     let d = r.discover();
     let m = messages(&d);
     assert!(has(&d, "error [old] old/__resource.lua: uses the old `__resource.lua`"), "{m:?}");
-    assert!(has(&d, "error [broken] broken/fxmanifest.lua:3: `local` statements are not supported"), "{m:?}");
+    assert!(has(&d, "error [broken] broken/fxmanifest.lua:3: unexpected symbol near '='"), "{m:?}");
     assert!(has(&d, "error [gta5] gta5/fxmanifest.lua:2: this resource is for `gta5`"), "{m:?}");
     assert_eq!(d.activation_plan().blocked.len(), 3);
 }
@@ -241,4 +241,50 @@ fn a_borrowed_script_cant_link_out_of_its_resource() {
     r.res("lib", "").res("user", "server_script '@lib/out.lua'").file("secret/x.lua", "");
     std::os::unix::fs::symlink(r.0.join("secret/x.lua"), r.0.join("lib/out.lua")).unwrap();
     assert!(r.discover().get("user").unwrap().has_errors);
+}
+
+/// `provide`: a resource stands in for one that isn't there, for dependencies and borrowed scripts.
+#[test]
+fn a_resource_stands_in_for_a_missing_one() {
+    let r = Root::new();
+    r.res("shop", "dependency 'mysql-async'\nserver_script '@mysql-async/lib/MySQL.lua'")
+        .res("oxmysql", "provide 'mysql-async'")
+        .file("oxmysql/lib/MySQL.lua", "")
+        .res("zsql", "provide 'mysql-async'")
+        .res("late", "dependencies { 'mysql-async', 'oxmysql' }")
+        .res("self", "provide 'old-self'\ndependency 'old-self'");
+    let d = r.discover();
+    assert!(d.errors().next().is_none(), "{:?}", messages(&d));
+    assert_eq!(d.activation_plan().order, ["oxmysql", "late", "self", "shop", "zsql"]);
+    assert_eq!(d.get("late").unwrap().manifest.as_ref().unwrap().dependencies, ["oxmysql"]);
+    assert_eq!(d.get("shop").unwrap().read_script(&r.0, "@mysql-async/lib/MySQL.lua", 100).unwrap(), b"");
+    assert_eq!((d.provider("mysql-async"), d.provider("oxmysql")), (Some("oxmysql"), None));
+    assert!(has(&d, "[zsql] zsql/fxmanifest.lua: provides `mysql-async`, but oxmysql does already"));
+    // The real one is used once it is there.
+    r.res("mysql-async", "").file("mysql-async/lib/MySQL.lua", "real");
+    let d = r.discover();
+    assert_eq!(d.get("shop").unwrap().manifest.as_ref().unwrap().dependencies, ["mysql-async"]);
+    assert_eq!(d.provider("mysql-async"), None);
+    assert!(has(&d, "there is a resource of that name, which is used"));
+}
+
+#[test]
+fn a_manifest_that_needs_lua_is_checked_like_any_other() {
+    let r = Root::new();
+    r.res("made", "local n = 2\nfor i = 1, n do server_script('sv' .. i .. '.lua') end\nif n > 1 then dependency 'base' end")
+        .file("made/sv1.lua", "")
+        .file("made/sv2.lua", "")
+        .res("base", "")
+        .res("missing", "local f = 'gone'\nserver_script(f .. '.lua')")
+        .res("endless", "while true do end")
+        .res("nosy", "local t = os.time()");
+    let d = r.discover();
+    assert_eq!(d.activation_plan().order, ["base", "made"]);
+    assert_eq!(d.get("made").unwrap().server_scripts, ["sv1.lua", "sv2.lua"]);
+    assert!(has(&d, "missing/fxmanifest.lua:4: file `gone.lua` does not exist"), "{:?}", messages(&d));
+    assert!(has(&d, "the manifest runs too long"));
+    assert!(has(&d, "nosy/fxmanifest.lua:3: `os` is not available in a manifest"));
+    // Checks that may run nothing refuse it.
+    let offline = sixm_resources::discover_host_layout(&r.0).unwrap();
+    assert!(has(&offline, "runs no Lua"), "{:?}", messages(&offline));
 }

@@ -90,7 +90,7 @@ AddEventHandler('onResourceStart', function(name)
         maps[name] = readMap(name)
         local old = currentMap
         currentMap = name
-        if old and old ~= name then ExecuteCommand('stop ' .. old) end
+        if old and old ~= name then StopResource(old) end
         if currentGameType and not supports(currentGameType, name) then
             print(('map %s does not list game type %s'):format(name, currentGameType))
         end
@@ -102,7 +102,7 @@ AddEventHandler('onResourceStart', function(name)
         gameTypes[name] = { name = tostring(t.name or name) }
         local old = currentGameType
         currentGameType = name
-        if old and old ~= name then ExecuteCommand('stop ' .. old) end
+        if old and old ~= name then StopResource(old) end
         TriggerEvent('onGameTypeStart', name)
         broadcast()
     end
@@ -126,19 +126,19 @@ end)
 
 local function changeMap(map)
     map = tostring(map)
-    if currentMap and currentMap ~= map then ExecuteCommand('stop ' .. currentMap) end
+    if currentMap and currentMap ~= map then StopResource(currentMap) end
     if currentMap == map then
         ExecuteCommand('restart ' .. map)
     else
-        ExecuteCommand('start ' .. map)
+        StartResource(map)
     end
 end
 
 local function changeGameType(gameType)
     gameType = tostring(gameType)
-    if currentMap and not supports(gameType, currentMap) then ExecuteCommand('stop ' .. currentMap) end
-    if currentGameType and currentGameType ~= gameType then ExecuteCommand('stop ' .. currentGameType) end
-    ExecuteCommand('start ' .. gameType)
+    if currentMap and not supports(gameType, currentMap) then StopResource(currentMap) end
+    if currentGameType and currentGameType ~= gameType then StopResource(currentGameType) end
+    StartResource(gameType)
 end
 
 -- The next map for the current game type, in name order after the current one.

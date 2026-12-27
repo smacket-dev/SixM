@@ -68,6 +68,9 @@ impl Host {
         roles.named.insert("mo".into(), Role::Moderator);
         roles.named.insert("ada".into(), Role::Admin);
         let mut console = Console::new(Perms::new(roles), Some(m), &dir.0);
+        for line in revived_server::config::perms::STOCK_ACES {
+            console.run(Source::Console, line);
+        }
         assert_eq!(console.run(Source::Console, "ensure adminmenu"), ["started adminmenu"]);
         let mut w = World::new(Config::default());
         w.server.set_access(console.access.clone());

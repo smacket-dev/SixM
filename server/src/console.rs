@@ -4,7 +4,7 @@
 //! [convars](https://docs.fivem.net/docs/scripting-reference/convars/) pages only.
 //!
 //! It routes resource commands (`start`, `stop`, `restart`, `ensure`, `refresh`) to the resource
-//! manager, ACE commands to [`Perms::console`], `set`/`setr`/`sets` and bare convar names to
+//! manager, ACE commands to [`Perms::console`], `set`/`seta`/`setr`/`sets` and bare convar names to
 //! [`Convars`], and `exec` to a file of further lines. The console is always allowed. A player
 //! needs the ACE object `command.<name>`, and never gets the console-only commands (ACE changes,
 //! `exec`, `quit`). SixM v0.5: player management (`status`, `clientkick`, `ban`, `unban`, `banlist`, SixM v0.6 `screenshot`,
@@ -17,8 +17,8 @@ use sixm_resources::{Event, Manager, Runtime};
 use revived_net::proto::host::HostInfo;
 
 use crate::admin::{self, Shared};
-use crate::config::perms::Perms;
-use crate::convar::{withheld, Convars, Kind};
+use crate::config::perms::{ace::resource_principal, Perms};
+use crate::convar::{withheld, Convars, Kind, ARCHIVE_FILE};
 use revived_net::proto::info;
 
 /// `exec` may nest this deep (a file run by a file run by ...).
@@ -35,9 +35,21 @@ pub enum Source<'a> {
     /// SixM v0.6: a dashboard operator's name. The dashboard checked the operator's role and ACE before
     /// passing the line on ([`crate::dashboard::run_job`]); the line then runs with the console's reach.
     Dashboard(&'a str),
-    /// SixM: a resource's `ExecuteCommand`: the console's reach, except what only the operator may set
-    /// ([`operator_only`]), also in files it runs with `exec`.
-    Script,
+    /// SixM: a resource's `ExecuteCommand`, with its name: the console's reach, except what only the operator may set
+    /// ([`operator_only`]), and only for commands the operator let that resource run: it needs `command.<name>` on
+    /// its principal `resource.<name>`, also in files it runs with `exec`.
+    Script(&'a str),
+    /// SixM: the remote console ([`crate::rcon`]), which checked the password: the console's reach, except the remote
+    /// console's own settings and players' addresses.
+    Rcon,
+}
+
+/// SixM: who may use the remote console is the operator's to say, at the server itself: a script or player who may use
+/// `set` must not let themselves in, and a guessed password must not become the only one that works.
+fn remote_access(word: &str, args: &[String]) -> Option<&'static str> {
+    let name = args.first().filter(|_| CONVAR.contains(&word))?.to_ascii_lowercase();
+    (name == crate::rcon::PASSWORD || name.starts_with("sixm_rcon"))
+        .then_some("Error: rcon_password and sixm_rcon* convars can only be set by the operator (server.cfg, the console or the dashboard)")
 }
 
 /// SixM: why a script may not run this command: it could lift its own limits.
@@ -55,11 +67,13 @@ fn operator_only(word: &str, args: &[String]) -> Option<&'static str> {
 }
 
 const RESOURCE: &[&str] = &["start", "stop", "restart", "ensure", "refresh"];
-const CONVAR: &[&str] = &["set", "setr", "sets"];
+const CONVAR: &[&str] = &["set", "seta", "setr", "sets"];
 const RESOURCES_OFF: &str = "Error: resources are off; set resources = \"FOLDER\" in sixm-server.toml";
 /// Never run for a player.
 const CONSOLE_ONLY: &[&str] =
     &["exec", "quit", "resource_limit", "add_ace", "remove_ace", "add_principal", "remove_principal", "test_ace", "list_aces", "list_principals"];
+/// What a player's role is and may do ([`Perms::command`]). Players only: the console has the ACE commands.
+const ROLES: &[&str] = &["role", "perms"];
 const OTHER: &[&str] = &["cmdlist", "resmon"];
 /// SixM v0.5: player management (docs/sixm/admin.md). Players need `command.<name>` like any command.
 /// SixM v0.6: `screenshot` (docs/sixm/screenshots.md).
@@ -169,7 +183,7 @@ pub fn is_command(word: &str) -> bool {
 /// A chat line that the server takes as a command instead of relaying: `/` and a built-in command word.
 /// Other `/` lines are still relayed (clients have their own chat commands).
 pub fn routes_chat(text: &str) -> bool {
-    text.strip_prefix('/').and_then(|t| t.split(char::is_whitespace).next()).is_some_and(is_command)
+    text.strip_prefix('/').and_then(|t| t.split(char::is_whitespace).next()).is_some_and(|w| is_command(w) || ROLES.iter().any(|r| w.eq_ignore_ascii_case(r)))
 }
 
 /// Splits a line into words. Double quotes group words (`set sv_hostname "My server"`) and are
@@ -205,6 +219,45 @@ pub fn tokenize(line: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// Takes FiveM's `+command`s out of the server's command line: `(everything else, the commands' words)`. `+set` and its
+/// kin have a name and a value, whatever those look like. Another command goes on until the next `+command` or `--flag`.
+pub fn split_command_line(args: Vec<String>) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
+    let starts = |a: &str| a.strip_prefix('+').is_some_and(|w| w.starts_with(|c: char| c.is_ascii_alphabetic()));
+    let (mut rest, mut commands) = (Vec::new(), Vec::new());
+    let mut it = args.into_iter().peekable();
+    while let Some(a) = it.next() {
+        if !starts(&a) {
+            rest.push(a);
+            continue;
+        }
+        let mut words = vec![a[1..].to_string()];
+        if Kind::from_command(&words[0]).is_some() {
+            words.extend(it.by_ref().take(2));
+            if words.len() != 3 {
+                return Err(format!("{a} needs a name and a value"));
+            }
+        } else {
+            while let Some(w) = it.next_if(|w| !starts(w) && !w.starts_with("--")) {
+                words.push(w);
+            }
+        }
+        // A line of the console has no way to write these. The value stays out of the message: it may be a password.
+        if words.iter().any(|w| w.contains('"') || w.contains(char::is_control)) {
+            return Err(format!("{a}: double quotes and line breaks can't be used here"));
+        }
+        commands.push(words);
+    }
+    Ok((rest, commands))
+}
+
+/// What a command does to the value `seta` keeps for the next start: replace it, end it, or leave it be.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Set {
+    Archived,
+    Plain,
+    ForNow,
+}
+
 /// The console and everything it changes.
 pub struct Console<R: Runtime> {
     pub perms: Perms,
@@ -213,6 +266,8 @@ pub struct Console<R: Runtime> {
     pub resources: Option<Manager<R>>,
     /// The server data folder: relative `exec` paths start here.
     pub base: PathBuf,
+    /// For [`Perms::command`]'s limits.
+    started: std::time::Instant,
     /// Files being run, outermost first, for loop checks.
     stack: Vec<PathBuf>,
     /// SixM v0.5: bans and the allowlist, shared with the server (`Server::set_access`).
@@ -236,6 +291,7 @@ impl<R: Runtime> Console<R> {
             convars: Convars::default(),
             resources,
             base: base.into(),
+            started: std::time::Instant::now(),
             stack: Vec::new(),
             access: admin::Access::default().shared(),
             online: BTreeMap::new(),
@@ -246,10 +302,37 @@ impl<R: Runtime> Console<R> {
         }
     }
 
-    /// `set`, `setr` or `sets`. Prints nothing when it works and does what its kind says.
-    fn set_convar(&mut self, kind: Kind, name: &str, value: &str) -> Vec<String> {
+    /// Sets the archived convars again, from the text of [`ARCHIVE_FILE`]. It holds nothing else: other commands in it
+    /// don't run. Returns what to print.
+    pub fn load_archived(&mut self, text: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for (i, line) in text.lines().enumerate() {
+            let line = line.trim_start_matches('\u{feff}').trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
+                continue;
+            }
+            let said = match tokenize(line).as_deref() {
+                Ok([word, name, value]) if word.eq_ignore_ascii_case("seta") => self.set_convar(Kind::Server, Set::Archived, name, value),
+                _ => vec!["Error: not a line `seta <name> \"<value>\"`".into()],
+            };
+            if said.iter().any(|l| l.starts_with("Error:")) {
+                self.convars.keep_unread(line);
+            }
+            out.extend(said.into_iter().map(|l| format!("{ARCHIVE_FILE}:{}: {l}", i + 1)));
+        }
+        self.convars.take_unsaved(); // it is what the file has
+        out
+    }
+
+    /// `set`, `seta` ([`Set::Archived`]), `setr` or `sets`. Prints nothing when it works and does what its kind says.
+    fn set_convar(&mut self, kind: Kind, how: Set, name: &str, value: &str) -> Vec<String> {
         let before = self.convars.get(name).map(|c| (c.kind, info::var_fits(name, &c.value)));
-        if let Err(e) = self.convars.set(kind, name, value) {
+        let set = match how {
+            Set::Archived => self.convars.set_archived(name, value),
+            Set::Plain => self.convars.set(kind, name, value),
+            Set::ForNow => self.convars.set_for_now(kind, name, value),
+        };
+        if let Err(e) = set {
             return vec![format!("Error: {e}")];
         }
         // SixM v0.5: sv_allowlist turns the allowlist on or off.
@@ -264,8 +347,8 @@ impl<R: Runtime> Console<R> {
                 a.hosts = hosts;
             }
         }
-        // SixM v0.4: scripts read convars with GetConvar.
-        if let Some(m) = &mut self.resources {
+        // SixM v0.4: scripts read convars with GetConvar, but not who may use the remote console.
+        if let Some(m) = self.resources.as_mut().filter(|_| !name.eq_ignore_ascii_case(crate::rcon::PASSWORD)) {
             m.runtime_mut().convar(name, value);
         }
         // Said once, not on every new value.
@@ -284,16 +367,23 @@ impl<R: Runtime> Console<R> {
 
     /// SixM v0.4: a script's `SetConvar` and its kin: the same command, within what scripts may set.
     pub fn script_convar(&mut self, kind: Kind, name: &str, value: &str) -> Vec<String> {
-        match operator_only(kind.command(), std::slice::from_ref(&name.to_string())) {
+        let args = [name.to_string()];
+        match operator_only(kind.command(), &args).or_else(|| remote_access(kind.command(), &args)) {
             Some(why) => vec![why.into()],
-            None => self.set_convar(kind, name, value),
+            None => self.set_convar(kind, Set::ForNow, name, value),
         }
+    }
+
+    /// A script's `StartResource` or `StopResource` (`verb`): as FiveM's, they need no ACE.
+    pub fn script_resource(&mut self, verb: &str, name: &str) -> Vec<String> {
+        self.resource(&format!("{verb} \"{name}\""), true)
     }
 
     /// SixM v0.5: a player joined. Binds its identifiers' roles and ACEs ([`Perms::bind`]) and lists it for
     /// `status`, `clientkick` and `ban`.
     pub fn joined(&mut self, id: u8, name: &str, endpoint: &str, identifiers: &[String], game_host: &HostInfo) {
         self.perms.bind(name, identifiers);
+        self.perms.seat(name, id);
         self.online.insert(id, Online { name: name.to_string(), endpoint: endpoint.to_string(), identifiers: identifiers.to_vec(), game_host: game_host.clone() });
     }
 
@@ -306,6 +396,31 @@ impl<R: Runtime> Console<R> {
     pub fn left(&mut self, id: u8, name: &str) {
         self.perms.leave(name);
         self.online.remove(&id);
+    }
+
+    /// Runs commands from the server's command line ([`split_command_line`]): those that set convars, for which `set` is
+    /// true, before `server.cfg`, and the others after it. `ran`: the file that ran as `server.cfg`, which a
+    /// `+exec` of the same file doesn't run again.
+    pub fn command_line(&mut self, commands: &[Vec<String>], set: bool, ran: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for words in commands.iter().filter(|w| Kind::from_command(&w[0]).is_some() == set) {
+            if let [word, file] = &words[..] {
+                let same = || Some(self.exec_path(file).ok()? == self.exec_path(ran).ok()?);
+                if word.eq_ignore_ascii_case("exec") && !ran.is_empty() && same() == Some(true) {
+                    continue;
+                }
+            }
+            // For this run of the server: the archive keeps its value.
+            if let ([word, name, value], true) = (&words[..], set) {
+                if let Some(kind) = Kind::from_command(word).filter(|_| !word.eq_ignore_ascii_case("seta")) {
+                    out.extend(self.set_convar(kind, Set::ForNow, name, value).into_iter().map(|l| format!("+{word}: {l}")));
+                    continue;
+                }
+            }
+            let line: Vec<String> = words.iter().map(|w| if w.is_empty() || w.contains(char::is_whitespace) { format!("\"{w}\"") } else { w.clone() }).collect();
+            out.extend(self.run(Source::Console, &line.join(" ")).into_iter().map(|l| format!("+{}: {l}", words[0])));
+        }
+        out
     }
 
     /// Runs one line and returns what to print, errors included (they start with `Error:`).
@@ -323,7 +438,12 @@ impl<R: Runtime> Console<R> {
         let Some(first) = words.first() else { return Vec::new() };
         let word = first.to_ascii_lowercase();
         let args = &words[1..];
-        if src == Source::Script {
+        if let Source::Script(_) | Source::Player(..) | Source::Rcon = src {
+            if let Some(why) = remote_access(&word, args) {
+                return vec![why.into()];
+            }
+        }
+        if let Source::Script(_) = src {
             if let Some(why) = operator_only(&word, args) {
                 return vec![why.into()];
             }
@@ -331,6 +451,17 @@ impl<R: Runtime> Console<R> {
         // SixM v0.4: a command a resource registered (RegisterCommand). Built-in commands win.
         let script = if is_command(&word) { None } else { self.script_command(&word) };
         if let Source::Player(_, name) = src {
+            // Everyone may ask what they may do; who may change it is `players.role`'s to say.
+            if script.is_none() && ROLES.contains(&word.as_str()) {
+                // A name can be anyone's once its player has left, so a role is for someone who is here, while they are.
+                if let [target, _] = args {
+                    if word == "role" && !self.online.values().any(|p| p.name.eq_ignore_ascii_case(target)) {
+                        return vec![format!("Error: {target} is not online. Give a role that lasts in server.cfg, with add_principal and their identifier.")];
+                    }
+                }
+                let now = self.started.elapsed().as_micros() as u64;
+                return self.perms.command(name, &format!("/{line}"), now).map(|r| r.to_sender).into_iter().collect();
+            }
             if CONSOLE_ONLY.contains(&word.as_str()) {
                 return vec![format!("Error: `{word}` runs only from the server console.")];
             }
@@ -344,9 +475,16 @@ impl<R: Runtime> Console<R> {
                 return vec![format!("Error: access denied for command `{word}` (needs command.{word}).")];
             }
         }
+        if let Source::Script(resource) = src {
+            let known = is_command(&word) || script.is_some() || (args.is_empty() && self.convars.get(&word).is_some());
+            if known && script != Some(false) && !self.perms.resource_allowed(resource, &format!("command.{word}")) {
+                let who = resource_principal(resource);
+                return vec![format!("Error: {resource} may not run `{word}`. To allow it, put this in server.cfg: add_ace {who} command.{word} allow")];
+            }
+        }
         if script.is_some() {
             let source = match src {
-                Source::Console | Source::Dashboard(_) | Source::Script => 0,
+                Source::Console | Source::Dashboard(_) | Source::Script(_) | Source::Rcon => 0,
                 Source::Player(id, _) => u32::from(id),
             };
             let m = self.resources.as_mut().expect("script commands come from resources");
@@ -356,17 +494,24 @@ impl<R: Runtime> Console<R> {
             };
         }
         match word.as_str() {
-            w if RESOURCE.contains(&w) => self.resource(line, src == Source::Script),
+            w if RESOURCE.contains(&w) => self.resource(line, matches!(src, Source::Script(_))),
             w if CONVAR.contains(&w) => {
                 let kind = Kind::from_command(w).expect("convar command");
                 match args {
-                    [name, value] => self.set_convar(kind, name, value),
+                    [name, value] => {
+                        let how = match src {
+                            _ if w == "seta" => Set::Archived,
+                            Source::Script(_) => Set::ForNow,
+                            _ => Set::Plain,
+                        };
+                        self.set_convar(kind, how, name, value)
+                    }
                     _ => vec![format!("Error: usage: {w} <name> <value> (quote a value with spaces: {w} sv_hostname \"My server\")")],
                 }
             }
             "exec" => match args {
-                [file] => self.exec_as(if src == Source::Script { src } else { Source::Console }, file),
-                _ => vec!["Error: usage: exec <file>".into()],
+                [file] => self.exec_as(if let Source::Script(_) = src { src } else { Source::Console }, file),
+                _ => vec!["Error: usage: exec <file> or exec @<resource>/<file>".into()],
             },
             "quit" => vec!["Error: quit works only when typed into the server console, not from a file.".into()],
             "cmdlist" => {
@@ -407,7 +552,7 @@ impl<R: Runtime> Console<R> {
             },
             _ => match (self.convars.get(&word), args) {
                 (Some(c), []) => vec![c.to_string()],
-                (Some(c), _) => vec![format!("Error: to change {}, use {} {} <value>", c.name, c.kind.command(), c.name)],
+                (Some(c), _) => vec![format!("Error: to change {}, use {} {} <value>", c.name, if c.archived.is_some() { "seta" } else { c.kind.command() }, c.name)],
                 (None, _) => vec![unknown(first)],
             },
         }
@@ -420,14 +565,31 @@ impl<R: Runtime> Console<R> {
         self.exec_as(Source::Console, file)
     }
 
-    fn exec_as(&mut self, src: Source, file: &str) -> Vec<String> {
-        if file.starts_with('@') {
-            return vec![format!("Error: exec {file}: files inside resources (@resource/...) are not supported yet")];
+    /// The file `exec` names: in the server's data folder, or `@resource/file` in the folder of a resource, which need
+    /// not run (what it `provide`s names it too). A resource's file is never outside its folder.
+    fn exec_path(&self, file: &str) -> Result<PathBuf, String> {
+        let Some(inside) = file.strip_prefix('@') else {
+            let path = self.base.join(file);
+            return path.canonicalize().map_err(|e| format!("can't open {}: {e}", path.display()));
+        };
+        let (name, rel) = inside.split_once('/').filter(|(n, r)| !n.is_empty() && !r.is_empty()).ok_or("write it as @resource/file.cfg")?;
+        let m = self.resources.as_ref().ok_or("resources are off; set resources = \"FOLDER\" in sixm-server.toml")?;
+        let found = m.discovery();
+        let r = found
+            .get(name)
+            .or_else(|| found.provided().get(name).and_then(|by| found.get(by)))
+            .ok_or_else(|| format!("there is no resource {name}"))?;
+        match sixm_resources::files::resolve_existing(&found.root.join(&r.path), rel) {
+            Ok(Some(p)) if p.is_file() => Ok(p),
+            Ok(_) => Err(format!("there is no file {rel} in {name}")),
+            Err(e) => Err(e.to_string()),
         }
-        let path = self.base.join(file);
-        let real = match path.canonicalize() {
+    }
+
+    fn exec_as(&mut self, src: Source, file: &str) -> Vec<String> {
+        let real = match self.exec_path(file) {
             Ok(p) => p,
-            Err(e) => return vec![format!("Error: exec {file}: can't open {}: {e}", path.display())],
+            Err(e) => return vec![format!("Error: exec {file}: {e}")],
         };
         if let Some(i) = self.stack.iter().position(|p| *p == real) {
             let chain: Vec<String> = self.stack[i..].iter().chain([&real]).map(|p| short(p)).collect();
@@ -438,7 +600,7 @@ impl<R: Runtime> Console<R> {
         }
         let text = match std::fs::read_to_string(&real) {
             Ok(t) => t,
-            Err(e) => return vec![format!("Error: exec {file}: can't read {}: {e}", path.display())],
+            Err(e) => return vec![format!("Error: exec {file}: can't read it: {e}")],
         };
         self.stack.push(real);
         let mut out = Vec::new();
@@ -454,7 +616,9 @@ impl<R: Runtime> Console<R> {
     /// SixM v0.5: `status`, `clientkick`/`kick`, `ban`, `unban`, `banlist` and `allowlist`.
     fn admin(&mut self, src: Source, word: &str, args: &[String]) -> Vec<String> {
         let by = match src {
-            Source::Console | Source::Script => "console".to_string(),
+            Source::Console => "console".to_string(),
+            Source::Rcon => "remote console".to_string(),
+            Source::Script(resource) => format!("resource {resource}"),
             Source::Player(_, name) => name.to_string(),
             Source::Dashboard(op) => format!("{op} (dashboard)"),
         };
@@ -619,6 +783,15 @@ impl<R: Runtime> Console<R> {
                 if refreshed {
                     out.extend(m.discovery().errors().map(ToString::to_string));
                 }
+                // What a manifest's `permission` asks for is the operator's to give.
+                for e in &outcome.events {
+                    let Event::Started(name) = e else { continue };
+                    let asks = m.deployed(name).and_then(|r| r.manifest.as_ref()).map(|m| &m.permissions[..]).unwrap_or_default();
+                    for object in asks.iter().filter(|o| !self.perms.resource_allowed(name, o)) {
+                        let who = resource_principal(name);
+                        out.push(format!("Warning: {name} asks for {object}, which it doesn't have. To allow it, put this in server.cfg before it starts: add_ace {who} {object} allow"));
+                    }
+                }
                 out
             }
             Err(e) => vec![format!("Error: {e}")],
@@ -680,6 +853,140 @@ mod tests {
     }
 
     const MANIFEST: &str = "fx_version 'cerulean'\ngame 'gta6'\n";
+
+    #[test]
+    fn exec_runs_files_of_resources_and_never_leaves_their_folder() {
+        let mut c = console(
+            &[
+                ("resources/[core]/base/fxmanifest.lua", &format!("{MANIFEST}provide 'old-base'\n")),
+                ("resources/[core]/base/cfg/perms.cfg", "add_ace group.admin command allow\nset from_base 1\nexec @old-base/cfg/perms.cfg\nbogus\n"),
+                ("secret.cfg", "set leaked 1\n"),
+            ],
+            &[],
+        );
+        let out = c.run(Source::Console, "exec @base/cfg/perms.cfg");
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert!(out[1].contains("@base/cfg/perms.cfg:3:") && out[1].contains("it would run itself"), "{out:?}");
+        assert!(out[2].contains("@base/cfg/perms.cfg:4: Error: no such command `bogus`"), "{out:?}");
+        assert_eq!(c.convars.value("from_base"), Some("1"));
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(c.base.join("secret.cfg"), c.base.join("resources/[core]/base/link.cfg")).unwrap();
+        for bad in ["@base/../../../secret.cfg", "@base/link.cfg", "@nobody/a.cfg", "@base/none.cfg", "@base", "@base/", "@/a.cfg", "@../secret.cfg", "@base/cfg"] {
+            let out = c.run(Source::Console, &format!("exec {bad}"));
+            assert!(out.len() == 1 && out[0].starts_with(&format!("Error: exec {bad}: ")), "{bad}: {out:?}");
+        }
+        assert_eq!(c.convars.value("leaked"), None);
+        // A resource needs its own ACE for each line of the file, as for each command.
+        c.run(Source::Console, "add_ace resource.base command.exec allow");
+        c.run(Source::Console, "set from_base 0");
+        let out = c.run(Source::Script("base"), "exec @base/cfg/perms.cfg");
+        assert!(out.iter().any(|l| l.contains("base may not run `set`")), "{out:?}");
+        assert_eq!(c.convars.value("from_base"), Some("0"));
+    }
+
+    #[test]
+    fn what_a_manifest_asks_for_is_said_and_never_given() {
+        let asks = format!("{MANIFEST}permissions {{ 'command.ensure', 'command.kick' }}\n");
+        let mut c = console(&[("resources/greet/fxmanifest.lua", &asks)], &["add_ace resource.greet command.kick allow"]);
+        let out = c.run(Source::Console, "ensure greet");
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(out[1].starts_with("Warning: greet asks for command.ensure") && out[1].ends_with("add_ace resource.greet command.ensure allow"), "{out:?}");
+        assert!(c.run(Source::Script("greet"), "ensure greet")[0].contains("may not run"));
+    }
+
+    #[test]
+    fn archived_convars_come_back_and_the_last_command_decides() {
+        let mut c = console(&[], &[]);
+        assert!(c.convars.take_unsaved().is_none());
+        assert!(c.run(Source::Console, "seta motd \"Hello there\"").is_empty());
+        assert!(c.run(Source::Console, "seta gone 1").is_empty());
+        assert_eq!(c.run(Source::Console, "motd"), ["motd = \"Hello there\" (archived)"]);
+        let text = c.convars.take_unsaved().unwrap();
+        assert!(text.contains("seta gone \"1\"\nseta motd \"Hello there\"\n"), "{text}");
+        // Nothing to write until one of them changes.
+        c.run(Source::Console, "seta motd \"Hello there\"");
+        c.run(Source::Console, "set other 1");
+        assert!(c.convars.take_unsaved().is_none());
+        // The same value with `set` ends it.
+        c.run(Source::Console, "set gone 1");
+        let text = c.convars.take_unsaved().unwrap();
+        assert!(!text.contains("gone"), "{text}");
+        for secret in ["rcon_password Blue-Heron7-crate", "sv_token x", "mysql_connection_string mysql://a:b@c/d"] {
+            let out = c.run(Source::Console, &format!("seta {secret}"));
+            assert!(out[0].contains("holds a secret") && !out[0].contains("Heron7") && !out[0].contains("a:b"), "{out:?}");
+        }
+        assert!(c.convars.take_unsaved().is_none());
+
+        let mut next = console(&[], &[]);
+        assert!(next.load_archived(&text).is_empty());
+        assert_eq!(next.convars.value("motd"), Some("Hello there"));
+        assert!(next.convars.take_unsaved().is_none(), "what was read needs no writing");
+        // Only seta runs from there.
+        let out = next.load_archived("add_ace group.admin command allow\nset a 1\nseta b 2 3\nseta \"c\n\nseta d 4");
+        assert_eq!(out.len(), 4, "{out:?}");
+        // A line with a mistake stays in the file.
+        next.run(Source::Console, "seta e 5");
+        let kept = next.convars.take_unsaved().unwrap();
+        assert!(kept.contains("seta e \"5\"\n") && kept.contains("\nseta \"c\n") && kept.contains("\nset a 1\n"), "{kept}");
+        // Scripts and the command line change it for now, and say nothing about the next start.
+        next.script_convar(Kind::Server, "e", "5");
+        next.script_convar(Kind::Replicated, "e", "6");
+        next.command_line(&[vec!["set".into(), "motd".into(), "for now".into()]], true, "");
+        assert_eq!((next.convars.value("e"), next.convars.value("motd")), (Some("6"), Some("for now")));
+        assert!(next.convars.take_unsaved().is_none());
+        next.run(Source::Console, "seta f 1");
+        let kept = next.convars.take_unsaved().unwrap();
+        assert!(kept.contains("seta e \"5\"") && kept.contains("seta motd \"Hello there\""), "{kept}");
+        assert_eq!((next.convars.value("a"), next.convars.value("d")), (None, Some("4")));
+    }
+
+    #[test]
+    fn plus_commands_are_taken_out_of_the_command_line() {
+        let split = |s: &[&str]| split_command_line(s.iter().map(|s| s.to_string()).collect());
+        let (rest, commands) = split(&["--port", "7788", "+set", "sv_hostname", "+Drift night", "+exec", "server.cfg", "--ambient", "+ensure", "chat", "+SETA", "a", "--b"]).unwrap();
+        assert_eq!(rest, ["--port", "7788", "--ambient"]);
+        assert_eq!(commands, [vec!["set", "sv_hostname", "+Drift night"], vec!["exec", "server.cfg"], vec!["ensure", "chat"], vec!["SETA", "a", "--b"]]);
+        assert!(split(&["+set", "a"]).is_err());
+        let e = split(&["+set", "rcon_password", "hun\"ter2"]).unwrap_err();
+        assert!(!e.contains("ter2"), "{e}");
+
+        let mut c = console(&[("server.cfg", "set order cfg\nset runs 1\n"), ("more.cfg", "set order more\n"), ("resources/chat/fxmanifest.lua", MANIFEST)], &[]);
+        let (_, commands) = split(&["+ensure", "chat", "+exec", "./server.cfg", "+set", "order", "", "+exec", "more.cfg", "+quit"]).unwrap();
+        assert!(c.command_line(&commands, true, "").is_empty());
+        assert_eq!(c.convars.value("order"), Some(""));
+        c.exec("server.cfg");
+        c.run(Source::Console, "set runs 2");
+        let out = c.command_line(&commands, false, "server.cfg");
+        assert!(out.iter().any(|l| l.starts_with("+quit: Error:")), "{out:?}");
+        assert_eq!((c.convars.value("order"), c.convars.value("runs")), (Some("more"), Some("2")), "server.cfg ran once");
+        assert!(c.resources.as_ref().unwrap().is_running("chat"));
+    }
+
+    #[test]
+    fn only_the_operator_changes_who_may_use_the_remote_console() {
+        let mut c = console(&[], &["add_ace name.Kim command allow", "add_ace resource.greet command allow"]);
+        for name in ["rcon_password", "sixm_rconAllowed", "RCON_Password"] {
+            for src in [Source::Player(1, "Kim"), Source::Script("greet"), Source::Rcon] {
+                for set in ["set", "seta", "setr", "sets"] {
+                    let out = c.run(src, &format!("{set} {name} 10.0.0.1"));
+                    assert!(out[0].starts_with("Error: rcon_password and sixm_rcon*"), "{out:?}");
+                }
+            }
+            assert!(!c.script_convar(Kind::Server, name, "10.0.0.1").is_empty());
+            assert_eq!(c.convars.value(name), None);
+        }
+        let weak = c.run(Source::Console, "set rcon_password hunter2");
+        assert!(weak[0].starts_with("Error: ") && !weak[0].contains("hunter2"), "{weak:?}");
+        assert!(c.run(Source::Console, "set rcon_password Blue-Heron7-crate").is_empty());
+        for src in [Source::Console, Source::Rcon, Source::Player(1, "Kim"), Source::Script("greet")] {
+            assert_eq!(c.run(src, "rcon_password"), ["rcon_password is set (its value is hidden)"]);
+        }
+        // A weak one doesn't replace it.
+        c.run(Source::Console, "set rcon_password password1234");
+        assert_eq!(c.convars.value("rcon_password"), Some("Blue-Heron7-crate"));
+        assert!(c.run(Source::Rcon, "quit")[0].starts_with("Error:"));
+        assert!(c.run(Source::Console, "set sixm_rconAllowed everyone")[0].starts_with("Error:"));
+    }
 
     #[test]
     fn update_server_parses_and_is_ace_gated() {
@@ -844,7 +1151,7 @@ mod tests {
         assert_eq!(c.convars.value("sv_maxclients"), Some("8"));
         assert_eq!(c.convars.value("game_mode"), Some("race"));
         assert!(c.exec("nope.cfg")[0].starts_with("Error: exec nope.cfg: can't open"));
-        assert!(c.exec("@race/x.cfg")[0].contains("not supported"));
+        assert!(c.exec("@race/x.cfg")[0].contains("no resource race") || c.exec("@race/x.cfg")[0].contains("no file x.cfg"));
     }
 
     #[test]

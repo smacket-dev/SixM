@@ -896,6 +896,46 @@ fn natives<'js>(ctx: &Ctx<'js>, me: &Rc<JsRes>, side: Side) -> rquickjs::Result<
     Ok(n)
 }
 
+/// Compiles `text` the way a resource's script is run, without running any of it, in a runtime of its own that may
+/// hold `memory` bytes. The error is the syntax error, with its place.
+pub fn check_syntax(text: &[u8], chunk: &str, memory: usize) -> Result<(), String> {
+    let oom = Rc::new(Cell::new(false));
+    let limited = Limited { used: Rc::default(), limit: Rc::new(Cell::new(memory)), oom: oom.clone() };
+    let runtime = Runtime::new_with_alloc(limited).map_err(|e| e.to_string())?;
+    runtime.set_max_stack_size(STACK);
+    let context = Context::full(&runtime).map_err(|e| e.to_string())?;
+    let chunk = std::ffi::CString::new(chunk).map_err(|e| e.to_string())?;
+    let mut source = Vec::with_capacity(text.len() + 1);
+    source.extend_from_slice(text);
+    source.push(0);
+    context.with(|ctx| {
+        let flags = qjs::JS_EVAL_TYPE_GLOBAL | qjs::JS_EVAL_FLAG_COMPILE_ONLY;
+        // SAFETY: `ctx` is live and used by this thread only; `source` holds `text.len()` bytes and the NUL that
+        // JS_Eval wants after them, and both strings outlive the call. With COMPILE_ONLY nothing of the script runs.
+        // What comes back is a value this function owns (a function's bytecode, or the exception mark, which
+        // freeing ignores), freed once and never used after.
+        let failed = unsafe {
+            let value = qjs::JS_Eval(ctx.as_raw().as_ptr(), source.as_ptr().cast(), text.len() as _, chunk.as_ptr(), flags as i32);
+            let failed = qjs::JS_IsException(value);
+            qjs::JS_FreeValue(ctx.as_raw().as_ptr(), value);
+            failed
+        };
+        if !failed {
+            return Ok(());
+        }
+        let error = ctx.catch();
+        if oom.get() && ran_out(&error) {
+            return Err(format!("out of memory while compiling it (at most {} MiB)", memory / (1024 * 1024)));
+        }
+        let part = |name| error.as_object().and_then(|o| o.get::<_, String>(name).ok()).filter(|s| !s.trim().is_empty());
+        let message = part("message").unwrap_or_else(|| show(&error));
+        Err(match part("stack") {
+            Some(at) => format!("{message} ({})", at.trim().trim_start_matches("at ")),
+            None => message,
+        })
+    })
+}
+
 impl Foreign for JsRuntime {
     fn handles(&self, file: &str) -> bool {
         file.to_ascii_lowercase().ends_with(".js")

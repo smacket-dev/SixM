@@ -97,7 +97,15 @@ pub struct Manifest {
     /// SixM v0.5: `loadscreen_manual_shutdown 'yes'`: the loading screen stays until a client script calls
     /// `ShutdownLoadingScreenNui`.
     pub loadscreen_manual_shutdown: bool,
+    /// Names of the running resources this one needs. A name another resource `provide`s is replaced by that
+    /// resource's once every resource is known ([`crate::discover`]).
     pub dependencies: Vec<String>,
+    /// `provide`: resources this one stands in for when they aren't there.
+    pub provides: Vec<String>,
+    /// `server_only 'yes'`: players are sent nothing of the resource.
+    pub server_only: bool,
+    /// `permission(s)`, a SixM directive: ACE objects the resource's scripts need. It asks; only the operator grants.
+    pub permissions: Vec<String>,
     /// Every directive's values in source order, with plural keys stored under their
     /// singular name (`client_scripts` becomes `client_script`). Table arguments of custom
     /// keys are stored as JSON under `<key>_extra`.
@@ -135,22 +143,18 @@ impl Manifest {
 pub const MAX_EXPORTS: usize = 256;
 pub const MAX_EXPORT_NAME: usize = 128;
 
-/// FiveM directives SixM recognises but does not support yet, with the reason given to
+/// FiveM directives the game or SixM has nothing for, with the reason given to
 /// resource authors. They are refused rather than stored as custom metadata so that a
 /// resource never starts with behaviour silently missing.
+/// Names one resource may `provide`. The same number travels to players (`resource::MAX_PROVIDES`).
+pub const MAX_PROVIDES: usize = 32;
+
 const UNSUPPORTED: &[(&str, &str)] = &[
-    ("provide", "resource aliasing is not supported yet"),
     ("data_file", "the game can't add data files (docs/sixm/addons.md); files in stream/ need no data_file"),
     ("data_files", "the game can't add data files (docs/sixm/addons.md); files in stream/ need no data_file"),
     ("replace_level_meta", "level metadata replacement is not supported"),
     ("before_level_meta", "level metadata is not supported (deprecated in FiveM)"),
     ("after_level_meta", "level metadata is not supported (deprecated in FiveM)"),
-    ("server_only", "server-only resources are not supported yet; nothing is sent to clients yet anyway"),
-    ("escrow_ignore", "asset escrow does not exist in SixM"),
-    ("node_version", "the JavaScript runtime has no selectable versions yet"),
-    ("clr_disable_task_scheduler", "SixM's C# runtime always runs continuations on its own script thread"),
-    ("convar_category", "convar categories are not supported yet"),
-    ("resource_manifest_version", "use fxmanifest.lua with fx_version instead (deprecated in FiveM)"),
 ];
 
 /// Whether `pattern` names one script of another resource, `@resource/file.lua`.
@@ -168,20 +172,53 @@ fn singular(name: &str) -> &str {
         "shared_scripts" => "shared_script",
         "files" => "file",
         "dependencies" => "dependency",
+        "provides" => "provide",
         "exports" => "export",
         "server_exports" => "server_export",
+        "permissions" => "permission",
         other => other,
     }
 }
 
-/// Parses manifest source. Returns the manifest when there are no errors, and every
+/// Directives with a meaning of their own, by singular name. Any other name is custom metadata.
+#[cfg(feature = "lua")]
+const DIRECTIVES: &[&str] = &[
+    "fx_version", "game", "author", "description", "version", "client_script", "server_script", "shared_script", "file",
+    "ui_page", "loadscreen", "loadscreen_manual_shutdown", "this_is_a_map", "dependency", "export", "server_export", "provide",
+    "server_only", "permission", "convar_category", "lua54",
+];
+
+#[cfg(feature = "lua")]
+pub(crate) fn is_directive(name: &str) -> bool {
+    DIRECTIVES.contains(&singular(name)) || UNSUPPORTED.iter().any(|(k, _)| *k == name)
+}
+
+/// Reads manifest source. Returns the manifest when there are no errors, and every
 /// problem found either way (warnings included).
+///
+/// Plain directives are read as they stand. A manifest with anything else in it runs as Lua, in a sandbox
+/// (`crate::lua`).
 pub fn parse_manifest(src: &str) -> (Option<Manifest>, Vec<Diagnostic>) {
-    let directives = match parse_directives(src) {
-        Ok(d) => d,
-        Err(e) => return (None, vec![e]),
-    };
-    let mut b = Builder::default();
+    #[cfg(feature = "lua")]
+    if parse_directives(src).is_err() {
+        return match crate::lua::run_manifest(src) {
+            Ok((directives, said)) => check(directives, said),
+            Err(e) => (None, vec![e]),
+        };
+    }
+    parse_plain_manifest(src)
+}
+
+/// [`parse_manifest`] for checks that may run nothing: a manifest that needs Lua is refused.
+pub fn parse_plain_manifest(src: &str) -> (Option<Manifest>, Vec<Diagnostic>) {
+    match parse_directives(src) {
+        Ok(d) => check(d, Vec::new()),
+        Err(e) => (None, vec![e]),
+    }
+}
+
+fn check(directives: Vec<Directive>, diags: Vec<Diagnostic>) -> (Option<Manifest>, Vec<Diagnostic>) {
+    let mut b = Builder { diags, ..Default::default() };
     for d in &directives {
         b.directive(d);
     }
@@ -203,6 +240,21 @@ impl Builder {
 
     fn meta(&mut self, key: &str, value: impl Into<String>) {
         self.metadata.push(MetadataEntry { key: key.into(), value: value.into() });
+    }
+
+    /// A directive that is `'yes'` or `'no'`.
+    fn yes_or_no(&mut self, d: &Directive) -> Option<bool> {
+        let v = self.single(d)?;
+        let on = match v.to_ascii_lowercase().as_str() {
+            "yes" | "true" => true,
+            "no" | "false" => false,
+            _ => {
+                self.err(d.line, format!("`{}` must be 'yes' or 'no', not `{v}`", d.name));
+                return None;
+            }
+        };
+        self.meta(singular(&d.name), v);
+        Some(on)
     }
 
     /// Flattens string arguments and list tables into strings.
@@ -405,6 +457,48 @@ impl Builder {
                     self.meta(key, name);
                 }
             }
+            "provide" => {
+                for name in self.strings(d) {
+                    // Players' games refuse a list with any other name (`resource::valid_resource_name`) or more of them.
+                    let bad = name.trim().is_empty() || name.len() > 64 || name.contains(['/', '\\', '@']) || name.contains(char::is_control) || name == "." || name == "..";
+                    if bad {
+                        self.err(d.line, format!("`provide`: {name:?} is not a valid resource name"));
+                    } else if self.m.provides.len() >= MAX_PROVIDES && !self.m.provides.contains(&name) {
+                        self.err(d.line, format!("`provide`: a resource can stand in for at most {MAX_PROVIDES} names"));
+                    } else if !self.m.provides.contains(&name) {
+                        self.m.provides.push(name.clone());
+                    }
+                    self.meta(key, name);
+                }
+            }
+            "server_only" => self.m.server_only = self.yes_or_no(d).unwrap_or_default(),
+            // SixM's own: FiveM reads it as metadata.
+            "permission" => {
+                for object in self.strings(d) {
+                    let word = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'));
+                    if object.len() > 96 || !object.split('.').all(word) {
+                        self.err(d.line, format!("`{}`: `{object}` is not an ACE object such as command.add_principal", d.name));
+                    } else if !self.m.permissions.contains(&object) {
+                        self.m.permissions.push(object.clone());
+                    }
+                    self.meta(key, object);
+                }
+            }
+            // A title and the convars under it, for tools that show settings. Scripts read it as metadata.
+            "convar_category" => match d.args.as_slice() {
+                [Value::Str(_), Value::Table(_)] => self.custom(d),
+                _ => self.err(d.line, "`convar_category` takes a name and a table: convar_category 'Name' { 'About', { { 'Title', '$convar', 'CV_BOOL', 'true' } } }"),
+            },
+            // SixM has no escrow, so every file is as the author left it.
+            "escrow_ignore" => self.custom(d),
+            "node_version" | "clr_disable_task_scheduler" | "resource_manifest_version" => {
+                self.diags.push(Diagnostic::warning(format!("`{}` has no effect in SixM: {}", d.name, match key {
+                    "node_version" => "scripts run in SixM's own JavaScript engine, which has no Node.js modules",
+                    "resource_manifest_version" => "fx_version decides",
+                    _ => "C# code after an await always goes on in the resource's own thread",
+                })).at_line(d.line));
+                self.custom(d);
+            }
             "export" | "server_export" => {
                 for name in self.strings(d) {
                     if name.is_empty() || name.len() > MAX_EXPORT_NAME || name.chars().any(char::is_control) {
@@ -546,8 +640,59 @@ my_data 'one' { two = 42 }
     }
 
     #[test]
+    fn stand_ins_server_only_and_permissions() {
+        for bad in ["'..'", "'a\\nb'", "'a/b'", "''", &format!("'{}'", "x".repeat(65))] {
+            assert!(errors(&format!("{HEAD}provide {bad}"))[0].contains("not a valid resource name"), "{bad}");
+        }
+        let many: Vec<String> = (0..33).map(|i| format!("'r{i}'")).collect();
+        assert!(errors(&format!("{HEAD}provide {{ {} }}", many.join(", ")))[0].contains("at most 32"));
+        let m = ok(&format!("{HEAD}provide 'mysql-async'\nprovide {{ 'ghmattimysql', 'mysql-async' }}\nserver_only 'yes'\npermissions {{ 'command.add_principal', 'command.ensure' }}"));
+        assert_eq!(m.provides, ["mysql-async", "ghmattimysql"]);
+        assert!(m.server_only);
+        assert_eq!(m.permissions, ["command.add_principal", "command.ensure"]);
+        assert_eq!(m.metadata("permission").count(), 2);
+        assert!(!ok(&format!("{HEAD}server_only 'no'")).server_only);
+        for (bad, says) in [("provide '../x'", "valid resource name"), ("server_only 'maybe'", "'yes' or 'no'"), ("permission 'command add'", "ACE object"), ("permission 'command.'", "ACE object")] {
+            assert!(errors(&format!("{HEAD}{bad}"))[0].contains(says), "{bad}");
+        }
+    }
+
+    #[test]
+    fn settings_tools_read_and_directives_without_effect() {
+        let m = ok(&format!("{HEAD}convar_category 'Sprays' {{ 'Spraying', {{ {{ 'On', '$sprays', 'CV_BOOL', 'true' }} }} }}\nescrow_ignore {{ 'config.lua' }}"));
+        assert_eq!(m.metadata("convar_category").collect::<Vec<_>>(), ["Sprays"]);
+        assert_eq!(m.metadata("convar_category_extra").collect::<Vec<_>>(), [r#"["Spraying",[["On","$sprays","CV_BOOL","true"]]]"#]);
+        assert!(errors(&format!("{HEAD}convar_category 'x'"))[0].contains("a name and a table"));
+        let (m, d) = parse_manifest(&format!("{HEAD}node_version '22'\nclr_disable_task_scheduler 'yes'\nresource_manifest_version '44febabe-d386-4d18-afbe-5e627f4af937'"));
+        assert_eq!(m.unwrap().metadata("node_version").count(), 1);
+        assert_eq!(d.iter().filter(|d| !d.is_error() && d.message.contains("no effect")).count(), 3, "{d:?}");
+    }
+
+    #[test]
+    fn manifests_that_need_lua_run_unless_nothing_may() {
+        let src = format!("{HEAD}local sides = {{ 'a', 'b' }}\nfor _, s in ipairs(sides) do server_script(s .. '.lua') end\nprint(#sides)");
+        let (m, d) = parse_manifest(&src);
+        let m = m.unwrap();
+        assert_eq!(m.server_scripts, [PathSpec { pattern: "a.lua".into(), line: 4 }, PathSpec { pattern: "b.lua".into(), line: 4 }]);
+        assert_eq!(d.len(), 1);
+        let (m, d) = parse_plain_manifest(&src);
+        assert!(m.is_none() && d[0].message.contains("runs no Lua"), "{d:?}");
+        // The checks are the same: Lua can't talk its way out of the resource's folder.
+        assert!(errors(&format!("{HEAD}local up = '..'\nserver_script(up .. '/x.lua')"))[0].contains("line 4"));
+    }
+
+    #[test]
+    fn every_directive_is_known_by_name() {
+        for d in DIRECTIVES {
+            assert!(is_directive(d));
+            assert!(errors(&format!("{HEAD}{d} = 'x'"))[0].contains("without `=`"), "{d}");
+        }
+        assert!(is_directive("client_scripts") && is_directive("data_file") && !is_directive("my_data"));
+    }
+
+    #[test]
     fn unsupported_directives_are_refused() {
-        for key in ["data_file 'A' 'b'", "provide 'x'"] {
+        for key in ["data_file 'A' 'b'", "replace_level_meta 'x'"] {
             let e = errors(&format!("{HEAD}{key}"));
             assert!(e[0].contains("is not supported by SixM"), "{key}: {e:?}");
             assert!(e[0].contains("line 3"), "{e:?}");

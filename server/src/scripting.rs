@@ -8,7 +8,7 @@
 //!   (a refused write is logged and scripts read the server's value again),
 //! - gives every accepted state bag change (from scripts, the server or clients) back to the
 //!   runtime, which runs `AddStateBagChangeHandler` handlers,
-//! - runs `ExecuteCommand` lines as the console,
+//! - runs `ExecuteCommand` lines as the console, as far as the operator lets the resource,
 //! - tells the server which `/commands` scripts registered, so players' chat reaches them,
 //! - (protocol 5) runs players' `TriggerServerEvent`s through the handlers of resources that called
 //!   `RegisterNetEvent` for them (with `source` set; an unregistered event is dropped and logged, as
@@ -30,6 +30,7 @@
 //!   which refuses a join whose scripts take longer than `deferral_timeout`.
 //! become `sixm:playerDied`.
 
+use std::collections::BTreeMap;
 use std::sync::mpsc;
 
 use revived_net::proto::netevent::{FUNC_CALL_EVENT, FUNC_DROP_EVENT, FUNC_REPLY_EVENT, FUNC_RESET_EVENT};
@@ -38,6 +39,7 @@ use sixm_lua::{Bag, ConnectOutcome, ConsoleCall, ConvarKind, LuaRuntime, ScriptV
 
 use crate::console::{Console, Source};
 use crate::convar::Kind;
+use crate::config::perms::ace::{resource_principal, CONSOLE};
 use crate::delivery::ClientResource;
 use crate::netevent::EventTarget;
 use crate::statebag::StateChange;
@@ -67,6 +69,8 @@ pub struct Scripting {
     pub malformed_events: u64,
     /// The running client resources last given to the server: (name, start number).
     client_sig: Vec<(String, u64)>,
+    /// What each of those sends, with the copy it was read for ([`sixm_resources::Manager::copy_id`]).
+    client_files: BTreeMap<String, (u64, Result<Vec<sixm_resources::Source>, String>)>,
     /// SixM v0.4: scripts' entity handles and the server's entities behind them.
     pub world: crate::script_world::ScriptWorld,
     /// The newest server clock `pump` was given, in microseconds.
@@ -87,17 +91,35 @@ pub struct Scripting {
     convars_at: u64,
 }
 
-/// SixM v0.6: `IsPlayerAceAllowed`'s copy of the access list and each player's principals.
+/// SixM v0.6: scripts' copy of the access list and each player's principals.
 struct AceView {
-    acl: crate::config::perms::ace::Acl,
-    held: std::collections::BTreeMap<u8, Vec<String>>,
+    acl: std::cell::RefCell<crate::config::perms::ace::Acl>,
+    held: BTreeMap<u8, Vec<String>>,
 }
 
-impl AceView {
-    fn allowed(&self, id: u8, object: &str) -> bool {
+impl sixm_lua::AceCheck for AceView {
+    fn player(&self, id: u8, object: &str) -> bool {
         let Some(held) = self.held.get(&id) else { return false };
         let held: Vec<&str> = held.iter().map(String::as_str).collect();
-        self.acl.allowed(&held, object)
+        self.acl.borrow().allowed(&held, object)
+    }
+
+    fn principal(&self, principal: &str, object: &str) -> bool {
+        // The console may do everything.
+        principal.eq_ignore_ascii_case(CONSOLE) || self.acl.borrow().allowed(&[principal], object)
+    }
+
+    fn resource(&self, resource: &str, object: &str) -> bool {
+        self.acl.borrow().allowed(&[&resource_principal(resource)], object)
+    }
+
+    fn asked(&self, resource: &str, line: &str) {
+        // The console says what is wrong with it when it gets there.
+        let Ok(words) = crate::console::tokenize(line) else { return };
+        let word = words.first().map(|w| w.to_ascii_lowercase()).unwrap_or_default();
+        if matches!(word.as_str(), "add_ace" | "remove_ace" | "add_principal" | "remove_principal") && self.resource(resource, &format!("command.{word}")) {
+            let _ = self.acl.borrow_mut().command(line);
+        }
     }
 }
 
@@ -110,7 +132,7 @@ impl Scripting {
         });
         // SixM v0.2 (protocol 7): hits, explosions and projectiles wait for the scripts' verdict (one pass).
         server.set_script_gate(true);
-        Self { changes: rx, unregistered_events: 0, malformed_events: 0, client_sig: Vec::new(), world: Default::default(), now_us: 0, deferrals: false, http: None, assets: None, audit: None, captures: Default::default(), ace_key: None, convars_at: 0 }
+        Self { changes: rx, unregistered_events: 0, malformed_events: 0, client_sig: Vec::new(), client_files: BTreeMap::new(), world: Default::default(), now_us: 0, deferrals: false, http: None, assets: None, audit: None, captures: Default::default(), ace_key: None, convars_at: 0 }
     }
 
     /// SixM v0.4: passes requests from `rx` to resources' `SetHttpHandler` handlers on every pump.
@@ -480,11 +502,16 @@ impl Scripting {
             busy |= !calls.is_empty();
             for call in calls {
                 match call {
-                    ConsoleCall::Line(line) => {
+                    ConsoleCall::Line { resource, line } => {
                         let shown = crate::dashboard::audit::redact_console(&line); // a convar's value may be a secret
-                        for l in console.run(Source::Script, &line) {
-                            out.push(format!("ExecuteCommand {shown:?}: {l}"));
+                        for l in console.run(Source::Script(&resource), &line) {
+                            out.push(format!("[{resource}] ExecuteCommand {shown:?}: {l}"));
                         }
+                        self.sync_ace(console, server); // before any other script checks
+                    }
+                    ConsoleCall::Resource { resource, verb, name } => {
+                        let what = if verb == "start" { "StartResource" } else { "StopResource" };
+                        out.extend(console.script_resource(verb, &name).iter().map(|l| format!("[{resource}] {what} {name:?}: {l}")));
                     }
                     ConsoleCall::SetConvar { resource, kind, name, value } => {
                         let (kind, what) = match kind {
@@ -510,7 +537,8 @@ impl Scripting {
         self.sync_client_resources(console, server, &mut out);
         // SixM v0.4: running resources' files and stream/ folders for players to download.
         if let (Some(a), Some(m)) = (&mut self.assets, &console.resources) {
-            let running = m.running().into_iter().filter_map(|n| Some((m.deployed(n)?.clone(), m.start_seq(n)?))).collect();
+            let sent = |r: &&sixm_resources::Resource| !r.manifest.as_ref().is_some_and(|m| m.server_only);
+            let running = m.running().into_iter().filter_map(|n| Some((m.deployed(n).filter(sent)?.clone(), m.start_seq(n)?))).collect();
             a.sync(m.runtime().root(), running);
             out.extend(a.take_log());
         }
@@ -556,8 +584,8 @@ impl Scripting {
             return;
         }
         let perms = &console.perms;
-        let view = AceView { acl: perms.acl().clone(), held: key.1.iter().map(|(id, name)| (*id, perms.principals(name))).collect() };
-        m.runtime_mut().set_ace_check(Some(std::rc::Rc::new(move |id, object| view.allowed(id, object))));
+        let view = AceView { acl: perms.acl().clone().into(), held: key.1.iter().map(|(id, name)| (*id, perms.principals(name))).collect() };
+        m.runtime_mut().set_ace_check(Some(std::rc::Rc::new(view)));
         self.ace_key = Some(key);
     }
 
@@ -603,10 +631,13 @@ impl Scripting {
     }
 
     /// SixM v0.4 (protocol 6): gives the server the running resources with client or shared scripts, in start
-    /// order, when that set changed (a start, stop or restart).
+    /// order, when that set changed (a start, stop or restart). A resource's files are read once per copy: an earlier
+    /// copy that came back sends what it sent before, and a start elsewhere reads nothing of it.
     fn sync_client_resources(&mut self, console: &Console<LuaRuntime>, server: &mut Server, out: &mut Vec<String>) {
         let Some(m) = &console.resources else { return };
-        let has_client = |r: &sixm_resources::Resource| !r.client_scripts.is_empty() || !r.shared_scripts.is_empty();
+        let has_client = |r: &sixm_resources::Resource| {
+            (!r.client_scripts.is_empty() || !r.shared_scripts.is_empty()) && !r.manifest.as_ref().is_some_and(|m| m.server_only)
+        };
         let sig: Vec<(String, u64)> = m
             .running()
             .into_iter()
@@ -617,37 +648,38 @@ impl Scripting {
             return;
         }
         let root = m.runtime().root().to_path_buf();
+        let mut known = std::mem::take(&mut self.client_files);
         let mut list = Vec::new();
         for (name, epoch) in &sig {
-            let Some(r) = m.deployed(name) else { continue };
-            let dir = root.join(&r.path);
-            let mut files = Vec::new();
-            let mut failed = None;
-            for f in r.shared_scripts.iter().chain(&r.client_scripts) {
-                let read = if f.starts_with('@') {
-                    r.read_script(&root, f, revived_net::proto::resource::MAX_BLOB as u64)
-                } else {
-                    std::fs::read(dir.join(f)).map_err(|e| e.to_string())
-                };
-                match read {
-                    Ok(b) => files.push((f.clone(), b)),
-                    Err(e) => {
-                        failed = Some(format!("can't read {f}: {e}"));
-                        break;
-                    }
+            let (Some(r), Some(copy)) = (m.deployed(name), m.copy_id(name)) else { continue };
+            let (_, files) = known.remove(name).filter(|(c, _)| *c == copy).unwrap_or_else(|| (copy, read_client_files(&root, r)));
+            match &files {
+                Err(why) => out.push(format!("[{name}] client scripts not sent to players: {why}")),
+                Ok(files) => {
+                    let (exports, provides) = r.manifest.as_ref().map(|m| {
+                        (m.exports(sixm_resources::ScriptKind::Client).into_iter().map(str::to_string).collect(), m.provides.clone())
+                    }).unwrap_or_default();
+                    list.push(ClientResource { name: name.clone(), epoch: *epoch, files: files.clone(), exports, provides });
                 }
             }
-            match failed {
-                Some(why) => out.push(format!("[{name}] client scripts not sent to players: {why}")),
-                None => {
-                    let exports = r.manifest.as_ref().map(|m| m.exports(sixm_resources::ScriptKind::Client).into_iter().map(str::to_string).collect());
-                    list.push(ClientResource { name: name.clone(), epoch: *epoch, files, exports: exports.unwrap_or_default() });
-                }
-            }
+            self.client_files.insert(name.clone(), (copy, files));
         }
         for (name, why) in server.set_client_resources(list) {
             out.push(format!("[{name}] client scripts not sent to players: {why}"));
         }
         self.client_sig = sig;
     }
+}
+
+/// The scripts of `r` players run, shared ones first, or why one can't be read.
+fn read_client_files(root: &std::path::Path, r: &sixm_resources::Resource) -> Result<Vec<sixm_resources::Source>, String> {
+    let dir = root.join(&r.path);
+    r.shared_scripts.iter().chain(&r.client_scripts).map(|f| {
+        let read = if f.starts_with('@') {
+            r.read_script(root, f, revived_net::proto::resource::MAX_BLOB as u64)
+        } else {
+            std::fs::read(dir.join(f)).map_err(|e| e.to_string())
+        };
+        read.map(|b| (f.clone(), b.into())).map_err(|e| format!("can't read {f}: {e}"))
+    }).collect()
 }

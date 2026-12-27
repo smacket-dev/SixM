@@ -52,6 +52,16 @@ function IsPlayerAceAllowed(src, object)
     return N.ace_allowed(src, object)
 end
 
+-- Whether a principal is allowed an object ('group.admin', 'identifier.sixm:...', 'player.3', 'resource.shop').
+function IsPrincipalAceAllowed(principal, object)
+    return N.principal_allowed(principal, object)
+end
+
+-- The same for this resource's own principal.
+function IsAceAllowed(object)
+    return N.principal_allowed(nil, object)
+end
+
 -- Player(id).state: the server's copy of a connected player's state bag.
 function Player(id)
     return { state = H.bag('player:' .. tostring(id)) }
@@ -265,11 +275,11 @@ do
 end
 
 -- As the console's `start` and `stop`, right after the script yields. False for what is no resource.
-local function resource_command(verb, name)
+local function resource_command(start, name)
     name = tostring(name)
     if not name:find('^[%w_%-%.]+$') or GetResourceState(name) == 'missing' then return false end
-    ExecuteCommand(verb .. ' ' .. name)
+    N.resource_command(start, name)
     return true
 end
-function StartResource(name) return resource_command('start', name) end
-function StopResource(name) return resource_command('stop', name) end
+function StartResource(name) return resource_command(true, name) end
+function StopResource(name) return resource_command(false, name) end

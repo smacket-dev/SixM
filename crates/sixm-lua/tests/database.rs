@@ -320,3 +320,42 @@ fn csharp() {
     s.ensure("cs");
     s.run("cs_db", &["cs row Kim' OR 1=1 500", "cs update 1", "cs scalar 400 True", "cs rows 1 True", "cs transaction False 1", "cs null True", "cs caught True"]);
 }
+
+/// A resource that restarts with queries on their way, 500 times: what it saved gets there, no copy hears another's
+/// answers, and neither queries nor connections stay.
+#[test]
+fn restarts_leave_no_queries_or_connections() {
+    const BUSY: &str = r#"
+        local run = GetConvarInt('run', 0)
+        MySQL.insert('INSERT INTO busy (run) VALUES (?)', { run }, function() if GetConvarInt('run', 0) ~= run then print('OLD COPY HEARD') end end)
+        MySQL.scalar('SELECT ?', { run }, function(v) if v ~= run then print('ANOTHER ANSWER', v, run) end end)
+        CreateThread(function() MySQL.query.await('SELECT SLEEP(0.001)') MySQL.query.await('SELECT 1') end)
+        RegisterCommand('total', function()
+            print('total', MySQL.scalar.await('SELECT COUNT(DISTINCT run) FROM busy'), MySQL.scalar.await('SELECT COUNT(*) FROM information_schema.processlist') <= 9)
+        end)
+    "#;
+    let Some(db) = MariaDb::start("oxmysql-restarts") else { return };
+    let mut s = Server::new("restarts", &[
+        ("table", "'@oxmysql/lib/MySQL.lua', 'main.lua'", &[("main.lua", "MySQL.query('CREATE TABLE busy (run INT)', {}, function() print('made') end)")]),
+        ("busy", "'@oxmysql/lib/MySQL.lua', 'main.lua'", &[("main.lua", BUSY)]),
+    ]);
+    s.convar("mysql_connection_string", &db.url());
+    s.ensure("table");
+    s.until(&["table: made"]);
+    s.ensure("busy");
+    for run in 1..=500 {
+        s.convar("run", &run.to_string());
+        assert!(s.m.run_line("restart busy").unwrap().unwrap().ok());
+        // Some copies end before their queries are even sent, some after a few answers.
+        for _ in 0..run % 4 { s.tick(); }
+    }
+    let start = Instant::now();
+    while !s.has("busy: total 501 true") {
+        assert!(start.elapsed() < Duration::from_secs(20), "{:#?}", s.log);
+        s.log.retain(|l| !l.contains("total"));
+        s.run("total", &["total"]);
+    }
+    assert!(!s.has("OLD COPY") && !s.has("ANOTHER") && !s.has("ERROR"), "{:#?}", s.log);
+    s.m.run_line("stop busy").unwrap().unwrap();
+    assert_eq!(s.m.runtime_mut().finish_database(Duration::from_secs(20)), 0);
+}

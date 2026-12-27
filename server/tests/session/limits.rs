@@ -43,6 +43,8 @@ fn setup(tag: &str, required: &str) -> (Dir, World, Console<LuaRuntime>, Scripti
     }
     let m = Manager::new(&root, LuaRuntime::new(&root, Limits::default()));
     let mut console = Console::new(Perms::new(RolesConfig::default()), Some(m), &dir.0);
+    // Whatever the operator lets it run.
+    console.run(Source::Console, "add_ace resource.hog command allow");
     for r in ["hog", "addon", "calm"] {
         assert_eq!(console.run(Source::Console, &format!("ensure {r}")), [format!("started {r}")]);
     }
@@ -68,8 +70,8 @@ fn an_overloaded_resource_is_warned_about_and_stopped_with_its_dependents() {
     assert_eq!(log[2..4], ["resources: stopped addon (it depends on hog)", "resources: stopped hog"]);
     // Its last words can't bring it back, nor can starting something that needs it.
     let refused = "hog was stopped for staying over its limits; only the operator can start it again";
-    assert_eq!(log[4], format!("ExecuteCommand \"ensure hog\": Error: couldn't start hog: {refused}"));
-    assert_eq!(log[5], format!("ExecuteCommand \"start addon\": Error: couldn't start addon: {refused}"));
+    assert_eq!(log[4], format!("[hog] ExecuteCommand \"ensure hog\": Error: couldn't start hog: {refused}"));
+    assert_eq!(log[5], format!("[hog] ExecuteCommand \"start addon\": Error: couldn't start addon: {refused}"));
     let m = console.resources.as_ref().unwrap();
     assert_eq!(m.running(), ["calm"]);
     let audit = std::fs::read_to_string(dir.0.join("audit.log")).unwrap();

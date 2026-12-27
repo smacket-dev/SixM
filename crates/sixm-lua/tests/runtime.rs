@@ -848,6 +848,20 @@ fn malformed_lua_restart_keeps_running_instance_and_unrelated_resource() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+struct Kick;
+
+impl sixm_lua::AceCheck for Kick {
+    fn player(&self, id: u8, object: &str) -> bool {
+        id == 3 && object == "adminmenu.kick"
+    }
+    fn principal(&self, principal: &str, object: &str) -> bool {
+        principal == "group.staff" && object == "adminmenu.kick"
+    }
+    fn resource(&self, resource: &str, object: &str) -> bool {
+        resource == "menu" && object == "command.ban"
+    }
+}
+
 /// SixM v0.6: IsPlayerAceAllowed asks the host's check (no check: always no), and SixM.AuditLog queues records
 /// under the calling resource's name, refusing bad outcomes and empty actions.
 #[test]
@@ -855,6 +869,7 @@ fn ace_checks_and_audit_records_go_through_the_host() {
     let dir = folder(&[("menu", "", &[("s.lua", r#"
         RegisterCommand('probe', function(src)
             print(IsPlayerAceAllowed(src, 'adminmenu.kick'), IsPlayerAceAllowed(src, 'adminmenu.ban'), IsPlayerAceAllowed(99, 'adminmenu.kick'), IsPlayerAceAllowed(src, 42))
+            print(IsPrincipalAceAllowed('group.staff', 'adminmenu.kick'), IsPrincipalAceAllowed('group.none', 'adminmenu.kick'), IsAceAllowed('command.ban'), IsAceAllowed('command.kick'), IsAceAllowed(), IsPrincipalAceAllowed(1, 'adminmenu.kick'))
             print(SixM.AuditLog(src, 'kick', 'denied', 'needs adminmenu.kick'))
             print(SixM.AuditLog(0, 'boot'))
             print(pcall(SixM.AuditLog, src, 'kick', 'maybe'))
@@ -865,13 +880,15 @@ fn ace_checks_and_audit_records_go_through_the_host() {
     ensure(&mut m, "menu");
     m.runtime_mut().player_joined(3, "Kim");
     m.runtime_mut().run_command(3, "probe", &[], "probe").unwrap();
-    m.runtime_mut().set_ace_check(Some(std::rc::Rc::new(|id, object| id == 3 && object == "adminmenu.kick")));
+    m.runtime_mut().set_ace_check(Some(std::rc::Rc::new(Kick)));
     m.runtime_mut().run_command(3, "probe", &[], "probe").unwrap();
     let lines = log(&mut m);
     assert_eq!(lines[0], "menu: false\tfalse\tfalse\tfalse", "{lines:?}");
-    assert_eq!(lines[5], "menu: true\tfalse\tfalse\tfalse", "{lines:?}");
-    assert!(lines[3].contains("outcome \"maybe\" is not ok, denied or failed"), "{lines:?}");
-    assert!(lines[4].contains("the action can't be empty"), "{lines:?}");
+    assert_eq!(lines[1], "menu: false\tfalse\tfalse\tfalse\tfalse\tfalse", "{lines:?}");
+    assert_eq!(lines[6], "menu: true\tfalse\tfalse\tfalse", "{lines:?}");
+    assert_eq!(lines[7], "menu: true\tfalse\ttrue\tfalse\tfalse\tfalse", "{lines:?}");
+    assert!(lines[4].contains("outcome \"maybe\" is not ok, denied or failed"), "{lines:?}");
+    assert!(lines[5].contains("the action can't be empty"), "{lines:?}");
     let audits = m.runtime_mut().take_audits();
     assert_eq!(audits.len(), 4);
     assert_eq!(audits[0], sixm_lua::ScriptAudit { resource: "menu".into(), player: 3, action: "kick".into(), outcome: sixm_lua::AuditOutcome::Denied, detail: "needs adminmenu.kick".into() });

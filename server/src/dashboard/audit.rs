@@ -5,7 +5,7 @@
 //! dashboard's Audit page. A line is `unix time<TAB>operator<TAB>action<TAB>ok|denied|failed<TAB>detail`.
 //!
 //! Redaction ([`redact`]): IP addresses become `<ip>`; a console line keeps its command word and, for
-//! `set`/`setr`/`sets` (whose values may be secrets), only the convar's name; passwords, PINs, session and
+//! `set`, `seta`, `setr` and `sets` (whose values may be secrets), only the convar's name; passwords, PINs, session and
 //! CSRF tokens are never passed in. Details are cut at [`MAX_DETAIL`] bytes.
 
 use std::collections::VecDeque;
@@ -110,7 +110,8 @@ pub fn redact(text: &str) -> String {
     out
 }
 
-/// A console line as the audit keeps it: `set`, `setr` and `sets` keep only the convar's name. Reads the words as the
+/// A console line as the audit keeps it: `set`, `seta`, `setr` and `sets` keep only the convar's name, and so does a
+/// convar that holds a secret when its value was typed behind it. Reads the words as the
 /// console does, so quotes around the command don't show the value.
 pub fn redact_console(line: &str) -> String {
     let words = match crate::console::tokenize(line) {
@@ -120,7 +121,8 @@ pub fn redact_console(line: &str) -> String {
     };
     let first = words.first().map(String::as_str).unwrap_or_default();
     match first.to_ascii_lowercase().as_str() {
-        "set" | "setr" | "sets" => format!("{first} {} <value hidden>", words.get(1).map(String::as_str).unwrap_or_default()),
+        w if words.len() > 1 && crate::convar::is_secret(w) => format!("{first} <value hidden>"),
+        w if crate::convar::Kind::from_command(w).is_some() => format!("{first} {} <value hidden>", words.get(1).map(String::as_str).unwrap_or_default()),
         _ => redact(line),
     }
 }

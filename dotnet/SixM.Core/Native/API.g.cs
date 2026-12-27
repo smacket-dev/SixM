@@ -201,6 +201,12 @@ namespace CitizenFX.Core.Native
         /// <summary>SixM v0.6: whether the player holds the ACE object (roles, groups, identifiers; deny wins).</summary>
         /// <remarks>From server.d.ts: <c>IsPlayerAceAllowed(player: number | string, object: string): boolean</c></remarks>
         public static bool IsPlayerAceAllowed(object player, string @object) => Native.Invoke<bool>("IsPlayerAceAllowed", new object?[] { player, @object });
+        /// <summary>Whether a principal (`group.admin`, `identifier.sixm:...`, `player.3`, `resource.shop`) is allowed the ACE object.</summary>
+        /// <remarks>From server.d.ts: <c>IsPrincipalAceAllowed(principal: string, object: string): boolean</c></remarks>
+        public static bool IsPrincipalAceAllowed(string principal, string @object) => Native.Invoke<bool>("IsPrincipalAceAllowed", new object?[] { principal, @object });
+        /// <summary>Whether this resource itself (`resource.&lt;name&gt;`) is allowed the ACE object.</summary>
+        /// <remarks>From server.d.ts: <c>IsAceAllowed(object: string): boolean</c></remarks>
+        public static bool IsAceAllowed(string @object) => Native.Invoke<bool>("IsAceAllowed", new object?[] { @object });
         /// <remarks>From server.d.ts: <c>GetSelectedPedWeapon(ped: number): number</c></remarks>
         public static int GetSelectedPedWeapon(object ped) => Native.Invoke<int>("GetSelectedPedWeapon", new object?[] { ped });
         /// <remarks>From server.d.ts: <c>GiveWeaponToPed(ped: number, weapon: number | string, ammo: number, isHidden: boolean, equipNow: boolean): void</c></remarks>

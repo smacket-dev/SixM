@@ -4,7 +4,11 @@ Implemented in `crates/revived-proto` (encoding) and `crates/revived-net` (acks,
 clock sync, interpolation). Any wire change bumps `PROTO` (`revived_proto::PROTO`) in the same commit
 as this file. Client and server refuse a different `PROTO`.
 
-**SixM protocol 33 (v0.4 functions in script events):** `PROTO` is 33. Script events may carry functions as MessagePack
+**SixM protocol 34 (v0.4 stand-in resources):** `PROTO` is 34. A resource's file list ends with the other names it answers
+to, its manifest's `provide` lines (below, "Client resources"). Older builds (protocols 0-33) are refused with
+WrongVersion in their own version.
+
+**SixM protocol 33 (v0.4 functions in script events):** `PROTO` was 33. Script events may carry functions as MessagePack
 extension type 6, with three events of the runtime's own to call, answer and let go of them (below, "Network events").
 A resource's file list ends with its manifest's exports, and ResourceStart (event 34) says whether another follows
 (below, "Client resources"). Older builds (protocols 0-32) are refused with WrongVersion in their own version.
@@ -487,6 +491,7 @@ content. SixM does that over the game connection:
   `path str ≤ 200, size u32, sha256 [u8; 32]`: the shared scripts, then the client scripts, in manifest order, at most
   256 files, 4 MiB each and 16 MiB in all. Paths are relative and `/`-separated, with no `..`, `.`, empty parts, `\`
   or `:`. After the files (protocol 33) come the manifest's `export` lines: `n u16` (≤ 256), then `n` names `str ≤ 128`.
+  Then (protocol 34) come its `provide` lines, the other resource names it answers to: `n u8` (≤ 32), then `n` names `str ≤ 64`.
   ResourceStart's `more` is 1 while another one follows at once, as in the row a new player gets. The client starts none of
   a row before its last one is there, so scripts can tell a resource that is coming from one that isn't. A new player, or a new session of a player, gets every ResourceStart right after the Welcome; a start,
   restart (always announced again, even with the same files) or stop later goes to everyone. Server scripts are

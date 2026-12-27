@@ -22,7 +22,7 @@
 //! - **Log**: every decision goes into a ring of the last [`LOG_LEN`] ([`Perms::log`]) and the counters
 //!   ([`PermStats`]), for the server's console and its status line.
 //! - **Roles at runtime**: `/role NAME ROLE` (node `players.role`) sets a role below your own on a player below
-//!   your own, until the server restarts. `/role` and `/perms` show your own. [`Perms::command`] answers them like
+//!   your own, until they leave. `/role` and `/perms` show your own. [`Perms::command`] answers them like
 //!   pvp.rs does for `/pvp`.
 //!
 //! - **ACE** (v0.3, [`ace`]): every check above is answered by a FiveM-style access control list. The roles and
@@ -37,7 +37,8 @@
 //! name. Name-based roles still work, with a start-up warning ([`Perms::name_grants`]). ACE commands are
 //! still refused from chat (no remote admin yet).
 //!
-//! The trainer's request event does not call [`Perms::check`] yet. This module is declared from config.rs.
+//! `/role` and `/perms` reach the live server through [`crate::console::Console::run`]. This module is declared from
+//! config.rs.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -46,7 +47,7 @@ use crate::pvp::Reply;
 #[path = "ace.rs"]
 pub mod ace;
 
-use ace::{name_principal, Acl};
+use ace::{name_principal, player_principal, resource_principal, Acl};
 
 /// Every node the server knows. Config grants must name one of these (or a wildcard that matches one).
 pub const NODES: &[&str] = &[
@@ -101,6 +102,14 @@ pub const NODES: &[&str] = &[
     "adminmenu.time",
 ];
 
+
+/// What SixM's own resources run with `ExecuteCommand`. Added before `server.cfg`, which may take it away again
+/// (`remove_ace`).
+pub const STOCK_ACES: &[&str] = &[
+    "add_ace resource.adminmenu command.ban allow",
+    "add_ace resource.adminmenu command.screenshot allow",
+    "add_ace resource.mapmanager command.restart allow",
+];
 
 /// Tokens a player starts with (and the most it saves up).
 pub const BURST: f64 = 10.0;
@@ -403,6 +412,10 @@ pub struct Perms {
     /// SixM v0.3: lower-case name -> the `identifier.<type>:<value>` principals of the player playing under it now
     /// ([`Perms::bind`]). Names are unique on a server, so the name finds the identity.
     identities: HashMap<String, Vec<String>>,
+    /// Lower-case name -> the server ID of the player playing under it now ([`Perms::seat`]).
+    seats: HashMap<String, u8>,
+    /// Lower-case name -> the role groups its name had before `/role` changed them, until the player leaves.
+    role_moves: HashMap<String, Vec<String>>,
     /// SixM v0.6: raised by every change to the list, roles or bound identities ([`Perms::revision`]).
     rev: u64,
 }
@@ -468,6 +481,14 @@ impl Perms {
         self.rev += 1;
     }
 
+    /// Player `name` has server ID `id`: from now on until they leave they also hold `player.<id>`, which nobody had
+    /// anything granted to before.
+    pub fn seat(&mut self, name: &str, id: u8) {
+        self.acl.forget(&player_principal(id));
+        self.seats.insert(name.to_ascii_lowercase(), id);
+        self.rev += 1;
+    }
+
     /// SixM v0.3: the queue priority of a join by `name` with these identifiers (before it is bound): the highest
     /// priority of `table`'s principals that its name or identifier principals are or inherit from (0: none).
     pub fn queue_priority(&self, name: &str, identifiers: &[String], table: &[(String, i32)]) -> i32 {
@@ -480,9 +501,10 @@ impl Perms {
         table.iter().filter(|(p, _)| up.iter().any(|u| u == p)).map(|(_, n)| *n).max().unwrap_or(0)
     }
 
-    /// Its name principal, then its identifier principals.
+    /// Its name principal, then `player.<id>` and its identifier principals.
     fn held(&self, name: &str) -> Vec<String> {
         let mut v = vec![name_principal(name)];
+        v.extend(self.seats.get(&name.to_ascii_lowercase()).map(|id| player_principal(*id)));
         if let Some(ids) = self.identities.get(&name.to_ascii_lowercase()) {
             v.extend(ids.iter().cloned());
         }
@@ -512,6 +534,11 @@ impl Perms {
         self.acl.allowed(&held, object)
     }
 
+    /// Resource `name` is allowed the ACE `object`, through `resource.<name>`.
+    pub fn resource_allowed(&self, name: &str, object: &str) -> bool {
+        self.acl.allowed(&[&resource_principal(name)], object)
+    }
+
     /// Has the node, without spending anything (for menus: grey out what you can't use).
     pub fn has(&self, name: &str, node: &str) -> bool {
         self.ace_allowed(name, node)
@@ -532,11 +559,23 @@ impl Perms {
         }
     }
 
-    /// A player left: drop its bucket and cooldowns (a `/role` change stays until restart).
+    /// A player left: drop its bucket and cooldowns, and what `/role` changed: the next player of this name is anyone.
     pub fn leave(&mut self, name: &str) {
         self.rev += 1;
         let k = name.to_ascii_lowercase();
         self.identities.remove(&k); // SixM v0.3: the next player under this name proves its own
+        if let Some(id) = self.seats.remove(&k) {
+            self.acl.forget(&player_principal(id)); // the next player with this ID starts without
+        }
+        if let Some(before) = self.role_moves.remove(&k) {
+            let p = name_principal(name);
+            for role in Role::ALL {
+                let _ = self.acl.remove_principal(&p, &role.group());
+            }
+            for g in &before {
+                let _ = self.acl.add_principal(&p, g);
+            }
+        }
         self.buckets.remove(&k);
         self.last_use.retain(|(n, _), _| *n != k);
     }
@@ -598,7 +637,7 @@ impl Perms {
         self.log.iter()
     }
 
-    /// `by` sets `target`'s role until restart. Needs `players.role`; both the old and the new role must be
+    /// `by` sets `target`'s role until `target` leaves. Needs `players.role`; both the old and the new role must be
     /// below `by`'s own (the host may set anyone's but its own).
     pub fn set_role(&mut self, by: &str, target: &str, role: Role, now_us: u64) -> Result<(), String> {
         self.rev += 1;
@@ -632,6 +671,7 @@ impl Perms {
             }
             return Err(format!("{target} gets its role through another group: change that group from the server console."));
         }
+        self.role_moves.entry(target.to_ascii_lowercase()).or_insert(groups);
         Ok(())
     }
 
@@ -656,7 +696,7 @@ impl Perms {
             }
             ("/role" | "/perms", _) => me("Use /role, /perms, or /role NAME ROLE.".into()),
             // No remote admin until players have authenticated identifiers: a name alone can be taken.
-            (c, _) if c.starts_with('/') && Acl::is_command(&c[1..]) => me("ACE commands run only from the server console for now.".into()),
+            (c, _) if c.starts_with('/') && Acl::is_command(&c[1..]) => me("ACE commands don't run from chat, only from the server console.".into()),
             _ => None,
         }
     }
@@ -897,7 +937,7 @@ mod tests {
     fn players_cant_run_ace_commands() {
         let mut p = perms(&[("host", "owner")]);
         for line in ["/add_ace name.owner2 * allow", "/add_principal name.bob group.host", "/test_ace name.bob world", "/list_aces"] {
-            assert_eq!(p.command("owner", line, 0).unwrap().to_sender, "ACE commands run only from the server console for now.");
+            assert_eq!(p.command("owner", line, 0).unwrap().to_sender, "ACE commands don't run from chat, only from the server console.");
         }
         assert_eq!(p.role("bob"), Role::Player);
         assert_eq!(p.command("bob", "add_ace is a word", 0), None);
