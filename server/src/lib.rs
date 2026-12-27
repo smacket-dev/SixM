@@ -2277,7 +2277,7 @@ impl Server {
             self.last_refresh_us = now_us;
             self.refresh_round = self.refresh_round.wrapping_add(1);
             let slow = self.refresh_round % REFRESH_SLOW_ROUNDS == 0;
-            // SixM: and what just came into a player's scope.
+            // SixM: and what just came into a player's scope. That covers what the quick rounds are for.
             for p in self.players.values_mut() {
                 let places: Vec<_> = p.take_placing().into_iter().filter_map(|net| self.net.place_for(p.id, net)).collect();
                 for chunk in places.chunks(MAX_WRITES_PER_MSG) {
@@ -2285,7 +2285,10 @@ impl Server {
                 }
             }
             for p in self.players.values_mut().filter(|p| !matches!(p.settling, Settling::Sending(_)) && (slow || p.refresh.1 < REFRESH_QUICK_ROUNDS)) {
-                let most = if p.refresh.1 < REFRESH_QUICK_ROUNDS { REFRESH_ENTITIES_QUICK } else { REFRESH_ENTITIES };
+                if p.entities.is_some() && !slow {
+                    continue;
+                }
+                let most = if p.refresh.1 < REFRESH_QUICK_ROUNDS && p.entities.is_none() { REFRESH_ENTITIES_QUICK } else { REFRESH_ENTITIES };
                 let (writes, next) = self.net.refresh(p.id, p.refresh.0, most, now_us, |net| p.knows(net));
                 p.refresh = (next, p.refresh.1.saturating_add(1));
                 for chunk in writes.chunks(MAX_WRITES_PER_MSG) {

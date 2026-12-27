@@ -26,7 +26,7 @@ const EVERY_TICKS: u8 = 5;
 const ASKED_US: u64 = 30_000_000;
 /// How often an entity's place is repeated once its spawn left for the player: a spawn names no heading, and the write
 /// that does can get lost.
-const REPEAT_ROUNDS: u8 = 8;
+const REPEAT_ROUNDS: u8 = 4;
 /// Entities that come into one player's scope at a time, the nearest first. The rest follows at the next look.
 const MOST_AT_ONCE: usize = 128;
 
@@ -103,6 +103,7 @@ impl Player {
     /// The spawn of `net` left for its game: from now on it takes in where the entity is.
     pub(crate) fn spawn_left(&mut self, net: NetId) {
         if let Some(s) = &mut self.entities {
+            s.placing.retain(|(n, _)| *n != net);
             s.placing.push((net, REPEAT_ROUNDS));
         }
     }
@@ -110,7 +111,8 @@ impl Player {
     /// The entities whose place is to be repeated this round.
     pub(crate) fn take_placing(&mut self) -> Vec<NetId> {
         let Some(s) = &mut self.entities else { return Vec::new() };
-        let now = s.placing.iter().map(|(net, _)| *net).filter(|net| s.known.contains(net)).collect();
+        s.placing.retain(|(net, _)| s.known.contains(net));
+        let now = s.placing.iter().map(|(net, _)| *net).collect();
         s.placing.retain_mut(|(_, left)| {
             *left -= 1;
             *left > 0

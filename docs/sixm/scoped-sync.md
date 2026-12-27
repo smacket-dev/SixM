@@ -100,8 +100,8 @@ Distant players under loss (same layout, 60 s, `--scoped --loss L`): share of th
 ## Verification
 
 `cargo test -p revived-server --test session entity_scope` covers entities and state bags coming into scope and leaving it at 20% loss
-with reordering, changes while a player joins, and owners. A [soak with 32 bots](evidence/2026-12-27-saved-entities.md) sent about half
-the entity traffic with `scoped_sync` on.
+with reordering, changes while a player joins, and owners. A [soak with 32 bots](evidence/2026-12-27-saved-entities.md) sent about 40%
+less entity traffic with `scoped_sync` on.
 
 Run `cargo test --workspace --exclude revived` (the session tests in `server/tests/session/scoped.rs` cover the policy per bucket, repeated boundary crossings under 20 % loss with reordering, stream-out then leave and slot reuse, and a player moving to another bucket) and `cargo test -p revived --lib streaming` for the client's body decisions. The encoded session test uses two groups of eight vehicle occupants separated by 2,000 metres. Each viewer receives 7 x 20 + 8 x 5 = 180 entries per second versus 15 x 20 = 300 at full rate. This counts player entries only. Packet headers, acknowledgments and reliable events also consume bandwidth.
 
