@@ -225,11 +225,8 @@ impl Ui {
             fill(dc, b, CARD);
             fill(dc, RECT { top: b.bottom - 2, ..b }, HIGHLIGHT);
         }
-        // SAFETY: our own field.
-        if unsafe { GetWindowTextLengthW(self.search.get()) } == 0 {
-            let s = r(l.search);
-            text(dc, "Ctrl+F: search", RECT { right: s.right - 10, ..s }, f.small, SECOND, DT_RIGHT | line);
-        }
+        let s = r(l.search);
+        text(dc, "Search", RECT { left: r(l.title).left, right: s.left - 12, ..s }, f.small, SECOND, DT_RIGHT | line);
         text(dc, ">", r(l.prompt), f.text, HIGHLIGHT, DT_LEFT | line);
         let out = r(l.output);
         let view = self.view.borrow();

@@ -356,7 +356,7 @@ impl Painter {
                 let old = SelectObject(self.dc, font);
                 for (row, cells) in f.rows.iter().zip(&l.rows).filter(|(r, _)| r.head == bold) {
                     SetTextColor(self.dc, if row.head { SECOND } else if row.hot { HIGHLIGHT } else { NAME });
-                    for (i, (text, at)) in row.cells.iter().zip(cells).enumerate() {
+                    for (i, (text, at)) in row.cells.iter().zip(cells).enumerate().filter(|(_, (t, _))| !t.is_empty()) {
                         let w: Vec<u16> = text.encode_utf16().collect();
                         let mut rc = RECT { left: at.x as i32, top: at.y as i32, right: (at.x + at.w) as i32, bottom: (at.y + at.h) as i32 };
                         DrawTextW(self.dc, w.as_ptr(), w.len() as i32, &mut rc, if i == 0 { DT_LEFT } else { DT_RIGHT } | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);

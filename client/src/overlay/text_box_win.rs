@@ -111,6 +111,9 @@ pub(in crate::overlay) fn fill(dc: HDC, r: RECT, c: COLORREF) {
 }
 
 pub(in crate::overlay) fn text(dc: HDC, s: &str, mut r: RECT, f: HFONT, c: COLORREF, format: DRAW_TEXT_FORMAT) -> RECT {
+    if s.is_empty() {
+        return r; // there is no pointer to give Windows
+    }
     let w: Vec<u16> = s.encode_utf16().collect();
     // SAFETY: a DC and a font of ours; `w` outlives the call and is read for its length.
     unsafe {
@@ -547,4 +550,4 @@ fn messages(ui: &Ui, game: HWND, sheet: HWND, area: &mut RECT, shared: &Shared) 
 
 #[cfg(test)]
 #[path = "text_box_test.rs"]
-mod tests;
+pub(in crate::overlay) mod tests;
