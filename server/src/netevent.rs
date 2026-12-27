@@ -18,12 +18,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use revived_net::latent::{LatentReceiver, LatentSender};
-use revived_net::proto::netevent::{split, unpack_event, Arg, FUNC_CALL_EVENT, FUNC_REPLY_EVENT, FUNC_RESET_EVENT, ChunkHead, LatentPart, SendError, MAX_EVENT_PAYLOAD};
+use revived_net::proto::netevent::{split, unpack_event, Arg, COMMAND_EVENT, MAX_COMMAND_LINE, MAX_QUIT_REASON, QUIT_EVENT, FUNC_CALL_EVENT, FUNC_REPLY_EVENT, FUNC_RESET_EVENT, ChunkHead, LatentPart, SendError, MAX_EVENT_PAYLOAD};
 use sixm_lua::LatentProgress;
 
 use crate::combat::Bucket;
 use crate::limiters::Limits;
-use crate::Server;
+use crate::{ChatCommand, ChatCommandBinding, Server};
 
 /// Script events a player may send: this many a second on average...
 pub const EVENT_RATE: f64 = 20.0;
@@ -180,6 +180,22 @@ impl Inbound {
 }
 
 impl Server {
+    /// SixM v0.4 (protocol 36): a line of player `id`'s own console: a command, known or not, never chat.
+    fn console_line(&mut self, id: u8, line: String, now_us: u64) {
+        let limit = self.limits.net_command;
+        let Some(p) = self.players.get_mut(&id) else { return };
+        // SixM: more than rateLimiter_netCommand allows are dropped (limiters.rs), as with commands in the chat.
+        if !p.command_budget.take(now_us, limit.rate, limit.burst) {
+            return;
+        }
+        let (name, binding) = (p.name.clone(), ChatCommandBinding::of(p));
+        if let Some(r) = self.pvp.command(&name, &format!("/{line}"), now_us) {
+            self.pvp_answer(id, r);
+            return;
+        }
+        self.commands.push(ChatCommand { id, name, line, binding });
+    }
+
     /// A chunk of a script event from player `id` (handle_local).
     pub(crate) fn script_chunk(&mut self, id: u8, head: ChunkHead, data: Vec<u8>, now_us: u64) {
         let limits = self.limits.clone();
@@ -205,6 +221,24 @@ impl Server {
             if name == FUNC_RESET_EVENT {
                 self.script_stats.broken += 1;
                 self.flag(id, crate::anticheat::Check::Events, format!("sent {name:?}, which only the server uses"), now_us);
+                return;
+            }
+            // SixM v0.4 (protocol 36): what the player types into the game's own console, and why they leave.
+            if name == COMMAND_EVENT || name == QUIT_EVENT {
+                let line = match revived_net::proto::netevent::unpack(&payload).as_deref() {
+                    Ok([Arg::Str(line)]) => String::from_utf8(line.clone()).ok(),
+                    _ => None,
+                };
+                let longest = if name == COMMAND_EVENT { MAX_COMMAND_LINE } else { MAX_QUIT_REASON };
+                match line.filter(|l| l.len() <= longest && !l.chars().any(char::is_control)) {
+                    Some(line) if name == COMMAND_EVENT => self.console_line(id, line, now_us),
+                    Some(reason) => {
+                        if let Some(p) = self.players.get_mut(&id) {
+                            p.quit_reason = Some(reason).filter(|r| !r.trim().is_empty());
+                        }
+                    }
+                    None => self.script_stats.broken += 1,
+                }
                 return;
             }
             if self.script_events.len() >= MAX_QUEUED_IN {

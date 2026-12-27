@@ -3,6 +3,7 @@
 //! reason, bans survive a restart through their file and end on time, and the allowlist lets only listed players in.
 
 use super::*;
+use revived_net::proto::netevent::{self, Arg, COMMAND_EVENT, QUIT_EVENT};
 use revived_net::proto::sixm_identifier;
 use revived_server::admin::{Access, ALLOWLIST_FILE, BANS_FILE};
 use revived_server::config::perms::{Perms, RolesConfig};
@@ -318,4 +319,70 @@ fn players_in_other_routing_buckets_are_kicked_and_banned_too() {
     h.rejoin(b, "Bea");
     assert_eq!(h.refusal(b).map(|r| r.0), Some(RefuseReason::Identity), "the bucket world checks the shared list");
     assert!(!h.w.server.drop_player(ib, "", "gone", h.w.now));
+}
+
+/// Sends one of the client's own script events (the console's commands and quit reasons, protocol 36).
+fn internal(h: &mut Host, c: usize, name: &str, args: &[Arg]) {
+    for e in netevent::split(name, &netevent::pack(args)).unwrap() {
+        h.w.clients[c].link.send_event(e);
+    }
+    h.run(8);
+}
+
+#[test]
+fn console_commands_are_private_and_need_the_players_own_permissions() {
+    let clock = Arc::new(AtomicU64::new(7_000_000));
+    let mut h = Host::boot(&data_dir("console"), &clock, &[]);
+    let (a, b) = (h.w.add(cfg("Ari", "")), h.w.add(cfg("Bea", "")));
+    h.run(10);
+    let ib = h.id(b);
+    // A mistyped line may hold a password: the others never see it, unlike an unknown /command in the chat.
+    let heard = chat(&h.w.clients[b]).len();
+    internal(&mut h, a, COMMAND_EVENT, &[Arg::Str(b"conect play.example.com hunter2".to_vec())]);
+    assert_eq!(chat(&h.w.clients[b]).len(), heard);
+    let answer = chat(&h.w.clients[a]).last().unwrap().clone();
+    assert_eq!(answer.0, 0);
+    assert!(!answer.1.contains("hunter2"), "{answer:?}");
+    // Typing it in the console gives nobody a permission.
+    internal(&mut h, a, COMMAND_EVENT, &[Arg::Str(format!("clientkick {ib} bye").into_bytes())]);
+    assert!(h.w.clients[b].link.player_id().is_some());
+    h.console(&format!("add_ace identifier.{} command.clientkick allow", sixm("Ari")));
+    internal(&mut h, a, COMMAND_EVENT, &[Arg::Str(format!("clientkick {ib} bye").into_bytes())]);
+    assert!(closed_removed(&h.w.clients[b]));
+    // Nonsense is dropped, and a flood is held to the chat's command rate.
+    let before = chat(&h.w.clients[a]).len();
+    for bad in [vec![], vec![Arg::Int(3)], vec![Arg::Str(vec![0xff, 0xfe])], vec![Arg::Str(b"a\nb".to_vec())], vec![Arg::Str(vec![b'x'; netevent::MAX_COMMAND_LINE + 1])]] {
+        internal(&mut h, a, COMMAND_EVENT, &bad);
+    }
+    assert_eq!(chat(&h.w.clients[a]).len(), before);
+    for e in (0..60).flat_map(|_| netevent::split(COMMAND_EVENT, &netevent::pack(&[Arg::Str(b"nope".to_vec())])).unwrap()) {
+        h.w.clients[a].link.send_event(e);
+    }
+    h.run(12);
+    let answers = chat(&h.w.clients[a]).len() - before;
+    assert!((1..40).contains(&answers), "{answers} answers");
+    // A script can use the event no more than any other of SixM's own.
+    internal(&mut h, a, "__sixm_internal:other", &[]);
+    assert!(h.w.clients[a].link.player_id().is_some());
+}
+
+#[test]
+fn a_player_who_quits_can_say_why() {
+    let clock = Arc::new(AtomicU64::new(8_000_000));
+    let mut h = Host::boot(&data_dir("quit"), &clock, &[]);
+    let (a, b) = (h.w.add(cfg("Ari", "")), h.w.add(cfg("Bea", "")));
+    h.run(10);
+    let (ia, ib) = (h.id(a), h.id(b));
+    internal(&mut h, a, QUIT_EVENT, &[Arg::Str(b"dinner is ready".to_vec())]);
+    assert_eq!(h.w.server.player_count(), 2, "the reason alone doesn't end the session");
+    let bye = h.w.clients[a].link.bye();
+    let from = h.w.clients[a].addr;
+    h.w.put(None, from, bye);
+    let bye = h.w.clients[b].link.bye();
+    let from = h.w.clients[b].addr;
+    h.w.put(None, from, bye);
+    h.run(4);
+    assert!(h.log.contains(&format!("left #{ia} Ari: quit: dinner is ready")), "{:?}", h.log);
+    assert!(h.log.contains(&format!("[leave] dropped\t{ia}\tquit: dinner is ready")), "{:?}", h.log);
+    assert!(h.log.contains(&format!("left #{ib} Bea: bye")), "{:?}", h.log);
 }

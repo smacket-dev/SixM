@@ -707,6 +707,13 @@ RemoveConvarChangeListener = N.remove_convar_handler
 
 -- Resources.
 GetGameTimer = N.now
+
+-- A part of a script as its own entry in a `profiler` recording. Entries end with the call or thread step they began in.
+function ProfilerEnterScope(name)
+    N.profiler_enter(tostring(name))
+end
+ProfilerExitScope = N.profiler_exit
+ProfilerIsRecording = N.profiler_on
 GetInvokingResource = N.invoking
 GetResourceState = N.resource_state
 -- The running resources in the order of their names, counted from 0. Stopped ones aren't listed.

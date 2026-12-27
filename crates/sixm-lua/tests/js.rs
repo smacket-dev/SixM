@@ -934,3 +934,82 @@ fn restart_checks_lua_and_stages_direct_javascript_before_stopping() {
     m.runtime_mut().run_command(0, "plain_js_probe", &[], "plain_js_probe").unwrap();
     assert_eq!(log(&mut m), ["plain: global:2"]);
 }
+
+const PROFILED_LUA: &str = r#"
+CreateThread(function()
+    while true do
+        Wait(0)
+        ProfilerEnterScope('outer') ProfilerEnterScope('inner')
+        ProfilerExitScope()
+        Wait(0) -- ends `outer`
+    end
+end)
+exports('slow', function() for i = 1, 100000 do end return ProfilerIsRecording() end)
+AddEventHandler('both', function() end)
+RegisterCommand('go', function() end)
+"#;
+const PROFILED_JS: &str = r#"
+setTick(() => { ProfilerEnterScope('js part'); exports.pl.slow(); ProfilerExitScope(); ProfilerExitScope(); });
+on('both', () => {});
+"#;
+
+/// SixM: `profiler`, over Lua and JavaScript.
+#[test]
+fn the_profiler_records_lua_and_javascript() {
+    let dir = folder(&[("pl", "", &[("main.lua", PROFILED_LUA)]), ("pj", "", &[("main.js", PROFILED_JS)])]);
+    let mut m = manager(&dir, fast());
+    ensure(&mut m, "pl");
+    ensure(&mut m, "pj");
+    let args = |line: &str| line.split(' ').map(String::from).collect::<Vec<_>>();
+    let out = dir.join("profiles");
+    m.runtime_mut().tick(1000);
+    m.runtime_mut().profiler(&args("record 4"), &out).unwrap();
+    for t in 1001..1005 {
+        m.runtime_mut().tick(t);
+        m.runtime_mut().trigger_event("both", vec![]);
+    }
+    m.runtime_mut().run_command(0, "go", &["secret".into()], "go secret").unwrap();
+    m.runtime_mut().tick(1006);
+    assert_eq!(log(&mut m).len(), 1);
+    let view = m.runtime_mut().profiler(&args("view"), &out).unwrap();
+    for (what, calls) in [
+        ("[pl] thread main.lua:2", 4), ("[pl] outer", 2), ("[pl] inner", 2), ("[pl] export pl.slow", 4), ("[pl] event both", 4),
+        ("[pl] command /go", 1), ("[pj] timers", 4), ("[pj] js part", 4), ("[pj] event both", 4),
+    ] {
+        let row = view.iter().find(|l| l.ends_with(what)).unwrap_or_else(|| panic!("{what}: {view:#?}"));
+        assert_eq!(row.split_whitespace().nth(3), Some(calls.to_string().as_str()), "{row}");
+    }
+    m.runtime_mut().profiler(&args("save lag"), &out).unwrap();
+    let text = std::fs::read_to_string(out.join("lag.json")).unwrap();
+    assert!(text.contains("js part") && !text.contains("secret"));
+    for bad in ["save ../lag", "save /tmp/lag", "save con"] {
+        assert!(m.runtime_mut().profiler(&args(bad), &out).is_err(), "{bad}");
+    }
+}
+
+/// What recording costs: run with `--release -- --ignored --nocapture profiler_cost`.
+#[test]
+#[ignore = "a measurement"]
+fn profiler_cost() {
+    let dir = folder(&[("a", "", &[("main.lua", "AddEventHandler('e', function() end)")])]);
+    let mut m = manager(&dir, Limits::default());
+    ensure(&mut m, "a");
+    let mut time = |on: bool| {
+        if on {
+            m.runtime_mut().profiler(&["record".into(), "300s".into()], &dir).unwrap();
+        }
+        let t = Instant::now();
+        for _ in 0..100_000 {
+            m.runtime_mut().trigger_event("e", vec![]);
+        }
+        let ns = t.elapsed().as_nanos() / 100_000;
+        if on {
+            m.runtime_mut().profiler(&["stop".into()], &dir).unwrap();
+            println!("{}", m.runtime_mut().profiler(&["view".into()], &dir).unwrap().last().unwrap());
+        }
+        ns
+    };
+    time(false);
+    let (off, on) = (time(false), time(true));
+    println!("one event handler: {off} ns, while recording {on} ns");
+}

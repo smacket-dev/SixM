@@ -55,6 +55,9 @@ resource can't lift its own. Commands a resource runs from a file with `exec` ar
 
 ## Seeing usage
 
+To see which handlers and threads the time goes to, use the [profiler](profiler.md). Players see their client scripts with `resmon` in
+[their own console](player-console.md#client-figures).
+
 `resmon` in the server console lists running resources, the busiest first; `resmon <name>` shows one. Players need the ACE
 `command.resmon`.
 

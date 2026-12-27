@@ -4,19 +4,20 @@
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use revived_net::known::Trust;
+use revived_net::proto::netevent::{pack, split, Arg, QUIT_EVENT};
 use revived_net::proto::{Event, Packet, RefuseReason};
 use revived_net::rejoin::{self, End, Next, Rejoin, Stop};
 use revived_net::secure::Dialed;
 use revived_net::{ClientConfig, ClientLink, CloseReason, LinkEvent, Socket};
 
-use super::session::{FromNet, RejoinNews, ToNet};
+use super::session::{FromNet, Leave, RejoinNews, ToNet};
 
-/// The net thread: joins, and joins again by itself when the server restarted or went silent, as
+/// One server: joins, and joins again by itself when the server restarted or went silent, as
 /// `revived_net::rejoin` says and until the player stops it (docs/sixm/monitoring.md). Every try is a new socket,
 /// channel and link with the same identity, and only the key this server proved first will do.
 /// `epoch` is the clock both threads count µs from. `log` gets one line per event worth one.
@@ -26,7 +27,7 @@ use super::session::{FromNet, RejoinNews, ToNet};
 /// if that stays silent (`revived_net::route`, docs/sixm/hosting.md).
 /// SixM (protocol 27): `trust` says which key the server must prove before anything about the player is sent; an error
 /// (the remembered keys can't be read) refuses the join. `proven` runs with that key, on every join; nothing else of the
-/// client may talk to the server before the first.
+/// client may talk to the server before the first. Returns how the player left, or `None` when it ended by itself.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     server: SocketAddr,
@@ -34,13 +35,13 @@ pub fn run(
     trust: Result<Trust, String>,
     cfg: ClientConfig,
     epoch: Instant,
-    to_tick: Sender<FromNet>,
-    from_tick: Receiver<ToNet>,
-    stop: Arc<AtomicBool>,
+    to_tick: &Sender<FromNet>,
+    from_tick: &Receiver<ToNet>,
+    stop: &AtomicBool,
     parting: bool,
     mut proven: impl FnMut([u8; 32]),
     log: impl Fn(String),
-) {
+) -> Option<Leave> {
     let now = || epoch.elapsed().as_micros() as u64;
     let mut trust = match trust {
         Ok(t) => t,
@@ -48,7 +49,7 @@ pub fn run(
             let text = format!("SixM can't tell whether this is the server you joined before: {e}");
             log(format!("net: not joining: {text}"));
             let _ = to_tick.send(FromNet::Refused { reason: RefuseReason::Identity, text });
-            return;
+            return None;
         }
     };
     let mut rules = Rejoin::new(revived_net::identity::random_bytes().map_or_else(|_| now(), u64::from_le_bytes));
@@ -59,9 +60,13 @@ pub fn run(
             key = Some(k);
             proven(k);
         };
-        let end = session(server, relay, &trust, cfg.clone(), epoch, &to_tick, &from_tick, &stop, parting, &mut rules, again, &mut proven, &log);
+        let end = session(server, relay, &trust, cfg.clone(), epoch, to_tick, from_tick, stop, parting, &mut rules, again, &mut proven, &log);
         trust.expected = key.or(trust.expected);
-        let Some(end) = end else { return };
+        let end = match end {
+            Over::Ended(end) => end,
+            Over::Left(leave) => return Some(leave),
+            Over::Gone => return None,
+        };
         let (attempt, at_us) = match rules.ended(end, now()) {
             Next::Retry { attempt, at_us } => (attempt, at_us),
             // Closed or Refused already told the tick side, unless tries failed quietly until time ran out.
@@ -70,40 +75,119 @@ pub fn run(
                     let text = format!("the server didn't come back within {} minutes", rejoin::GIVE_UP_US / 60_000_000);
                     let _ = to_tick.send(FromNet::Rejoin(RejoinNews::Over(text)));
                 }
-                return;
+                return None;
             }
         };
         again = true;
         if to_tick.send(FromNet::Rejoin(RejoinNews::Waiting { attempt, at_us })).is_err() {
-            return;
+            return None;
         }
         while now() < at_us {
             if stop.load(Ordering::Relaxed) {
-                return;
+                return None;
             }
             // What the tick still sends is about the session that ended.
             loop {
                 match from_tick.try_recv() {
-                    Ok(ToNet::StopRejoin) => return stopped(&to_tick),
+                    Ok(ToNet::StopRejoin) => {
+                        stopped(to_tick);
+                        return None;
+                    }
+                    Ok(ToNet::Leave(l)) => return Some(l),
                     Ok(_) => {}
                     Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => return,
+                    Err(TryRecvError::Disconnected) => return None,
                 }
             }
             std::thread::sleep(Duration::from_millis(20));
         }
         if to_tick.send(FromNet::Rejoin(RejoinNews::Trying { attempt })).is_err() {
+            return None;
+        }
+    }
+}
+
+/// How a connection ended.
+enum Over {
+    Ended(End),
+    /// The player left it.
+    Left(Leave),
+    /// The game is closing.
+    Gone,
+}
+
+/// SixM v0.4: a server to be on.
+pub struct Target {
+    pub server: SocketAddr,
+    pub relay: Option<SocketAddr>,
+    pub trust: Result<Trust, String>,
+    pub password: String,
+}
+
+/// SixM v0.4: the net thread for as long as the game runs: on `first`, then wherever the player's `connect` leads, and
+/// waiting for one after `disconnect`, a refusal or a lost server. `cfg` holds no password: each server gets only its own.
+/// `at` runs with the server and the key it proved on every join, and with `None` once the player has left it. `quit` ends
+/// the game.
+#[allow(clippy::too_many_arguments)]
+pub fn serve(
+    first: Target,
+    cfg: ClientConfig,
+    epoch: Instant,
+    to_tick: Sender<FromNet>,
+    from_tick: Receiver<ToNet>,
+    stop: Arc<AtomicBool>,
+    parting: bool,
+    mut at: impl FnMut(Option<(SocketAddr, [u8; 32])>),
+    quit: impl FnOnce(),
+    log: impl Fn(String),
+) {
+    let mut target = Some(first);
+    loop {
+        let left = target.take().and_then(|t| {
+            let cfg = ClientConfig { password: t.password, ..cfg.clone() };
+            run(t.server, t.relay, t.trust, cfg, epoch, &to_tick, &from_tick, &stop, parting, |key| at(Some((t.server, key))), &log)
+        });
+        let leave = match left {
+            Some(l) => l,
+            None => loop {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                match from_tick.recv_timeout(Duration::from_millis(50)) {
+                    Ok(ToNet::Leave(l)) => break l,
+                    Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            },
+        };
+        at(None);
+        let next = match leave {
+            Leave::Quit(_) => {
+                log("net: left (the player quit)".into());
+                return quit();
+            }
+            Leave::Disconnect => None,
+            Leave::Connect(j) => {
+                let name = j.name.clone();
+                target = Some(Target { server: j.server, relay: None, trust: Ok(j.trust), password: j.password });
+                Some(name)
+            }
+        };
+        if to_tick.send(FromNet::Left { next }).is_err() {
             return;
         }
     }
 }
+
+/// How long the server gets to take in why the player quits.
+const QUIT_WAIT_US: u64 = 300_000;
 
 /// The player doesn't want to go back.
 fn stopped(to_tick: &Sender<FromNet>) {
     let _ = to_tick.send(FromNet::Rejoin(RejoinNews::Over("you stopped rejoining".into())));
 }
 
-/// One connection, from the first datagram to its end. `None`: we left. With `again` it is a try to come back: it ends
+/// One connection, from the first datagram to its end. With `again` it is a try to come back: it ends
 /// early if nothing answers, and its failing isn't news for the tick side.
 #[allow(clippy::too_many_arguments)]
 fn session(
@@ -120,9 +204,9 @@ fn session(
     again: bool,
     proven: &mut dyn FnMut([u8; 32]),
     log: &impl Fn(String),
-) -> Option<End> {
+) -> Over {
     let now = || epoch.elapsed().as_micros() as u64;
-    let silent = Some(End::Closed(CloseReason::Silent));
+    let silent = Over::Ended(End::Closed(CloseReason::Silent));
     let bind = if server.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
     let mut sock = match Socket::bind(bind) {
         Ok(s) => s,
@@ -141,7 +225,7 @@ fn session(
     let refuse = |text: String| {
         log(format!("net: not joining: {text}"));
         let _ = to_tick.send(FromNet::Refused { reason: RefuseReason::Identity, text });
-        Some(End::Refused)
+        Over::Ended(End::Refused)
     };
     if let Err(e) = sock.dial(trust.expected, cfg.version) {
         return refuse(format!("no encrypted channel: {e}"));
@@ -175,11 +259,26 @@ fn session(
             send(sock, &bye);
         }
     };
+    let mut leaving: Option<(Leave, u64)> = None;
+    let mut meter = crate::sixm::perf::NetMeter::default();
     loop {
+        if let Some((l, _)) = leaving.take_if(|(_, until)| link.unacked_events() == 0 || now() >= *until) {
+            leave(&sock, &mut link, armed);
+            meter.end();
+            if let Some(v) = &mut voice {
+                v.engine.on_link_event(&LinkEvent::Closed(super::session::LEFT)); // the microphone closes with it
+            }
+            log("net: left (the player's console)".into());
+            return Over::Left(l);
+        }
+        meter.poll(now(), || {
+            let s = link.conn().stats;
+            (sock.traffic(), (link.conn().due(), s.received - s.duplicates), link.clock().best().map(|b| b.rtt_us))
+        });
         if stop.load(Ordering::Relaxed) {
             leave(&sock, &mut link, armed);
             log("net: left (shutting down)".into());
-            return None;
+            return Over::Gone;
         }
         for (b, to) in route.borrow_mut().extra(now()) {
             let _ = sock.send_raw(&b, to);
@@ -298,7 +397,7 @@ fn session(
                 if armed {
                     super::parting::disarm();
                 }
-                return None; // the tick side is gone
+                return Over::Gone; // the tick side is gone
             }
         }
         if let Some(b) = link.clock().best() {
@@ -307,11 +406,13 @@ fn session(
                 let _ = to_tick.send(FromNet::Clock { offset_us: b.offset_us, rtt_us: b.rtt_us });
             }
         }
-        if closed.is_some() {
+        if let Some(end) = closed {
+            meter.end();
             if armed {
                 super::parting::disarm();
             }
-            return closed;
+            // The player asked for something else than to get back in.
+            return leaving.map_or(Over::Ended(end), |(l, _)| Over::Left(l));
         }
         if parting && Instant::now() >= next_refresh {
             next_refresh = Instant::now() + Duration::from_millis(250);
@@ -338,10 +439,22 @@ fn session(
                 }
                 Ok(ToNet::StopRejoin) if quiet => {
                     leave(&sock, &mut link, armed);
+                    meter.end();
                     stopped(to_tick);
-                    return None;
+                    return Over::Gone;
                 }
                 Ok(ToNet::StopRejoin) => {} // just got in
+                // SixM v0.4: the console's connect, disconnect and quit.
+                Ok(ToNet::Leave(_)) if matches!(leaving, Some((Leave::Quit(_), _))) => {} // nothing comes after quit
+                Ok(ToNet::Leave(l)) => {
+                    let why = match &l {
+                        Leave::Quit(why) if link.player_id().is_some() && !why.is_empty() => split(QUIT_EVENT, &pack(&[Arg::Str(why.clone().into_bytes())])).unwrap_or_default(),
+                        _ => Vec::new(),
+                    };
+                    let until = if why.is_empty() { 0 } else { now() + QUIT_WAIT_US };
+                    why.into_iter().for_each(|e| link.send_event(e));
+                    leaving = Some((l, until));
+                }
                 Ok(ToNet::Chat(text)) => link.send_event(Event::Chat { id: 0, text }),
                 Ok(ToNet::Raw(ev)) => link.send_event(ev), // SixM v0.4: client scripts
                 Ok(ToNet::Outfit(items)) => link.send_event(Event::Outfit { id: 0, items }),
@@ -372,7 +485,7 @@ fn session(
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     leave(&sock, &mut link, armed);
-                    return None;
+                    return Over::Gone;
                 }
             }
         }
@@ -440,12 +553,12 @@ mod tests {
         let (bot_in_tx, _bot_in_rx) = channel();
         let (bot_out_tx, bot_out_rx) = channel();
         let bstop = stop.clone();
-        let bot = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg("bot"), epoch, bot_in_tx, bot_out_rx, bstop, false, |_| {}, |_| {}));
+        let bot = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg("bot"), epoch, &bot_in_tx, &bot_out_rx, &bstop, false, |_| {}, |_| {}));
         // Our client.
         let (in_tx, in_rx) = channel();
         let (out_tx, out_rx) = channel();
         let nstop = stop.clone();
-        let net = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg("me"), epoch, in_tx, out_rx, nstop, false, |_| {}, |_| {}));
+        let net = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg("me"), epoch, &in_tx, &out_rx, &nstop, false, |_| {}, |_| {}));
         let mut s = Session::new();
         let mut g = MockGame::new();
         let mut seen = false;
@@ -487,7 +600,7 @@ mod tests {
         let (_out_tx, out_rx) = channel();
         let (log_tx, log_rx) = channel();
         let nstop = stop.clone();
-        let net = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg, Instant::now(), in_tx, out_rx, nstop, false, |_| {}, move |l| drop(log_tx.send(l))));
+        let net = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg, Instant::now(), &in_tx, &out_rx, &nstop, false, |_| {}, move |l| drop(log_tx.send(l))));
         let start = Instant::now();
         while server.player_count() == 0 && start.elapsed() < Duration::from_secs(5) {
             let t = start.elapsed().as_micros() as u64;
@@ -519,7 +632,7 @@ mod tests {
             let stop = Arc::new(AtomicBool::new(false));
             let ((in_tx, in_rx), (_out_tx, out_rx), (key_tx, key_rx)) = (channel(), channel(), channel());
             let nstop = stop.clone();
-            let net = std::thread::spawn(move || run(addr, None, Ok(trust), cfg, Instant::now(), in_tx, out_rx, nstop, false, move |k| key_tx.send(k).unwrap(), |_| {}));
+            let net = std::thread::spawn(move || run(addr, None, Ok(trust), cfg, Instant::now(), &in_tx, &out_rx, &nstop, false, move |k| key_tx.send(k).unwrap(), |_| {}));
             let (start, mut hellos) = (Instant::now(), 0);
             while start.elapsed() < Duration::from_secs(5) && hellos == 0 && !net.is_finished() {
                 while let Ok(Some(_)) = srv.recv() {
@@ -616,7 +729,9 @@ mod tests {
             let ((in_tx, rx), (tx, out_rx), (key_tx, proofs)) = (channel(), channel(), channel());
             let epoch = Instant::now();
             let stop = Arc::new(AtomicBool::new(false));
-            let net = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg, epoch, in_tx, out_rx, stop, parting, move |k| key_tx.send(k).unwrap_or(()), |_| {}));
+            let net = std::thread::spawn(move || {
+                run(addr, None, Ok(Trust::default()), cfg, epoch, &in_tx, &out_rx, &stop, parting, move |k| key_tx.send(k).unwrap_or(()), |_| {});
+            });
             Self { s: Session::new(), g: MockGame::new(), rx, tx, epoch, net, proofs, phases: Vec::new() }
         }
 
@@ -721,6 +836,70 @@ mod tests {
         assert!(!second.stop().contains(&"me".to_string()));
     }
 
+    /// What the DLL's entry hears from the net thread: which server it is on, and whether the game was ended.
+    #[derive(Clone, Debug, PartialEq)]
+    enum Said {
+        At(Option<SocketAddr>),
+        Quit,
+        Log(String),
+    }
+
+    fn serve_from(first: SocketAddr, password: &str) -> (Game, Receiver<Said>) {
+        let cfg = ClientConfig { name: "me".into(), password: String::new(), version: [0, 0, 1], game_host: Default::default(), exe_sha256: [0; 32], identity: revived_net::Identity::for_bot("me") };
+        let ((in_tx, rx), (tx, out_rx), (said, heard), (_, proofs)) = (channel(), channel(), channel(), channel());
+        let epoch = Instant::now();
+        let first = Target { server: first, relay: None, trust: Ok(Trust::default()), password: password.into() };
+        let (at, log) = (said.clone(), said.clone());
+        let net = std::thread::spawn(move || {
+            serve(first, cfg, epoch, in_tx, out_rx, Default::default(), false, move |s| at.send(Said::At(s.map(|(a, _)| a))).unwrap_or(()), move || said.send(Said::Quit).unwrap_or(()), move |l| log.send(Said::Log(l)).unwrap_or(()))
+        });
+        let mut s = Session::new();
+        s.console.resolve = Some(Arc::new(|name, password| crate::sixm::console::resolve(std::path::Path::new("unused"), name, password)));
+        (Game { s, g: MockGame::new(), rx, tx, epoch, net, proofs, phases: Vec::new() }, heard)
+    }
+
+    #[test]
+    fn the_console_leaves_and_joins_servers_and_quits() {
+        let first = Process::start(ANY.into(), 1, "password = \"one\"");
+        let second = Process::start(ANY.into(), 2, "password = \"two\"");
+        let (a, b) = (first.addr, second.addr);
+        let (mut me, heard) = serve_from(a, "one");
+        me.until(5, "joins the first", |s| s.phase == Phase::Joined);
+        me.s.console.screen.submit("disconnect");
+        me.until(5, "leaves", |s| s.phase == Phase::Closed);
+        assert_eq!(me.s.closed.as_deref(), Some("you disconnected"));
+        // Without its password, the second says no, and the first one's isn't tried on it.
+        me.s.console.screen.submit(&format!("connect {b}"));
+        me.until(5, "is refused", |s| s.phase == Phase::Refused);
+        me.s.console.screen.submit(&format!("connect {b} two"));
+        me.until(5, "joins the second", |s| s.phase == Phase::Joined);
+        // Straight from one to the other.
+        me.s.console.screen.submit(&format!("connect {a} one"));
+        me.until(5, "leaves the second", |s| s.phase == Phase::Connecting);
+        assert!(me.s.views.is_empty() && me.s.rejoin.is_none());
+        me.until(5, "is back on the first", |s| s.phase == Phase::Joined);
+        assert!(!me.phases.contains(&Phase::Rejoining));
+        // A lost server: the player goes elsewhere instead of waiting for it.
+        first.stop();
+        me.until(5, "waits for the first", |s| s.phase == Phase::Rejoining);
+        me.s.console.screen.submit(&format!("connect {b} two"));
+        me.until(5, "joins the second instead", |s| s.phase == Phase::Joined);
+        assert!(me.s.rejoin.is_none() && me.s.rejoin_panel().is_none());
+        me.s.console.screen.submit("quit dinner");
+        for m in me.s.tick(&mut me.g, me.epoch.elapsed().as_micros() as u64) {
+            let _ = me.tx.send(m);
+        }
+        let said = {
+            me.ended();
+            heard.try_iter().collect::<Vec<_>>()
+        };
+        let told: Vec<&Said> = said.iter().filter(|s| !matches!(s, Said::Log(_))).collect();
+        let at = |s| Said::At(s);
+        assert_eq!(told, [&at(Some(a)), &at(None), &at(None), &at(Some(b)), &at(None), &at(Some(b)), &at(None), &at(Some(a)), &at(None), &at(Some(b)), &at(None), &Said::Quit], "{said:?}");
+        assert!(!format!("{said:?}").contains("two"), "no password in the log");
+        assert_eq!(second.stop(), ["me"]);
+    }
+
     #[test]
     fn a_first_join_nobody_answers_is_not_tried_again() {
         let nobody = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -774,11 +953,11 @@ mod tests {
         let (other_tx, other_rx) = channel();
         let (_other_out, other_out_rx) = channel::<ToNet>();
         let ostop = stop.clone();
-        let other = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg("other"), epoch, other_tx, other_out_rx, ostop, false, |_| {}, |_| {}));
+        let other = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg("other"), epoch, &other_tx, &other_out_rx, &ostop, false, |_| {}, |_| {}));
         let (me_tx, _me_rx) = channel();
         let (me_out, me_out_rx) = channel::<ToNet>();
         let mstop = stop.clone();
-        let me = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg("me"), epoch, me_tx, me_out_rx, mstop, true, |_| {}, |_| {}));
+        let me = std::thread::spawn(move || run(addr, None, Ok(Trust::default()), cfg("me"), epoch, &me_tx, &me_out_rx, &mstop, true, |_| {}, |_| {}));
         let wait = Instant::now();
         while !crate::core::parting::is_armed() && wait.elapsed() < Duration::from_secs(3) {
             let _ = me_out.send(ToNet::State(PlayerState::default()));

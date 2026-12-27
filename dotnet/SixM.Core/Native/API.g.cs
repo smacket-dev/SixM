@@ -49,6 +49,13 @@ namespace CitizenFX.Core.Native
         public static string? GetResourceByFindIndex(object index) => Native.Invoke<string?>("GetResourceByFindIndex", new object?[] { index });
         /// <remarks>From shared.d.ts: <c>GetGameTimer(): number</c></remarks>
         public static int GetGameTimer() => Native.Invoke<int>("GetGameTimer", System.Array.Empty<object?>());
+        /// <summary>Starts an entry of its own in a `profiler` recording. It ends with ProfilerExitScope, or with the call it began in.</summary>
+        /// <remarks>From shared.d.ts: <c>ProfilerEnterScope(scopeName: string): void</c></remarks>
+        public static void ProfilerEnterScope(string scopeName) => Native.InvokeVoid("ProfilerEnterScope", new object?[] { scopeName });
+        /// <remarks>From shared.d.ts: <c>ProfilerExitScope(): void</c></remarks>
+        public static void ProfilerExitScope() => Native.InvokeVoid("ProfilerExitScope", System.Array.Empty<object?>());
+        /// <remarks>From shared.d.ts: <c>ProfilerIsRecording(): boolean</c></remarks>
+        public static bool ProfilerIsRecording() => Native.Invoke<bool>("ProfilerIsRecording", System.Array.Empty<object?>());
         /// <remarks>From shared.d.ts: <c>LoadResourceFile(resourceName: string, fileName: string): string | null</c></remarks>
         public static string? LoadResourceFile(string resourceName, string fileName) => Native.Invoke<string?>("LoadResourceFile", new object?[] { resourceName, fileName });
         /// <remarks>From shared.d.ts: <c>SaveResourceFile(resourceName: string, fileName: string, data: string, dataLength?: number): boolean</c></remarks>

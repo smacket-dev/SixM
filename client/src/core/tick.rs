@@ -86,7 +86,11 @@ impl<G: GameApi> Ticker<G> {
         let c0 = crate::sixm::profile::thread_cycles(); // SixM: profile (client/src/sixm/profile.rs)
         let out = self.session.tick(&mut self.game, now_us);
         if let Some(s) = &mut self.session.scripts {
-            self.lines.extend(s.take_log()); // SixM v0.4: script output for revived-main's log
+            // SixM v0.4: script output for revived-main's log, and the player's console.
+            let said = s.take_log();
+            use crate::sixm::console::Kind;
+            self.session.console.screen.print_from(said.iter().map(|l| (if l.contains("] script error: ") { Kind::Error } else { Kind::Text }, l.strip_prefix("scripts: ").unwrap_or(l))), now_us);
+            self.lines.extend(said);
         }
         self.budget.record(t0.elapsed().as_secs_f64() * 1e6);
         // SixM: wall vs on-CPU time and the parts, logged every 5 s with SIXM_PROFILE=1.

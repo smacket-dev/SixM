@@ -4,7 +4,11 @@ Implemented in `crates/revived-proto` (encoding) and `crates/revived-net` (acks,
 clock sync, interpolation). Any wire change bumps `PROTO` (`revived_proto::PROTO`) in the same commit
 as this file. Client and server refuse a different `PROTO`.
 
-**SixM protocol 35 (v0.4 clothing from scripts):** `PROTO` is 35. Adds events 122 (Dress) and 123 (Dressed; below,
+**SixM protocol 36 (v0.4 player console):** `PROTO` is 36. Adds two script events of the client's own, `__sixm_internal:command` and
+`__sixm_internal:quit` (below, "The player's console"). Older builds (protocols 0-35) are refused with WrongVersion in their
+own version.
+
+**SixM protocol 35 (v0.4 clothing from scripts):** `PROTO` was 35. Adds events 122 (Dress) and 123 (Dressed; below,
 "Outfits from scripts"): the outfit a server script puts on a player. The server passes a player's Outfit on at most twice a
 second. Older builds (protocols 0-34) are refused with WrongVersion in their own version.
 
@@ -728,6 +732,19 @@ others drop), or change bucket (carried to the new bucket); and an entity's when
   the last one sent is dropped, and so is a client's Dress.
 - **Outfit** relays: a player's list goes to the others up to three times at once, then at most twice a second, the newest one then. A player who
   arrives (in the session or in the bucket) gets everyone's at once, and the others get theirs.
+
+## The player's console (SixM v0.4, protocol 36; `revived_proto::netevent`, `server/src/netevent.rs`, docs/sixm/player-console.md)
+
+Two network events (event 31's encoding) that only the client itself sends. No script can send, register or handle them, and the server
+sends neither.
+
+- `__sixm_internal:command` `(line)`: up to 1,000 bytes without control characters, no leading `/`. The server runs it as a command with the
+  player's own permissions, or tells the player it doesn't know it. Unlike an unknown `/` line in the chat, it is never relayed.
+  It counts against `rateLimiter_netCommand` with the commands from the chat; what is over is dropped.
+- `__sixm_internal:quit` `(reason)`: up to 128 bytes without control characters. The last one before a Bye is the reason in the
+  server's log and in `playerDropped`, as `quit: <reason>`. Without a Bye it does nothing.
+
+Anything else in them is counted as broken and dropped. Answers come as Chat events with id 0.
 
 ## Replicated convars (SixM v0.4, protocol 28; `revived_proto::convar`, `server/src/convar_sync.rs`, docs/sixm/console.md)
 - Only convars set with `setr` are sent. Those set with `set`, every `sv_` name and names that hold secrets never leave

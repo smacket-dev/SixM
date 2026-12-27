@@ -35,7 +35,7 @@ use revived_net::LinkEvent;
 use sixm_lua_core::mlua::{self, Lua, MultiValue, Table, Value};
 use sixm_lua_core::{latent, script_error as lua_err, Bag, ConsoleCall, Engine, Extension, NetOut, ResHandle, ScriptValue, Side, SERVER_SOURCE};
 
-pub use sixm_lua_core::{FileSource, Limits, LogLine, ResourceStats};
+pub use sixm_lua_core::{FileSource, Limits, LogLine, ResourceStats, RuntimeUsage};
 
 /// The server, among the peers whose functions scripts here may hold ([`Engine::net_args`]).
 const SERVER_PEER: u8 = 0;
@@ -69,7 +69,7 @@ pub use host::{
     Align, Anchor, Blip, BlipAt, BlipInfo, BlockedControls, ClearArea, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, Frame, FxAt, GameHost, HostError, HostResult, Key, LocalBody, Mapper, Marker,
     MockArms, MockHost, ModelInfo, Motion, Ptfx, SoundHandle, SoundSource, SoundSpec, TextBoxEnd, TextBoxSpec, TextStyle, VehicleControl, Weather, FIRST_BLIP, LOCAL_PED,
 };
-pub use keys::{Device, KeyMapping, Rebind};
+pub use keys::{Bind, Device, KeyMapping, Rebind};
 pub use map::MapSync;
 
 fn bag_id(b: Bag) -> Option<BagId> {
@@ -362,6 +362,8 @@ pub struct ClientScripts {
     crash: Option<CrashState>,
     /// Where resources' key-value stores go, a folder for each server, and the key this server proved.
     kvp: Option<PathBuf>,
+    /// Lines of the player's console binds to run ([`Self::take_bound`]).
+    bound: Vec<String>,
     server: Option<[u8; 32]>,
     /// The handover data as it comes, and the part expected next.
     handover: (String, i64),
@@ -453,6 +455,7 @@ impl ClientScripts {
             uploads: Vec::new(),
             crash: None,
             kvp: None,
+            bound: Vec::new(),
             server: None,
             handover: Default::default(),
         }
@@ -1117,6 +1120,13 @@ impl ClientScripts {
             self.side.controls.borrow_mut().poll(|k| !typing && host.key_down(k).unwrap_or(false));
             self.side.keys.borrow_mut().poll(|k| if typing { Ok(false) } else { host.key_down(k).map_err(|e| e.to_string()) }, &mut said)
         };
+        {
+            let host = self.side.host.borrow();
+            let typing = self.side.boxes.borrow().is_open();
+            let running = self.engine.resources();
+            let lines = self.side.keys.borrow_mut().poll_binds(|k| !typing && host.key_down(k).unwrap_or(false), |r| running.iter().any(|n| n == r));
+            self.bound.extend(lines);
+        }
         self.drain_log();
         self.log.append(&mut self.side.keys.borrow_mut().log);
         for (res, cmd) in run {
@@ -1130,6 +1140,32 @@ impl ClientScripts {
             }
             self.run_command(&cmd);
         }
+    }
+
+    /// Command lines of the player's own console binds whose keys went down (or up) since the last call. They are the
+    /// player's words, for the console to run; nothing a script does gets here.
+    pub fn take_bound(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.bound)
+    }
+
+    /// Commands client scripts registered.
+    pub fn commands(&self) -> Vec<String> {
+        sixm_resources::Runtime::commands(&self.engine)
+    }
+
+    /// The player's console binds (`bind`, `rbind`).
+    pub fn binds(&self) -> Vec<Bind> {
+        self.side.keys.borrow().binds().to_vec()
+    }
+
+    /// The player's `bind` or `rbind`; saved at once.
+    pub fn bind(&mut self, b: Bind) -> Result<(), String> {
+        self.side.keys.borrow_mut().bind(b)
+    }
+
+    /// The player's `unbind`: how many binds of the key went.
+    pub fn unbind(&mut self, key: &Key) -> usize {
+        self.side.keys.borrow_mut().unbind(key)
     }
 
     /// Every key mapping of running resources, for a settings list.

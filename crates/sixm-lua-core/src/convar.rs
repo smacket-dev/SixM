@@ -200,7 +200,7 @@ impl Engine {
                     Ok(n) => self.sh.spawn(&res, f, MultiValue::from_iter([Value::String(n), Value::Nil]), None, self.sh.limits.call, what),
                     Err(e) => self.sh.say(&rname, true, format!("{what}: {}", describe(&e))),
                 },
-                Some(Callee::Foreign(rt)) => rt.call(&rname, id, vec![ScriptValue::str(name), ScriptValue::Nil], Source::None, what),
+                Some(Callee::Foreign(rt)) => self.sh.named(what, || rt.call(&rname, id, vec![ScriptValue::str(name), ScriptValue::Nil], Source::None, what)),
                 None => {}
             }
         }

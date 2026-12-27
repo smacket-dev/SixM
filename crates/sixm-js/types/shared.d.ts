@@ -109,6 +109,10 @@ declare function GetNumResources(): number;
 /** The name of running resource `index`, counted from 0 in the order of names. */
 declare function GetResourceByFindIndex(index: number): string | null;
 declare function GetGameTimer(): number;
+/** Starts an entry of its own in a `profiler` recording. It ends with ProfilerExitScope, or with the call it began in. */
+declare function ProfilerEnterScope(scopeName: string): void;
+declare function ProfilerExitScope(): void;
+declare function ProfilerIsRecording(): boolean;
 
 // State bags.
 declare function Player(id: number | string): { state: StateBag };

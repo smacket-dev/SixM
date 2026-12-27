@@ -1237,6 +1237,10 @@ impl Runtime for LuaRuntime {
         Ok(out)
     }
 
+    fn profiler(&mut self, args: &[String], dir: &std::path::Path) -> Result<Vec<String>, String> {
+        self.engine.profiler_command(args, dir)
+    }
+
     fn resource_limit(&mut self, args: &[String]) -> Result<Vec<String>, String> {
         const USAGE: &str = "usage: resource_limit [<resource or *> [default | tick=<ms> memory=<MiB> action=<off|warn|stop> after=<seconds>]]";
         let Some(target) = args.first() else {
