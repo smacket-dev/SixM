@@ -18,6 +18,20 @@
   (docs/sixm/scoped-sync.md). Far entities used to come once a second. With it off, nothing changes. No protocol change.
 - A test sends on every channel and checks that nothing reaches another routing bucket. docs/sixm/routing-buckets.md lists what is
   global on purpose.
+- Every row of the parity list was compared with FiveM's public documentation of 2026-12-23
+  (docs/sixm/evidence/2026-12-27-parity-review.md). What was small is fixed. Not verified in game.
+  - A FiveM-style `server.cfg` runs: `sv_maxclients 48` and other settings need no `set`, a comment may follow a command
+    (`ensure chat # talk`), and settings without a use in SixM say so, with `set` too.
+  - `say Hi!` in the server console speaks in the chat, and a chat line or mode with a `seObject` reaches only players with
+    that permission.
+  - A resource can no longer register a command named like a setting or secret (`rcon_password`), and logs hide the value of
+    `name value` lines.
+  - `onResourceStarting` (cancelable), `onPlayerBucketChange` and `onEntityBucketChange` for server scripts. `playerDropped` also
+    says which resource dropped the player.
+  - `RegisterCommand` returns an ID and `UnregisterCommand` takes the command away, in Lua, JavaScript and C#.
+  - Lua: `slerp`, `inv`, `vector`, `vector1`, `quat` from two directions, `q.angle`, `q.axis`, and `cross` with quaternions.
+  - `server_only` and `this_is_a_map` are on with any value but 'no' and 'false'.
+  - **Changed:** a latent event with a rate of 0 or less goes at 25,000 bytes a second, as in FiveM. It had no limit.
 
 ## 0.0.92-sixm.7 (experimental) · Launcher 3.0.9
 

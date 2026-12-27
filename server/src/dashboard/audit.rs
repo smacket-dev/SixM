@@ -110,15 +110,19 @@ pub fn redact(text: &str) -> String {
     out
 }
 
+/// A line's words as the console reads them. One it refuses (an open quote) is read with its quotes gone.
+pub(crate) fn words_of(line: &str) -> Vec<String> {
+    let line = line.trim_start_matches('\u{feff}');
+    crate::console::tokenize(line).unwrap_or_else(|_| line.replace('"', "").split_whitespace().map(str::to_string).collect())
+}
+
 /// A console line as the audit keeps it: `set`, `seta`, `setr` and `sets` keep only the convar's name, and so does a
 /// convar that holds a secret when its value was typed behind it. Reads the words as the
 /// console does, so quotes around the command don't show the value.
+///
+/// Only [`crate::console::Console::shown`] knows a convar without `set` from a script's command: use that where there is one.
 pub fn redact_console(line: &str) -> String {
-    let words = match crate::console::tokenize(line) {
-        Ok(words) => words,
-        // The console refuses such a line; read it with its quotes gone.
-        Err(_) => line.replace('"', "").split_whitespace().map(str::to_string).collect(),
-    };
+    let words = words_of(line);
     let first = words.first().map(String::as_str).unwrap_or_default();
     match first.to_ascii_lowercase().as_str() {
         w if words.len() > 1 && crate::convar::is_secret(w) => format!("{first} <value hidden>"),

@@ -79,7 +79,7 @@ the server log as `[hello] ...`.
 | [FiveM's additions to Lua](#fivems-additions-to-lua) | `joaat`, `table.clone`, `table.wipe`, `table.create`, `table.type`, `msgpack.pack`, `msgpack.pack_args`, `msgpack.unpack`, `json` |
 | Events | `AddEventHandler` (returns a handle), `RemoveEventHandler`, `RegisterNetEvent`/`RegisterServerEvent`, `TriggerEvent`, `TriggerClientEvent(name, playerId or -1, ...)`, `TriggerLatentClientEvent(name, playerId or -1, bps, ...)`, SixM's `SixM.GetLatentEventProgress(id)` and `SixM.CancelLatentEvent(id)`, `CancelEvent`, `WasEventCanceled`, the `source` global |
 | Exports | `exports('name', fn)` to offer one, `exports.resource:name(...)` or `exports['resource'].name(...)` to call one; or the manifest's `export` and `server_export` lines (see [below](#values-between-resources)) |
-| Commands | `RegisterCommand(name, fn(source, args, rawCommand), restricted)`, `ExecuteCommand(line)` |
+| Commands | `RegisterCommand(name, fn(source, args, rawCommand), restricted)` (returns an ID), `UnregisterCommand(id)`, `ExecuteCommand(line)` |
 | Convars | `GetConvar(name, default)`, `GetConvarInt`, `GetConvarFloat`, `GetConvarBool`, `AddConvarChangeListener(filter, fn(name, reserved))`, `RemoveConvarChangeListener(cookie)`, and on the server `SetConvar(name, value)`, `SetConvarReplicated`, `SetConvarServerInfo` |
 | State bags | `GlobalState.key`, `GlobalState:set(key, value, replicated)`, `Player(id).state` and server `Entity(handle).state` (same), client `Entity(handle).state` for [network entities](entity-sync.md#client-functions), `AddStateBagChangeHandler(key, bagName, fn(bagName, key, value, reserved, replicated))`, `RemoveStateBagChangeHandler` |
 | Players and resources | `GetPlayers` (IDs as strings), `GetPlayerName`, `GetPlayerTimeOnline`, `GetPlayerIdentifiers`, `GetNumPlayerIdentifiers`, `GetPlayerIdentifier`, `GetPlayerIdentifierByType`, `DropPlayer(source, reason)` ([admin.md](admin.md)), `IsPlayerAceAllowed(source, object)`, `IsPrincipalAceAllowed(principal, object)`, `IsAceAllowed(object)` ([permissions.md](permissions.md#from-scripts)), `SixM.AuditLog`, `GetCurrentResourceName`, `GetInvokingResource`, `GetResourceState` (`missing` for one the server doesn't have), `GetNumResources`, `GetResourceByFindIndex` (the running resources only), `IsDuplicityVersion`, `GetGameName`; on the server `StartResource`, `StopResource`, `SetGameType`, `SetMapName` |
@@ -97,7 +97,7 @@ the server log as `[hello] ...`.
 | Resource KVP | `SetResourceKvp`, `SetResourceKvpInt`, `SetResourceKvpFloat`, their `NoSync` forms, `GetResourceKvpString`/`Int`/`Float`, `DeleteResourceKvp`, `DeleteResourceKvpNoSync`, `FlushResourceKvp`, `StartFindKvp`, `FindKvp`, `EndFindKvp` (see [below](#resource-kvp)) |
 | Resource files | `LoadResourceFile` (server and client), `SaveResourceFile` (server, own resource only); see [assets.md](assets.md#resource-files-from-scripts) |
 | Joining | `playerConnecting(name, setKickReason, deferrals)` with `deferrals.defer`, `update`, `presentCard` (as text), `done([reason])`, `handover`; `GetPlayerHandoverData` (SixM's own); see [joining.md](joining.md) |
-| Built-in events | `playerConnecting`, `playerJoining(oldId)` and `playerDropped(reason)` with `source` set, `onResourceStart`, `onServerResourceStart`, `onResourceStop`, `onServerResourceStop`; `weaponDamageEvent`, `explosionEvent`, `startProjectileEvent`, `fireEvent` and `ptFxEvent` `(sender, data)`, cancelable ([effects.md](effects.md)); SixM's `sixm:playerDied(killer, weapon)` with `source` the dead player ([weapons.md](weapons.md)), and `sixm:pickupCollecting` (cancelable) and `sixm:pickupCollected` `(sender, data)` ([pickups.md](pickups.md)); `entityCreating(handle)` for hosts' ambient NPCs and cars, cancelable, with `GetEntityPopulationType` ([population.md](population.md)) |
+| Built-in events | `playerConnecting`, `playerJoining(oldId)` and `playerDropped(reason, resourceName, clientDropReason)` with `source` set, `onPlayerBucketChange(player, bucket, oldBucket)`, `onEntityBucketChange(entity, bucket, oldBucket)`, `onResourceStarting(name)` (`CancelEvent()` stops the start), `onResourceStart`, `onServerResourceStart`, `onResourceStop`, `onServerResourceStop`; `weaponDamageEvent`, `explosionEvent`, `startProjectileEvent`, `fireEvent` and `ptFxEvent` `(sender, data)`, cancelable ([effects.md](effects.md)); SixM's `sixm:playerDied(killer, weapon)` with `source` the dead player ([weapons.md](weapons.md)), and `sixm:pickupCollecting` (cancelable) and `sixm:pickupCollected` `(sender, data)` ([pickups.md](pickups.md)); `entityCreating(handle)` for hosts' ambient NPCs and cars, cancelable, with `GetEntityPopulationType` ([population.md](population.md)) |
 
 How SixM applies them:
 
@@ -124,8 +124,8 @@ How SixM applies them:
   bots log them (`revived-bot --listen NAME`) and send them (`--net-event NAME=TEXT`).
 - **`TriggerLatentClientEvent(name, playerId or -1, bps, ...)`** (protocol 21) is for data too large
   for `TriggerClientEvent`: up to 4 MiB packed and 65,536 table entries, sent `bps` bytes a second
-  to each player (0: as fast as it goes) without holding up other events. Handlers get it like any
-  net event, once it is whole. Unlike FiveM's it returns an id. `SixM.GetLatentEventProgress(id)`
+  to each player (0 or less: 25000, as in FiveM; a large number sends as fast as it goes) without holding
+  up other events. Handlers get it like any net event, once it is whole. Unlike FiveM's it returns an id. `SixM.GetLatentEventProgress(id)`
   gives `{ sent, total, players }`: the bytes handed to the slowest player's connection, the
   payload's size and how many players still get it, or nil once it is over.
   `SixM.CancelLatentEvent(id)` stops one of the resource's own events and answers whether it was
@@ -161,7 +161,8 @@ How SixM applies them:
   logged with the line that would allow it. In a client script it runs a client script's own command, and sends any other
   line (up to 199 bytes) to the server as if the player had typed it, with the player's permissions.
 - **`DropPlayer`** removes the player after the script yields; the player sees the reason, and
-  `playerDropped` gets `dropped by a script: <reason>`. An unknown ID does nothing.
+  `playerDropped` gets `dropped by a script: <reason>` and the name of the resource that called it (else `''`). Its third
+  argument is always 0, as FiveM's docs don't list the numbers. An unknown ID does nothing.
   `GetPlayerIdentifiers` returns `sixm:<hex>`, `ip:<address>` and `license:<hex>`. The last is the same number as `sixm:`
   under the name FiveM's frameworks look for: SixM never sees a Rockstar account.
 - **Convars.** Server scripts read every convar, and client scripts those set with `setr` or `SetConvarReplicated`
@@ -689,9 +690,11 @@ local ahead = quat(shop.w, vector3(0.0, 0.0, 1.0)) * vector3(0.0, 5.0, 0.0) -- 5
 ```
 
 - **Parts.** `.x .y .z .w`, `v[1]` to `v[4]`, and any two to four letters together (`.xy`, `.zyx`). A constructor takes
-  numbers and vectors: `vector4(coords, heading)`. `quat` takes `w, x, y, z`, or degrees and an axis.
-- **Arithmetic.** `+ - * / // %` with a vector of the same size or a number, unary `-`, `==`, `tostring`, `dot`, `cross`
-  and `norm`. `quat * quat` joins two rotations, and `quat * vector3` turns the vector. `type(v)` is `'vector3'`.
+  numbers and vectors: `vector4(coords, heading)`. `vector(...)` picks the size by the count, and `vector1(x)` is a number.
+  `quat` takes `w, x, y, z`, degrees and an axis, or two directions to turn the first into the second. `q.angle` (degrees)
+  and `q.axis` read it back.
+- **Arithmetic.** `+ - * / // %` with a vector of the same size or a number, unary `-`, `==`, `tostring`, `dot`, `cross`,
+  `norm`, `inv(q)` and `slerp(a, b, t)`. `quat * quat` joins two rotations, and `quat * vector3` turns the vector. `type(v)` is `'vector3'`.
 - **They stay vectors** in events (local and network), exports and state bags. C# has `Vector2`, `Vector3`, `Vector4` and
   `Quaternion`. JavaScript has arrays, as on FiveM (`const [x, y, z] = coords`), on which `coords.x` works too. An array a
   script made itself is a plain list for Lua. One that came from the game or another resource is still a vector when

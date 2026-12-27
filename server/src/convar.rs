@@ -158,7 +158,7 @@ impl Convars {
     }
 
     /// `seta`: as [`Convars::set`] with [`Kind::Server`], and kept for the next start.
-    pub fn set_archived(&mut self, name: &str, value: &str) -> Result<bool, String> {
+    pub fn set_archived(&mut self, kind: Kind, name: &str, value: &str) -> Result<bool, String> {
         if is_secret(name) {
             return Err(format!("{name} holds a secret, which is not saved to {ARCHIVE_FILE}: put `set {name} ...` in server.cfg"));
         }
@@ -166,7 +166,7 @@ impl Convars {
         if value.contains('"') {
             return Err(format!("the value of {name} has a double quote, which can't be saved"));
         }
-        self.put(Kind::Server, Archive::Keep, name, value)
+        self.put(kind, Archive::Keep, name, value)
     }
 
     fn put(&mut self, kind: Kind, archive: Archive, name: &str, value: &str) -> Result<bool, String> {

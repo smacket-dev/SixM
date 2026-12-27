@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use sixm_resources::{Manager, NoRuntime};
 
 use crate::config::perms::Perms;
-use crate::console::{is_command, tokenize, Console, Source};
+use crate::console::{is_command, is_setting, without_comment, tokenize, Console, Source};
 use crate::convar::Kind;
 use crate::Config;
 
@@ -103,6 +103,9 @@ fn secret_in(which: Which, line: &str) -> Option<(String, std::ops::Range<usize>
             } else if secret_name(&command) {
                 // `rcon_password hunter2`: not how SixM sets a convar, but a secret all the same.
                 (String::new(), first)
+            } else if !crate::console::is_command(&command) {
+                // `db_url mysql://...` changes a convar that is there.
+                (command.clone(), first)
             } else {
                 return None;
             };
@@ -517,6 +520,7 @@ impl Files {
             if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
                 continue;
             }
+            let line = without_comment(line);
             let words = match tokenize(line) {
                 Ok(w) => w,
                 Err(e) => {
@@ -525,13 +529,14 @@ impl Files {
                 }
             };
             let Some(word) = words.first().map(|w| w.to_ascii_lowercase()) else { continue };
-            if !is_command(&word) {
+            let sets = words.len() > 1 && (is_setting(&word) || console.convars.get(&word).is_some());
+            if !is_command(&word) && !sets {
                 f.warn(n, format!("{:?} is no command of the server. It works only if a resource started above adds it.", cut(&words[0])));
                 continue;
             }
             match word.as_str() {
                 "ensure" | "start" | "restart" | "stop" | "refresh" => match sixm_resources::Command::parse(line) {
-                    Err(e) => f.error(n, format!("{e} (a comment needs a line of its own)")),
+                    Err(e) => f.error(n, format!("{e} (a comment after it starts with a # and a space)")),
                     Ok(_) if config.resources.is_empty() => f.warn(n, "resources are off: set resources in the config"),
                     Ok(Some(sixm_resources::Command::Ensure(r) | sixm_resources::Command::Start(r))) if !r.starts_with('[') && !has(&r) => {
                         f.warn(n, format!("there is no resource {:?} in {}", cut(&r), config.resources));
@@ -560,7 +565,7 @@ impl Files {
                             Some(e) if secret_in(Which::Startup, line).is_some() && !e.starts_with("usage:") => f.error(n, "this value is refused (it is hidden here)"),
                             Some(e) => f.error(n, e),
                             None => {
-                                if let Some(w) = said.strip_prefix("Warning: ") {
+                                if let Some(w) = said.strip_prefix("Warning: ").or_else(|| said.strip_prefix("Note: ")) {
                                     f.warn(n, w);
                                 }
                             }

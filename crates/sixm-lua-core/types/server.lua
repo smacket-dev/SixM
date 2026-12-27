@@ -100,7 +100,7 @@ function TriggerLatentClientEventInternal(eventName, target, data, length, bps) 
 ---@param ... any
 function TriggerClientEvent(eventName, target, ...) end
 
----Sends up to 4 MiB of arguments little by little, `bps` bytes a second to each player (0: as fast as it goes). Returns the event's id.
+---Sends up to 4 MiB of arguments little by little, `bps` bytes a second to each player (0 or less: 25000). Returns the event's id.
 ---@param eventName string
 ---@param target number|string
 ---@param bps number

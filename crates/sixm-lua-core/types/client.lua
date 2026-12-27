@@ -44,7 +44,7 @@ function TriggerLatentServerEventInternal(eventName, data, length, bps) end
 ---@param ... any
 function TriggerServerEvent(eventName, ...) end
 
----Sends up to 4 MiB of arguments little by little, `bps` bytes a second (0: as fast as it goes, at most 64 KiB). Returns the event's id.
+---Sends up to 4 MiB of arguments little by little, `bps` bytes a second (0 or less: 25000; at most 64 KiB). Returns the event's id.
 ---@param eventName string
 ---@param bps number
 ---@param ... any

@@ -775,3 +775,105 @@ fn a_long_list_is_mapped_without_calling_itself_deeper() {
     ticks(&mut m, 0, 100);
     assert_eq!(log(&mut m), ["lua: 5000\t10000", "lua: two", "lua: 2\t3\t4"]);
 }
+
+#[test]
+fn quaternions_have_fivems_other_forms_and_functions() {
+    assert_eq!(
+        lua(r#"
+            local function near(a, b) return #(a - b) < 1e-9 end
+            local x, y, z = vector3(1, 0, 0), vector3(0, 1, 0), vector3(0, 0, 1)
+            -- The rotation from one vector to another, whatever their lengths, also for opposite ones.
+            print(near(quat(y, z) * y, z), near(quat(y * 5, z * 2) * y, z), near(quat(x, x * -1) * x, x * -1), quat(x, x))
+            print(pcall(quat, x, vector3(0, 0, 0)))
+            local q = quat(90, vector3(2, 0, 0))
+            print(near(q.axis, x), math.abs(q.angle - 90) < 1e-9, quat(1, 0, 0, 0).angle, quat(1, 0, 0, 0).axis, x.axis)
+            print(inv(quat(35, y)) == quat(-35, y), near(q * inv(q), quat(1, 0, 0, 0)), pcall(inv, x))
+            -- A quaternion turns the vector after it, and turns the one before it back.
+            print(near(cross(quat(90, z), x), y), near(cross(y, quat(90, z)), x))
+        "#),
+        [
+            "true\ttrue\ttrue\tquat(1.0, 0.0, 0.0, 0.0)",
+            "false\tquat needs two vectors with a length",
+            "true\ttrue\t0.0\tvector3(0.0, 0.0, 1.0)\tnil",
+            "true\ttrue\tfalse\tinv needs a quat",
+            "true\ttrue",
+        ]
+    );
+}
+
+#[test]
+fn slerp_follows_the_curve_between_vectors_and_rotations() {
+    assert_eq!(
+        lua(r#"
+            local x, y, z = vector3(1, 0, 0), vector3(0, 1, 0), vector3(0, 0, 1)
+            print(slerp(x, y, 0.0), slerp(x, y, 1.0), #(slerp(x, y, 0.5) - norm(vector3(1, 1, 0))) < 1e-9)
+            local a, b = quat(0, z), quat(90, z)
+            print(#(slerp(a, b, 0.5) - quat(45, z)) < 1e-9, #(slerp(a, b * -1, 0.5) - quat(45, z)) < 1e-9, type(slerp(a, b, 0.1)))
+            print(slerp(vector2(1, 0), vector2(1, 0), 0.5), #(slerp(vector4(1, 0, 0, 0), vector4(0, 0, 0, 1), 0.5)) - 1 < 1e-9)
+            print(pcall(slerp, x, a, 0.5))
+        "#),
+        [
+            "vector3(1.0, 0.0, 0.0)\tvector3(0.0, 1.0, 0.0)\ttrue",
+            "true\ttrue\tquat",
+            "vector2(1.0, 0.0)\ttrue",
+            "false\tslerp needs two vectors of one size, or two quats, and a number",
+        ]
+    );
+}
+
+#[test]
+fn vector_makes_what_its_argument_count_says() {
+    assert_eq!(
+        lua(r#"
+            print(vector(1) == 1, vec(2.5), vector(1, 2) == vector2(1, 2), vector(1, 2, 3, 4), vector1(3) == 3, vec1(4), type(vector1(1)))
+            print(pcall(vector))
+        "#),
+        ["true\t2.5\ttrue\tvector4(1.0, 2.0, 3.0, 4.0)\ttrue\t4.0\tnumber", "false\tvec needs 1 to 4 numbers"]
+    );
+}
+
+#[test]
+fn unregister_command_takes_the_id_register_command_gave() {
+    let dir = folder(&[
+        ("a", "", &[("main.lua", r#"
+            local id = RegisterCommand('gone', function() print('ran') end)
+            RegisterCommand('drop', function() UnregisterCommand(id) UnregisterCommand(id) UnregisterCommand('x') end)
+            exports('id', function() return id end)
+        "#)]),
+        ("b", "", &[("main.js", "const id = RegisterCommand('jsgone', () => {}); RegisterCommand('jsdrop', () => UnregisterCommand(id));"),
+            ("main.lua", "RegisterCommand('steal', function() UnregisterCommand(exports.a:id()) end)")]),
+    ]);
+    let mut m = manager(&dir, patient());
+    ensure(&mut m, "a");
+    ensure(&mut m, "b");
+    let run = |m: &mut Manager<LuaRuntime>, c: &str| m.runtime_mut().run_command(0, c, &[], c).unwrap();
+    assert!(m.runtime().commands().contains(&"gone".to_string()));
+    run(&mut m, "steal");
+    assert!(m.runtime().commands().contains(&"gone".to_string()), "only its own resource takes a command back");
+    run(&mut m, "drop");
+    run(&mut m, "jsdrop");
+    let left = m.runtime().commands();
+    assert!(!left.iter().any(|c| c.ends_with("gone")), "{left:?}");
+}
+
+#[test]
+fn on_resource_starting_can_stop_a_start() {
+    let dir = folder(&[
+        ("guard", "", &[("main.lua", r#"
+            AddEventHandler('onResourceStarting', function(name)
+                print('starting', name, GetResourceState(name))
+                if name == 'pineapple' then CancelEvent() end
+            end)
+        "#)]),
+        ("pineapple", "", &[("main.lua", "print('never')")]),
+        ("apple", "", &[("main.lua", "print('apple runs')")]),
+    ]);
+    let mut m = manager(&dir, fast());
+    ensure(&mut m, "guard");
+    let out = m.run_line("start pineapple").unwrap().unwrap();
+    assert!(!out.ok() && out.events[0].to_string().contains("onResourceStarting"), "{:?}", out.events);
+    assert!(!m.is_running("pineapple"));
+    ensure(&mut m, "apple");
+    let l: Vec<String> = m.runtime_mut().take_log().into_iter().map(|l| l.text).collect();
+    assert_eq!(l, ["starting\tpineapple\tstopped", "starting\tapple\tstopped", "apple runs"]);
+}

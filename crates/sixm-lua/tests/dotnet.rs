@@ -130,6 +130,9 @@ fn csharp_runs_handlers_exports_commands_ticks_and_natives_beside_lua() {
     // Commands; the console is source 0. Errors are logged, and the resource keeps running.
     m.runtime_mut().run_command(0, "laps", &["3".into(), "fast".into()], "laps 3 fast").unwrap();
     assert_eq!(log(&mut m), ["race: laps by 0 2 3 laps 3 fast", "race: finish cmd 1"]);
+    assert!(m.runtime().commands().contains(&"gone".to_string()));
+    m.runtime_mut().run_command(0, "ungone", &[], "ungone").unwrap();
+    assert!(!m.runtime().commands().contains(&"gone".to_string()));
     m.runtime_mut().run_command(0, "boom", &[], "boom").unwrap();
     let l = log(&mut m);
     assert!(l.len() == 1 && l[0].starts_with("race: ERROR command /boom: System.InvalidOperationException: kaboom"), "{l:?}");
