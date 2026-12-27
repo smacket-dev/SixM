@@ -153,18 +153,21 @@ jobs:
       - name: Find this machine's public ports
         id: find
         run: |
-          mkdir me; python test/udp_meet.py find --port 7777 --out me/server.txt; python test/udp_meet.py find --port 7001 --out me/bot.txt
+          mkdir me
+          echo "SERVER_PORT=$(python test/udp_meet.py find --port 7777 --tries 20 --out me/server.txt)" | tee -a "$GITHUB_ENV"
+          echo "BOT_PORT=$(python test/udp_meet.py find --port 7001 --tries 20 --out me/bot.txt)" | tee -a "$GITHUB_ENV"
+          test -s me/server.txt; test -s me/bot.txt
       - uses: actions/upload-artifact@v4
         with: {name: "ports-${{ runner.os }}", path: me, retention-days: 1}
       - name: Join the other machine's server while its bot joins this one
         run: |
           for i in $(seq 400); do gh run download $GITHUB_RUN_ID -n ports-${{ matrix.peer }} -D peer 2>/dev/null && break; sleep 3; done
-          python test/udp_meet.py join --port 7001 --peer peer/server.txt --listen 7800 --seconds 200 > way.log 2>&1 &
-          python test/udp_meet.py open --port 7777 --peer peer/bot.txt
+          python test/udp_meet.py join --port $BOT_PORT --peer peer/server.txt --listen 7800 --seconds 200 > way.log 2>&1 &
+          python test/udp_meet.py open --port $SERVER_PORT --peer peer/bot.txt
           if [ $RUNNER_OS = Linux ]; then
-            (cd / && sudo -u sixm python3 /opt/sixm-test/Test-ReleaseHosting.py play --server /opt/sixm --bot /opt/sixm-test/bot/revived-bot --data /srv/sixm --work /srv/sixm-tests/work --through 127.0.0.1:7800 --seconds 90)
+            (cd / && sudo -u sixm python3 /opt/sixm-test/Test-ReleaseHosting.py play --server /opt/sixm --bot /opt/sixm-test/bot/revived-bot --data /srv/sixm --work /srv/sixm-tests/work --port $SERVER_PORT --through 127.0.0.1:7800 --seconds 90)
           else
-            python test/Test-ReleaseHosting.py play --server 'C:\SixM\program\server' --bot test/bot/revived-bot.exe --data 'C:\SixM\data' --work 'C:\SixM\tests' --through 127.0.0.1:7800 --seconds 90
+            python test/Test-ReleaseHosting.py play --server 'C:\SixM\program\server' --bot test/bot/revived-bot.exe --data 'C:\SixM\data' --work 'C:\SixM\tests' --port $SERVER_PORT --through 127.0.0.1:7800 --seconds 90
           fi
           wait; cat way.log
       - name: "Linux: public https in front of the server, and requests out"

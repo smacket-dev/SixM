@@ -363,6 +363,8 @@ def setup(a):
 
 def play(a):
     """Two machines, each with a server and a bot for the other's."""
+    settings = a.data / "sixm-server.toml"
+    settings.write_text(re.sub(r"(?m)^port = .*", f"port = {a.port}", settings.read_text(encoding="utf-8")), encoding="utf-8")
     server = start(a.server / f"sixm-server{EXE}", a.data)
     work = a.work
     try:

@@ -50,13 +50,16 @@ def stun(sock, server):
 
 
 def find(a):
-    s = udp(a.port)
-    seen = [stun(s, server) for server in STUN]
-    if seen[0] != seen[1]:
-        raise SystemExit("this network gives one port a different public port per destination; it can't be reached this way")
-    with open(a.out, "w") as f:
-        f.write("%s:%d" % seen[0])
-    print("one public port for every destination: yes")
+    for port in range(a.port, a.port + a.tries):
+        with udp(port) as s:
+            (ip, public), (ip2, public2) = (stun(s, server) for server in STUN)
+        if (ip, public) == (ip2, public2):
+            with open(a.out, "w") as f:
+                f.write(f"{ip}:{public}")
+            print(port)
+            return
+        print(f"port {port} has another public {'port' if ip == ip2 else 'address'} per destination", file=sys.stderr)
+    raise SystemExit("this machine can't be reached this way")
 
 
 def peer(path):
@@ -113,6 +116,7 @@ def main():
     ap.add_argument("mode", choices=["find", "open", "join"])
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--out")
+    ap.add_argument("--tries", type=int, default=1, help="find: go on to the next ports; prints the one that works")
     ap.add_argument("--peer")
     ap.add_argument("--listen", type=int)
     ap.add_argument("--seconds", type=float, default=600)
