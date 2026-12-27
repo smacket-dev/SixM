@@ -94,6 +94,10 @@ declare function SetPedArmour(ped: number, amount: number): void;
 declare function SetEntityHealth(ped: number, health: number): void;
 /** SixM v0.6: whether the player holds the ACE object (roles, groups, identifiers; deny wins). */
 declare function IsPlayerAceAllowed(player: number | string, object: string): boolean;
+/** Whether a principal (`group.admin`, `identifier.sixm:...`, `player.3`, `resource.shop`) is allowed the ACE object. */
+declare function IsPrincipalAceAllowed(principal: string, object: string): boolean;
+/** Whether this resource itself (`resource.<name>`) is allowed the ACE object. */
+declare function IsAceAllowed(object: string): boolean;
 declare function GetSelectedPedWeapon(ped: number): number;
 declare function GiveWeaponToPed(ped: number, weapon: number | string, ammo: number, isHidden: boolean, equipNow: boolean): void;
 declare function RemoveWeaponFromPed(ped: number, weapon: number | string): void;

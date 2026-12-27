@@ -131,7 +131,7 @@ struct ServerSide {
     /// SixM v0.3: the server's voice channels (voice.rs).
     voice: RefCell<Option<Rc<dyn VoiceHost>>>,
     /// SixM v0.6: `IsPlayerAceAllowed(player, object)`, answered by the host's access list. `None`: always no.
-    ace: RefCell<Option<AceCheck>>,
+    ace: RefCell<Option<Rc<dyn AceCheck>>>,
     /// SixM v0.6: `SixM.AuditLog` records since the last `take_audits`.
     audits: RefCell<Vec<ScriptAudit>>,
 }
@@ -144,8 +144,18 @@ impl Default for LatentBook {
     }
 }
 
-/// SixM v0.6: the host's answer to `IsPlayerAceAllowed(player, object)`.
-pub type AceCheck = Rc<dyn Fn(u8, &str) -> bool>;
+/// SixM v0.6: the host's access list, as scripts ask it.
+pub trait AceCheck {
+    /// `IsPlayerAceAllowed(player, object)`.
+    fn player(&self, id: u8, object: &str) -> bool;
+    /// `IsPrincipalAceAllowed(principal, object)`.
+    fn principal(&self, principal: &str, object: &str) -> bool;
+    /// `IsAceAllowed(object)` of `resource`.
+    fn resource(&self, resource: &str, object: &str) -> bool;
+    /// `resource` called `ExecuteCommand(line)`. The console runs it once the script yields, but as in FiveM a change
+    /// of the list counts for the very next check, if the resource may make it.
+    fn asked(&self, _resource: &str, _line: &str) {}
+}
 
 /// Most `SixM.AuditLog` records kept between two `take_audits` calls; later ones are dropped and counted.
 pub const MAX_PENDING_AUDITS: usize = 256;
@@ -323,6 +333,12 @@ impl Extension for ServerExt {
         self.0.client_events.borrow_mut().push(ClientEvent {
             resource: resource.into(), target: ClientEventTarget::Player(peer), name: name.into(), payload, latent: None, out,
         });
+    }
+    fn command_asked(&self, resource: &str, line: &str) {
+        let check = self.0.ace.borrow().clone();
+        if let Some(check) = check {
+            check.asked(resource, line);
+        }
     }
     fn bind_connecting(&self, temp: u32, owner: &str) -> Option<ConnectingEffect> {
         let token = Rc::downgrade(&self.0.connecting.borrow().get(&temp)?.lifetime);
@@ -530,7 +546,20 @@ fn server_natives(side: &Rc<ServerSide>, res: &ResHandle, lua: &Lua, n: &Table) 
         let Value::String(object) = object else { return Ok(false) };
         let Ok(object) = object.to_str() else { return Ok(false) };
         let check = side.ace.borrow().clone();
-        Ok(check.is_some_and(|f| f(id, &object)))
+        Ok(check.is_some_and(|f| f.player(id, &object)))
+    })?)?;
+    // IsPrincipalAceAllowed(principal, object); with nil, IsAceAllowed(object): this resource's own.
+    let c = ctx.clone();
+    n.set("principal_allowed", lua.create_function(move |_, (principal, object): (Value, Value)| {
+        let (side, res) = c()?;
+        let Value::String(object) = object else { return Ok(false) };
+        let Ok(object) = object.to_str() else { return Ok(false) };
+        let Some(check) = side.ace.borrow().clone() else { return Ok(false) };
+        Ok(match principal {
+            Value::Nil => check.resource(res.name(), &object),
+            Value::String(p) => p.to_str().is_ok_and(|p| check.principal(&p, &object)),
+            _ => false,
+        })
     })?)?;
 
     // SixM v0.6: SixM.AuditLog(player, action, outcome, detail): one line in the server's audit log.
@@ -634,8 +663,8 @@ impl LuaRuntime {
         std::mem::take(&mut self.side.drops_out.borrow_mut())
     }
 
-    /// SixM v0.6: answers `IsPlayerAceAllowed` from now on (`None`: every answer is no).
-    pub fn set_ace_check(&mut self, check: Option<AceCheck>) {
+    /// SixM v0.6: answers `IsPlayerAceAllowed` and its kin from now on (`None`: every answer is no).
+    pub fn set_ace_check(&mut self, check: Option<Rc<dyn AceCheck>>) {
         *self.side.ace.borrow_mut() = check;
     }
 

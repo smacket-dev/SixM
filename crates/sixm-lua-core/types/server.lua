@@ -327,6 +327,17 @@ function SetEntityHealth(ped, health) end
 ---@return boolean
 function IsPlayerAceAllowed(player, object) end
 
+---Whether a principal (`group.admin`, `identifier.sixm:...`, `player.3`, `resource.shop`) is allowed the ACE object.
+---@param principal string
+---@param object string
+---@return boolean
+function IsPrincipalAceAllowed(principal, object) end
+
+---Whether this resource itself (`resource.<name>`) is allowed the ACE object.
+---@param object string
+---@return boolean
+function IsAceAllowed(object) end
+
 ---@param ped number
 ---@return number
 function GetSelectedPedWeapon(ped) end

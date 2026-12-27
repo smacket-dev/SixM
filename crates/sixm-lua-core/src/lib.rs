@@ -1535,8 +1535,17 @@ fn natives(sh: &Rc<Shared>, lua: &Lua, me: &str) -> mlua::Result<Table> {
 
     let c = ctx.clone();
     n.set("execute", lua.create_function(move |_, line: String| {
-        let (sh, _) = c()?;
-        sh.commands_out.borrow_mut().push(ConsoleCall::Line(line));
+        let (sh, res) = c()?;
+        sh.ext.command_asked(&res.name, &line);
+        sh.commands_out.borrow_mut().push(ConsoleCall::Line { resource: res.name.clone(), line });
+        Ok(())
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("resource_command", lua.create_function(move |_, (start, name): (bool, String)| {
+        let (sh, res) = c()?;
+        let verb = if start { "start" } else { "stop" };
+        sh.commands_out.borrow_mut().push(ConsoleCall::Resource { resource: res.name.clone(), verb, name });
         Ok(())
     })?)?;
 
@@ -1949,6 +1958,9 @@ pub trait Extension {
     /// SixM v0.4 (protocol 33): sends one of the runtime's own events to `peer` (a player; 0 on a client: the server),
     /// in order with what scripts send, then calls [`Engine::net_sent`]. `resource` is for the log.
     fn send_net(&self, _peer: u8, _resource: &str, _name: &str, _payload: Vec<u8>, _out: NetOut) {}
+
+    /// `resource` called `ExecuteCommand(line)`, which the console runs once the script yields.
+    fn command_asked(&self, _resource: &str, _line: &str) {}
 
     /// Binds host operations to the current incarnation of an already pending connection.
     fn bind_connecting(&self, _temp: u32, _owner: &str) -> Option<ConnectingEffect> { None }

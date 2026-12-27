@@ -26,8 +26,10 @@ pub enum ConvarKind {
 /// What a script asks of the server's console.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConsoleCall {
-    /// `ExecuteCommand`.
-    Line(String),
+    /// `ExecuteCommand` of `resource`. The console refuses what the operator doesn't let it run.
+    Line { resource: String, line: String },
+    /// `StartResource` and `StopResource`: `verb` is `start` or `stop`.
+    Resource { resource: String, verb: &'static str, name: String },
     /// `SetConvar`, `SetConvarReplicated`, `SetConvarServerInfo`. The console may refuse it.
     SetConvar { resource: String, kind: ConvarKind, name: String, value: String },
 }

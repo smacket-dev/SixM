@@ -1923,6 +1923,10 @@ fn boot_console(cfg: &mut Config, log: &dyn Fn(String)) -> Result<Console<LuaRun
     if let Some(e) = problem {
         log(format!("permissions: {e}"));
     }
+    let mut perms = perms;
+    for line in revived_server::config::perms::STOCK_ACES {
+        perms.console(line);
+    }
     // Relative exec paths start in the server's working folder, its data folder.
     let mut console = Console::new(perms, resources, ".");
     // SixM v0.5: bans and the allowlist, before server.cfg (which may set sv_allowlist).

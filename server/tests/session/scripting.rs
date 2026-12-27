@@ -59,6 +59,7 @@ fn setup_with_script(script: &str) -> (FixtureDir, World, Console<LuaRuntime>, S
     let root = dir.0.join("resources");
     let m = Manager::new(&root, LuaRuntime::new(&root, Limits::default()));
     let mut console = Console::new(Perms::new(RolesConfig::default()), Some(m), &dir.0);
+    console.run(Source::Console, "add_ace resource.greet command.set allow");
     assert_eq!(console.run(Source::Console, "ensure greet"), ["started greet"]);
     let mut w = World::new(Config::default());
     let s = Scripting::attach(&mut w.server);

@@ -17,7 +17,7 @@ use sixm_resources::{Event, Manager, Runtime};
 use revived_net::proto::host::HostInfo;
 
 use crate::admin::{self, Shared};
-use crate::config::perms::Perms;
+use crate::config::perms::{ace::resource_principal, Perms};
 use crate::convar::{withheld, Convars, Kind};
 use revived_net::proto::info;
 
@@ -35,9 +35,10 @@ pub enum Source<'a> {
     /// SixM v0.6: a dashboard operator's name. The dashboard checked the operator's role and ACE before
     /// passing the line on ([`crate::dashboard::run_job`]); the line then runs with the console's reach.
     Dashboard(&'a str),
-    /// SixM: a resource's `ExecuteCommand`: the console's reach, except what only the operator may set
-    /// ([`operator_only`]), also in files it runs with `exec`.
-    Script,
+    /// SixM: a resource's `ExecuteCommand`, with its name: the console's reach, except what only the operator may set
+    /// ([`operator_only`]), and only for commands the operator let that resource run: it needs `command.<name>` on
+    /// its principal `resource.<name>`, also in files it runs with `exec`.
+    Script(&'a str),
 }
 
 /// SixM: why a script may not run this command: it could lift its own limits.
@@ -60,6 +61,8 @@ const RESOURCES_OFF: &str = "Error: resources are off; set resources = \"FOLDER\
 /// Never run for a player.
 const CONSOLE_ONLY: &[&str] =
     &["exec", "quit", "resource_limit", "add_ace", "remove_ace", "add_principal", "remove_principal", "test_ace", "list_aces", "list_principals"];
+/// What a player's role is and may do ([`Perms::command`]). Players only: the console has the ACE commands.
+const ROLES: &[&str] = &["role", "perms"];
 const OTHER: &[&str] = &["cmdlist", "resmon"];
 /// SixM v0.5: player management (docs/sixm/admin.md). Players need `command.<name>` like any command.
 /// SixM v0.6: `screenshot` (docs/sixm/screenshots.md).
@@ -169,7 +172,7 @@ pub fn is_command(word: &str) -> bool {
 /// A chat line that the server takes as a command instead of relaying: `/` and a built-in command word.
 /// Other `/` lines are still relayed (clients have their own chat commands).
 pub fn routes_chat(text: &str) -> bool {
-    text.strip_prefix('/').and_then(|t| t.split(char::is_whitespace).next()).is_some_and(is_command)
+    text.strip_prefix('/').and_then(|t| t.split(char::is_whitespace).next()).is_some_and(|w| is_command(w) || ROLES.iter().any(|r| w.eq_ignore_ascii_case(r)))
 }
 
 /// Splits a line into words. Double quotes group words (`set sv_hostname "My server"`) and are
@@ -213,6 +216,8 @@ pub struct Console<R: Runtime> {
     pub resources: Option<Manager<R>>,
     /// The server data folder: relative `exec` paths start here.
     pub base: PathBuf,
+    /// For [`Perms::command`]'s limits.
+    started: std::time::Instant,
     /// Files being run, outermost first, for loop checks.
     stack: Vec<PathBuf>,
     /// SixM v0.5: bans and the allowlist, shared with the server (`Server::set_access`).
@@ -236,6 +241,7 @@ impl<R: Runtime> Console<R> {
             convars: Convars::default(),
             resources,
             base: base.into(),
+            started: std::time::Instant::now(),
             stack: Vec::new(),
             access: admin::Access::default().shared(),
             online: BTreeMap::new(),
@@ -290,10 +296,16 @@ impl<R: Runtime> Console<R> {
         }
     }
 
+    /// A script's `StartResource` or `StopResource` (`verb`): as FiveM's, they need no ACE.
+    pub fn script_resource(&mut self, verb: &str, name: &str) -> Vec<String> {
+        self.resource(&format!("{verb} \"{name}\""), true)
+    }
+
     /// SixM v0.5: a player joined. Binds its identifiers' roles and ACEs ([`Perms::bind`]) and lists it for
     /// `status`, `clientkick` and `ban`.
     pub fn joined(&mut self, id: u8, name: &str, endpoint: &str, identifiers: &[String], game_host: &HostInfo) {
         self.perms.bind(name, identifiers);
+        self.perms.seat(name, id);
         self.online.insert(id, Online { name: name.to_string(), endpoint: endpoint.to_string(), identifiers: identifiers.to_vec(), game_host: game_host.clone() });
     }
 
@@ -323,7 +335,7 @@ impl<R: Runtime> Console<R> {
         let Some(first) = words.first() else { return Vec::new() };
         let word = first.to_ascii_lowercase();
         let args = &words[1..];
-        if src == Source::Script {
+        if let Source::Script(_) = src {
             if let Some(why) = operator_only(&word, args) {
                 return vec![why.into()];
             }
@@ -331,6 +343,11 @@ impl<R: Runtime> Console<R> {
         // SixM v0.4: a command a resource registered (RegisterCommand). Built-in commands win.
         let script = if is_command(&word) { None } else { self.script_command(&word) };
         if let Source::Player(_, name) = src {
+            // Everyone may ask what they may do; who may change it is `players.role`'s to say.
+            if script.is_none() && ROLES.contains(&word.as_str()) {
+                let now = self.started.elapsed().as_micros() as u64;
+                return self.perms.command(name, &format!("/{line}"), now).map(|r| r.to_sender).into_iter().collect();
+            }
             if CONSOLE_ONLY.contains(&word.as_str()) {
                 return vec![format!("Error: `{word}` runs only from the server console.")];
             }
@@ -344,9 +361,16 @@ impl<R: Runtime> Console<R> {
                 return vec![format!("Error: access denied for command `{word}` (needs command.{word}).")];
             }
         }
+        if let Source::Script(resource) = src {
+            let known = is_command(&word) || script.is_some() || (args.is_empty() && self.convars.get(&word).is_some());
+            if known && script != Some(false) && !self.perms.resource_allowed(resource, &format!("command.{word}")) {
+                let who = resource_principal(resource);
+                return vec![format!("Error: {resource} may not run `{word}`. To allow it, put this in server.cfg: add_ace {who} command.{word} allow")];
+            }
+        }
         if script.is_some() {
             let source = match src {
-                Source::Console | Source::Dashboard(_) | Source::Script => 0,
+                Source::Console | Source::Dashboard(_) | Source::Script(_) => 0,
                 Source::Player(id, _) => u32::from(id),
             };
             let m = self.resources.as_mut().expect("script commands come from resources");
@@ -356,7 +380,7 @@ impl<R: Runtime> Console<R> {
             };
         }
         match word.as_str() {
-            w if RESOURCE.contains(&w) => self.resource(line, src == Source::Script),
+            w if RESOURCE.contains(&w) => self.resource(line, matches!(src, Source::Script(_))),
             w if CONVAR.contains(&w) => {
                 let kind = Kind::from_command(w).expect("convar command");
                 match args {
@@ -365,7 +389,7 @@ impl<R: Runtime> Console<R> {
                 }
             }
             "exec" => match args {
-                [file] => self.exec_as(if src == Source::Script { src } else { Source::Console }, file),
+                [file] => self.exec_as(if let Source::Script(_) = src { src } else { Source::Console }, file),
                 _ => vec!["Error: usage: exec <file>".into()],
             },
             "quit" => vec!["Error: quit works only when typed into the server console, not from a file.".into()],
@@ -454,7 +478,8 @@ impl<R: Runtime> Console<R> {
     /// SixM v0.5: `status`, `clientkick`/`kick`, `ban`, `unban`, `banlist` and `allowlist`.
     fn admin(&mut self, src: Source, word: &str, args: &[String]) -> Vec<String> {
         let by = match src {
-            Source::Console | Source::Script => "console".to_string(),
+            Source::Console => "console".to_string(),
+            Source::Script(resource) => format!("resource {resource}"),
             Source::Player(_, name) => name.to_string(),
             Source::Dashboard(op) => format!("{op} (dashboard)"),
         };

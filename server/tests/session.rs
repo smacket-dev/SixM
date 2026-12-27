@@ -1474,3 +1474,6 @@ mod rejoin; // SixM: players coming back by themselves
 
 #[path = "session/restarts.rs"]
 mod restarts; // SixM: a resource restarted 500 times leaves nothing behind
+
+#[path = "session/resource_ace.rs"]
+mod resource_ace; // SixM: what resources may run (resource.<name>) and what scripts read of the access list

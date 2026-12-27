@@ -8,7 +8,7 @@
 //!   (a refused write is logged and scripts read the server's value again),
 //! - gives every accepted state bag change (from scripts, the server or clients) back to the
 //!   runtime, which runs `AddStateBagChangeHandler` handlers,
-//! - runs `ExecuteCommand` lines as the console,
+//! - runs `ExecuteCommand` lines as the console, as far as the operator lets the resource,
 //! - tells the server which `/commands` scripts registered, so players' chat reaches them,
 //! - (protocol 5) runs players' `TriggerServerEvent`s through the handlers of resources that called
 //!   `RegisterNetEvent` for them (with `source` set; an unregistered event is dropped and logged, as
@@ -39,6 +39,7 @@ use sixm_lua::{Bag, ConnectOutcome, ConsoleCall, ConvarKind, LuaRuntime, ScriptV
 
 use crate::console::{Console, Source};
 use crate::convar::Kind;
+use crate::config::perms::ace::{resource_principal, CONSOLE};
 use crate::delivery::ClientResource;
 use crate::netevent::EventTarget;
 use crate::statebag::StateChange;
@@ -90,17 +91,35 @@ pub struct Scripting {
     convars_at: u64,
 }
 
-/// SixM v0.6: `IsPlayerAceAllowed`'s copy of the access list and each player's principals.
+/// SixM v0.6: scripts' copy of the access list and each player's principals.
 struct AceView {
-    acl: crate::config::perms::ace::Acl,
-    held: std::collections::BTreeMap<u8, Vec<String>>,
+    acl: std::cell::RefCell<crate::config::perms::ace::Acl>,
+    held: BTreeMap<u8, Vec<String>>,
 }
 
-impl AceView {
-    fn allowed(&self, id: u8, object: &str) -> bool {
+impl sixm_lua::AceCheck for AceView {
+    fn player(&self, id: u8, object: &str) -> bool {
         let Some(held) = self.held.get(&id) else { return false };
         let held: Vec<&str> = held.iter().map(String::as_str).collect();
-        self.acl.allowed(&held, object)
+        self.acl.borrow().allowed(&held, object)
+    }
+
+    fn principal(&self, principal: &str, object: &str) -> bool {
+        // The console may do everything.
+        principal.eq_ignore_ascii_case(CONSOLE) || self.acl.borrow().allowed(&[principal], object)
+    }
+
+    fn resource(&self, resource: &str, object: &str) -> bool {
+        self.acl.borrow().allowed(&[&resource_principal(resource)], object)
+    }
+
+    fn asked(&self, resource: &str, line: &str) {
+        // The console says what is wrong with it when it gets there.
+        let Ok(words) = crate::console::tokenize(line) else { return };
+        let word = words.first().map(|w| w.to_ascii_lowercase()).unwrap_or_default();
+        if matches!(word.as_str(), "add_ace" | "remove_ace" | "add_principal" | "remove_principal") && self.resource(resource, &format!("command.{word}")) {
+            let _ = self.acl.borrow_mut().command(line);
+        }
     }
 }
 
@@ -483,11 +502,16 @@ impl Scripting {
             busy |= !calls.is_empty();
             for call in calls {
                 match call {
-                    ConsoleCall::Line(line) => {
+                    ConsoleCall::Line { resource, line } => {
                         let shown = crate::dashboard::audit::redact_console(&line); // a convar's value may be a secret
-                        for l in console.run(Source::Script, &line) {
-                            out.push(format!("ExecuteCommand {shown:?}: {l}"));
+                        for l in console.run(Source::Script(&resource), &line) {
+                            out.push(format!("[{resource}] ExecuteCommand {shown:?}: {l}"));
                         }
+                        self.sync_ace(console, server); // before any other script checks
+                    }
+                    ConsoleCall::Resource { resource, verb, name } => {
+                        let what = if verb == "start" { "StartResource" } else { "StopResource" };
+                        out.extend(console.script_resource(verb, &name).iter().map(|l| format!("[{resource}] {what} {name:?}: {l}")));
                     }
                     ConsoleCall::SetConvar { resource, kind, name, value } => {
                         let (kind, what) = match kind {
@@ -560,8 +584,8 @@ impl Scripting {
             return;
         }
         let perms = &console.perms;
-        let view = AceView { acl: perms.acl().clone(), held: key.1.iter().map(|(id, name)| (*id, perms.principals(name))).collect() };
-        m.runtime_mut().set_ace_check(Some(std::rc::Rc::new(move |id, object| view.allowed(id, object))));
+        let view = AceView { acl: perms.acl().clone().into(), held: key.1.iter().map(|(id, name)| (*id, perms.principals(name))).collect() };
+        m.runtime_mut().set_ace_check(Some(std::rc::Rc::new(view)));
         self.ace_key = Some(key);
     }
 
