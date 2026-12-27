@@ -286,3 +286,45 @@ fn a_mismatched_protocol_version_is_refused_in_its_own_version() {
     assert!(matches!(&evs[..], [LinkEvent::Refused { reason: RefuseReason::WrongVersion, .. }]));
     assert!(matches!(link.state(), LinkState::Refused { .. }));
 }
+
+/// A server that never falls quiet: scripts create, delete and write state every tick while a player joins. The world's
+/// history may not wait for a pause that doesn't come.
+#[test]
+fn a_late_joiner_catches_up_while_the_world_keeps_changing() {
+    use revived_net::proto::{BagId, Value};
+    for loss in [0.0, 0.2] {
+        let mut w = World::new(Config::default());
+        w.loss = loss;
+        w.reorder = loss > 0.0;
+        w.add(cfg("alice", ""));
+        w.run(20);
+        let old: Vec<NetId> = (0..100).map(|i| w.server.create_entity_in(0, net_kind::OBJECT, 7, [f64::from(i), 0.0, 10.0], 0.0, w.now).unwrap()).collect();
+        for i in 0..60 {
+            w.server.set_state(0, BagId::Global, &format!("old{i}"), Some(Value::Int(i)), true).unwrap();
+        }
+        w.run(60);
+        let late = w.add(cfg("bob", ""));
+        let busy = |w: &mut World, ticks: i64| {
+            for t in 0..ticks {
+                for k in 0..5 {
+                    w.server.set_state(0, BagId::Global, &format!("live{k}"), Some(Value::Int(t)), true).unwrap();
+                }
+                let gone = w.server.create_entity_in(0, net_kind::OBJECT, 8, [0.0, 0.0, 10.0], 0.0, w.now).unwrap();
+                w.run(1);
+                assert!(w.server.delete_entity_in(0, gone, w.now), "tick {t}");
+            }
+        };
+        busy(&mut w, 400);
+        let depth = w.server.queue_depth();
+        assert_eq!(depth.replay_total, 0, "loss {loss}: still waiting for the world after 20 s");
+        assert!(depth.reliable_max_one < 100, "loss {loss}: {} events wait", depth.reliable_max_one);
+        let seen = view(&w.clients[late]);
+        assert!(old.iter().all(|id| seen.get(*id).is_some()), "loss {loss}: an object is missing");
+        w.run(60);
+        let mut there = owners_on_server(&w);
+        let mut here = owners_seen(&w, late);
+        there.sort();
+        here.sort();
+        assert_eq!(here, there, "loss {loss}");
+    }
+}

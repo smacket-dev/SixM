@@ -273,8 +273,12 @@ enum Settling {
     Done,
 }
 
-/// B121: a player's join backlog is fed into its connection while fewer reliable events than this wait there.
-pub const BACKLOG_IN_FLIGHT: usize = 4;
+/// B121: a player's join backlog is fed into its connection while fewer reliable events than this wait there. Some of the
+/// [`revived_net::proto::MAX_RELIABLE_IN_FLIGHT`] stay free, so a chat or a shot leaves at once.
+pub const BACKLOG_IN_FLIGHT: usize = 24;
+/// While the world's changes alone keep more than [`BACKLOG_IN_FLIGHT`] waiting (a busy server, a slow link), one backlog
+/// event a tick still goes out below this many: otherwise a joiner never gets the rest of the world.
+pub const BACKLOG_MOST_WAITING: usize = 128;
 
 /// The backlog event is about an ambient ped or car, by the key its host gave it: it means nothing once the player has
 /// another host. Everything else a joiner waits for (objects, network entities, state, map, pickups) stays true.
@@ -2289,9 +2293,11 @@ impl Server {
         }
         for p in self.players.values_mut() {
             // B121: the join backlog, a few events at a time.
-            while p.conn.unacked_events() < BACKLOG_IN_FLIGHT {
+            let mut most = BACKLOG_MOST_WAITING;
+            while p.conn.unacked_events() < most {
                 let Some(ev) = p.backlog.pop_front() else { break };
                 p.conn.send_event(ev);
+                most = BACKLOG_IN_FLIGHT;
             }
             // SixM v0.4 (protocol 23): the bulk lane's room goes to latent events' parts that are due (protocol 21)
             // and wanted client script blobs (protocol 6), half each while both have something to send. Latent events

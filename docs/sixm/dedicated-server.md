@@ -33,7 +33,6 @@ sudo useradd --system --create-home --home-dir /srv/sixm --shell /usr/sbin/nolog
 unzip SixM-<version>-linux-x86_64.zip
 sudo mv SixM-<version>-linux-x86_64/server /opt/sixm
 sudo chmod 755 /opt/sixm/sixm-*
-cd /srv/sixm
 ```
 
 The folder you start the server in (`C:\SixM\data`, `/srv/sixm`) gets its settings, resources, bans and
