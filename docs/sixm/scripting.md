@@ -950,7 +950,8 @@ an export must return a value (a finished `Task<T>` gives its result).
 runs in its own .NET process (`dotnet SixM.DotNetHost.dll`) that talks to the server over pipes. Code
 runs only while the server waits for it, on the process's one script thread: awaits continue there,
 and SixM APIs used from other threads throw. Each entry (loading the assembly, a handler, an export,
-a tick and the continuations it queues) may run 250 ms (loading 2 s). Past that the server ends the
+a tick and the continuations it queues) may run 250 ms (loading, and the first run of each handler, which .NET
+compiles then, 2 s). Past that the server ends the
 process: the log says `C# ran past its time budget`, the resource stays started (its Lua and JavaScript
 keep running), and its C# returns on restart. The process's managed heap is capped at the resource
 memory limit (64 MiB); past that the code gets `out of memory` in the log. Stopping the resource ends

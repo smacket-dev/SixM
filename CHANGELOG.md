@@ -2,6 +2,8 @@
 
 ## 0.0.92-sixm.7 (experimental) · Launcher 3.0.9
 
+- A server's C# resource is no longer ended because a handler's first run is slow: .NET compiles it then, so it may take
+  2 s instead of 250 ms.
 - Players come back by themselves when a server restarts, crashes or stops answering
   (docs/sixm/monitoring.md#players-come-back-by-themselves). No protocol change. A panel counts down, and holding Backspace or
   View on a controller stops it. The waits grow and differ per player, and end after 10 minutes. A return passes the same
