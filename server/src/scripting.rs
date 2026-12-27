@@ -140,6 +140,11 @@ fn hand_over(console: &Console<LuaRuntime>, server: &mut Server, joined: &[u8], 
     }
     let cursor: Vec<&str> = screens().filter(|n| m.deployed(n).and_then(|r| r.manifest.as_ref()).is_some_and(|m| m.loadscreen_cursor)).collect();
     for &id in joined {
+        // Whoever joined may be gone and the ID taken again, with scripts not told yet: this is the last player's data then.
+        // The next player's turn comes with their own `Joined` line.
+        if server.log.iter().any(|l| matches!(l, LogLine::Left { id: gone, .. } if *gone == id)) {
+            continue;
+        }
         let mut json = m.runtime().handover_json(Some(id), &cursor);
         if json.len() > MAX_HANDOVER_JSON {
             out.push(format!("player {id}: deferrals.handover data takes {} bytes as JSON, at most {MAX_HANDOVER_JSON} reach the loading screen; it gets none", json.len()));
@@ -265,7 +270,6 @@ impl Scripting {
                 a.pages().set(crate::info_pages::content(server, console, now_us));
             }
         }
-        server.set_scope_events(console.resources.as_ref().is_some_and(|m| SCOPE_EVENTS.iter().any(|e| m.runtime().has_handler(e))));
         // SixM v0.3 (protocol 9): server scripts' voice natives reach the server's channels.
         if let Some(m) = &mut console.resources {
             if !m.runtime_mut().has_voice_host() {

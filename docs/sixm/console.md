@@ -147,7 +147,7 @@ add_convar_permission shop read shop_api_key
 
 From the first permission on, only resources permitted this way read that convar. Others get the default they pass to `GetConvar`, hear of
 no changes, and the log says so once. Each further line adds a resource. Only the operator can run the command, and it holds until the server
-stops. It is about server scripts: a convar set with `setr` or `sets` is public, and the command warns about one.
+stops. No resource can take the convar's name for a command. It is about server scripts: a convar set with `setr` or `sets` is public, and the command warns about one.
 
 ### Limits
 

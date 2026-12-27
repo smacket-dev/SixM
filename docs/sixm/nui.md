@@ -67,10 +67,13 @@ end)
 - **`window.nuiHandoverData`** is there before the page's first script. It holds what every resource gave `deferrals.handover`, and
   `serverAddress`, the address and port the player's game talks to. Each player's page gets that player's data only. Frames inside
   the page don't get it. Lists arrive as arrays, an empty table as `{}` and a vector as `{ x, y, z }`.
+- **It is for joining.** Three seconds after everything has loaded it is over, and a resource started or restarted later doesn't bring it
+  back. A screen with `loadscreen_manual_shutdown 'yes'` stays until a script closes it, five minutes at most.
 - **Keys and mouse** go to the loading screen, as in FiveM, once the player is in the world. Until then the game keeps them, so that
   its own menus work. The cursor shows only with `loadscreen_cursor 'yes'`. `SetNuiFocus` puts a resource's page above it, and
   `IsNuiFocused` tells only about `SetNuiFocus`.
 - **Older versions.** An older server sends no data: the page then opens after 1.5 seconds with only `serverAddress`, and without a cursor.
+  Data that comes later than that, on a very slow connection, opens the page again.
   An older game client ignores the data.
 
 ## Rules SixM keeps

@@ -1487,10 +1487,18 @@ pub(crate) mod tests {
             });
             snap
         };
+        // Joined, with the server's data for the loading screen there.
+        let join = |s: &mut Scripts| {
+            s.rt.with_nui(|n| {
+                n.session_started();
+                n.set_handover(Default::default());
+            })
+        };
         let opens = |s: &Scripts| s.nui_held.iter().filter(|c| matches!(c, sixm_lua_client::sixm_nui::Command::Open { .. })).count();
         let mut s = Scripts::new(None);
         s.nui_wanted = true;
         s.rt.nui_snapshot(page());
+        join(&mut s);
         s.tick(None, None, 1_000);
         s.tick(None, None, 2_000);
         assert!(!s.nui_tried);
@@ -1504,10 +1512,12 @@ pub(crate) mod tests {
         // A busy game can receive both the disconnect and the next welcome in one tick.
         let mut s = Scripts::new(None);
         s.rt.nui_snapshot(page());
+        join(&mut s);
         s.tick(None, None, 1_000);
         assert_eq!(opens(&s), 1);
         s.on_link_event(&LinkEvent::Closed(revived_net::CloseReason::Silent));
         s.on_link_event(&LinkEvent::Joined { player_id: 2, players: vec![] });
+        join(&mut s);
         s.tick(None, None, 2_000);
         assert_eq!(opens(&s), 1, "the replacement loading page must survive the previous shutdown");
         assert!(s.nui_wanted && !s.nui_tried);

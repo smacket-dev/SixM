@@ -357,8 +357,6 @@ pub struct ClientScripts {
     /// Where resources' key-value stores go, a folder for each server, and the key this server proved.
     kvp: Option<PathBuf>,
     server: Option<[u8; 32]>,
-    /// The address this client reaches the server at, for `window.nuiHandoverData.serverAddress`.
-    server_address: Option<std::net::SocketAddr>,
     /// The handover data as it comes, and the part expected next.
     handover: (String, i64),
 }
@@ -448,7 +446,6 @@ impl ClientScripts {
             crash: None,
             kvp: None,
             server: None,
-            server_address: None,
             handover: Default::default(),
         }
     }
@@ -502,7 +499,7 @@ impl ClientScripts {
             self.stats.malformed_events += 1;
             return;
         };
-        let mut data = match all.remove("data") {
+        let data = match all.remove("data") {
             Some(serde_json::Value::Object(d)) => d,
             _ => Default::default(),
         };
@@ -510,9 +507,6 @@ impl ClientScripts {
             Some(serde_json::Value::Array(names)) => names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect(),
             _ => Vec::new(),
         };
-        if let Some(addr) = self.server_address {
-            data.insert("serverAddress".into(), addr.to_string().into());
-        }
         self.side.nui.borrow_mut().set_handover(sixm_nui::Handover { data, cursor });
     }
 
@@ -1146,7 +1140,7 @@ impl ClientScripts {
     /// The address and port this client reaches the server at. Say it before [`LinkEvent::Joined`]: loading screens read
     /// it as `window.nuiHandoverData.serverAddress`.
     pub fn set_server_address(&mut self, addr: Option<std::net::SocketAddr>) {
-        self.server_address = addr;
+        self.side.nui.borrow_mut().set_server_address(addr.map(|a| a.to_string()));
     }
 
     /// Loads the player's key bindings from `path` and saves changes there.

@@ -407,8 +407,6 @@ pub struct Server {
     /// SixM: which players' entity scopes are due, and the clock of the last tick (entity_scope.rs).
     scope_round: u8,
     entity_clock_us: u64,
-    /// SixM: scripts listen for scope events (player_scope.rs).
-    scope_events: bool,
     /// SixM: what the owner allows players' games (limiters.rs), the same in every world.
     limits: limiters::Limits,
     /// SixM v0.2: when entities at rest were last repeated, and far owners looked for.
@@ -601,7 +599,6 @@ impl Server {
             last_pvp_us: 0,
             scope_round: 0,
             entity_clock_us: 0,
-            scope_events: false,
             limits: Default::default(),
             last_refresh_us: 0,
             refresh_round: 0,

@@ -47,10 +47,13 @@ pub const LOADSCREEN_CAP_MS: u64 = 5 * 60_000;
 /// sends none, and its loading screen opens without.
 pub const HANDOVER_WAIT_MS: u64 = 1_500;
 
+/// How long nothing loads until the session's loading is over. What starts or restarts later brings no loading screen.
+pub const LOADED_AFTER_MS: u64 = 3_000;
+
 /// What the server says about loading screens as a player joins.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Handover {
-    /// `window.nuiHandoverData`: what scripts gave `deferrals.handover`, and `serverAddress`.
+    /// What scripts gave `deferrals.handover`: `window.nuiHandoverData` without its `serverAddress`.
     pub data: serde_json::Map<String, serde_json::Value>,
     /// Resources with `loadscreen_cursor 'yes'`.
     pub cursor: Vec<String>,
@@ -247,6 +250,9 @@ pub struct Nui {
     /// The player is in the world, so the game needs no keys to get there and a loading screen may take them.
     in_world: bool,
     handover: Option<Handover>,
+    server_address: Option<String>,
+    /// Since when nothing loads.
+    loaded_since: Option<u64>,
     /// When a loading screen opens without the handover data.
     handover_late_ms: Option<u64>,
     /// The newest download progress, and scripts' messages, for a loading screen that opens later.
@@ -359,10 +365,23 @@ impl Nui {
 
     /// The server's handover data came: the loading screen can open.
     pub fn set_handover(&mut self, handover: Handover) {
-        if self.joined {
-            self.handover = Some(handover);
-            self.reconcile();
+        if !self.joined {
+            return;
         }
+        // A page that opened without it opens again: it reads the data once, as it starts.
+        if self.handover.is_none() && !handover.data.is_empty() {
+            if let Some(id) = self.views.keys().find(|v| v.loadscreen).cloned() {
+                self.views.remove(&id);
+                self.out.push(Command::Close { view: id });
+            }
+        }
+        self.handover = Some(handover);
+        self.reconcile();
+    }
+
+    /// The address this client reaches the server at, for `window.nuiHandoverData.serverAddress`.
+    pub fn set_server_address(&mut self, addr: Option<String>) {
+        self.server_address = addr;
     }
 
     /// A part of the handover data came and the rest is on its way: a slow connection gets the time it needs.
@@ -636,6 +655,15 @@ impl Nui {
         if self.duis.any_waiting() || (waits && late_before.is_some_and(|t| t <= now_ms)) {
             self.reconcile();
         }
+        if self.joined && !self.loading {
+            let since = *self.loaded_since.get_or_insert(now_ms);
+            let shows = self.views.keys().any(|v| v.loadscreen);
+            if now_ms.saturating_sub(since) >= LOADED_AFTER_MS && !shows && !self.loadscreen_waits() {
+                self.loadscreen_done = true;
+            }
+        } else {
+            self.loaded_since = None;
+        }
         let late: Vec<(u64, String)> = self.pending.iter().filter(|(_, p)| p.deadline <= now_ms).map(|(id, p)| (*id, p.resource.clone())).collect();
         for (id, r) in late {
             self.pending.remove(&id);
@@ -669,6 +697,7 @@ impl Nui {
         self.joined = false;
         self.handover = None;
         self.handover_late_ms = None;
+        self.loaded_since = None;
         self.progress = None;
         self.early.clear();
         self.apply_focus();
@@ -704,7 +733,9 @@ impl Nui {
             let mut init_script = shim::init_script(&id.resource);
             let progress = self.progress.filter(|_| id.loadscreen).map(progress_message);
             if id.loadscreen {
-                init_script.push_str(&shim::handover_script(&self.handover.clone().unwrap_or_default().data));
+                let mut data = self.handover.clone().unwrap_or_default().data;
+                data.extend(self.server_address.iter().map(|a| ("serverAddress".to_string(), a.as_str().into())));
+                init_script.push_str(&shim::handover_script(&data));
             }
             self.out.push(Command::Open { view: id.clone(), url: url.clone(), init_script, size: self.duis.size(&id) });
             self.views.insert(id.clone(), View { url, state: ViewState::Loading { queue: VecDeque::new(), bytes: 0 }, opened_ms: self.now });

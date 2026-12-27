@@ -1175,6 +1175,10 @@ impl Runtime for LuaRuntime {
         Some(PreparedRestartSources::new(resource, self.engine.running_sources(&resource.name)?))
     }
 
+    fn convar_is_kept(&self, name: &str) -> bool {
+        self.engine.convar_is_kept(name)
+    }
+
     fn permit_convar(&mut self, resource: &str, name: &str) {
         self.engine.permit_convar(resource, name);
     }

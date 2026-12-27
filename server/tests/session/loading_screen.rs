@@ -1,7 +1,7 @@
 //! What `deferrals.handover` gives a loading screen, from a server script to the page's own script, over a network that
 //! loses and reorders packets: each player gets their own data, whole, and a reused ID gets none of the last player's.
 
-use super::client_scripts::{mock, run, setup_with, Setup};
+use super::client_scripts::{mock, run, setup_as, setup_with, Setup};
 use super::*;
 use sixm_lua::Limits;
 use sixm_lua_client::sixm_nui::{Command, Event as PageEvent, Snapshot, ViewId};
@@ -93,5 +93,32 @@ fn nothing_is_sent_without_a_loading_screen() {
     run(&mut st, &mut clients, 60);
     assert_eq!(st.w.server.script_event_stats().sent, 0);
     // A page the client has all the same (a resource that stopped a moment ago) opens without the data.
-    assert_eq!(data_of(&mut clients[0].2), Some(serde_json::json!({})));
+    assert_eq!(data_of(&mut clients[0].2), Some(serde_json::json!({ "serverAddress": "25.1.2.3:4200" })));
+}
+
+#[test]
+fn a_player_who_takes_the_id_at_once_gets_only_their_own_data() {
+    let mut st = setup_as(&[("fxmanifest.lua", MANIFEST), ("server.lua", SERVER), ("load.html", "<p>Loading")], Config { max_players: 1, queue_size: 4, ..Config::default() });
+    st.pump();
+    let mut ann = vec![client(&mut st, "Ann", 4200)];
+    run(&mut st, &mut ann, 30);
+    let id = st.w.clients[ann[0].0].link.player_id().unwrap();
+    let mut bob = vec![client(&mut st, "Bob", 4201)];
+    run(&mut st, &mut bob, 30);
+    assert_eq!(st.w.clients[bob[0].0].link.player_id(), None, "in the queue");
+    // Ann has only just joined, and is gone again before her data went out. Bob has the ID in the same tick.
+    st.console.resources.as_mut().unwrap().runtime_mut().player_joined_from(id, "Ann", None);
+    let from = st.w.clients[ann[0].0].addr;
+    let bye = st.w.clients[ann[0].0].link.bye();
+    st.w.put(None, from, bye);
+    st.w.clients[ann[0].0].cut = true;
+    let at = st.at;
+    while st.w.clients[bob[0].0].link.player_id().is_none() {
+        st.w.step(|_, _| Some(at));
+    }
+    assert_eq!(st.w.clients[bob[0].0].link.player_id(), Some(id));
+    st.s.pump(&mut st.console, &mut st.w.server, Some(st.w.now / 1000));
+    run(&mut st, &mut bob, 60);
+    let data = data_of(&mut bob[0].2).unwrap();
+    assert_eq!((&data["name"], &data["serverAddress"]), (&"Bob".into(), &"25.1.2.3:4201".into()));
 }

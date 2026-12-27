@@ -58,4 +58,4 @@ The same for `http_info` and `http_dynamic`.
 An address that is locked out can't download resources either. Someone who opens your server's page in a browser at level 2 can't
 join for ten minutes, and a player whose network adds a `Via` header can't at level 1. Lowering the value lets everyone back in.
 Requests from the server's own machine are refused but never locked out, so that a [reverse proxy](http.md) there doesn't lock out
-all of its visitors.
+all of its visitors. That holds for a proxy that connects to 127.0.0.1. One in a container or on another address is locked out like anyone.

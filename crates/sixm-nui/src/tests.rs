@@ -338,9 +338,22 @@ fn a_loading_screen_opens_without_data_from_an_older_server() {
     slow.tick(6_000 + HANDOVER_WAIT_MS);
     assert_eq!(opened(&cmds(&mut slow)).len(), 1);
 
-    // Data that comes after all changes nothing.
+    // Empty data that comes after all changes nothing.
+    let mut late = Nui::new();
+    late.set_snapshot(snap(vec![entry("welcome", "index.html", true, false)]));
+    late.set_server_address(Some("25.1.2.3:4200".into()));
+    late.session_started();
+    late.tick(0);
+    late.tick(HANDOVER_WAIT_MS);
+    assert!(loading_script(&cmds(&mut late)).unwrap().contains(r#"{\"serverAddress\":\"25.1.2.3:4200\"}"#));
     n.set_handover(Handover::default());
     assert!(cmds(&mut n).is_empty());
+
+    // Real data opens the page again, since it reads the data as it starts.
+    late.set_handover(Handover { data: serde_json::json!({ "name": "Ann" }).as_object().unwrap().clone(), cursor: vec![] });
+    let c = cmds(&mut late);
+    assert_eq!(c[0], Command::Close { view: ViewId::loadscreen("welcome") });
+    assert!(loading_script(&c).unwrap().contains("Ann"));
 
     // Closed before it could open: it stays closed.
     let mut n = Nui::new();
@@ -385,4 +398,41 @@ fn a_loading_screen_has_the_keyboard_and_a_cursor_if_it_asks() {
         }
         assert_eq!(cmds(&mut n), vec![Command::Close { view: ViewId::loadscreen("welcome") }, Command::Focus(FocusState::default())]);
     }
+}
+
+#[test]
+fn a_resource_that_starts_while_playing_brings_no_loading_screen() {
+    for manual in [false, true] {
+        let mut n = joined(vec![entry("welcome", "index.html", true, manual)]);
+        n.set_in_world(true);
+        n.on_event(Event::Loaded(ViewId::loadscreen("welcome")));
+        n.set_loading(false);
+        n.tick(1_000);
+        // Still joining: the next resource was announced a moment later.
+        n.set_loading(true);
+        n.tick(1_100);
+        assert_eq!(n.views().len(), 1);
+        n.set_loading(false);
+        n.tick(1_200);
+        n.tick(1_200 + LOADED_AFTER_MS);
+        assert_eq!(n.views().len(), usize::from(manual), "a manual one waits for its script, however long");
+        n.shutdown_loadscreen();
+        cmds(&mut n);
+        n.set_loading(true);
+        n.tick(60_000);
+        assert!(cmds(&mut n).is_empty(), "the player keeps the keyboard and mouse");
+    }
+    // The same when the screen closed by itself, or its resource only starts now.
+    let mut n = joined(vec![entry("welcome", "index.html", true, false)]);
+    n.set_loading(false);
+    n.tick(1_000);
+    n.tick(1_000 + LOADED_AFTER_MS);
+    n.set_loading(true);
+    assert!(n.views().is_empty());
+    let mut n = joined(vec![]);
+    n.set_loading(false);
+    n.tick(1_000);
+    n.tick(1_000 + LOADED_AFTER_MS);
+    n.set_snapshot(snap(vec![entry("welcome", "index.html", true, true)]));
+    assert!(n.views().is_empty());
 }

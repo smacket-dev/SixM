@@ -225,3 +225,29 @@ fn blocked_game_events_reach_nobody() {
     let said = console.run(Source::Console, "block_net_game_event GIVE_CONTROL_EVENT").concat();
     assert!(said.starts_with("Error: SixM can't block \"GIVE_CONTROL_EVENT\", only WEAPON_DAMAGE_EVENT"), "{said}");
 }
+
+#[test]
+fn no_command_takes_the_name_of_a_kept_convar() {
+    let lua = "RegisterCommand('shop_api_key', function(_, args) print('got ' .. tostring(args[1])) end)";
+    let (mut w, mut console, mut s) = setup_configured("owner-kept", lua, None, Config::default());
+    assert!(console.run(Source::Console, "set shop_api_key old").is_empty());
+    console.run(Source::Console, "add_convar_permission shop read shop_api_key");
+    assert_eq!(console.shown("shop_api_key new"), "shop_api_key <value hidden>");
+    let mut said = console.run(Source::Console, "shop_api_key new");
+    said.extend(pump(&mut w, &mut console, &mut s, 3));
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(console.convars.get("shop_api_key").unwrap().value, "new");
+}
+
+#[test]
+fn settings_of_a_web_port_that_is_off_say_so() {
+    let (_w, mut console, _s) = setup_configured("owner-web", "", None, Config::default());
+    let mut set = |web, line: &str| {
+        console.web = web;
+        console.run(Source::Console, line).concat()
+    };
+    let web = |assets, info_pages| revived_server::console::Web { assets, info_pages };
+    assert_eq!(set(web(true, true), "set rateLimiter_http_info_rate 5") + &set(web(true, false), "set sv_requestParanoia 1"), "");
+    assert!(set(web(true, false), "set rateLimiter_http_info_rate 5").contains("does nothing here: info_pages = false"));
+    assert!(set(web(false, true), "set sv_requestParanoia 1").contains("does nothing here: assets = false"));
+}

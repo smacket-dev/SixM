@@ -3359,6 +3359,10 @@ impl Runtime for Engine {
         self.convar_changed(name, Some(value));
     }
 
+    fn convar_is_kept(&self, name: &str) -> bool {
+        Engine::convar_is_kept(self, name)
+    }
+
     fn permit_convar(&mut self, resource: &str, name: &str) {
         Engine::permit_convar(self, resource, name);
     }

@@ -2039,6 +2039,7 @@ fn boot_console(cfg: &mut Config, commands: &[Vec<String>], saved: &mut SavedEnt
     }
     // Relative exec paths start in the server's working folder, its data folder.
     let mut console = Console::new(perms, resources, ".");
+    console.web = revived_server::console::Web { assets: cfg.assets, info_pages: cfg.info_pages };
     // SixM v0.5: bans and the allowlist, before server.cfg (which may set sv_allowlist).
     let access = revived_server::admin::Access::load(revived_server::admin::BANS_FILE, revived_server::admin::ALLOWLIST_FILE)?;
     log(format!(

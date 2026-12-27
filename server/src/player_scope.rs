@@ -49,21 +49,13 @@ impl Player {
 }
 
 impl Server {
-    /// Whether scripts listen. Who is in whose scope is followed either way, so a resource that starts listening late
-    /// hears of what changes from then on.
-    pub(crate) fn set_scope_events(&mut self, on: bool) {
-        self.each_world(|_, w| w.scope_events = on);
-    }
-
     /// The players in player `of`'s scope, as scripts were told.
     pub fn players_in_scope(&self, of: u8) -> Vec<u8> {
         self.all_players().find(|p| p.id == of).map(|p| p.around.iter().collect()).unwrap_or_default()
     }
 
     fn scope_line(&mut self, entered: bool, id: u8, of: u8) {
-        if self.scope_events {
-            self.log.push(LogLine::Scope { entered, id, of });
-        }
+        self.log.push(LogLine::Scope { entered, id, of });
     }
 
     /// Once a tick in each world, after its stream decisions.

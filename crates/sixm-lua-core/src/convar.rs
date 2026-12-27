@@ -166,6 +166,11 @@ impl Engine {
         *self.sh.convars.borrow_mut() = Convars::default();
     }
 
+    /// Whether `add_convar_permission` keeps convar `name` to some resources.
+    pub fn convar_is_kept(&self, name: &str) -> bool {
+        self.sh.convars.borrow().readers.contains_key(&name.to_ascii_lowercase())
+    }
+
     /// `add_convar_permission`: only resources named this way read convar `name` from now on.
     pub fn permit_convar(&mut self, resource: &str, name: &str) {
         self.sh.convars.borrow_mut().readers.entry(name.to_ascii_lowercase()).or_default().insert(resource.to_string());

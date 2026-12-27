@@ -406,7 +406,6 @@ impl Server {
             w.client_files = self.client_files.clone();
             w.client_convars = self.client_convars.clone();
             w.chat_to_scripts = self.chat_to_scripts; // SixM v0.4: stock chat
-            w.scope_events = self.scope_events;
             w.limits = self.limits.clone();
             w.script_gate = self.script_gate; // SixM v0.2: its hits and pickups wait for scripts too
             let global: Vec<(String, statebag::Entry)> = self.state.keys(BagId::Global).map(|(k, e)| (k.to_owned(), e.clone())).collect();

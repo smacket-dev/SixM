@@ -137,6 +137,19 @@ fn setting(word: &str) -> Option<&'static (&'static str, Option<&'static str>)> 
     SETTINGS.iter().find(|(name, _)| *name == word)
 }
 
+/// Whether the asset port runs (`assets`) and has the public pages (`info_pages`).
+#[derive(Clone, Copy, Debug)]
+pub struct Web {
+    pub assets: bool,
+    pub info_pages: bool,
+}
+
+impl Default for Web {
+    fn default() -> Self {
+        Self { assets: true, info_pages: true }
+    }
+}
+
 /// What to say about one of FiveM's settings that has no use here.
 fn note(name: &str) -> Option<String> {
     if let Some(n) = crate::limiters::note(name) {
@@ -374,6 +387,8 @@ pub struct Console<R: Runtime> {
     started: std::time::Instant,
     /// Files being run, outermost first, for loop checks.
     stack: Vec<PathBuf>,
+    /// Which of the server's web services run, for what is said about their settings.
+    pub web: Web,
     /// SixM v0.5: bans and the allowlist, shared with the server (`Server::set_access`).
     pub access: Shared,
     /// SixM v0.5: players online, by server ID. Kept by [`Console::joined`] and [`Console::left`].
@@ -401,6 +416,7 @@ impl<R: Runtime> Console<R> {
             base: base.into(),
             started: std::time::Instant::now(),
             stack: Vec::new(),
+            web: Web::default(),
             access: admin::Access::default().shared(),
             online: BTreeMap::new(),
             drops: Vec::new(),
@@ -533,6 +549,19 @@ impl<R: Runtime> Console<R> {
         out
     }
 
+    /// [`note`], and what the server's own settings leave without a use.
+    fn note(&self, name: &str) -> Option<String> {
+        let key = name.to_ascii_lowercase();
+        let off = if !self.web.assets && (key == "sv_requestparanoia" || key.starts_with("ratelimiter_http_")) {
+            "assets = false in sixm-server.toml turns the web port off"
+        } else if !self.web.info_pages && key.starts_with("ratelimiter_http_") {
+            "info_pages = false in sixm-server.toml turns the pages off"
+        } else {
+            return note(name);
+        };
+        note(name).or_else(|| Some(format!("Note: {name} does nothing here: {off}.")))
+    }
+
     /// Whether a line is `name value` for a convar that is there or one of FiveM's settings.
     pub fn sets_bare(&self, words: &[String]) -> bool {
         let [first, _, ..] = words else { return false };
@@ -636,7 +665,7 @@ impl<R: Runtime> Console<R> {
                         };
                         let mut out = self.set_convar(kind, how, name, value);
                         // Kept for scripts that read it, but an owner must not think that it works.
-                        out.extend(note(name).filter(|_| !matches!(src, Source::Script(_))));
+                        out.extend(self.note(name).filter(|_| !matches!(src, Source::Script(_))));
                         out
                     }
                     _ => vec![format!("Error: usage: {w} <name> <value> (quote a value with spaces: {w} sv_hostname \"My server\")")],
@@ -720,7 +749,7 @@ impl<R: Runtime> Console<R> {
                 }
                 Err(e) => vec![format!("Error: {e}")],
             },
-            _ if (bare || args.is_empty() && self.convars.get(&word).is_none()) && note(&word).is_some() => note(&word).into_iter().collect(),
+            _ if (bare || args.is_empty() && self.convars.get(&word).is_none()) && self.note(&word).is_some() => self.note(&word).into_iter().collect(),
             _ if bare => {
                 let [value] = args else {
                     return vec![format!("Error: usage: {first} <value> (quote a value with spaces: {first} \"My server\")")];
@@ -946,7 +975,12 @@ impl<R: Runtime> Console<R> {
         if is_command(word) || reserved(word) {
             return None;
         }
-        self.resources.as_ref()?.runtime().command(word)
+        let runtime = self.resources.as_ref()?.runtime();
+        // `name value` must set a convar that is kept to some resources, not hand its value to whoever took the name.
+        if runtime.convar_is_kept(word) {
+            return None;
+        }
+        runtime.command(word)
     }
 
     /// Commands registered by running resources, lowercase. A chat line starting with `/` and
