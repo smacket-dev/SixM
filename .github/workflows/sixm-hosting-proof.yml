@@ -58,8 +58,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-24.04, peer: Windows}
-          - {os: windows-latest, peer: Linux}
+          - {os: ubuntu-24.04}
+          - {os: windows-latest}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     defaults:
@@ -161,32 +161,9 @@ jobs:
           test/bot/revived-bot* --server $at:7777 --name visitor --seconds 5 > visitor.log || true
           docker logs clean 2>&1 | grep -E 'listening|join  |leave|error|failed' | sed -E 's/[0-9a-f]{40}/<hex>/g' || true
           docker rm -f clean >/dev/null; grep 'joined as' visitor.log; echo "PASS a player joined the server in an empty $image"
-      - name: Find this machine's public ports
-        id: find
-        if: ${{ !cancelled() }}
-        run: |
-          mkdir me
-          echo "SERVER_PORT=$(python test/udp_meet.py find --port 7777 --tries 20 --out me/server.txt | tr -d '\r')" | tee -a "$GITHUB_ENV"
-          echo "BOT_PORT=$(python test/udp_meet.py find --port 7001 --tries 20 --out me/bot.txt | tr -d '\r')" | tee -a "$GITHUB_ENV"
-          test -s me/server.txt; test -s me/bot.txt
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && steps.find.outcome == 'success' }}
-        with: {name: "ports-${{ runner.os }}", path: me, retention-days: 1}
-      - name: Join the other machine's server while its bot joins this one
-        if: ${{ !cancelled() && steps.find.outcome == 'success' }}
-        run: |
-          for i in $(seq 400); do gh run download $GITHUB_RUN_ID -n ports-${{ matrix.peer }} -D peer 2>/dev/null && break; sleep 3; done
-          python test/udp_meet.py join --port $BOT_PORT --peer peer/server.txt --listen 7800 --seconds 200 > way.log 2>&1 &
-          python test/udp_meet.py open --port $SERVER_PORT --peer peer/bot.txt
-          if [ $RUNNER_OS = Linux ]; then
-            (cd / && sudo -u sixm python3 /opt/sixm-test/Test-ReleaseHosting.py play --server /opt/sixm --bot /opt/sixm-test/bot/revived-bot --data /srv/sixm --work /srv/sixm-tests/work --port $SERVER_PORT --through 127.0.0.1:7800 --seconds 90)
-          else
-            python test/Test-ReleaseHosting.py play --server 'C:\SixM\program\server' --bot test/bot/revived-bot.exe --data 'C:\SixM\data' --work 'C:\SixM\tests' --port $SERVER_PORT --through 127.0.0.1:7800 --seconds 90
-          fi
-          wait; cat way.log
       - name: "Linux: public https in front of the server, and requests out"
         id: serve
-        if: ${{ !cancelled() && runner.os == 'Linux' && steps.find.outcome == 'success' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: |
           sudo apt-get install -y caddy >/dev/null; sudo systemctl stop caddy; caddy version
           curl -sSfL --retry 6 --retry-all-errors -o cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64; chmod +x cloudflared; ./cloudflared --version
@@ -203,14 +180,71 @@ jobs:
           for i in $(seq 300); do grep -qE 'delivered its webhook|Traceback' serve.log && break; sleep 3; done
           sleep 8; tail -5 serve.log; grep -q 'delivered its webhook' serve.log
       - name: "Windows: call the Linux server's public address from a script, and requests out"
-        if: ${{ !cancelled() && runner.os == 'Windows' && steps.find.outcome == 'success' }}
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: |
           for i in $(seq 300); do gh run download $GITHUB_RUN_ID -n url -D url 2>/dev/null && break; sleep 3; done
           python test/Test-PublicHttp.py call --server 'C:\SixM\program\server' --work http --url-file url/url.txt
 
+  # A Windows and a Linux machine play on each other's server. Neither accepts incoming traffic, and only some of these
+  # machines have a network that lets two of them meet (udp_meet.py), so several look and the first of each kind play.
+  meet:
+    needs: bot
+    if: github.event_name == 'push' || inputs.hosting
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+        number: [1, 2, 3, 4, 5]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      SHA: ${{ needs.bot.outputs.sha }}
+    steps:
+      - name: Get the archive, the bot and the test scripts, and set up a server
+        run: |
+          mkdir test ports && cd test
+          for f in Test-ReleaseHosting udp_meet; do curl -sSfO --retry 6 --retry-all-errors "$RAW/tools/sixm/$f.py"; done
+          if [ $RUNNER_OS = Windows ]; then
+            gh run download $RELEASE_RUN -n SixM-validation-$SHA -D zip; gh run download $RELEASE_RUN -n SixM-test-bot-$SHA -D bot
+          else
+            gh run download $RELEASE_RUN -n SixM-linux-$SHA -D zip; gh run download $GITHUB_RUN_ID -n bot-Linux -D bot; chmod +x bot/*
+          fi
+          python -c 'import glob, zipfile; zipfile.ZipFile(glob.glob("zip/*.zip")[0]).extractall("kit")'
+          mv kit/*/server server; chmod +x server/sixm-*
+          python Test-ReleaseHosting.py setup --server server --bot $(ls bot/revived-bot*) --data data --work work | tail -1
+      - name: Look for ports that can be reached
+        run: |
+          cd test
+          { python udp_meet.py find --port 7777 --out server.txt && python udp_meet.py find --port 7001 --out bot.txt && paste -d ' ' server.txt bot.txt; } > found.txt || : > found.txt
+          tail -c 200 found.txt | grep -oE '[0-9.]+:[0-9]+' | tr '\n' ' ' > "../ports/${{ runner.os }}-${{ matrix.number }}"
+      - uses: actions/upload-artifact@v4
+        with: {name: "ports-${{ runner.os }}-${{ matrix.number }}", path: ports, retention-days: 1}
+      - name: Play on the other machine's server while its bot plays on this one
+        run: |
+          cd test; me=${{ runner.os }}-${{ matrix.number }}
+          for i in $(seq 100); do
+            rm -rf all; gh run download $GITHUB_RUN_ID -p 'ports-*' -D all 2>/dev/null || true
+            [ "$(find all -type f 2>/dev/null | wc -l)" = 10 ] && break
+            python udp_meet.py find --port 7777 --out again.txt >/dev/null 2>&1 || true; python udp_meet.py find --port 7001 --out again.txt >/dev/null 2>&1 || true
+            sleep 5
+          done
+          first() { find all -type f -size +8c -name "$1-*" | sort | head -1; }
+          linux=$(first Linux); windows=$(first Windows)
+          echo "can be reached: $(find all -type f -size +8c -printf '%f ')"
+          test -n "$linux"; test -n "$windows"
+          case $me in $(basename $linux)) peer=$windows;; $(basename $windows)) peer=$linux;; *) echo "others play"; exit 0;; esac
+          read -r at bot < $peer || true; echo $at > peer-server.txt; echo $bot > peer-bot.txt
+          python udp_meet.py join --port 7001 --peer peer-server.txt --listen 7800 --seconds 200 > way.log 2>&1 &
+          python udp_meet.py open --port 7777 --peer peer-bot.txt
+          python Test-ReleaseHosting.py play --server server --bot $(ls bot/revived-bot*) --data data --work work --through 127.0.0.1:7800 --seconds 90
+          wait; cat way.log
+
   load:
     needs: bot
-    if: github.event_name == 'push' || inputs.load_minutes != '0'
+    if: github.event_name != 'push' && inputs.load_minutes != '0'
     strategy:
       fail-fast: false
       matrix:
