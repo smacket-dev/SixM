@@ -85,7 +85,7 @@ build, which doesn't exist yet. Repeating the workflow on that build covers the 
 | Gate | Shown here (repeatable) | Still missing |
 | --- | --- | --- |
 | 02 New owner deploys from the guide | The whole guide on clean Windows and Linux machines, and a join from another network | A person who hasn't done it before, a home router's port forwarding, and a game as the player |
-| 09 Owners install, manage and recover resources | Installing, breaking, repairing, restarting and restoring resources with their data from the dashboard | Rolling back a failed start: the old scripts are gone once new ones are in place |
+| 09 Owners install, manage and recover resources | Installing, breaking, repairing, restarting and restoring resources with their data from the dashboard | Bringing the working copy back after a failed restart, which has [its own test](2026-12-27-resource-restarts.md) but came after this build |
 | 13 Administrators within assigned permissions | A moderator's allowed and refused actions, bans, audit and revoking a session on the dashboard | The [in-game admin menu](../admin-menu.md), and more than one administrator at a time |
 | 15 Benchmarks and limits by test type | p95 and p99 tick time, CPU, memory and traffic for bots with churn, entities and restarting resources on both systems | Sessions with real players, reported on their own, and a supported limit chosen from them |
 | 19 Parity matrix reviewed | The hosting and HTTP rows | A dated review of every row against FiveM's current documentation |
