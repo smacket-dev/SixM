@@ -217,6 +217,8 @@ mod tests {
     /// Back on a server that restarted: its files are looked at now, and a loading screen isn't left waiting for them.
     #[test]
     fn a_return_looks_for_changed_files_at_once() {
+        // Scripts take ACTIVE and UI up, so their tests must not run now or find this test's files later.
+        let _one = crate::sixm::scripts::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let base = std::env::temp_dir().join(format!("sixm-assets-again-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let (root, id) = (base.join("resources"), revived_net::Identity::from_seed([1; 32]));
@@ -248,6 +250,8 @@ mod tests {
         check_again();
         soon("the changed files", || sets() == 2 && ready());
         stop.store(true, Ordering::Relaxed);
+        *ACTIVE.lock().unwrap() = None;
+        *UI.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(&base);
     }
 }

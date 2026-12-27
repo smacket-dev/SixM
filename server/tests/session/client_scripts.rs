@@ -82,7 +82,8 @@ pub(super) fn setup_as<T: AsRef<[u8]>>(files: &[(&str, T)], config: Config) -> S
     std::fs::write(only.join("fxmanifest.lua"), "fx_version 'cerulean'\ngame 'gta6'\nserver_script 's.lua'\n").unwrap();
     std::fs::write(only.join("s.lua"), "").unwrap();
     let root = dir.join("resources");
-    let m = Manager::new(&root, LuaRuntime::new(&root, Limits::default()));
+    // Other tests keep the machine busy, and these aren't about time budgets.
+    let m = Manager::new(&root, LuaRuntime::new(&root, Limits { call: std::time::Duration::from_secs(2), ..Limits::default() }));
     let mut console = Console::new(Perms::new(RolesConfig::default()), Some(m), dir);
     assert_eq!(console.run(Source::Console, "ensure demo"), ["started demo"]);
     assert_eq!(console.run(Source::Console, "ensure serveronly"), ["started serveronly"]);

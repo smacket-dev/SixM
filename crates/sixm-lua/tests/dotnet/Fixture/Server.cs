@@ -94,6 +94,9 @@ namespace Fixture
             deferrals.done();
         }
 
+        [Command("slow")]
+        private void Slow() { System.Threading.Thread.Sleep(1000); Debug.WriteLine("slow done"); }
+
         [Command("spin")]
         private void Spin(int src, List<object> args, string raw) { while (true) { } }
 
