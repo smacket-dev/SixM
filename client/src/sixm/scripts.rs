@@ -1252,6 +1252,53 @@ impl Scripts {
         self.rt.on_link_event(ev);
     }
 
+    /// SixM v0.4: the player left this server for good: its pages and files are nothing to the next one.
+    pub fn forget_server(&mut self) {
+        (self.set, self.ui) = (None, None);
+        (self.assets_seen, self.ui_seen) = (0, 0);
+        self.assets_for.clear();
+        self.rt.nui_snapshot(Default::default());
+    }
+
+    /// SixM v0.4: command lines the player bound to keys that went down since the last call.
+    pub fn take_bound(&mut self) -> Vec<String> {
+        self.rt.take_bound()
+    }
+
+    pub fn binds(&self) -> Vec<sixm_lua_client::Bind> {
+        self.rt.binds()
+    }
+
+    pub fn bind(&mut self, b: sixm_lua_client::Bind) -> Result<(), String> {
+        self.rt.bind(b)
+    }
+
+    pub fn unbind(&mut self, key: &Key) -> usize {
+        self.rt.unbind(key)
+    }
+
+    /// Commands of this server's scripts on `key`, for the player who binds it too.
+    pub fn mappings_of(&self, key: &Key) -> Vec<String> {
+        self.rt.key_mappings().into_iter().filter(|m| m.key.as_ref() == Some(key)).map(|m| m.command).collect()
+    }
+
+    /// Commands client scripts registered.
+    pub fn commands(&self) -> Vec<String> {
+        self.rt.commands()
+    }
+
+    /// The `profiler` command, for the player's own console only.
+    pub fn profiler(&mut self, args: &[String], dir: &std::path::Path) -> Result<Vec<String>, String> {
+        self.rt.engine().profiler_command(args, dir)
+    }
+
+    /// Time and memory of the client scripts running, by resource.
+    pub fn usage(&mut self) -> Vec<(String, sixm_lua_client::RuntimeUsage)> {
+        let names = self.rt.resources();
+        let engine = self.rt.engine();
+        names.into_iter().filter_map(|n| engine.runtime_usage(&n).map(|u| (n, u))).collect()
+    }
+
     /// SixM v0.2: what the states sent must say about our health and life (`None`: nothing yet).
     pub fn vitals(&self) -> Option<Vitals> {
         self.rt.vitals()

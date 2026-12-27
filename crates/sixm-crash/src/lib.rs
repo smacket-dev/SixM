@@ -226,6 +226,92 @@ pub fn redact_strict(text: &str) -> String {
     redact(&out)
 }
 
+/// Last parts of names whose value [`redact_shown`] and [`redact_typed`] hide (`rcon_password`, `api-token`).
+const SHOWN_SECRETS: &[&str] = &["password", "passwd", "pwd", "pass", "token", "secret", "apikey", "webhook", "authorization", "bearer", "cookie", "credential", "credentials"];
+
+/// Hides the values of secret-looking names in one line, and what follows `/webhooks/` in an address. With `spaced` the
+/// value may follow after nothing but a space, as in a typed command.
+fn hide_values(line: &str, spaced: bool) -> String {
+    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while !rest.is_empty() {
+        let n = rest.find(|c| !part(c)).unwrap_or(rest.len());
+        if n == 0 {
+            let c = rest.chars().next().expect("not empty");
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        let (name, after) = rest.split_at(n);
+        out.push_str(name);
+        rest = after;
+        let lower = name.to_ascii_lowercase();
+        if lower == "webhooks" && after.starts_with('/') {
+            out.push_str("/<hidden>");
+            rest = &after[after.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>')).unwrap_or(after.len())..];
+            continue;
+        }
+        if !(SHOWN_SECRETS.contains(&lower.rsplit(['_', '-']).next().unwrap_or_default()) || lower.ends_with("api_key")) {
+            continue;
+        }
+        let quoted = after.trim_start_matches(['"', '\'']);
+        let value = quoted.trim_start_matches([' ', '\t']);
+        let value = match value.strip_prefix(['=', ':']) {
+            Some(v) => v,
+            None if spaced && value.len() < quoted.len() => value,
+            // `Bearer abc`: a scheme, not a name.
+            None if lower == "bearer" && value.len() < quoted.len() => value,
+            None => continue,
+        };
+        // Headers carry theirs after a scheme word, and cookies are lists.
+        let whole = matches!(lower.as_str(), "authorization" | "cookie");
+        let start = value.trim_start_matches([' ', '\t']);
+        let quote = start.chars().next().filter(|c| matches!(c, '"' | '\'' | '`'));
+        let start = quote.map_or(start, |q| &start[q.len_utf8()..]);
+        let end = match quote {
+            Some(q) => start.find(q),
+            None if whole => None,
+            None => start.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | '}')),
+        }
+        .unwrap_or(start.len());
+        out.push_str(&after[..after.len() - start.len()]);
+        if end > 0 {
+            out.push_str("<hidden>");
+        }
+        rest = &start[end..];
+    }
+    out
+}
+
+/// `text` that scripts or a server wrote, as this PC's player may see it: without IP addresses, logins, webhooks, values
+/// of secret-looking settings and home folder names. Hex numbers and hashes stay, unlike in [`redact`].
+pub fn redact_shown(text: &str) -> String {
+    let s: Vec<String> = redact_homes(&redact_logins(text)).split('\n').map(|l| hide_values(l, false)).collect();
+    let s = s.join("\n");
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        if i == 0 || !is_word(b[i - 1]) {
+            if let Some((n, with)) = token(&s[i..]).filter(|(_, with)| *with == "<ip>") {
+                out.push_str(with);
+                i += n;
+                continue;
+            }
+        }
+        let c = s[i..].chars().next().expect("i is on a char boundary");
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// A command line the player typed, without the logins and secrets in it.
+pub fn redact_typed(line: &str) -> String {
+    hide_values(&redact_logins(line), true)
+}
+
 fn strict_line(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let b = line.as_bytes();
@@ -495,6 +581,28 @@ pub fn file_name(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_players_console_shows_no_secrets_or_addresses() {
+        for (text, want) in [
+            ("Bea (sixm:0a1b2c3d4e5f60718293a4b5) from 25.1.2.3:4000 at 0x7ff612345678", "Bea (sixm:0a1b2c3d4e5f60718293a4b5) from <ip> at 0x7ff612345678"),
+            ("peer [2001:db8::1]:7777 gone at 10:38:04", "peer <ip> gone at 10:38:04"),
+            ("{\"password\":\"a b\", \"n\": 3}", "{\"password\":\"<hidden>\", \"n\": 3}"),
+            ("rcon_password = hunter2; next", "rcon_password = <hidden>; next"),
+            ("Authorization: Bearer abc.def ghi", "Authorization: <hidden>"),
+            ("using Bearer abc.def now", "using Bearer <hidden> now"),
+            ("https://hooks.example.com/api/webhooks/123/abc-def done", "https://hooks.example.com/api/webhooks/<hidden> done"),
+            ("mysql://root:pw@db/x", "mysql://<hidden>@db/x"),
+            ("wrong password for Bea, key: F5", "wrong password for Bea, key: F5"),
+            ("naïve пароль ok", "naïve пароль ok"),
+        ] {
+            assert_eq!(redact_shown(text), want);
+        }
+        assert_eq!(redact_typed("set rcon_password hunter2 now"), "set rcon_password <hidden> now");
+        assert_eq!(redact_typed("login --token=abc 25.1.2.3"), "login --token=<hidden> 25.1.2.3");
+        assert_eq!(redact_typed("password \"two words\""), "password \"<hidden>\"");
+        assert_eq!(redact_typed("say hi"), "say hi");
+    }
 
     #[test]
     fn redacts_addresses_and_user_names() {

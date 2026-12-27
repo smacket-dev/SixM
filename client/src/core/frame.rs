@@ -32,6 +32,7 @@ pub static OTHER_THREAD_CALLS: AtomicU64 = AtomicU64::new(0);
 
 unsafe extern "C" fn look_entered(_: *mut Regs) {
     CALLS.fetch_add(1, Ordering::Relaxed);
+    crate::sixm::perf::frame(crate::sixm::perf::Source::Look); // SixM
     // SAFETY: plain call.
     let me = unsafe { GetCurrentThreadId() };
     if let Err(first) = THREAD.compare_exchange(0, me, Ordering::Relaxed, Ordering::Relaxed) {

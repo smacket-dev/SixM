@@ -10,7 +10,7 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -38,6 +38,47 @@ pub static COMING: AtomicBool = AtomicBool::new(false);
 /// The thread gave up for good.
 static OFF: AtomicBool = AtomicBool::new(false);
 
+/// Counts the servers [`start`] ran for: a thread whose number is no longer this one has nothing more to say.
+static RUN: Mutex<u64> = Mutex::new(0);
+/// The number of the newest set or page index.
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+/// SixM v0.4: the player left the server: its thread ends, and its files and pages are gone for the next one.
+pub fn stop() {
+    let mut run = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    *run += 1;
+    *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *UI.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    gave_up();
+    AGAIN.store(false, Ordering::SeqCst);
+}
+
+/// Whether the thread with this number still speaks for the server the player is on.
+fn current(run: u64) -> bool {
+    *RUN.lock().unwrap_or_else(|e| e.into_inner()) == run
+}
+
+/// Does `what` unless the player left the server of thread `run`. [`stop`] waits for it, so nothing old comes after.
+fn if_current(run: u64, what: impl FnOnce()) {
+    let now = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    if *now == run {
+        what();
+    }
+}
+
+/// Downloads that end once the player left: the cache is locked while one runs, and the next server needs it.
+struct WhileCurrent<'a>(&'a HttpFetch, u64);
+
+impl sixm_assets::Fetch for WhileCurrent<'_> {
+    fn manifest(&self) -> Result<Vec<u8>, SyncError> {
+        self.0.manifest()
+    }
+
+    fn blob(&self, digest: &sixm_assets::Digest, size: u64, from: u64, sink: &mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<u64, SyncError> {
+        self.0.blob(digest, size, from, &mut |bytes| if current(self.1) { sink(bytes) } else { Err(std::io::Error::other("the player left the server")) })
+    }
+}
+
 /// SixM: joined the server the thread runs for again; its files may have changed. Loading screens wait for the answer.
 pub fn check_again() {
     if OFF.load(Ordering::SeqCst) {
@@ -63,7 +104,7 @@ fn ready() {
     }
 }
 
-fn publish_ui(fetch: &HttpFetch, log: &impl Fn(String)) {
+fn publish_ui(run: u64, fetch: &HttpFetch, log: &impl Fn(String)) {
     let idx = match fetch.ui() {
         Ok(Some(i)) => i,
         Ok(None) => UiIndex::default(),
@@ -72,17 +113,18 @@ fn publish_ui(fetch: &HttpFetch, log: &impl Fn(String)) {
             return;
         }
     };
-    if let Ok(mut u) = UI.lock() {
-        if u.as_ref().is_some_and(|(_, old)| **old == idx) {
-            return;
+    if_current(run, || {
+        if let Ok(mut u) = UI.lock() {
+            if u.as_ref().is_some_and(|(_, old)| **old == idx) {
+                return;
+            }
+            let pages = idx.entries.len();
+            if pages > 0 {
+                log(format!("assets: the server has {pages} UI pages"));
+            }
+            *u = Some((NEXT.fetch_add(1, Ordering::Relaxed), Arc::new(idx)));
         }
-        let pages = idx.entries.len();
-        if pages > 0 {
-            log(format!("assets: the server has {pages} UI pages"));
-        }
-        let next = u.as_ref().map_or(1, |(n, _)| n + 1);
-        *u = Some((next, Arc::new(idx)));
-    }
+    });
 }
 
 /// Cache size from `SIXM_ASSET_CACHE_MIB`, or the default.
@@ -90,15 +132,18 @@ pub fn cache_limit() -> u64 {
     std::env::var("SIXM_ASSET_CACHE_MIB").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|&m| m > 0).unwrap_or(DEFAULT_CACHE_MIB) << 20
 }
 
-fn publish(set: ActiveSet) {
-    if let Ok(mut a) = ACTIVE.lock() {
-        let next = a.as_ref().map_or(1, |(n, _)| n + 1);
-        *a = Some((next, Arc::new(set)));
-    }
+fn publish(run: u64, set: ActiveSet) {
+    if_current(run, || {
+        if let Ok(mut a) = ACTIVE.lock() {
+            *a = Some((NEXT.fetch_add(1, Ordering::Relaxed), Arc::new(set)));
+        }
+    });
 }
 
 /// Starts the download thread for `server`, once it proved `key`: only lists and pages signed with that count. Logs with `log`; stops when `stop` is set.
 pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBool>, log: impl Fn(String) + Send + 'static) {
+    self::stop();
+    let run = *RUN.lock().unwrap_or_else(|e| e.into_inner());
     // A new session: the last server's pages and readiness don't carry over.
     READY.store(false, Ordering::Relaxed);
     OFF.store(false, Ordering::Relaxed);
@@ -114,7 +159,7 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
             Ok(c) => c,
             Err(e) => {
                 log(format!("assets: off: can't use {}: {e}", dir.display()));
-                return gave_up();
+                return if_current(run, gave_up);
             }
         };
         let fetch = HttpFetch::signed_by(server, key);
@@ -123,25 +168,27 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
         // A set kept from an earlier session is usable before the first sync finishes, if it came from this same server.
         if let Err(e) = cache.only_from(&slot, &key) {
             log(format!("assets: off: can't use {}: {e}", dir.display()));
-            return gave_up();
+            return if_current(run, gave_up);
         }
         if let Some(set) = cache.active(&slot) {
             log(format!("assets: {} kept files from the last session (manifest {})", set.manifest.files.len(), &sixm_assets::hex(&set.id)[..12]));
-            publish(set);
+            publish(run, set);
         }
-        publish_ui(&fetch, &log);
+        publish_ui(run, &fetch, &log);
         let mut quiet_until_change = false;
         let mut addons_known = false; // the server has said what it sends
-        while !stop.load(Ordering::Relaxed) {
+        while !stop.load(Ordering::Relaxed) && current(run) {
             if AGAIN.swap(false, Ordering::Relaxed) {
                 quiet_until_change = false; // the outage's failures don't count: this answer sets READY again
             }
             let mut last_note = Instant::now();
             let mut progress = |p: &sixm_assets::Progress| {
                 if p.total_bytes > 0 {
-                    if let Ok(mut g) = PROGRESS.lock() {
-                        *g = Some(p.done_bytes as f64 / p.total_bytes as f64);
-                    }
+                    if_current(run, || {
+                        if let Ok(mut g) = PROGRESS.lock() {
+                            *g = Some(p.done_bytes as f64 / p.total_bytes as f64);
+                        }
+                    });
                 }
                 if last_note.elapsed() >= Duration::from_secs(1) {
                     last_note = Instant::now();
@@ -155,15 +202,18 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
                     ));
                 }
             };
-            let synced = cache.sync(&fetch, &slot, &SyncOptions::default(), &mut progress);
+            let synced = cache.sync(&WhileCurrent(&fetch, run), &slot, &SyncOptions::default(), &mut progress);
             if matches!(synced, Err(SyncError::NoAssets)) {
                 addons.set(&Default::default());
                 addons_known = true;
             }
+            if !current(run) {
+                return;
+            }
             match synced {
                 Ok(r) if r.activated => {
                     quiet_until_change = false;
-                    publish_ui(&fetch, &log);
+                    publish_ui(run, &fetch, &log);
                     log(format!(
                         "assets: ready: {} files, {} from the cache, {:.1} MiB downloaded ({:.1} MiB resumed), {} repaired, manifest {}",
                         r.files,
@@ -179,27 +229,27 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
                     if let Some(set) = cache.active(&slot) {
                         addons.set(&set.manifest);
                         addons_known = true;
-                        publish(set);
+                        publish(run, set);
                     }
-                    ready();
+                    if_current(run, ready);
                 }
                 Ok(_) => {
                     if let (false, Some(set)) = (addons_known, cache.active(&slot)) {
                         addons.set(&set.manifest);
                     }
                     addons_known = true;
-                    publish_ui(&fetch, &log);
-                    ready();
+                    publish_ui(run, &fetch, &log);
+                    if_current(run, ready);
                 }
                 Err(SyncError::NoAssets) | Err(SyncError::Network(_)) if !quiet_until_change => {
-                    ready();
+                    if_current(run, ready);
                     quiet_until_change = true;
                     log(format!("assets: none from {server} (an older server or assets off); trying again every {} s", POLL.as_secs()));
                 }
                 Err(SyncError::NoAssets) | Err(SyncError::Network(_)) => {}
                 Err(e) => {
                     quiet_until_change = false;
-                    ready();
+                    if_current(run, ready);
                     log(format!("assets: sync failed, the files from before stay in use: {e}"));
                 }
             }
@@ -210,7 +260,7 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
                 }
             }
             let until = Instant::now() + POLL;
-            while Instant::now() < until && !stop.load(Ordering::Relaxed) && !AGAIN.load(Ordering::Relaxed) {
+            while Instant::now() < until && !stop.load(Ordering::Relaxed) && !AGAIN.load(Ordering::Relaxed) && current(run) {
                 std::thread::sleep(Duration::from_millis(250));
             }
         }
@@ -250,6 +300,7 @@ mod tests {
             server.publish(sixm_assets::build(&root, &found.resources.iter().collect::<Vec<_>>(), &Default::default(), &mut Default::default()).0);
         };
         let sets = || ACTIVE.lock().unwrap().as_ref().map_or(0, |(n, _)| *n);
+        let before = NEXT.load(Ordering::Relaxed);
         let ready = || READY.load(Ordering::Relaxed);
 
         // Nobody serves files yet: tried once, then quiet until the next look.
@@ -266,13 +317,18 @@ mod tests {
         server.sign_with(Box::new(move |nonce, digest| id.sign_assets(nonce, digest)));
         publish(&server, "1");
         check_again();
-        soon("the files", || sets() == 1 && ready());
+        soon("the files", || sets() >= before && ready());
+        let first = sets();
         publish(&server, "22");
         check_again();
-        soon("the changed files", || sets() == 2 && ready());
+        soon("the changed files", || sets() > first && ready());
+        // The player leaves: nothing of this server is left, also not from a look that was still going on.
+        check_again();
+        super::stop();
+        assert!(ACTIVE.lock().unwrap().is_none() && UI.lock().unwrap().is_none() && ready() && !COMING.load(Ordering::Relaxed));
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(ACTIVE.lock().unwrap().is_none() && UI.lock().unwrap().is_none());
         stop.store(true, Ordering::Relaxed);
-        *ACTIVE.lock().unwrap() = None;
-        *UI.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(&base);
     }
 }

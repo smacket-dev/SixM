@@ -19,6 +19,8 @@ pub mod nui; // v0.5: browser UI (WebView2)
 pub mod streaming;
 #[cfg(windows)]
 pub mod capture; // v0.6: screenshots a server operator asked for
+pub mod console; // v0.4: the player's console: typed commands, binds
+pub mod perf; // v0.4: resmon, netgraph and frame time figures
 pub mod crash; // v0.6: local crash reports, sent only with consent
 pub mod uploads; // v0.6: screenshots and crash reports to the server's asset port
 pub mod voice; // v0.3: proximity voice (protocol 9)
