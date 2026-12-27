@@ -262,6 +262,12 @@ impl Disk {
         sh.disk.allowed(&self.res, &mount.name, access)?;
         sh.disk.unprotected(&mount, &rel)?;
         let folder = Folder::open(&mount.real)?;
+        // C# runs outside the sandbox with all the rights of the server, so a script may not write some and have it
+        // started. The real name too: on Windows a file has a short one besides.
+        let library = |name: &str| name.to_ascii_lowercase().ends_with(".dll");
+        if access == FileAccess::Write && (library(&rel) || folder.real(&rel).is_ok_and(|r| library(&r))) {
+            return Err(FsError::denied().because("scripts can't make or change .dll files"));
+        }
         Ok((desk, Place { mount, folder, rel }))
     }
 

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Server scripts have files and Node.js modules. No protocol change. Not verified in game.
+  - Lua's `io` and the rest of `os` in the resource's own folder, with FiveM's `io.readdir` and clocks, and `GetResourcePath`
+    (docs/sixm/files.md). `add_filesystem_permission` opens one resource's folder to another. Everything else stays closed.
+  - Server JavaScript has `require`, for its own files, JSON and packages in `node_modules`, and SixM's versions of `fs`, `path`, `events`,
+    `crypto`, `http` and others (docs/sixm/nodejs.md). axios, node-fetch, lodash, winston and 37 more npm packages ran.
+    Programs, sockets, native add-ons and ES modules don't work and say so.
+  - **Changed:** `LoadResourceFile` and `SaveResourceFile` share the new limits on speed and growth, and scripts can't save `.dll` files.
+  - **Changed:** a Buffer or `Uint8Array` passed from JavaScript to another resource arrives as a string of bytes, not as a table.
+  - **Fixed:** the log no longer calls a promise's failure unhandled when the script handles it in the same step.
 - **Protocol 35.** Players, server and bots need the same version.
 - Scripts can dress players (docs/sixm/clothing.md). `SixM.SetPlayerOutfit` on the server puts GTA VI clothing items on a player:
   everyone sees them, late joiners too, and they come back after a respawn or a model change. Client scripts read, change and undo

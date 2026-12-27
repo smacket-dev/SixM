@@ -559,3 +559,38 @@ fn http_refuses_private_addresses_by_default() {
         });
     "#);
 }
+
+/// `declare module 'x' { ... }` blocks of the typings, by name.
+fn typed_modules() -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../sixm-js/types/node.d.ts")).unwrap();
+    text.split("\ndeclare module '").skip(1).map(|b| {
+        let (name, rest) = b.split_once('\'').unwrap();
+        (name.to_string(), rest.split("\n}").next().unwrap().to_string())
+    }).collect()
+}
+
+#[test]
+fn the_typings_declare_what_the_modules_offer() {
+    let out = run(&[("main.js", "for (const m of require('module').builtinModules) console.log(m, typeof require(m) === 'function' ? 'default' : '', ...Object.keys(require(m)));")]);
+    assert!(out.len() > 30, "{out:?}");
+    let typed = typed_modules();
+    let mut missing = Vec::new();
+    for line in &out {
+        let mut words = line.split_whitespace();
+        let module = words.next().unwrap();
+        // Only refusals: better an error from the compiler.
+        if ["dgram", "dns", "dns/promises", "http2", "tls", "zlib"].contains(&module) {
+            continue;
+        }
+        let Some((_, body)) = typed.iter().find(|(n, _)| n == module) else {
+            missing.push(module.to_string());
+            continue;
+        };
+        // With what it takes from another (`export * from 'x'`, `import m = require('x')`).
+        let from: Vec<&str> = typed.iter().filter(|(n, _)| body.contains(&format!("export * from '{n}'")) || body.contains(&format!("import m = require('{n}')"))).map(|(_, b)| b.as_str()).collect();
+        let body = format!("{body} {}", from.join(" "));
+        let known: std::collections::HashSet<&str> = body.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$').collect();
+        missing.extend(words.filter(|w| *w != "default" && !known.contains(w)).map(|w| format!("{module}.{w}")));
+    }
+    assert!(missing.is_empty(), "add these to crates/sixm-js/types/node.d.ts: {missing:?}");
+}

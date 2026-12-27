@@ -33,6 +33,8 @@ declare function SetMapName(mapName: string): void;
 /** As the console's `start` and `stop`. False if there is no such resource. */
 declare function StartResource(resourceName: string): boolean;
 declare function StopResource(resourceName: string): boolean;
+/** The full path of a resource's folder, for `io` and `fs` (docs/sixm/files.md). Null if there is no such resource. */
+declare function GetResourcePath(resourceName: string): string | null;
 
 // Players.
 /** Connected players' server IDs, as strings. */

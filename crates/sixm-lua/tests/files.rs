@@ -414,3 +414,23 @@ fn javascript_scripts_reach_resource_files_too() {
     assert_eq!(std::fs::read_to_string(d.join("out.txt")).unwrap(), "written");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn scripts_cannot_write_programs_the_server_would_run() {
+    let (base, mut m) = setup(&["a"]);
+    std::fs::write(base.join("resources/a/Lib.net.dll"), "theirs").unwrap();
+    let out = eval(
+        &mut m,
+        "a",
+        r#"
+        local function code(ok, why, n) return ok and 'ESCAPED' or n end
+        print(code(io.open('Lib.net.dll', 'a')), code(io.open('new.NET.DLL', 'w')), io.open('Lib.net.dll'):read('a'))
+        io.open('x', 'w'):close()
+        print(code(os.rename('x', 'x.net.dll')), code(os.rename('x', 'data/y.dll')))
+        print(SaveResourceFile('a', 'z.net.dll', 'MZ', -1))
+        "#,
+    );
+    assert_eq!(out[..2], ["13\t13\ttheirs", "13\t13"], "{out:?}");
+    assert_eq!(out.last().unwrap(), "false");
+    assert!(!base.join("resources/a/z.net.dll").exists());
+}

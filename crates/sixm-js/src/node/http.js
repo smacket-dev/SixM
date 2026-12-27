@@ -161,4 +161,5 @@ const make = (secure) => {
     return { request, get, Agent, globalAgent: new Agent(), createServer: noServer, Server: noServer };
 };
 module.exports = { ...make(false), STATUS_CODES, METHODS, ClientRequest, IncomingMessage, maxHeaderSize: 16384 };
-module.exports.https = make(true);
+// For the module `https` (loader.js).
+Object.defineProperty(module.exports, 'https', { value: make(true) });
