@@ -22,6 +22,7 @@ use revived_net::proto::netevent::{split, unpack_event, Arg, FUNC_CALL_EVENT, FU
 use sixm_lua::LatentProgress;
 
 use crate::combat::Bucket;
+use crate::limiters::Limits;
 use crate::Server;
 
 /// Script events a player may send: this many a second on average...
@@ -153,7 +154,7 @@ impl Inbound {
     }
 
     /// One chunk. Returns the whole event once it's in; counts what it drops in `stats`.
-    fn push(&mut self, head: ChunkHead, data: Vec<u8>, now_us: u64, stats: &mut ScriptEventStats) -> Option<(String, Vec<u8>)> {
+    fn push(&mut self, head: ChunkHead, data: Vec<u8>, now_us: u64, limits: &Limits, stats: &mut ScriptEventStats) -> Option<(String, Vec<u8>)> {
         let answer = matches!(&head, ChunkHead::First { name, .. } if name == FUNC_REPLY_EVENT) && self.answers > 0;
         if answer {
             self.skipping = false;
@@ -162,7 +163,7 @@ impl Inbound {
             self.skipping = false;
             // The whole event's bytes are charged up front, so a big event is refused before it is buffered.
             let cost = (*total as usize).max(1) as f64;
-            if !self.events.take(now_us, EVENT_RATE, EVENT_BURST) || !self.bytes.take_n(now_us, BYTE_RATE, BYTE_BURST, cost) {
+            if !self.events.take(now_us, limits.net_event.rate, limits.net_event.burst) || !self.bytes.take_n(now_us, limits.net_event_size.rate, limits.net_event_size.burst, cost) {
                 self.rx.reset();
                 self.skipping = true;
                 stats.rate_dropped += 1;
@@ -181,7 +182,8 @@ impl Inbound {
 impl Server {
     /// A chunk of a script event from player `id` (handle_local).
     pub(crate) fn script_chunk(&mut self, id: u8, head: ChunkHead, data: Vec<u8>, now_us: u64) {
-        self.script_in(id, now_us, |rx, stats| rx.push(head, data, now_us, stats));
+        let limits = self.limits.clone();
+        self.script_in(id, now_us, |rx, stats| rx.push(head, data, now_us, &limits, stats));
     }
 
     /// SixM v0.4 (protocol 21): a part of a latent event from player `id` (handle_local).
@@ -195,7 +197,7 @@ impl Server {
         let whole = push(&mut p.script_in, &mut self.script_stats);
         // SixM v0.8: floods and nonsense chunks are evidence (anticheat.rs).
         if self.script_stats.rate_dropped > dropped {
-            self.flag(id, crate::anticheat::Check::Events, format!("network events over budget ({EVENT_RATE}/s, {} KiB/s, latent {} KiB/s)", BYTE_RATE / 1024.0, LATENT_BYTE_RATE / 1024.0), now_us);
+            self.flag(id, crate::anticheat::Check::Events, format!("network events over budget ({}/s, {} KiB/s, latent {} KiB/s)", self.limits.net_event.rate, self.limits.net_event_size.rate / 1024.0, LATENT_BYTE_RATE / 1024.0), now_us);
         } else if self.script_stats.broken > broken {
             self.flag(id, crate::anticheat::Check::Events, "sent network event chunks that don't fit together".into(), now_us);
         }
@@ -413,7 +415,7 @@ mod tests {
     fn latent_starts_leave_the_ordinary_event_budget_alone() {
         let (mut rx, mut stats) = (Inbound::default(), ScriptEventStats::default());
         for id in 0..EVENT_BURST as u32 {
-            rx.push(ChunkHead::First { name: "x".into(), total: 1 }, vec![1], 1, &mut stats);
+            rx.push(ChunkHead::First { name: "x".into(), total: 1 }, vec![1], 1, &Limits::default(), &mut stats);
             rx.push_latent(id, first(1), b"a", 1, &mut stats);
         }
         assert_eq!(stats.rate_dropped, 0);

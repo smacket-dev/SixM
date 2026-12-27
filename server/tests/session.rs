@@ -1283,6 +1283,8 @@ fn ambient_combat_and_wanted_are_rate_limited() {
 // SixM: exercise the scoped relay over the same encoded wire as upstream sessions.
 #[path = "session/scoped.rs"]
 mod scoped;
+#[path = "session/server_info.rs"]
+mod server_info; // SixM: /info.json, /players.json and /dynamic.json
 #[path = "session/scope_events.rs"]
 mod scope_events; // SixM: playerEnteredScope and playerLeftScope
 

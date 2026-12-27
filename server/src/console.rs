@@ -116,7 +116,7 @@ const SETTINGS: &[(&str, Option<&str>)] = &[
     ("sv_endpoints", Some(NOT_YET)),
     ("sv_filterrequestcontrol", Some(NOT_YET)),
     ("sv_proxyipranges", Some(NOT_YET)),
-    ("sv_requestparanoia", Some(NOT_YET)),
+    ("sv_requestparanoia", None),
     ("sv_synctickrate", Some(NOT_YET)),
 ];
 const VOICE_NOTE: &str = "SixM's server always carries voice itself";
@@ -131,18 +131,22 @@ fn setting(word: &str) -> Option<&'static (&'static str, Option<&'static str>)> 
 
 /// What to say about one of FiveM's settings that has no use here.
 fn note(name: &str) -> Option<String> {
+    if let Some(n) = crate::limiters::note(name) {
+        return Some(n);
+    }
     let (_, note) = setting(&name.to_ascii_lowercase())?;
     note.map(|n| format!("Note: {name} does nothing here: {n}."))
 }
 
 /// A name no script command takes: the operator's `rcon_password ...` line must never reach a script.
 fn reserved(word: &str) -> bool {
-    setting(word).is_some() || crate::convar::is_secret(word) || word.starts_with("sixm_")
+    is_setting(word) || crate::convar::is_secret(word) || word.starts_with("sixm_")
 }
 
 /// Whether server.cfg may set `word` without `set` before it is set at all.
 pub fn is_setting(word: &str) -> bool {
-    setting(&word.to_ascii_lowercase()).is_some()
+    let word = word.to_ascii_lowercase();
+    setting(&word).is_some() || crate::limiters::is_limiter(&word)
 }
 
 const RESOURCES_OFF: &str = "Error: resources are off; set resources = \"FOLDER\" in sixm-server.toml";

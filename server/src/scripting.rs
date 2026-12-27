@@ -89,6 +89,8 @@ pub struct Scripting {
     ace_key: Option<(u64, Vec<(u8, String)>)>,
     /// SixM v0.4: the convars' revision the server was last given.
     convars_at: u64,
+    /// SixM: when the public pages were last written (info_pages.rs).
+    pages_at: Option<u64>,
 }
 
 /// SixM v0.6: scripts' copy of the access list and each player's principals.
@@ -135,7 +137,7 @@ impl Scripting {
         });
         // SixM v0.2 (protocol 7): hits, explosions and projectiles wait for the scripts' verdict (one pass).
         server.set_script_gate(true);
-        Self { changes: rx, unregistered_events: 0, malformed_events: 0, client_sig: Vec::new(), client_files: BTreeMap::new(), world: Default::default(), now_us: 0, deferrals: false, http: None, assets: None, audit: None, captures: Default::default(), ace_key: None, convars_at: 0 }
+        Self { changes: rx, unregistered_events: 0, malformed_events: 0, client_sig: Vec::new(), client_files: BTreeMap::new(), world: Default::default(), now_us: 0, deferrals: false, http: None, assets: None, audit: None, captures: Default::default(), ace_key: None, convars_at: 0, pages_at: None }
     }
 
     /// SixM v0.4: passes requests from `rx` to resources' `SetHttpHandler` handlers on every pump.
@@ -221,6 +223,14 @@ impl Scripting {
     pub fn pump(&mut self, console: &mut Console<LuaRuntime>, server: &mut Server, now_ms: Option<u64>) -> Vec<String> {
         let mut out = Vec::new();
         self.sync_convars(console, server);
+        // SixM: /info.json, /players.json and /dynamic.json (info_pages.rs).
+        if let (Some(a), Some(now)) = (&self.assets, now_ms) {
+            let now_us = now.saturating_mul(1000);
+            if self.pages_at.is_none_or(|t| now_us.saturating_sub(t) >= crate::info_pages::EVERY_US) {
+                self.pages_at = Some(now_us);
+                a.pages().set(crate::info_pages::content(server, console, now_us));
+            }
+        }
         server.set_scope_events(console.resources.as_ref().is_some_and(|m| SCOPE_EVENTS.iter().any(|e| m.runtime().has_handler(e))));
         // SixM v0.3 (protocol 9): server scripts' voice natives reach the server's channels.
         if let Some(m) = &mut console.resources {
@@ -691,6 +701,7 @@ impl Scripting {
         if vars.revision() != self.convars_at {
             self.convars_at = vars.revision();
             server.set_client_convars(vars.replicated().map(|c| (c.name.as_str(), c.value.as_str())), self.now_us);
+            server.set_limits(crate::limiters::Limits::of(vars));
             server.set_info_vars(vars.server_info().map(|c| (c.name.clone(), c.value.clone())).collect());
         }
     }

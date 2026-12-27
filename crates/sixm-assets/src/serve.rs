@@ -10,6 +10,7 @@
 //!   changed on disk since it was listed (the server logs that the resource needs a restart).
 //!
 //! - SixM v0.5: `GET /sixm/assets/v1/ui`: the [`UiIndex`](crate::UiIndex) of the running resources' pages.
+//! - `GET /info.json`, `/players.json` and `/dynamic.json`: the server's public pages ([`crate::pages`]).
 //! - SixM v0.6: `POST /sixm/upload/v1/<token>`: a player's upload for a one-time ticket ([`crate::upload`]).
 //!
 //! Limits: at most `max_connections` at once and `per_address` from one address (more get 503 with
@@ -25,6 +26,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::build::Published;
+use crate::pages::Answer;
 use crate::http::{parse_range, read_head, Head, KEY_HEADER, SIGNATURE_HEADER};
 use crate::{from_hex, hex, BLOB_PREFIX, MANIFEST_PATH};
 
@@ -64,6 +66,8 @@ pub struct AssetServer {
     /// SixM v0.6: tickets and bodies of players' uploads.
     pub uploads: Arc<crate::upload::Uploads>,
     signer: Arc<OnceLock<crate::Signer>>,
+    /// SixM: `/info.json` and the others.
+    pub pages: Arc<crate::pages::Pages>,
     stop: Arc<AtomicBool>,
 }
 
@@ -109,9 +113,10 @@ fn serve_inner(
     let stop = Arc::new(AtomicBool::new(false));
     let uploads = Arc::new(crate::upload::Uploads::default());
     let signer = Arc::new(OnceLock::new());
-    let (c, s, st, up, sg) = (current.clone(), stats.clone(), stop.clone(), uploads.clone(), signer.clone());
-    std::thread::Builder::new().name("sixm-assets".into()).spawn(move || accept_loop(listener, c, s, st, up, sg, cfg, #[cfg(test)] admitted_signal))?;
-    Ok(AssetServer { current, stats, addr, uploads, signer, stop })
+    let pages = Arc::new(crate::pages::Pages::default());
+    let (c, s, st, up, sg, pg) = (current.clone(), stats.clone(), stop.clone(), uploads.clone(), signer.clone(), pages.clone());
+    std::thread::Builder::new().name("sixm-assets".into()).spawn(move || accept_loop(listener, c, s, st, up, sg, pg, cfg, #[cfg(test)] admitted_signal))?;
+    Ok(AssetServer { current, stats, addr, uploads, signer, pages, stop })
 }
 
 struct Slots {
@@ -142,6 +147,7 @@ fn accept_loop(
     stop: Arc<AtomicBool>,
     uploads: Arc<crate::upload::Uploads>,
     signer: Arc<OnceLock<crate::Signer>>,
+    pages: Arc<crate::pages::Pages>,
     cfg: ServeConfig,
     #[cfg(test)] admitted_signal: Option<std::sync::mpsc::Sender<SocketAddr>>,
 ) {
@@ -152,6 +158,9 @@ fn accept_loop(
         }
         let Ok(mut s) = conn else { continue };
         let Ok(peer) = s.peer_addr() else { continue };
+        if pages.blocked(peer.ip(), Instant::now()) {
+            continue; // closes it
+        }
         let _ = s.set_read_timeout(Some(cfg.timeout));
         let _ = s.set_write_timeout(Some(cfg.timeout));
         let ip = peer.ip();
@@ -186,10 +195,11 @@ fn accept_loop(
             }
             continue;
         }
+        let pg = pages.clone();
         let (set, st, sl, up, sg) = (current.read().unwrap_or_else(|e| e.into_inner()).clone(), stats.clone(), slots.clone(), uploads.clone(), signer.clone());
         let spawned = std::thread::Builder::new().name("sixm-asset-conn".into()).spawn(move || {
             let _slot = Slot(&sl, ip);
-            let _ = handle(&mut s, ip, &set, &st, &up, sg.get(), &cfg);
+            let _ = handle(&mut s, ip, &set, &st, &up, sg.get(), &pg, &cfg);
         });
         #[cfg(test)]
         if spawned.is_ok() {
@@ -209,13 +219,27 @@ fn reply(s: &mut TcpStream, status: &str, extra: &str, body: &[u8]) -> io::Resul
     s.write_all(body)
 }
 
-fn handle(s: &mut TcpStream, peer: IpAddr, p: &Published, stats: &ServeStats, uploads: &crate::upload::Uploads, signer: Option<&crate::Signer>, cfg: &ServeConfig) -> io::Result<()> {
+fn handle(s: &mut TcpStream, peer: IpAddr, p: &Published, stats: &ServeStats, uploads: &crate::upload::Uploads, signer: Option<&crate::Signer>, pages: &crate::pages::Pages, cfg: &ServeConfig) -> io::Result<()> {
     let Some(raw) = read_head(s)? else { return Ok(()) };
     stats.requests.fetch_add(1, Ordering::Relaxed);
     let Some(head) = Head::parse(&raw).filter(|h| h.first.len() == 3 && h.first[2].starts_with("HTTP/1.")) else {
         stats.bad_requests.fetch_add(1, Ordering::Relaxed);
         return reply(s, "400 Bad Request", "", b"");
     };
+    // SixM: `sv_requestParanoia` looks at every request, so this comes first.
+    if let Some(answer) = pages.answer(peer, if head.first[0] == "GET" { &head.first[1] } else { "" }, &head, Instant::now()) {
+        const JSON: &str = "Content-Type: application/json; charset=utf-8\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\n";
+        const TEXT: &str = "Content-Type: text/plain; charset=utf-8\r\n";
+        return match answer {
+            Answer::Body(body) => {
+                stats.bytes_sent.fetch_add(body.len() as u64, Ordering::Relaxed);
+                reply(s, "200 OK", JSON, body.as_bytes())
+            }
+            Answer::TooMany => reply(s, "429 Too Many Requests", &format!("Retry-After: 1\r\n{TEXT}"), b"Too many requests.\n"),
+            Answer::Nope => reply(s, "403 Forbidden", TEXT, b"Nope."),
+            Answer::Close => Ok(()),
+        };
+    }
     // SixM v0.6: players' uploads for one-time tickets.
     if head.first[0] == "POST" && head.first[1].starts_with(crate::upload::UPLOAD_PREFIX) {
         let status = uploads.receive(peer, &head.first[1], &head, s);

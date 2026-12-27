@@ -667,6 +667,7 @@ fn main() -> ExitCode {
             },
         )
     });
+    let info_pages = cfg.info_pages;
     let assets_bind = sock.local_addr().ok();
     // SixM v0.8: cheat detection (docs/sixm/anticheat.md).
     log(format!("anticheat: {}", cfg.anticheat.summary()));
@@ -700,11 +701,16 @@ fn main() -> ExitCode {
         log(format!("http: scripts' PerformHttpRequest: {}", sixm_lua::describe_http_policy(&m.runtime().http_policy())));
     }
     match (assets_cfg, assets_bind) {
-        (None, _) => log("assets: off (assets = false): resources' files and stream/ folders are not sent to players".into()),
+        (None, _) => log(format!("assets: off (assets = false): resources' files and stream/ folders are not sent to players{}", if info_pages { ", and /info.json, /players.json and /dynamic.json are not served" } else { "" })),
         (Some(_), None) => log("assets: off: can't tell the game socket's address".into()),
         (Some((serve, limits)), Some(at)) => match revived_server::assets::Assets::start(at, serve, limits) {
             Ok(a) => {
                 log(format!("assets: serving resources' files on tcp {} (http)", a.addr()));
+                log(if info_pages {
+                    format!("info pages: /info.json, /players.json and /dynamic.json for anyone who asks on tcp {} (http)", a.addr())
+                } else {
+                    "info pages: off (info_pages = false)".into()
+                });
                 // SixM v0.5: players' launchers remember this key, so nobody else can swap add-ons (docs/sixm/addons.md).
                 // Without resources too: the game refuses an unsigned list even when it is empty.
                 log(format!("assets: signed; server key {}", a.sign_with(server_id.clone())));
@@ -791,6 +797,7 @@ fn main() -> ExitCode {
                 failed.into_iter().for_each(&log);
             };
             let vars = &console.convars;
+            rcon.limit = Some(revived_server::limiters::rate(vars, "rcon"));
             let said = match rcon.request(&datagram, ip, vars.value(PASSWORD).unwrap_or_default(), vars.value(ALLOWED).unwrap_or_default(), now_us()) {
                 Request::Silent => continue,
                 Request::Refused(why) => vec![why.to_string()],
