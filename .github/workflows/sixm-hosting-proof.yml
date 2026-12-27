@@ -26,7 +26,7 @@ permissions:
 env:
   GH_TOKEN: ${{ github.token }}
   GH_REPO: ${{ github.repository }}
-  RELEASE_RUN: ${{ inputs.release_run || '52045533969' }}
+  RELEASE_RUN: ${{ inputs.release_run || '52072261605' }}
   RAW: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}
 jobs:
   bot:
@@ -249,7 +249,7 @@ jobs:
 
   load:
     needs: bot
-    if: github.event_name != 'push' && inputs.load_minutes != '0'
+    if: github.event_name == 'push' || inputs.load_minutes != '0'
     strategy:
       fail-fast: false
       matrix:
