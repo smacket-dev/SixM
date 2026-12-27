@@ -11,7 +11,7 @@ pub const HANDWRITTEN: &[&str] = &[
     "TriggerEvent", "RegisterNetEvent", "RegisterServerEvent", "AddEventHandler", "RemoveEventHandler",
     "Wait", "Delay", "Player", "Entity",
     // Handwritten in API.cs: they take C# delegates or return handles C# owns.
-    "RegisterCommand", "AddStateBagChangeHandler", "RemoveStateBagChangeHandler", "AddConvarChangeListener",
+    "RegisterCommand", "UnregisterCommand", "AddStateBagChangeHandler", "RemoveStateBagChangeHandler", "AddConvarChangeListener",
     "RemoveConvarChangeListener", "PerformHttpRequest",
     "PerformHttpRequestAwait", "SetHttpHandler", "TriggerClientEvent", "TriggerLatentClientEvent",
     // JavaScript-only wrappers over generic natives.

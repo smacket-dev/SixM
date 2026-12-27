@@ -10,14 +10,15 @@ use sixm_lua_client::{ClientScripts, Limits};
 
 const MANIFEST: &str = "fx_version 'cerulean'\ngame 'gta6'\nclient_script 'client.lua'\nserver_script 'server.lua'\n";
 
+/// In these scripts a rate of 0 stands for full speed (a rate no connection reaches), which 0 itself no longer means.
 const SERVER: &str = r#"
-local last
+local FULL, last = 1000000000
 AddEventHandler('t:send', function(target, bytes, bps)
-    last = TriggerLatentClientEvent('t:big', target, bps, bytes, string.rep('s', bytes))
+    last = TriggerLatentClientEvent('t:big', target, bps == 0 and FULL or bps, bytes, string.rep('s', bytes))
 end)
 AddEventHandler('t:small', function() TriggerClientEvent('t:small', -1) end)
 AddEventHandler('t:both', function(target)
-    TriggerLatentClientEvent('t:big', target, 0, 500, string.rep('s', 500))
+    TriggerLatentClientEvent('t:big', target, FULL, 500, string.rep('s', 500))
     TriggerClientEvent('t:small', target)
 end)
 AddEventHandler('t:cancel', function() print('cancel', SixM.CancelLatentEvent(last), SixM.CancelLatentEvent(last)) end)
@@ -33,7 +34,8 @@ RegisterNetEvent('t:big', function(bytes, blob) print('big', bytes, #blob, blob 
 RegisterNetEvent('t:small', function() print('small') end)
 RegisterCommand('up', function(_, args)
     local n = tonumber(args[1])
-    last = TriggerLatentServerEvent('t:up', tonumber(args[2]), n, string.rep('c', n))
+    local bps = tonumber(args[2])
+    last = TriggerLatentServerEvent('t:up', bps == 0 and 1000000000 or bps, n, string.rep('c', n))
 end)
 RegisterCommand('cancel', function() print('cancel', SixM.CancelLatentEvent(last)) end)
 RegisterCommand('progress', function()

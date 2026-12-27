@@ -129,3 +129,13 @@ fn turning_the_dashboard_on_changes_one_line() {
     assert!(turn_on(&f.config).is_err());
     fs::remove_dir_all(&f.dir).unwrap();
 }
+
+#[test]
+fn a_startup_file_in_fivems_style_is_changed_in_place() {
+    let cfg = "sv_hostname \"Old\" # the name\nensure chat # talk\nset sv_maxclients 8 # few\n";
+    assert_eq!(convar(cfg, "sv_hostname").as_deref(), Some("Old"));
+    assert_eq!(convar(cfg, "sv_maxClients").as_deref(), Some("8"));
+    let new = set_convar(&set_convar(cfg, "sv_hostname", "New"), "sv_maxclients", "32");
+    assert_eq!(new, "set sv_hostname \"New\" # the name\nensure chat # talk\nset sv_maxclients \"32\" # few\n");
+    assert_eq!(started(cfg).into_iter().collect::<Vec<_>>(), ["chat"]);
+}

@@ -4,7 +4,7 @@
 /** Sends `eventName` to player `target` (a server ID), or to everyone with -1. */
 declare function emitNet(eventName: string, target: number | string, ...args: SixMValue[]): void;
 declare function TriggerClientEvent(eventName: string, target: number | string, ...args: SixMValue[]): void;
-/** Sends up to 4 MiB of arguments little by little, `bps` bytes a second to each player (0: as fast as it goes). Returns the event's id. */
+/** Sends up to 4 MiB of arguments little by little, `bps` bytes a second to each player (0 or less: 25000). Returns the event's id. */
 declare function TriggerLatentClientEvent(eventName: string, target: number | string, bps: number, ...args: SixMValue[]): number;
 declare function RegisterServerEvent(eventName: string, callback?: (...args: any[]) => void): void;
 

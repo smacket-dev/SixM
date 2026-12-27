@@ -49,8 +49,9 @@ fn rig_in(dir: PathBuf, extra_aces: &[&str]) -> Rig {
     let jobs: Arc<Mutex<Vec<Job>>> = Arc::default();
     let j = jobs.clone();
     let exec: Exec = Box::new(move |job| {
+        let shown = crate::dashboard::audit::redact_console(&job.line);
         j.lock().unwrap().push(job);
-        Ok(vec!["Done.".into()])
+        Ok(Ran { shown, result: Ok(vec!["Done.".into()]) })
     });
     let clock = Arc::new(AtomicU64::new(1_000_000));
     let c = clock.clone();
@@ -188,6 +189,11 @@ fn the_main_loop_checks_again_with_the_live_acl() {
     // And a forged moderator job for a host object never runs.
     assert!(run_job(&mut console, &job("kim", Role::Moderator, "command.add_ace", "add_ace operator.kim command allow")).is_err());
     assert!(!console.perms.acl().allowed(&["operator.kim"], "command.stop"));
+    // `name value` changes a convar, so it needs what `set` needs.
+    console.run(Source::Console, "set mood happy");
+    console.run(Source::Console, "add_ace operator.alex command.set deny");
+    assert!(run_job(&mut console, &job("alex", Role::Host, "command.mood", "mood sad")).unwrap_err().contains("needs command.set"));
+    assert_eq!(console.convars.value("mood"), Some("happy"));
     // The host's console line runs with the console's reach.
     assert_eq!(run_job(&mut console, &job("alex", Role::Host, "command.test_ace", "test_ace group.dashboard_host command.stop")).unwrap(), ["group.dashboard_host is allowed command.stop."]);
 }
@@ -335,7 +341,7 @@ fn first_host_is_made_with_the_setup_pin() {
     let dir = dir("setup");
     let view: SharedView = Arc::default();
     view.lock().unwrap().acl = acl(&[]);
-    let (mut d, pin) = Dashboard::new(&dir, view, Arc::default(), Box::new(|_| Ok(vec![])), Box::new(|_| {})).unwrap();
+    let (mut d, pin) = Dashboard::new(&dir, view, Arc::default(), Box::new(|_| Ok(Ran { shown: String::new(), result: Ok(vec![]) })), Box::new(|_| {})).unwrap();
     let pin = pin.expect("no host yet: a PIN");
     assert!(d.handle(local(), &get("/api/state", None)).unwrap().text().contains("\"setup\":true"));
     let wrong = d.handle(local(), &post("/api/setup", None, None, "pin=00000000&name=alex&password=0123456789")).unwrap();

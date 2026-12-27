@@ -1531,6 +1531,19 @@ fn natives(sh: &Rc<Shared>, lua: &Lua, me: &str) -> mlua::Result<Table> {
         if let Some((_, old, _)) = reg.commands.insert(key, (res.name.clone(), id, restricted)) {
             res.funcs.borrow_mut().remove(&old);
         }
+        Ok(id)
+    })?)?;
+
+    // Only a command of the resource's own Lua scripts: ids are easy to guess.
+    let c = ctx.clone();
+    n.set("unregister_command", lua.create_function(move |_, id: u64| {
+        let (sh, res) = c()?;
+        let mut reg = sh.reg.borrow_mut();
+        let before = reg.commands.len();
+        reg.commands.retain(|_, (owner, i, _)| !(*owner == res.name && *i == id && res.funcs.borrow().contains_key(&id)));
+        if reg.commands.len() != before {
+            res.funcs.borrow_mut().remove(&id);
+        }
         Ok(())
     })?)?;
 
@@ -3314,6 +3327,9 @@ impl Engine {
         }
         let metadata = if self.sh.side == Side::Server { r.manifest.as_ref().map(|m| m.metadata.clone()) } else { None };
         let exports: Vec<String> = r.manifest.as_ref().map(|m| m.exports(self.sh.side.kind()).into_iter().map(str::to_string).collect()).unwrap_or_default();
+        if self.sh.side == Side::Server && self.sh.trigger("onResourceStarting", Args::Copied(vec![ScriptValue::str(&r.name)]), From::Server, false).unwrap_or(false) {
+            return Err("a script canceled its start (onResourceStarting)".into());
+        }
         let folder = FileSource::Folder(self.sh.root.join(&r.path));
         let before = self.sh.files.borrow_mut().insert(r.name.clone(), folder);
         let started = self.start_with_metadata(&r.name, sources, metadata, &exports);

@@ -53,6 +53,8 @@ source = nil
 ---@field x number
 ---@field y number
 ---@field z number
+---@field angle number degrees around `axis`
+---@field axis vector3
 ---@operator add(quat): quat
 ---@operator sub(quat): quat
 ---@operator mul(quat): quat
@@ -69,17 +71,23 @@ function vector3(x, y, z) end
 ---@return vector4
 function vector4(x, y, z, w) end
 vec2, vec3, vec4 = vector2, vector3, vector4
----The vector of as many components as it gets, 2 to 4.
----@return vector2|vector3|vector4
-function vec(...) end
+---The vector of as many components as it gets, 1 to 4. One is the number itself.
+---@return number|vector2|vector3|vector4
+function vector(...) end
+vec = vector
+---@param x number
+---@return number
+function vector1(x) end
+vec1 = vector1
 
----A quaternion from its four components, or from degrees around an axis.
+---A quaternion from its four components, from degrees around an axis, or from one vector to another.
 ---@param w number
 ---@param x number
 ---@param y number
 ---@param z number
 ---@return quat
 ---@overload fun(degrees: number, axis: vector3): quat
+---@overload fun(from: vector3, to: vector3): quat
 function quat(w, x, y, z) end
 
 ---@param a vector2|vector3|vector4|quat
@@ -91,7 +99,20 @@ function dot(a, b) end
 ---@return vector3
 ---@overload fun(a: vector2, b: vector2): number
 ---@overload fun(a: quat, b: quat): quat
+---@overload fun(a: quat, b: vector3): vector3
+---@overload fun(a: vector3, b: quat): vector3
 function cross(a, b) end
+---The opposite rotation.
+---@param q quat
+---@return quat
+function inv(q) end
+---From x (a = 0) to y (a = 1) along the curve between them.
+---@generic T
+---@param x T
+---@param y T
+---@param a number
+---@return T
+function slerp(x, y, a) end
 ---The vector with a length of 1.
 ---@generic T
 ---@param v T
@@ -249,6 +270,7 @@ function TriggerEvent(eventName, ...) end
 ---@param name string
 ---@param handler fun(source: number, args: string[], raw: string)
 ---@param restricted? boolean
+---@return number id for `UnregisterCommand`
 function RegisterCommand(name, handler, restricted) end
 
 ---A player's state bag.

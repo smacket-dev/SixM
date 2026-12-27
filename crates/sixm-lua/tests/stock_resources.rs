@@ -544,3 +544,64 @@ fn interiors_load_from_their_own_resource_and_odd_lists_are_refused() {
     assert!(lines.iter().any(|l| l.contains("can't use interior list long.json: ")), "{lines:?}");
     assert_eq!(map_ops(&mut m), ["0 fixture_a 1"]);
 }
+
+/// Player 2 holds admin.chat.
+struct Staff;
+
+impl sixm_lua::AceCheck for Staff {
+    fn player(&self, id: u8, object: &str) -> bool {
+        id == 2 && object == "admin.chat"
+    }
+    fn principal(&self, _: &str, _: &str) -> bool {
+        false
+    }
+    fn resource(&self, _: &str, _: &str) -> bool {
+        false
+    }
+}
+
+#[test]
+fn say_speaks_as_the_console_and_a_security_object_limits_who_reads() {
+    let (_dir, mut m) = setup(|root| {
+        resource(root, "staff", "server_script 'server.lua'", &[("server.lua", r#"
+            exports.chat:registerMessageHook(function(src, msg, hook)
+                if msg.args[2] == 'staff only' then hook.setSeObject('admin.chat') end
+            end)
+        "#)]);
+    });
+    m.runtime_mut().set_ace_check(Some(std::rc::Rc::new(Staff)));
+    for r in ["chat", "staff"] {
+        run(&mut m, &format!("ensure {r}"));
+    }
+    m.runtime_mut().player_joined(2, "Ann");
+    m.runtime_mut().player_joined(5, "Bo");
+    sent(&mut m);
+
+    assert_eq!(m.runtime().command("say"), Some(true), "players need command.say");
+    m.runtime_mut().run_command(0, "say", &["Hi,".into(), "everybody!".into()], "say Hi, everybody!").unwrap();
+    let out = sent(&mut m);
+    assert_eq!((out.len(), out[0].0), (1, ClientEventTarget::All));
+    assert_eq!(field(&out[0].2[0], "args"), Some(&Arg::Array(vec![s("console"), s("Hi, everybody!")])));
+
+    typed(&mut m, 5, "staff only");
+    let to: Vec<_> = sent(&mut m).into_iter().map(|o| o.0).collect();
+    assert_eq!(to, [ClientEventTarget::Player(2)], "only those with admin.chat");
+}
+
+#[test]
+fn a_chat_mode_can_cancel_a_line_without_any_hook() {
+    let (_dir, mut m) = setup(|root| {
+        resource(root, "quiet", "server_script 'server.lua'", &[("server.lua", r#"
+            exports.chat:registerMode({ name = 'mute', displayName = 'Mute', color = '#fff', cb = function(_, _, cbs) cbs.cancel() end })
+        "#)]);
+    });
+    for r in ["chat", "quiet"] {
+        run(&mut m, &format!("ensure {r}"));
+    }
+    m.runtime_mut().player_joined(5, "Bo");
+    sent(&mut m);
+    m.runtime_mut().trigger_net_event(5, "chat:sendInMode", vec![ScriptValue::str("mute"), ScriptValue::str("hello")]);
+    assert_eq!(sent(&mut m).len(), 0);
+    typed(&mut m, 5, "hello");
+    assert_eq!(sent(&mut m).len(), 1, "a line without the mode still goes out");
+}

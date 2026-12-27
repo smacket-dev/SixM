@@ -46,18 +46,19 @@ pub enum Source<'a> {
 
 /// SixM: who may use the remote console is the operator's to say, at the server itself: a script or player who may use
 /// `set` must not let themselves in, and a guessed password must not become the only one that works.
-fn remote_access(word: &str, args: &[String]) -> Option<&'static str> {
-    let name = args.first().filter(|_| CONVAR.contains(&word))?.to_ascii_lowercase();
+/// `sets`: the convar the line would set, in lower case.
+fn remote_access(sets: Option<&str>) -> Option<&'static str> {
+    let name = sets?;
     (name == crate::rcon::PASSWORD || name.starts_with("sixm_rcon"))
         .then_some("Error: rcon_password and sixm_rcon* convars can only be set by the operator (server.cfg, the console or the dashboard)")
 }
 
 /// SixM: why a script may not run this command: it could lift its own limits.
-fn operator_only(word: &str, args: &[String]) -> Option<&'static str> {
+fn operator_only(word: &str, sets: Option<&str>) -> Option<&'static str> {
     if word == "resource_limit" {
         return Some("Error: only the operator can change resource limits (server.cfg or the console)");
     }
-    let name = args.first().filter(|_| CONVAR.contains(&word))?.to_ascii_lowercase();
+    let name = sets?;
     if name.starts_with("sixm_http") {
         return Some("Error: sixm_http* convars can only be set by the operator (server.cfg or the console)");
     }
@@ -68,6 +69,82 @@ fn operator_only(word: &str, args: &[String]) -> Option<&'static str> {
 
 const RESOURCE: &[&str] = &["start", "stop", "restart", "ensure", "refresh"];
 const CONVAR: &[&str] = &["set", "seta", "setr", "sets"];
+/// FiveM's own settings, which server.cfg sets without `set` (`sv_maxclients 48`), in lower case, from its public server
+/// command, OneSync and voice pages. Those SixM has no such setting for come with what to know instead.
+const SETTINGS: &[(&str, Option<&str>)] = &[
+    ("sv_hostname", None),
+    ("sv_maxclients", None),
+    ("sv_projectname", None),
+    ("sv_projectdesc", None),
+    ("gametype", None),
+    ("mapname", None),
+    ("rcon_password", None),
+    ("steam_webapikey", None),
+    ("sv_allowlistinstructions", None),
+    ("endpoint_add_tcp", Some(PORT_NOTE)),
+    ("endpoint_add_udp", Some(PORT_NOTE)),
+    ("sv_licensekey", Some("SixM needs no licence key")),
+    ("sv_tebexsecret", Some("SixM has no Tebex store")),
+    ("sv_scripthookallowed", Some(MODS_NOTE)),
+    ("sv_purelevel", Some(MODS_NOTE)),
+    ("sv_enforcegamebuild", Some("SixM doesn't switch game builds; sixm_allowedHosts says which games may join")),
+    ("sv_replaceexetoswitchbuilds", Some("SixM doesn't switch game builds; sixm_allowedHosts says which games may join")),
+    ("sv_master1", Some("SixM lists a server only where directory in sixm-server.toml says, and nowhere without it")),
+    ("sv_lan", Some("SixM uses no sign-in service, so players on the local network need no setting")),
+    ("sv_endpointprivacy", Some("SixM never shows players' addresses to other players")),
+    ("onesync", Some(ONESYNC_NOTE)),
+    ("onesync_enabled", Some(ONESYNC_NOTE)),
+    ("onesync_enableinfinity", Some(ONESYNC_NOTE)),
+    ("onesync_enablebeyond", Some(ONESYNC_NOTE)),
+    ("sv_entitylockdown", Some("scripts choose it for each routing bucket with SetRoutingBucketEntityLockdownMode")),
+    ("sv_statebagstrictmode", Some("state_bag_strict in sixm-server.toml does this")),
+    ("sv_enforcesteamauth", Some("SixM uses no sign-in service; a player is who their key says (docs/sixm/admin.md)")),
+    ("voice_internal", Some(VOICE_NOTE)),
+    ("voice_external_host", Some(VOICE_NOTE)),
+    ("voice_external_connect", Some(VOICE_NOTE)),
+    ("add_convar_permission", Some(NOT_YET)),
+    ("add_filesystem_permission", Some(NOT_YET)),
+    ("add_unsafe_child_process_permission", Some(NOT_YET)),
+    ("add_unsafe_worker_permission", Some(NOT_YET)),
+    ("banner_connecting", Some(NOT_YET)),
+    ("banner_detail", Some(NOT_YET)),
+    ("load_server_icon", Some(NOT_YET)),
+    ("sv_appearallowlisted", Some(NOT_YET)),
+    ("sv_authmaxvariance", Some(NOT_YET)),
+    ("sv_authmintrust", Some(NOT_YET)),
+    ("sv_devmode", Some(NOT_YET)),
+    ("sv_endpoints", Some(NOT_YET)),
+    ("sv_filterrequestcontrol", Some(NOT_YET)),
+    ("sv_proxyipranges", Some(NOT_YET)),
+    ("sv_requestparanoia", Some(NOT_YET)),
+    ("sv_synctickrate", Some(NOT_YET)),
+];
+const VOICE_NOTE: &str = "SixM's server always carries voice itself";
+const NOT_YET: &str = "SixM has nothing like it yet";
+const PORT_NOTE: &str = "SixM listens on the port in sixm-server.toml, or --port";
+const MODS_NOTE: &str = "mods_default and mods_allow in sixm-server.toml say which client mods may join";
+const ONESYNC_NOTE: &str = "SixM's server always decides what each player sees, so this is always on";
+
+fn setting(word: &str) -> Option<&'static (&'static str, Option<&'static str>)> {
+    SETTINGS.iter().find(|(name, _)| *name == word)
+}
+
+/// What to say about one of FiveM's settings that has no use here.
+fn note(name: &str) -> Option<String> {
+    let (_, note) = setting(&name.to_ascii_lowercase())?;
+    note.map(|n| format!("Note: {name} does nothing here: {n}."))
+}
+
+/// A name no script command takes: the operator's `rcon_password ...` line must never reach a script.
+fn reserved(word: &str) -> bool {
+    setting(word).is_some() || crate::convar::is_secret(word) || word.starts_with("sixm_")
+}
+
+/// Whether server.cfg may set `word` without `set` before it is set at all.
+pub fn is_setting(word: &str) -> bool {
+    setting(&word.to_ascii_lowercase()).is_some()
+}
+
 const RESOURCES_OFF: &str = "Error: resources are off; set resources = \"FOLDER\" in sixm-server.toml";
 /// Never run for a player.
 const CONSOLE_ONLY: &[&str] =
@@ -219,6 +296,21 @@ pub fn tokenize(line: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// A file's line without a comment after its command (`add_ace group.admin command allow # everything`): from a `#` that
+/// stands alone, outside quotes. In `#ff8800` it is part of the word.
+pub fn without_comment(line: &str) -> &str {
+    let (mut quoted, mut before) = (false, ' ');
+    for (i, c) in line.char_indices() {
+        let alone = c == '#' && before.is_whitespace() && line[i + 1..].chars().next().is_none_or(char::is_whitespace);
+        if alone && !quoted {
+            return &line[..i];
+        }
+        quoted ^= c == '"';
+        before = c;
+    }
+    line
+}
+
 /// Takes FiveM's `+command`s out of the server's command line: `(everything else, the commands' words)`. `+set` and its
 /// kin have a name and a value, whatever those look like. Another command goes on until the next `+command` or `--flag`.
 pub fn split_command_line(args: Vec<String>) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
@@ -331,7 +423,7 @@ impl<R: Runtime> Console<R> {
     fn set_convar(&mut self, kind: Kind, how: Set, name: &str, value: &str) -> Vec<String> {
         let before = self.convars.get(name).map(|c| (c.kind, info::var_fits(name, &c.value)));
         let set = match how {
-            Set::Archived => self.convars.set_archived(name, value),
+            Set::Archived => self.convars.set_archived(kind, name, value),
             Set::Plain => self.convars.set(kind, name, value),
             Set::ForNow => self.convars.set_for_now(kind, name, value),
         };
@@ -370,8 +462,8 @@ impl<R: Runtime> Console<R> {
 
     /// SixM v0.4: a script's `SetConvar` and its kin: the same command, within what scripts may set.
     pub fn script_convar(&mut self, kind: Kind, name: &str, value: &str) -> Vec<String> {
-        let args = [name.to_string()];
-        match operator_only(kind.command(), &args).or_else(|| remote_access(kind.command(), &args)) {
+        let sets = name.to_ascii_lowercase();
+        match operator_only(kind.command(), Some(&sets)).or_else(|| remote_access(Some(&sets))) {
             Some(why) => vec![why.into()],
             None => self.set_convar(kind, Set::ForNow, name, value),
         }
@@ -426,6 +518,22 @@ impl<R: Runtime> Console<R> {
         out
     }
 
+    /// Whether a line is `name value` for a convar that is there or one of FiveM's settings.
+    pub fn sets_bare(&self, words: &[String]) -> bool {
+        let [first, _, ..] = words else { return false };
+        let word = first.to_ascii_lowercase();
+        !is_command(&word) && self.script_command(&word).is_none() && (self.convars.get(&word).is_some() || setting(&word).is_some())
+    }
+
+    /// A line as logs and the audit show it: without what is, or may be, a convar's value.
+    pub fn shown(&self, line: &str) -> String {
+        use crate::dashboard::audit::{redact_console, words_of};
+        match &words_of(line)[..] {
+            [first, _, ..] if !is_command(first) && self.script_command(&first.to_ascii_lowercase()).is_none() => format!("{first} <value hidden>"),
+            _ => redact_console(line),
+        }
+    }
+
     /// Runs one line and returns what to print, errors included (they start with `Error:`).
     /// Blank lines and comments (`#` or `//`) print nothing. Successful `set` lines print nothing,
     /// so a secret in `server.cfg` never reaches the log.
@@ -441,18 +549,22 @@ impl<R: Runtime> Console<R> {
         let Some(first) = words.first() else { return Vec::new() };
         let word = first.to_ascii_lowercase();
         let args = &words[1..];
+        // SixM v0.4: a command a resource registered (RegisterCommand). Built-in commands win.
+        let script = self.script_command(&word);
+        // `name value` sets a convar that is there, or one of FiveM's settings: what `set` needs, it needs.
+        let bare = self.sets_bare(&words);
+        let sets = if bare { Some(word.clone()) } else { args.first().filter(|_| CONVAR.contains(&word.as_str())).map(|n| n.to_ascii_lowercase()) };
+        let needs = if bare { "set" } else { &word };
         if let Source::Script(_) | Source::Player(..) | Source::Rcon = src {
-            if let Some(why) = remote_access(&word, args) {
+            if let Some(why) = remote_access(sets.as_deref()) {
                 return vec![why.into()];
             }
         }
         if let Source::Script(_) = src {
-            if let Some(why) = operator_only(&word, args) {
+            if let Some(why) = operator_only(&word, sets.as_deref()) {
                 return vec![why.into()];
             }
         }
-        // SixM v0.4: a command a resource registered (RegisterCommand). Built-in commands win.
-        let script = if is_command(&word) { None } else { self.script_command(&word) };
         if let Source::Player(_, name) = src {
             // Everyone may ask what they may do; who may change it is `players.role`'s to say.
             if script.is_none() && ROLES.contains(&word.as_str()) {
@@ -468,21 +580,21 @@ impl<R: Runtime> Console<R> {
             if CONSOLE_ONLY.contains(&word.as_str()) {
                 return vec![format!("Error: `{word}` runs only from the server console.")];
             }
-            let known = is_command(&word) || script.is_some() || (args.is_empty() && self.convars.get(&word).is_some());
+            let known = is_command(&word) || script.is_some() || bare || (args.is_empty() && self.convars.get(&word).is_some());
             if !known {
                 return vec![unknown(first)];
             }
             // FiveM: a script command is open to everyone unless it was registered as restricted.
             let needs_ace = script != Some(false);
-            if needs_ace && !self.perms.ace_allowed(name, &format!("command.{word}")) {
-                return vec![format!("Error: access denied for command `{word}` (needs command.{word}).")];
+            if needs_ace && !self.perms.ace_allowed(name, &format!("command.{needs}")) {
+                return vec![format!("Error: access denied for command `{word}` (needs command.{needs}).")];
             }
         }
         if let Source::Script(resource) = src {
-            let known = is_command(&word) || script.is_some() || (args.is_empty() && self.convars.get(&word).is_some());
-            if known && script != Some(false) && !self.perms.resource_allowed(resource, &format!("command.{word}")) {
+            let known = is_command(&word) || script.is_some() || bare || (args.is_empty() && self.convars.get(&word).is_some());
+            if known && script != Some(false) && !self.perms.resource_allowed(resource, &format!("command.{needs}")) {
                 let who = resource_principal(resource);
-                return vec![format!("Error: {resource} may not run `{word}`. To allow it, put this in server.cfg: add_ace {who} command.{word} allow")];
+                return vec![format!("Error: {resource} may not run `{word}`. To allow it, put this in server.cfg: add_ace {who} command.{needs} allow")];
             }
         }
         if script.is_some() {
@@ -507,7 +619,10 @@ impl<R: Runtime> Console<R> {
                             Source::Script(_) => Set::ForNow,
                             _ => Set::Plain,
                         };
-                        self.set_convar(kind, how, name, value)
+                        let mut out = self.set_convar(kind, how, name, value);
+                        // Kept for scripts that read it, but an owner must not think that it works.
+                        out.extend(note(name).filter(|_| !matches!(src, Source::Script(_))));
+                        out
                     }
                     _ => vec![format!("Error: usage: {w} <name> <value> (quote a value with spaces: {w} sv_hostname \"My server\")")],
                 }
@@ -565,10 +680,23 @@ impl<R: Runtime> Console<R> {
                 }
                 Err(e) => vec![format!("Error: {e}")],
             },
-            _ => match (self.convars.get(&word), args) {
-                (Some(c), []) => vec![c.to_string()],
-                (Some(c), _) => vec![format!("Error: to change {}, use {} {} <value>", c.name, if c.archived.is_some() { "seta" } else { c.kind.command() }, c.name)],
-                (None, _) => vec![unknown(first)],
+            _ if (bare || args.is_empty() && self.convars.get(&word).is_none()) && note(&word).is_some() => note(&word).into_iter().collect(),
+            _ if bare => {
+                let [value] = args else {
+                    return vec![format!("Error: usage: {first} <value> (quote a value with spaces: {first} \"My server\")")];
+                };
+                // It stays as it was made: `setr` replicated, `seta` kept.
+                let (name, kind, archived) = self.convars.get(&word).map_or((first.clone(), Kind::Server, false), |c| (c.name.clone(), c.kind, c.archived.is_some()));
+                let how = match src {
+                    Source::Script(_) => Set::ForNow,
+                    _ if archived => Set::Archived,
+                    _ => Set::Plain,
+                };
+                self.set_convar(kind, how, &name, value)
+            }
+            _ => match self.convars.get(&word).filter(|_| args.is_empty()) {
+                Some(c) => vec![c.to_string()],
+                None => vec![unknown(first)],
             },
         }
     }
@@ -620,7 +748,7 @@ impl<R: Runtime> Console<R> {
         self.stack.push(real);
         let mut out = Vec::new();
         for (i, line) in text.lines().enumerate() {
-            for l in self.run(src, line) {
+            for l in self.run(src, without_comment(line)) {
                 out.push(format!("{file}:{}: {l}", i + 1));
             }
         }
@@ -775,6 +903,9 @@ impl<R: Runtime> Console<R> {
 
     /// A script command's restriction, if a running resource registered `word`.
     fn script_command(&self, word: &str) -> Option<bool> {
+        if is_command(word) || reserved(word) {
+            return None;
+        }
         self.resources.as_ref()?.runtime().command(word)
     }
 
@@ -832,7 +963,7 @@ mod tests {
 
     /// Records starts and stops.
     #[derive(Default)]
-    struct Log(Vec<String>);
+    struct Log(Vec<String>, Vec<(String, bool)>);
 
     impl Runtime for Log {
         fn start(&mut self, r: &Resource) -> Result<(), String> {
@@ -841,6 +972,9 @@ mod tests {
         }
         fn stop(&mut self, r: &Resource) {
             self.0.push(format!("-{}", r.name));
+        }
+        fn command(&self, name: &str) -> Option<bool> {
+            self.1.iter().find(|(n, _)| n == name).map(|(_, restricted)| *restricted)
         }
     }
 
@@ -1071,13 +1205,129 @@ mod tests {
         // Convars: set prints nothing, a bare name reads it back.
         assert!(c.run(Source::Console, "set sv_hostname \"Drift night\"").is_empty());
         assert_eq!(c.run(Source::Console, "SV_HOSTNAME"), ["sv_hostname = \"Drift night\""]);
-        assert!(c.run(Source::Console, "sv_hostname other").join("").contains("use set sv_hostname"));
+        // A name and a value sets a convar that is there, and one of FiveM's own settings.
+        assert!(c.run(Source::Console, "sv_hostname other").is_empty());
+        assert_eq!(c.run(Source::Console, "sv_hostname"), ["sv_hostname = \"other\""]);
+        c.run(Source::Console, "setr mode race");
+        assert!(c.run(Source::Console, "mode drift").is_empty());
+        assert_eq!(c.run(Source::Console, "mode"), ["mode = \"drift\" (replicated)"], "it keeps its kind");
+        assert!(c.run(Source::Console, "sv_projectName \"My city\"").is_empty());
+        assert!(c.run(Source::Console, "sv_hostname a b")[0].starts_with("Error: usage: sv_hostname"));
         assert!(c.run(Source::Console, "set onlyname").join("").contains("usage: set"));
         assert!(c.run(Source::Console, "set a b c").join("").contains("usage: set"));
         // Unknown and cmdlist.
         assert_eq!(c.run(Source::Console, "potato 1"), ["Error: no such command `potato`. Type cmdlist for the commands."]);
         assert!(c.run(Source::Console, "cmdlist")[0].contains("ensure, exec"));
         assert!(c.run(Source::Console, "quit")[0].starts_with("Error"));
+    }
+
+    #[test]
+    fn fivems_example_server_cfg_runs() {
+        // The settings of the example in FiveM's public docs (fivem-docs, static/examples/config/server.cfg).
+        let cfg = r##"
+# Only change the IP if you're using a server with multiple network interfaces
+endpoint_add_tcp "0.0.0.0:30120"
+endpoint_add_udp "0.0.0.0:30120"
+ensure mapmanager
+sv_scriptHookAllowed 0
+#set rcon_password ""
+sv_enforceGameBuild 3889
+set temp_convar "hey world!"
+sv_master1 ""
+add_ace group.admin command allow # allow all commands
+add_ace group.admin command.quit deny # but don't allow quit
+add_principal identifier.fivem:1 group.admin # add the admin to the group
+sv_maxclients 48
+sv_licenseKey changeme
+onesync on
+set colour #ff8800
+set tag "a # b" # kept
+"##;
+        let mut c = console(&[("server.cfg", cfg), ("resources/mapmanager/fxmanifest.lua", MANIFEST)], &[]);
+        let out = c.exec("server.cfg");
+        assert!(!out.iter().any(|l| l.contains("Error")), "{out:#?}");
+        assert!(out.iter().any(|l| l.starts_with("server.cfg:3: Note: ") && l.contains("port in sixm-server.toml")), "{out:#?}");
+        for (line, says) in [(6, "mods_"), (8, "sixm_allowedHosts"), (10, "directory"), (15, "licence key"), (16, "always on")] {
+            assert!(out.iter().any(|l| l.starts_with(&format!("server.cfg:{line}: Note: ")) && l.contains(says)), "{line} {says}: {out:#?}");
+        }
+        assert!(!out.iter().any(|l| l.contains("changeme")), "a key is never printed");
+        assert_eq!(c.convars.value("sv_licenseKey"), None, "nor kept");
+        assert_eq!((c.convars.value("sv_maxclients"), c.convars.value("temp_convar")), (Some("48"), Some("hey world!")));
+        assert_eq!((c.convars.value("colour"), c.convars.value("tag")), (Some("#ff8800"), Some("a # b")));
+        assert_eq!(c.run(Source::Console, "test_ace group.admin command.quit"), ["group.admin is denied command.quit."]);
+        assert_eq!(c.run(Source::Console, "test_ace group.admin command.ensure"), ["group.admin is allowed command.ensure."]);
+    }
+
+    #[test]
+    fn a_bare_name_and_value_needs_what_set_needs() {
+        let mut c = console(&[], &["add_ace name.kim command.set allow", "add_ace name.joe command.mood allow", "add_ace resource.greet command allow"]);
+        c.run(Source::Console, "seta mood happy");
+        c.run(Source::Console, "set mysql_connection_string server=db;password=x");
+        c.run(Source::Console, "set rcon_password Blue-Heron7-crate");
+        c.run(Source::Console, "set sixm_httpAllow none");
+        // Reading `mood` is the command named after it; changing it is `set`.
+        assert!(c.run(Source::Player(2, "Joe"), "mood sad")[0].contains("needs command.set"));
+        assert!(c.run(Source::Player(1, "Kim"), "mood sad").is_empty());
+        assert_eq!(c.convars.value("mood"), Some("sad"));
+        for src in [Source::Script("greet"), Source::Player(1, "Kim"), Source::Rcon] {
+            assert!(c.run(src, "rcon_password Other-Heron7-crate")[0].contains("only be set by the operator"));
+        }
+        for name in ["mysql_connection_string", "sixm_httpAllow"] {
+            assert!(c.run(Source::Script("greet"), &format!("{name} x"))[0].contains("only be set by the operator"));
+        }
+        // A kept one stays kept; a script changes it for now only.
+        assert!(c.run(Source::Console, "mood calm").is_empty());
+        assert_eq!(c.run(Source::Console, "mood"), ["mood = \"calm\" (archived)"]);
+        assert!(c.run(Source::Script("greet"), "mood wild").is_empty());
+        assert_eq!(c.convars.get("mood").unwrap().archived.as_deref(), Some("calm"));
+    }
+
+    #[test]
+    fn a_bare_value_keeps_the_kind_a_script_gave() {
+        let mut c = console(&[], &["add_ace resource.greet command allow"]);
+        c.run(Source::Console, "seta mood happy");
+        c.run(Source::Script("greet"), "setr mood wild");
+        assert!(c.run(Source::Console, "mood calm").is_empty());
+        let mood = c.convars.get("mood").unwrap();
+        assert_eq!((mood.kind, mood.value.as_str(), mood.archived.as_deref()), (Kind::Replicated, "calm", Some("calm")));
+    }
+
+    #[test]
+    fn a_resource_cannot_take_the_name_of_a_setting() {
+        let mut c = console(&[], &[]);
+        for name in ["rcon_password", "sv_licensekey", "sixm_rconallowed", "db"] {
+            c.resources.as_mut().unwrap().runtime_mut().1.push((name.into(), false));
+        }
+        assert!(c.run(Source::Console, "rcon_password Blue-Heron7-crate").is_empty());
+        assert_eq!(c.convars.value("rcon_password"), Some("Blue-Heron7-crate"), "the script never sees it");
+        assert!(c.run(Source::Console, "sv_licenseKey changeme")[0].starts_with("Note: "));
+        c.run(Source::Console, "set sixm_rconAllowed 25.1.2.0/24");
+        assert!(c.run(Source::Console, "sixm_rconAllowed 25.1.2.3").iter().all(|l| !l.starts_with("Error")));
+        assert_eq!(c.convars.value("sixm_rconAllowed"), Some("25.1.2.3"));
+    }
+
+    #[test]
+    fn logs_never_show_what_may_be_a_convars_value() {
+        let mut c = console(&[], &[]);
+        c.run(Source::Console, "set db_url mysql://u:hunter2@db/x");
+        c.resources.as_mut().unwrap().runtime_mut().1.push(("revive".into(), false));
+        assert_eq!(c.shown("db_url mysql://u:hunter3@db/x"), "db_url <value hidden>");
+        assert_eq!(c.shown("db_url \"hunter3 x"), "db_url <value hidden>");
+        assert_eq!(c.shown("not_yet hunter3"), "not_yet <value hidden>");
+        assert_eq!(c.shown("rcon_password hunter3"), "rcon_password <value hidden>");
+        assert_eq!(c.shown("set db_url hunter3"), "set db_url <value hidden>");
+        for line in ["revive 3", "ensure chat", "db_url"] {
+            assert_eq!(c.shown(line), line);
+        }
+    }
+
+    #[test]
+    fn settings_without_a_use_say_so_with_set_too() {
+        let mut c = console(&[], &[]);
+        for line in ["setr sv_stateBagStrictMode true", "set onesync on", "sv_requestParanoia 3", "voice_internal"] {
+            assert!(c.run(Source::Console, line).iter().any(|l| l.starts_with("Note: ")), "{line}");
+        }
+        assert_eq!(c.convars.value("onesync"), Some("on"), "scripts can still read it");
     }
 
     #[test]

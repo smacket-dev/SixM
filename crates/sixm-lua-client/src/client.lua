@@ -11,7 +11,7 @@ function TriggerServerEvent(name, ...)
     N.trigger_server(tostring(name), ...)
 end
 
--- Up to 4 MiB, sent bps bytes a second (0: as fast as it goes, at most 64 KiB) behind everything else (protocol
+-- Up to 4 MiB, sent bps bytes a second (0 or less: 25000; at most 64 KiB) behind everything else (protocol
 -- 20). Returns the event's id, for SixM.GetLatentEventProgress and SixM.CancelLatentEvent.
 function TriggerLatentServerEvent(name, bps, ...)
     return N.trigger_latent_server(tostring(name), bps, ...)

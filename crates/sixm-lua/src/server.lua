@@ -10,7 +10,7 @@ function TriggerClientEvent(name, target, ...)
     N.trigger_client(tostring(name), target, ...)
 end
 
--- Up to 4 MiB, sent bps bytes a second (0: as fast as it goes) behind everything else (protocol 21). Returns
+-- Up to 4 MiB, sent bps bytes a second (0 or less: 25000) behind everything else (protocol 21). Returns
 -- the event's id, for SixM.GetLatentEventProgress and SixM.CancelLatentEvent.
 function TriggerLatentClientEvent(name, target, bps, ...)
     return N.trigger_latent_client(tostring(name), target, bps, ...)

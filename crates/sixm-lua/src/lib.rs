@@ -122,6 +122,8 @@ struct ServerSide {
     identifiers: RefCell<BTreeMap<u8, Vec<String>>>,
     /// SixM v0.5: `DropPlayer` calls since the last `take_drops`: (player, reason).
     drops_out: RefCell<Vec<(u8, String)>>,
+    /// The resource whose `DropPlayer` a player leaves by, for `playerDropped`.
+    dropped_by: RefCell<BTreeMap<u8, String>>,
     /// SixM v0.4: entity handles, players' places and queued world changes (world.rs).
     world: RefCell<world::World>,
     /// SixM v0.4: PerformHttpRequest and SetHttpHandler (http.rs).
@@ -526,13 +528,14 @@ fn server_natives(side: &Rc<ServerSide>, res: &ResHandle, lua: &Lua, n: &Table) 
 
     let c = ctx.clone();
     n.set("drop", lua.create_function(move |_, (id, reason): (Value, Option<String>)| {
-        let (side, _) = c()?;
+        let (side, res) = c()?;
         if let Some(t) = any_id(&id).filter(|t| *t >= FIRST_TEMP_ID) {
             side.decide(t, Err(reason.filter(|r| !r.is_empty()).unwrap_or_else(|| "a server script refused your connection".into())));
             return Ok(());
         }
         if let Some(id) = player_id(&id).filter(|id| side.players.borrow().contains_key(id)) {
             side.drops_out.borrow_mut().push((id, reason.unwrap_or_default()));
+            side.dropped_by.borrow_mut().entry(id).or_insert_with(|| res.name().to_string());
         }
         Ok(())
     })?)?;
@@ -861,10 +864,12 @@ impl LuaRuntime {
         self.side.connecting.borrow().iter().filter(|(_, c)| !c.decided).map(|(t, _)| *t).collect()
     }
 
-    /// A player left: `playerDropped(reason)` runs with `source` set, then the player and their
-    /// state bag are forgotten.
+    /// A player left: `playerDropped(reason, resourceName, clientDropReason)` runs with `source` set, then the player
+    /// and their state bag are forgotten. The resource is the one that called `DropPlayer`, else "". FiveM's public
+    /// docs don't list the numbers of its drop reasons, so the last argument is always 0.
     pub fn player_dropped(&mut self, id: u8, reason: &str) {
-        self.engine.trigger_event_from(u32::from(id), "playerDropped", vec![ScriptValue::str(reason)]);
+        let by = self.side.dropped_by.borrow_mut().remove(&id).unwrap_or_default();
+        self.engine.trigger_event_from(u32::from(id), "playerDropped", vec![ScriptValue::str(reason), ScriptValue::str(&by), ScriptValue::Int(0)]);
         self.engine.net_reset(id);
         self.side.players.borrow_mut().remove(&id);
         self.side.joined_at.borrow_mut().remove(&id);

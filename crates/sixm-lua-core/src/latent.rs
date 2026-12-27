@@ -115,7 +115,10 @@ impl Book {
     }
 }
 
-/// The byte rate argument: bytes a second, 0 or less for as fast as the connection allows.
+/// What a rate of 0 or less means, as in FiveM: this many bytes a second.
+pub const DEFAULT_RATE: u32 = 25_000;
+
+/// The byte rate argument: bytes a second, 0 or less for [`DEFAULT_RATE`].
 pub fn rate_arg(v: &Value) -> Result<u32, String> {
     let n = match v {
         Value::Integer(i) => *i as f64,
@@ -126,8 +129,8 @@ pub fn rate_arg(v: &Value) -> Result<u32, String> {
     if n.is_nan() {
         return Err("the bytes per second must be a number".into());
     }
-    // Between 0 and 1 is still a limit, not "no limit". The cast saturates.
-    Ok(if n <= 0.0 { 0 } else { n.ceil() as u32 })
+    // The cast saturates.
+    Ok(if n <= 0.0 { DEFAULT_RATE } else { n.ceil() as u32 })
 }
 
 fn id_arg(v: &Value) -> Option<u32> {
@@ -185,7 +188,7 @@ mod tests {
     #[test]
     fn rates_from_scripts() {
         assert_eq!(rate_arg(&Value::Integer(50_000)), Ok(50_000));
-        assert_eq!(rate_arg(&Value::Integer(-1)), Ok(0));
+        assert_eq!((rate_arg(&Value::Integer(-1)), rate_arg(&Value::Integer(0))), (Ok(25_000), Ok(25_000)));
         assert_eq!(rate_arg(&Value::Number(0.5)), Ok(1));
         assert_eq!(rate_arg(&Value::Number(1e300)), Ok(u32::MAX));
         assert!(rate_arg(&Value::Nil).is_err() && rate_arg(&Value::Number(f64::NAN)).is_err());
