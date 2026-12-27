@@ -251,3 +251,54 @@ fn settings_of_a_web_port_that_is_off_say_so() {
     assert!(set(web(true, false), "set rateLimiter_http_info_rate 5").contains("does nothing here: info_pages = false"));
     assert!(set(web(false, true), "set sv_requestParanoia 1").contains("does nothing here: assets = false"));
 }
+
+const FILES: &str = r#"
+RegisterCommand(GetCurrentResourceName() .. '-read', function(_, a)
+    local f, why, code = io.open(a[1])
+    print('lua', f and f:read('a') or code)
+end)
+RegisterCommand(GetCurrentResourceName() .. '-write', function(_, a)
+    local f, why, code = io.open(a[1], 'w')
+    print('wrote', f and f:write('new') and f:close() or code)
+end)
+"#;
+const JS_FILES: &str = "RegisterCommand(GetCurrentResourceName() + '-js', (src, a) => { try { console.log('js', require('fs').readFileSync(a[0], 'utf8')); } catch (e) { console.log('js', e.code); } });";
+
+#[test]
+fn owners_open_a_resources_files_to_another() {
+    let manifest = "fx_version 'cerulean'\ngame 'gta6'\nserver_scripts { 'a.lua', 'b.js' }\n";
+    let mut files: Vec<(&str, &[u8])> = vec![("fxmanifest.lua", manifest.as_bytes()), ("a.lua", FILES.as_bytes()), ("b.js", JS_FILES.as_bytes())];
+    files.extend([("../vault/fxmanifest.lua", manifest.as_bytes()), ("../vault/a.lua", FILES.as_bytes()), ("../vault/b.js", JS_FILES.as_bytes()), ("../vault/data.txt", b"gold")]);
+    let (mut w, mut console, mut s) = setup_files("file-permission", &files, Config::default());
+    let mut say = |w: &mut World, source: Source, lines: &[&str]| {
+        let mut out = Vec::new();
+        for l in lines {
+            out.extend(console.run(source, l));
+        }
+        out.extend(pump(w, &mut console, &mut s, 3));
+        out
+    };
+    say(&mut w, Source::Console, &["refresh", "ensure vault"]);
+    let read = ["garage-read @vault/data.txt", "garage-js @vault/data.txt"];
+    assert_eq!(say(&mut w, Source::Console, &read), ["[garage] lua\t13", "[garage] js EACCES"]);
+    assert_eq!(say(&mut w, Source::Console, &["vault-read @vault/data.txt"]), ["[vault] lua\tgold"]);
+    // A script can't give itself the right, with any permission.
+    let refused = say(&mut w, Source::Script("garage"), &["add_filesystem_permission garage read vault"]).concat();
+    assert!(refused.contains("only the operator"), "{refused}");
+    say(&mut w, Source::Console, &["add_ace resource.garage command allow"]);
+    say(&mut w, Source::Script("garage"), &["add_filesystem_permission garage write vault"]);
+    assert_eq!(say(&mut w, Source::Console, &read), ["[garage] lua\t13", "[garage] js EACCES"]);
+    // Reading doesn't include writing, writing includes reading, and neither goes the other way.
+    assert_eq!(say(&mut w, Source::Console, &["add_filesystem_permission garage read vault"]), Vec::<String>::new());
+    assert_eq!(say(&mut w, Source::Console, &read), ["[garage] lua\tgold", "[garage] js gold"]);
+    assert_eq!(say(&mut w, Source::Console, &["garage-write @vault/data.txt"]), ["[garage] wrote\t13"]);
+    assert_eq!(say(&mut w, Source::Console, &["add_filesystem_permission garage WRITE vault", "garage-write @vault/data.txt", "vault-read data.txt"]), ["[garage] wrote\ttrue", "[vault] lua\tnew"]);
+    assert_eq!(say(&mut w, Source::Console, &["vault-read @garage/a.lua"]), ["[vault] lua\t13"]);
+    // A restart doesn't lift it.
+    let after = say(&mut w, Source::Console, &["restart garage", "garage-js @vault/data.txt"]);
+    assert!(after.iter().any(|l| l == "[garage] js new"), "{after:?}");
+    assert!(say(&mut w, Source::Console, &["add_filesystem_permission nobody read vault"])[0].starts_with("Warning: there is no resource nobody"));
+    for wrong in ["add_filesystem_permission garage all vault", "add_filesystem_permission garage read"] {
+        assert!(say(&mut w, Source::Console, &[wrong])[0].starts_with("Error: usage"));
+    }
+}

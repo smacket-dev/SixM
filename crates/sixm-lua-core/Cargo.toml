@@ -15,3 +15,10 @@ mlua = { version = "0.12", default-features = false, features = ["lua54", "vendo
 memchr = "2"
 # MIT OR Apache-2.0, already locked: the `json` global, moved here from sixm-lua in v0.5.
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT. Opens files below a folder's handle, so a link swapped in
+# half-way can't lead out of it (docs/sixm/files.md).
+cap-std = "4"
+
+[target.'cfg(windows)'.dependencies]
+# Same licence, already part of cap-std: tells whether two names on Windows are one file.
+cap-primitives = "4"

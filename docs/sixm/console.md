@@ -130,7 +130,8 @@ the console says the same:
 | `sv_clientConnectingTimeoutMilliseconds` | `deferral_timeout` in `sixm-server.toml` |
 | `sv_pingIntervalMilliseconds`, `sv_resourceFileDownloadTimeout` | Nothing to set |
 | `sv_lan`, `sv_enforceSteamAuth`, `sv_endpointPrivacy`, `voice_internal` | Nothing to set |
-| `add_filesystem_permission`, `banner_connecting`, `load_server_icon` and some others | Nothing yet |
+| `add_unsafe_child_process_permission`, `add_unsafe_worker_permission` | Nothing: scripts can't start programs or workers |
+| `banner_connecting`, `load_server_icon` and some others | Nothing yet |
 
 A resource can't register a command named like one of these settings, a secret or a `sixm_` setting: the operator's line always
 reaches the server and never the script.
@@ -151,6 +152,17 @@ add_convar_permission shop read shop_api_key
 From the first permission on, only resources permitted this way read that convar. Others get the default they pass to `GetConvar`, hear of
 no changes, and the log says so once. Each further line adds a resource. Only the operator can run the command, and it holds until the server
 stops. No resource can take the convar's name for a command. It is about server scripts: a convar set with `setr` or `sets` is public, and the command warns about one.
+
+### Who may use a resource's files
+
+Server scripts read and write files in their own resource's folder only. To open another's to one:
+
+```cfg
+add_filesystem_permission shop read garage
+add_filesystem_permission shop write garage
+```
+
+`write` includes reading. Only the operator can run the command, and it holds until the server stops. See [files.md](files.md).
 
 ### Limits
 

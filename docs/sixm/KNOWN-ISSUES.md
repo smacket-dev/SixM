@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Node.js packages.** Server JavaScript isn't Node.js: ES modules, native add-ons, WebSockets, `zlib`, ciphers and `Intl` are missing, so
+  discord.js, express, luxon and better-sqlite3 don't run ([list](nodejs.md#packages-that-were-tried)).
+- **Files.** `io` and `fs` read another resource's files only with [`add_filesystem_permission`](files.md#other-resources-files). FiveM
+  allows reading without it. They work on the server's own thread, so a slow disk holds up the server.
 - **World sync.** Clients can't ask for ownership of an entity. Entities and their state bags are culled by distance only with
   [`scoped_sync`](scoped-sync.md). [Saved entities](saved-entities.md) come back after a restart without animations,
   attachments and vehicle details.

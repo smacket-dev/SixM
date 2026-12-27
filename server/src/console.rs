@@ -58,6 +58,9 @@ fn operator_only(word: &str, sets: Option<&str>) -> Option<&'static str> {
     if word == "add_convar_permission" {
         return Some("Error: only the operator can give convars to resources (server.cfg or the console)");
     }
+    if word == "add_filesystem_permission" {
+        return Some("Error: only the operator can let resources use each other's files (server.cfg or the console)");
+    }
     if word == "resource_limit" {
         return Some("Error: only the operator can change resource limits (server.cfg or the console)");
     }
@@ -108,9 +111,8 @@ const SETTINGS: &[(&str, Option<&str>)] = &[
     ("voice_internal", Some(VOICE_NOTE)),
     ("voice_external_host", Some(VOICE_NOTE)),
     ("voice_external_connect", Some(VOICE_NOTE)),
-    ("add_filesystem_permission", Some(NOT_YET)),
-    ("add_unsafe_child_process_permission", Some(NOT_YET)),
-    ("add_unsafe_worker_permission", Some(NOT_YET)),
+    ("add_unsafe_child_process_permission", Some(PROCESS_NOTE)),
+    ("add_unsafe_worker_permission", Some(PROCESS_NOTE)),
     ("banner_connecting", Some(NOT_YET)),
     ("banner_detail", Some(NOT_YET)),
     ("load_server_icon", Some(NOT_YET)),
@@ -129,6 +131,7 @@ const SETTINGS: &[(&str, Option<&str>)] = &[
     ("sv_requestparanoia", None),
     ("sv_synctickrate", Some(NOT_YET)),
 ];
+const PROCESS_NOTE: &str = "Lua and JavaScript in SixM can't start programs or workers at all";
 const VOICE_NOTE: &str = "SixM's server always carries voice itself";
 const CONTROL_NOTE: &str = "no player's game can ask for another's entity in SixM, which is FiveM's strictest setting (4)";
 const NOT_YET: &str = "SixM has nothing like it yet";
@@ -176,7 +179,7 @@ pub fn is_setting(word: &str) -> bool {
 const RESOURCES_OFF: &str = "Error: resources are off; set resources = \"FOLDER\" in sixm-server.toml";
 /// Never run for a player.
 const CONSOLE_ONLY: &[&str] =
-    &["exec", "quit", "resource_limit", "profiler", "add_convar_permission", "saved_entities", "add_ace", "remove_ace", "add_principal", "remove_principal", "test_ace", "list_aces", "list_principals"];
+    &["exec", "quit", "resource_limit", "profiler", "add_convar_permission", "add_filesystem_permission", "saved_entities", "add_ace", "remove_ace", "add_principal", "remove_principal", "test_ace", "list_aces", "list_principals"];
 /// What a player's role is and may do ([`Perms::command`]). Players only: the console has the ACE commands.
 const ROLES: &[&str] = &["role", "perms"];
 const OTHER: &[&str] = &["cmdlist", "resmon", "block_net_game_event", "unblock_net_game_event"];
@@ -716,6 +719,17 @@ impl<R: Runtime> Console<R> {
                     out
                 }
                 _ => vec!["Error: usage: add_convar_permission <resource> read <convar>".into()],
+            },
+            // SixM: FiveM's `add_filesystem_permission <resource> write <resource>`. `read` is SixM's.
+            "add_filesystem_permission" => match args {
+                [resource, access, target] if !resource.is_empty() && ["read", "write"].iter().any(|a| access.eq_ignore_ascii_case(a)) => {
+                    let Some(m) = &mut self.resources else { return vec![RESOURCES_OFF.into()] };
+                    let known = |name: &String| m.discovery().resources.iter().any(|r| r.name == *name);
+                    let out = [resource, target].into_iter().filter(|r| !known(r)).map(|r| format!("Warning: there is no resource {r}")).collect();
+                    m.runtime_mut().permit_files(resource, access.eq_ignore_ascii_case("write"), target);
+                    out
+                }
+                _ => vec!["Error: usage: add_filesystem_permission <resource> read|write <other resource>".into()],
             },
             // SixM: FiveM's commands for game events that players may not cause (limiters.rs).
             "block_net_game_event" | "unblock_net_game_event" => match args {

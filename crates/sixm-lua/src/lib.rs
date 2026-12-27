@@ -21,6 +21,7 @@ use sixm_resources::{PreparedRestartSources, Resource, RestartSourceBudget, Runt
 
 pub use sixm_lua_core::latent::Progress as LatentProgress;
 pub use sixm_lua_core::budget::{self, Action as LimitAction, Budget, BudgetChange, LimitNotice, Overuse};
+use sixm_lua_core::files::FileAccess;
 pub use sixm_lua_core::{NetArgsError, NetOut};
 pub use sixm_lua_core::{kvp, Bag, ConsoleCall, ConvarKind, INTERNAL_EVENT_PREFIX, KvpLimits, KvpValue, Limits, LogLine, QueuedStateWrite, ResourceStats, RuntimeMeasurement, RuntimeUsage, ScriptValue, StateWrite, KVP_FLUSH_MS, MAX_DEPTH, MAX_ENTRIES, MAX_NESTING};
 
@@ -1170,6 +1171,14 @@ impl Runtime for LuaRuntime {
 
     fn found(&mut self, names: Vec<String>) {
         self.engine.set_known_resources(names);
+    }
+
+    fn folders(&mut self, folders: Vec<(String, std::path::PathBuf)>) {
+        self.engine.set_resource_folders(folders);
+    }
+
+    fn permit_files(&mut self, resource: &str, write: bool, target: &str) {
+        self.engine.permit_files(resource, if write { FileAccess::Write } else { FileAccess::Read }, target);
     }
 
     fn stand_ins(&mut self, provided: std::collections::BTreeMap<String, String>) {
