@@ -259,7 +259,7 @@ pub fn install(base: usize) -> Result<(), String> {
             || !super::mem::read_into(base + site.rva as usize, &mut bytes)
             || (bytes != site.bytes && !translated_lock(base, site))
         {
-            return Err(format!("mapped title differs at {}", site.name));
+            return Err(format!("mapped title differs at {} (found {bytes:02x?})", site.name));
         }
     }
     // A85: map blips are optional; a mismatch only turns them off (see blips.rs).
@@ -310,28 +310,9 @@ pub fn install(base: usize) -> Result<(), String> {
     }
 }
 
-/// Larp rewrites the thread-local load in this function to its per-register
-/// adapter. Verify the full untouched prefix, call site and target shape.
+/// Whether `site` is the game's `Lock_Enter` with only the changes hosts make to it (see `host_lock`).
 fn translated_lock(base: usize, site: viper_rt::layout::Site) -> bool {
-    if site != g::LOCK_ENTER {
-        return false;
-    }
-    let at = base + site.rva as usize;
-    let mut code = [0; 27];
-    let i = 18;
-    if !super::mem::read_into(at, &mut code)
-        || code[..i] != site.bytes[..i]
-        || code[i] != 0xe8
-        || code[i + 5..] != [0x0f, 0x1f, 0x40, 0]
-    {
-        return false;
-    }
-    let delta = i32::from_le_bytes(code[i + 1..i + 5].try_into().unwrap());
-    let target = (at + i + 5).wrapping_add_signed(delta as isize);
-    let mut thunk = [0; 17];
-    super::mem::read_into(target, &mut thunk)
-        && thunk[..12] == [0x65, 0x48, 0x8b, 4, 0x25, 0x58, 0, 0, 0, 0x48, 0x8d, 0x80]
-        && thunk[16] == 0xc3
+    site == g::LOCK_ENTER && crate::sixm::host::host_lock(base + site.rva as usize, site.bytes, crate::sixm::host::exe_range(), super::mem::read_into)
 }
 
 /// Death announcer on screen; `REVIVED_DEATH_ALERTS=0` turns it off.

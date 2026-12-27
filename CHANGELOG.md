@@ -8,6 +8,10 @@
   be opened, and that `lobby` does nothing without a `directory`.
 - Fixed: a caller who sent a script's HTTP endpoint too large a body through a reverse proxy got a 502 instead of the 413.
 - Fixed: the Linux server archive and Docker image didn't build.
+- Fixed: on a busy server or a slow connection, a player who joined late could wait for the rest of the world for as long as
+  things kept changing. The world now arrives while it changes.
+- LarpMoreBetter: player bodies, the F8 menu and scripts' game control no longer turn off because this host replaces the
+  game's lock function. Not verified in game.
 - The street race is also written in JavaScript, with the same rules, routes, texts and page. Four lines in its manifest choose
   the language (docs/sixm/race.md). Its Lua scripts moved to `lua/` and its texts to `locales.json`. Not verified in game.
 - TypeScript typings: `Vector3` has `x`, `y` and `z`, and `CreateVehicleServerSetter` takes only the vehicle types there are.
