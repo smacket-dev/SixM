@@ -5,6 +5,14 @@
 - **World sync.** Clients can't ask for ownership of an entity. Entities and their state bags are culled by distance only with
   [`scoped_sync`](scoped-sync.md). [Saved entities](saved-entities.md) come back after a restart without animations,
   attachments and vehicle details.
+- **First game session with 0.0.92-sixm.7** ([results](evidence/2026-12-27-lmb-sixm7.md)). On one LarpMoreBetter PC the client
+  loads and bodies, the F8 menu, health, time, freeze and noclip work. Weapons, weather and seating players from scripts
+  didn't, and closing a page with Escape opened the pause menu. All four are fixed in code since; the fixes haven't run in the game yet.
+- **GTA V weapon names.** GTA VI doesn't know `weapon_pistol` and the 51 others tried. Use the game's own hashes: the client log
+  lists them when scripts start (`scripts: the game's weapons`).
+- **Armor.** The game's armor commands don't read armor, so `SetPedArmour` counts on the server but doesn't show in the game.
+- **`SetPlayerModel`.** The new body wasn't drawn in that session. New bodies now get [their model's clothes](clothing.md#clothes-of-new-peds),
+  which should fix it; that hasn't run in the game yet.
 - **Loading screens.** The handover data, `loadscreen_cursor` and the keys and mouse going to the loading screen haven't been seen in
   the game. SixM opens the page once the player is admitted, and it takes keys only in the world.
 - **Owner settings.** `sv_filterRequestControl`, `sv_authMinTrust` and rate limits for things SixM doesn't have say so when they are set and

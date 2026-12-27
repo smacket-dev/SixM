@@ -203,6 +203,8 @@ pub static ACTIVE: AtomicBool = AtomicBool::new(false);
 pub static CLOCK_HELD: AtomicBool = AtomicBool::new(false);
 /// A script holds the weather: the weather authority's weather isn't applied until released.
 pub static WEATHER_HELD: AtomicBool = AtomicBool::new(false);
+/// The weather a script holds, and when its blend is over. The game's own command doesn't keep it, so `weather_sync` does.
+pub static WEATHER_WANT: Mutex<Option<(u32, std::time::Instant)>> = Mutex::new(None);
 /// Help text to show (text, until), set by the game side from `Op::Help`, drawn by the overlay.
 pub static HELP: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
 

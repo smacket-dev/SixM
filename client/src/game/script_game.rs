@@ -54,6 +54,8 @@ const TYPE_OBJECT: u8 = 1;
 /// How long an animation waits for its dictionary before it is dropped.
 const DICT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// `(Handle ped, float degrees)`.
+const N_SET_PED_DESIRED_HEADING: u64 = 0xD557_018F_55A5_8131;
 /// TASK_PLAY_ANIM's name hash in this game. The SHVI list for GTA VI doesn't name it (task A91), so SixM only
 /// plays animations once a tester sets `SIXM_NATIVE_TASK_PLAY_ANIM` to the hash (hex) they found.
 fn task_play_anim_hash() -> Option<u64> {
@@ -136,12 +138,11 @@ pub(super) fn group_off(f: Feature) -> bool {
 
 /// Checks the game commands each group of natives calls (handler and command-table entry, as `install` does).
 pub(super) fn validate(base: usize) {
-    let groups: [(Feature, Vec<viper_rt::layout::Command>); 10] = [
+    let groups: [(Feature, Vec<viper_rt::layout::Command>); 9] = [
         (Feature::Health, vec![g::SET_ENTITY_HEALTH]),
         (Feature::Weapons, vec![g::REMOVE_WEAPON_FROM_PED, g::SET_CURRENT_PED_WEAPON]),
         (Feature::Ammo, vec![g::GET_PED_AMMO_TYPE_FROM_WEAPON, g::SET_PED_AMMO_BY_TYPE, g::GET_AMMO_IN_PED_WEAPON]),
         (Feature::Revive, vec![g::RESURRECT_PED]),
-        (Feature::EnterVehicle, vec![g::TASK_ENTER_VEHICLE]),
         (Feature::LeaveVehicle, vec![g::TASK_LEAVE_VEHICLE]),
         (Feature::PlayerModel, vec![g::CHANGE_PLAYER_PED]),
         (
@@ -182,7 +183,7 @@ pub(super) fn validate(base: usize) {
     off.insert(Feature::Spectate, "GTA VI's spectator camera isn't mapped for build 1.0.2.1 yet".into());
     off.insert(Feature::PlayerControl, "SET_PLAYER_CONTROL isn't named for GTA VI yet".into());
     SUBTITLES_OK.store([g::SUBTITLE_MGR_READ, g::SUBTITLE_REC_INIT, g::SUBTITLE_ADD, g::SUBTITLE_REMOVE].iter().all(site_ok), Relaxed);
-    for site in [g::WEATHER_INDEX, g::WEATHER_CLEAR_PERSIST] {
+    for site in [g::WEATHER_INDEX, g::WEATHER_CLEAR_PERSIST, g::WEATHER_RESET_FORCED, g::WEATHER_SET_NOW_PERSIST] {
         let mut bytes = vec![0; site.bytes.len()];
         if !site.is_known() || !crate::game::mem::read_into(base + site.rva as usize, &mut bytes) || bytes != site.bytes {
             off.insert(Feature::Weather, format!("the game's {} differs from the 1.0.2.1 build SixM checks", site.name));
@@ -233,6 +234,8 @@ pub(super) struct ScriptGame {
     /// Model requests scripts hold: full hash -> request word.
     requests: BTreeMap<u64, u16>,
     models: Option<Arc<ModelIndex>>,
+    /// When the lists here were last read.
+    lists_read: Option<Instant>,
     weapon_types: Arc<BTreeSet<u32>>,
     weather_types: Arc<BTreeSet<u32>>,
     applied: u64,
@@ -346,6 +349,9 @@ impl World {
             }
             _ => {}
         }
+        if let Some(why) = missing(self, &[(N_TASK_ENTER_VEHICLE, "TASK_ENTER_VEHICLE")]) {
+            off.insert(Feature::EnterVehicle, why);
+        }
         if let Some(why) = missing(self, &[(N_TASK_START_SCENARIO_IN_PLACE, "TASK_START_SCENARIO_IN_PLACE")]) {
             off.insert(Feature::ScenarioTasks, why);
         }
@@ -380,6 +386,11 @@ impl World {
         }
         if !self.script.active {
             self.script.active = true;
+            self.script_read_lists();
+        } else if self.script.weapon_types.is_empty() && self.script.lists_read.is_some_and(|t| t.elapsed() >= Duration::from_secs(5)) {
+            // Scripts start while the game loads: its weapons weren't there yet (seen in the game on 2026-12-27), and
+            // without the list no weapon of the server's reaches the player.
+            self.script.models = None;
             self.script_read_lists();
         }
         let ops = bridge::OPS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
@@ -471,6 +482,7 @@ impl World {
 
     /// Reads the model, weapon and weather lists once (a few ms, the first time scripts run).
     fn script_read_lists(&mut self) {
+        self.script.lists_read = Some(Instant::now());
         if self.script.models.is_none() {
             let mut index = ModelIndex::default();
             for (hash, kind) in engine::all_models() {
@@ -496,7 +508,13 @@ impl World {
             self.script.models = Some(Arc::new(index));
         }
         if self.script.weapon_types.is_empty() {
-            self.script.weapon_types = Arc::new(engine::weapon_items().into_iter().map(|w| w.hash).collect());
+            let items = engine::weapon_items();
+            // GTA VI's weapons keep few of GTA V's names, so a server's owner needs the list.
+            let named: Vec<String> = items.iter().map(|w| format!("{:#010x} {}", w.hash, engine::text(w.name_label).unwrap_or_default())).collect();
+            for some in named.chunks(20) {
+                self.script.log.push(format!("scripts: the game's weapons: {}", some.join(", ")));
+            }
+            self.script.weapon_types = Arc::new(items.into_iter().map(|w| w.hash).collect());
         }
         if self.script.weather_types.is_empty() && OFF.get().is_some_and(|o| !o.contains_key(&Feature::Weather)) {
             self.script.weather_types = Arc::new(engine::weather_types().into_iter().collect());
@@ -533,6 +551,9 @@ impl World {
         }
         self.script_block(BlockedControls::default());
         bridge::CLOCK_HELD.store(false, Relaxed);
+        if let Ok(mut want) = bridge::WEATHER_WANT.lock() {
+            *want = None;
+        }
         if bridge::WEATHER_HELD.swap(false, Relaxed) {
             engine::clear_weather();
         }
@@ -651,6 +672,10 @@ impl World {
                 let rad = (*deg as f32).to_radians();
                 if kind == EntityKind::Ped {
                     engine::set_ped_heading(ptr, rad);
+                    // A standing ped turns back to the way it wanted to face (seen in the game on 2026-12-27).
+                    if let Some(n) = self.native(N_SET_PED_DESIRED_HEADING) {
+                        cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).f32(*deg as f32), 0);
+                    }
                 } else {
                     engine::set_entity_heading(ptr, rad);
                 }
@@ -912,12 +937,23 @@ impl World {
                     return Err(format!("weather {w:08x}: no such weather type"));
                 }
                 bridge::WEATHER_HELD.store(true, Relaxed);
-                let blend = *secs > 0.0;
-                // (weather, now, hold, blend, seconds, false, false)
-                cmd::call(&g::SET_WEATHER_TYPE, Args::new().u32(*w).bool(!blend).bool(true).bool(blend).f32(*secs).bool(false).bool(false), 0);
+                let secs = if secs.is_finite() { secs.clamp(0.0, 3600.0) } else { 0.0 };
+                if let Ok(mut want) = bridge::WEATHER_WANT.lock() {
+                    *want = Some((*w, Instant::now() + Duration::from_secs_f32(secs)));
+                }
+                if secs > 0.0 {
+                    // (weather, now, hold, blend, seconds, false, false)
+                    cmd::call(&g::SET_WEATHER_TYPE, Args::new().u32(*w).bool(false).bool(true).bool(true).f32(secs).bool(false).bool(false), 0);
+                } else {
+                    // Seen in the game on 2026-12-27: `SET_WEATHER_TYPE` with its hold flag didn't keep the weather.
+                    engine::set_weather(*w);
+                }
                 self.script.sky = None;
             }
             Op::ReleaseWeather => {
+                if let Ok(mut want) = bridge::WEATHER_WANT.lock() {
+                    *want = None;
+                }
                 if bridge::WEATHER_HELD.swap(false, Relaxed) {
                     engine::clear_weather();
                 }
@@ -1298,8 +1334,12 @@ impl World {
             let (Some((ped, _)), Some((veh, EntityKind::Vehicle))) = (self.script_ent(local, p), self.script_ent(local, v)) else { continue };
             let ready = self.test_cars.iter_mut().find(|c| c.ptr == veh && c.live()).is_some_and(|c| c.settle() && c.born.elapsed() >= Duration::from_millis(600));
             if ready {
-                // (ped, vehicle, timeout ms, seat, move blend ratio, flags)
-                cmd::call(&g::TASK_ENTER_VEHICLE, Args::new().handle(Handle(engine::script_handle(ped))).handle(Handle(engine::script_handle(veh))).i32(10_000).i32(seat).f32(2.0).u32(if warp { 16 } else { 0 }), 0);
+                // The same as the F8 spawner's. viper-rt's `TASK_ENTER_VEHICLE` is another task (the native database calls
+                // it `_TASK_BOARD_VEHICLE`): in the game on 2026-12-27 it left the player standing.
+                if let Some(n) = self.native(N_TASK_ENTER_VEHICLE) {
+                    // (ped, vehicle, timeout ms, seat, move blend ratio, flags)
+                    cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ped))).handle(Handle(engine::script_handle(veh))).i32(10_000).i32(seat).f32(2.0).i32(if warp { 16 } else { 0 }), 0);
+                }
             } else if since.elapsed() < ENTER_TIMEOUT {
                 self.script.entering.push((p, v, seat, warp, since));
             } else {

@@ -33,7 +33,7 @@ use revived_net::resources::{ClientResources, ResourceAction};
 use revived_net::statebag::{StateChange, StateView};
 use revived_net::LinkEvent;
 use sixm_lua_core::mlua::{self, Lua, MultiValue, Table, Value};
-use sixm_lua_core::{latent, script_error as lua_err, Bag, Engine, Extension, NetOut, ResHandle, ScriptValue, Side, SERVER_SOURCE};
+use sixm_lua_core::{latent, script_error as lua_err, Bag, ConsoleCall, Engine, Extension, NetOut, ResHandle, ScriptValue, Side, SERVER_SOURCE};
 
 pub use sixm_lua_core::{FileSource, Limits, LogLine, ResourceStats};
 
@@ -310,6 +310,8 @@ fn client_natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Table) 
 /// together.
 pub const MAX_LATENT_EVENTS: usize = 64;
 pub const MAX_LATENT_BYTES: usize = 16 << 20;
+/// Longest line `ExecuteCommand` sends to the server, without its `/`: what a chat event holds.
+const MAX_COMMAND: usize = revived_net::proto::MAX_CHAT - 1;
 /// Scripts waiting for the resources' other files start without them when nothing arrived for this long.
 pub const FILES_QUIET_MS: u64 = 30_000;
 
@@ -1197,6 +1199,29 @@ impl ClientScripts {
         true
     }
 
+    /// A client script's `ExecuteCommand`: a client script's own command runs here, any other goes to the server as if
+    /// the player had typed it.
+    fn execute(&mut self, call: ConsoleCall) {
+        use sixm_resources::Runtime;
+        let ConsoleCall::Line { resource, line } = call else { return };
+        let line = line.trim().trim_start_matches('/').to_string();
+        let mut words = line.split_whitespace();
+        let Some(name) = words.next() else { return };
+        if self.engine.command(name).is_none() {
+            if line.len() > MAX_COMMAND {
+                self.log.push(format!("[{resource}] ExecuteCommand: the line is longer than {MAX_COMMAND} bytes, so it wasn't sent"));
+                return;
+            }
+            self.side.host.borrow_mut().send_command(&format!("/{line}"));
+            return;
+        }
+        let args: Vec<String> = words.map(str::to_string).collect();
+        let source = self.side.me.get().map_or(0, u32::from);
+        if let Err(e) = self.engine.run_command(source, name, &args, &line) {
+            self.log.push(format!("/{name}: {e}"));
+        }
+    }
+
     /// Log lines since the last call: script output and errors (`[resource] ...`), starts and stops.
     pub fn take_log(&mut self) -> Vec<String> {
         self.drain_log();
@@ -1322,6 +1347,10 @@ impl ClientScripts {
     fn flush(&mut self) {
         for _ in 0..8 {
             let mut busy = false;
+            for call in self.engine.take_console_calls() {
+                busy = true;
+                self.execute(call);
+            }
             for w in self.engine.take_state_writes() {
                 busy = true;
                 let value = w.value.as_ref().and_then(|v| v.to_state().ok());

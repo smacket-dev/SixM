@@ -823,6 +823,10 @@ pub trait GameHost {
     /// Shows a line in this player's chat box.
     fn chat_line(&mut self, _text: &str) {}
 
+    /// Sends a `/command` line to the server as if this player had typed it (a client script's `ExecuteCommand` no
+    /// client script answers).
+    fn send_command(&mut self, _line: &str) {}
+
     /// `SetEntityCoords`. The default moves the local ped with [`GameHost::teleport`].
     fn set_coords(&mut self, e: Entity, pos: [f64; 3]) -> HostResult<()> {
         if e != LOCAL_PED {
@@ -1390,6 +1394,8 @@ pub struct MockHost {
     pub player: Option<PlayerState>,
     pub teleports: Vec<[f64; 3]>,
     pub chat: Vec<String>,
+    /// Every `send_command`.
+    pub commands: Vec<String>,
     /// Groups the test turned off, with the reason.
     pub off: BTreeMap<Feature, String>,
     /// Entities scripts made (the local ped is `player`).
@@ -1553,6 +1559,7 @@ impl Default for MockHost {
             cursor: None,
             player: None,
             teleports: Vec::new(),
+            commands: Vec::new(),
             chat: Vec::new(),
             off: BTreeMap::new(),
             entities: BTreeMap::new(),
@@ -1901,6 +1908,9 @@ impl GameHost for MockHost {
     }
     fn chat_line(&mut self, text: &str) {
         self.chat.push(text.to_string());
+    }
+    fn send_command(&mut self, line: &str) {
+        self.commands.push(line.to_string());
     }
     fn set_coords(&mut self, e: Entity, pos: [f64; 3]) -> HostResult<()> {
         self.on(Feature::Entities)?;
@@ -2672,6 +2682,7 @@ forward! {
     begin_frame(&mut self) -> ();
     teleport(&mut self, pos: [f64; 3]) -> bool;
     chat_line(&mut self, text: &str) -> ();
+    send_command(&mut self, line: &str) -> ();
     set_coords(&mut self, e: Entity, pos: [f64; 3]) -> HostResult<()>;
     set_heading(&mut self, e: Entity, degrees: f64) -> HostResult<()>;
     freeze(&mut self, e: Entity, on: bool) -> HostResult<()>;

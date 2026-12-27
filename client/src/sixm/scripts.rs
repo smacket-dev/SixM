@@ -363,6 +363,14 @@ impl GameHost for TickHost {
     fn chat_line(&mut self, text: &str) {
         self.0.borrow_mut().chat.push(text.to_string());
     }
+    fn send_command(&mut self, line: &str) {
+        // The way the F8 menu's lines go: a few a tick, and no more than fit.
+        if let Ok(mut q) = crate::game::CHAT_OUT.lock() {
+            if q.len() < 16 {
+                q.push(line.to_string());
+            }
+        }
+    }
     fn set_coords(&mut self, e: Entity, pos: [f64; 3]) -> HostResult<()> {
         let mut s = self.0.borrow_mut();
         if e == LOCAL_PED && s.frozen.contains(&e) {

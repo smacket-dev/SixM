@@ -126,3 +126,24 @@ RegisterCommand('help', function(_, args)
     end
     if n == 0 then SixM.ChatLine('no commands to show') end
 end, false)
+
+-- Typing: T (rebind it in F8 > Settings > Server key bindings) opens SixM's text box. A line that starts with / runs
+-- as a command, here if a client script has it, else on the server.
+local typing = false
+RegisterCommand('chat', function()
+    if typing then return end
+    typing = true
+    DisplayOnscreenKeyboard(1, 'Chat: a message, or /command', '', '', '', '', '', 256)
+    CreateThread(function()
+        while UpdateOnscreenKeyboard() == 0 do Wait(0) end
+        local text = UpdateOnscreenKeyboard() == 1 and GetOnscreenKeyboardResult() or ''
+        typing = false
+        text = text:match('^%s*(.-)%s*$')
+        if text:sub(1, 1) == '/' then
+            if #text > 1 then ExecuteCommand(text:sub(2)) end
+        elseif text ~= '' then
+            TriggerServerEvent('_chat:messageEntered', GetPlayerName(PlayerId()), { 255, 255, 255 }, text)
+        end
+    end)
+end, false)
+RegisterKeyMapping('chat', 'Chat', 'keyboard', 'T')
