@@ -75,8 +75,7 @@ the client entered the world and exchanged player states. Dedicated bodies
 failed validation at `LOCK_ENTER`: this host replaces the game's `Lock_Enter`
 with its own through a jump at the function's start ([addresses compared](evidence/2026-12-26-lmb-menus.md)).
 SixM accepts that jump only when it leads into the host's program and the rest
-of the function is as expected. Bodies with this change haven't been seen in
-the game yet. The launcher defaults to the name and
+of the function is as expected. Bodies and the F8 menu [work with it](evidence/2026-12-27-lmb-sixm7.md). The launcher defaults to the name and
 distance overlay on LarpMoreBetter. Set `SIXM_OVERLAY=0` in extra settings
 to turn it off. A marker does not confirm a spawned body.
 

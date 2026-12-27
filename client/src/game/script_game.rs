@@ -54,6 +54,8 @@ const TYPE_OBJECT: u8 = 1;
 /// How long an animation waits for its dictionary before it is dropped.
 const DICT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// `(Handle ped, float degrees)`.
+const N_SET_PED_DESIRED_HEADING: u64 = 0xD557_018F_55A5_8131;
 /// TASK_PLAY_ANIM's name hash in this game. The SHVI list for GTA VI doesn't name it (task A91), so SixM only
 /// plays animations once a tester sets `SIXM_NATIVE_TASK_PLAY_ANIM` to the hash (hex) they found.
 fn task_play_anim_hash() -> Option<u64> {
@@ -644,6 +646,10 @@ impl World {
                 let rad = (*deg as f32).to_radians();
                 if kind == EntityKind::Ped {
                     engine::set_ped_heading(ptr, rad);
+                    // A standing ped turns back to the way it wanted to face (seen in the game on 2026-12-27).
+                    if let Some(n) = self.native(N_SET_PED_DESIRED_HEADING) {
+                        cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).f32(*deg as f32), 0);
+                    }
                 } else {
                     engine::set_entity_heading(ptr, rad);
                 }
