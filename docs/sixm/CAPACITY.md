@@ -4,7 +4,8 @@ These are the baselines from the [roadmap's measurement plan](ROADMAP.md): clust
 dispersed players, with and without scoped sync, packet loss, latency and jitter, reliable
 resends, and eight-hour runs.
 The player limit is 128 since protocol 30 (48 since protocol 22, 16 before), backed by the
-[2026-12-23 bot soak at 128](#2026-12-23-bot-soak-at-128). Before raising `max_players`, see
+[2026-12-23 bot soak at 128](#2026-12-23-bot-soak-at-128). The [release archives](#2026-12-27-release-archives-under-load)
+ran 64 bots, and 32 with entity and resource churn, on Windows and Linux. Before raising `max_players`, see
 [what uplink each size needs](#what-uplink-each-size-needs). These numbers do not establish capacity
 for real players, who run the game, send varied states and use real networks.
 
@@ -545,3 +546,46 @@ Latency, jitter, chat and long runs over real UDP (the bot script covers layouts
 only), separate machines, real home uplinks and real players above 16. Do not
 recommend 32 or more to hosts from bot numbers alone. Whether distant players should be sent more often under loss, or whether the
 client should extrapolate distant players for longer, needs in-game observation first.
+
+## 2026-12-27 release archives under load
+
+The Windows and Linux archives of `0.0.92-sixm.7` (`8da963c`, protocol 32), [soak.py](../../bot/soak/soak.py) for 30 minutes
+a row, seed 1, in the [hosting proof](TESTING.md#hosting-proof-on-two-machines) workflow. Each row had a GitHub machine with
+4 logical CPUs to itself, which ran the server and all bots over loopback. The usual churn runs throughout: crashes, leaves,
+rejoins, joiners past the limit, and 40% of the bots on links with 5 to 30% loss and 20 to 200 ms delay. In the entity rows a
+script keeps 300 vehicles, peds and props alive, replaces 20 a second, moves 150 a second and writes their state. A
+second resource with 20 vehicles, timers and handlers restarts every 30 s.
+
+```sh
+python3 bot/soak/soak.py --server sixm-server --bot revived-bot --minutes 30 --layout clustered --loopback-source --bots 64
+python3 bot/soak/soak.py --server sixm-server --bot revived-bot --minutes 30 --layout clustered --loopback-source --bots 32 --entities 300 --restart-every 30
+```
+
+| Load | System, processor | Players (mean) | Tick mean (µs) | p95 median / worst (µs) | p99 median / worst (µs) | Tick max (µs) | Late ticks | Server CPU | Server out (B/s) | Server in (B/s) | Problems |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 64 bots | Windows Server 2025, EPYC 9V45 | 63.8 | 4,311 | 5,380 / 6,683 | 6,140 / 11,812 | 16,545 | 0 | 10.6% | 2,574,392 | 167,779 | 0 |
+| 64 bots | Ubuntu 24.04, EPYC 7763 | 63.8 | 5,733 | 7,128 / 7,465 | 7,304 / 7,894 | 11,297 | 0 | 14.3% | 2,544,480 | 166,768 | 0 |
+| 32 bots, entities | Windows Server 2025, EPYC 9V74 | 31.8 | 1,969 | 2,957 / 3,920 | 3,225 / 8,241 | 25,282 | 0 | 8.4% | 1,372,407 | 87,395 | 0 |
+| 32 bots, entities | Ubuntu 24.04, Xeon 6975P-C | 31.8 | 1,664 | 2,451 / 2,791 | 2,724 / 3,470 | 3,766 | 0 | 10.9% | 1,387,214 | 87,381 | 0 |
+
+The p95 and p99 of each 10 s window are taken first; the table has the median and the worst of the 180 windows. "Problems" is
+counted as in the [soaks at 32 and 48](#2026-12-22-bot-soaks-at-32-and-48). The processors differ, so the rows don't compare
+Windows with Linux.
+
+| Load | System | Resident memory, mean of each fifth of the run (MB) | Peak (MB) | Most events waiting, one player: first / last third |
+| --- | --- | --- | --- | --- |
+| 64 bots | Windows | 22.2, 20.7, 20.3, 18.2, 19.9 | 26.6 | 189 / 182 |
+| 64 bots | Linux | 22.7, 22.8, 23.4, 23.3, 23.2 | 23.7 | 188 / 180 |
+| 32 bots, entities | Windows | 16.6, 16.2, 16.1, 16.0, 15.7 | 20.0 | 540 / 470 |
+| 32 bots, entities | Linux | 18.9, 19.0, 19.2, 19.2, 19.3 | 19.4 | 510 / 512 |
+
+- **No late tick in 36,000 per row.** The worst took 25 ms, half of the 50 ms budget.
+- **Memory levels off** after the first minutes, through about 32,000 entities made and 58 or 59 resource restarts. The
+  restarting resource used 0.4 MiB after every start.
+- **Queues are bounded.** The first try-outs of the entity load found two faults, both fixed in this build: a late joiner could
+  wait for the world without end, and changes piled up without end for a player on a slow link
+  ([evidence](evidence/2026-12-27-hosting-release-archives.md)).
+- **Upload:** 64 clustered bots need about 2.6 MB/s (21 Mbit/s before IP and UDP headers). 32 with the entity load need 1.4 MB/s.
+
+These are bots on one machine, not players. No session with real players has been measured, so these rows don't set a supported
+player count.
