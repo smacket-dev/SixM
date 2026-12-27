@@ -13,7 +13,7 @@ use sixm_lua_client::{ClientScripts, Feature, Limits, MockHost, SoundSource, Sou
 fn deliver(c: &mut ClientScripts, name: &str, src: &str) {
     let files = vec![("c.lua".to_string(), src.as_bytes().to_vec())];
     let list = FileList::of(&files).encode();
-    c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: name.into(), list: resource::digest(&list), size: list.len() as u32 }));
+    c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: name.into(), list: resource::digest(&list), size: list.len() as u32, more: false }));
     for blob in [&list, &files[0].1] {
         for ev in resource::split(blob) {
             c.on_link_event(&LinkEvent::Event(ev));

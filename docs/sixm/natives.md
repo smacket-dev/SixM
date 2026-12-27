@@ -13,10 +13,10 @@ A named native is a lead, not a feature. SixM scripts can call only the function
 
 | What | Count |
 | --- | --- |
-| Functions in SixM's client scripts | 460 |
-| Functions in SixM's server scripts | 212 |
-| Natives common FiveM resources call, in SixM's client scripts | 145 of 273 (11 of them do nothing in the game yet) |
-| FiveM's own functions, each counted once per side it runs on | 151 of 386 |
+| Functions in SixM's client scripts | 518 |
+| Functions in SixM's server scripts | 232 |
+| Natives common FiveM resources call, in SixM's client scripts | 166 of 273 (12 of them do nothing in the game yet) |
+| FiveM's own functions, each counted once per side it runs on | 178 of 386 |
 | GTA VI natives with a name (build 1.0.2.1) | 2234 of 6829 |
 
 ## Natives that common FiveM resources call
@@ -64,12 +64,12 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `DeleteVehicle` | Yes | No | `0x73B58F071DF56F62` (fits the code layout) |
 | `DestroyCam` | No | No | `0x2802AEBAB1981F49` (fits the code layout) |
 | `DetachEntity` | Yes | Yes | `0x4071352C9B321629` (fits the code layout) |
-| `DisableAllControlActions` | No | No | `0xEF835089D65467A5` (unchecked) |
-| `DisableControlAction` | No | No | `0xF863094301664992` (tested) |
+| `DisableAllControlActions` | Yes | No | `0xEF835089D65467A5` (unchecked) |
+| `DisableControlAction` | Yes | No | `0xF863094301664992` (tested) |
 | `DisplayHud` | No | No | Not named |
 | `DisplayRadar` | No | No | Not named |
-| `DoScreenFadeIn` | No | No | Not named |
-| `DoScreenFadeOut` | No | No | Not named |
+| `DoScreenFadeIn` | Yes | No | Not named |
+| `DoScreenFadeOut` | Yes | No | Not named |
 | `DoesBlipExist` | Yes | No | `0xBF7F4C4E327D05E8` (fits the code layout) |
 | `DoesEntityExist` | Yes | Yes | `0xD1F0E9882BD42914` (fits the code layout) |
 | `DrawLine` | No | No | Not named |
@@ -77,13 +77,13 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `DrawRect` | Yes | No | Not named |
 | `DrawSprite` | Yes | No | Not named |
 | `DrawText` | Yes | No | Not named |
-| `EnableControlAction` | No | No | `0xA29B3EAACAEDDFDA` (tested) |
+| `EnableControlAction` | Yes | No | `0xA29B3EAACAEDDFDA` (tested) |
 | `EndTextCommandDisplayHelp` | Yes | No | Not named |
 | `EndTextCommandDisplayText` | Yes | No | Not named |
 | `EndTextCommandSetBlipName` | Yes | No | Not named |
 | `EndTextCommandThefeedPostTicker` | Yes | No | Not named |
 | `FreezeEntityPosition` | Yes | Yes | `0x294E68AB82610485` (fits the code layout) |
-| `GetAmmoInPedWeapon` | No | No | Not named |
+| `GetAmmoInPedWeapon` | Yes | No | Not named |
 | `GetClockHours` | Yes | No | `0x3D4E6E6637D30DF7` (tested) |
 | `GetClockMinutes` | Yes | No | `0x47DC2440B1E9DDCE` (tested) |
 | `GetClosestVehicle` | No | No | `0xC9BAE7E4AD0BA2FC` (fits the code layout) |
@@ -116,7 +116,7 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `GetPedBoneCoords` | No | No | `0xBF1794B1E83F8039` (fits the code layout) |
 | `GetPedBoneIndex` | Yes | No | `0x41A551CEC0BD72F7` (fits the code layout) |
 | `GetPedDrawableVariation` | No | No | Not named |
-| `GetPedInVehicleSeat` | No | No | `0x8F49AC9944BF22DD` (fits the code layout) |
+| `GetPedInVehicleSeat` | Yes | No | `0x8F49AC9944BF22DD` (fits the code layout) |
 | `GetPlayerName` | Yes | Yes | Not named |
 | `GetPlayerPed` | Yes | Yes | `0x2DFE46C8D8A0DAA1` (fits the code layout) |
 | `GetPlayerServerId` | Yes | No | Not named |
@@ -134,11 +134,11 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `GetVehicleMod` | No | No | Not named |
 | `GetVehicleNumberPlateText` | No | No | Not named |
 | `GetVehiclePedIsIn` | Yes | Yes | Not named |
-| `GetVehiclePedIsUsing` | No | No | `0xE5D157829F6B52FE` (fits the code layout) |
+| `GetVehiclePedIsUsing` | Yes | No | `0xE5D157829F6B52FE` (fits the code layout) |
 | `GetWorldPositionOfEntityBone` | No | No | `0xCB97E35A7D305AF1` (fits the code layout) |
 | `GiveWeaponToPed` | Yes | Yes | Not named |
 | `HasAnimDictLoaded` | Off | No | `0xFF64BF35D8009017` (fits the code layout) |
-| `HasCollisionLoadedAroundEntity` | No | No | `0xAD4630A3414E9FF6` (fits the code layout) |
+| `HasCollisionLoadedAroundEntity` | Yes | No | `0xAD4630A3414E9FF6` (fits the code layout) |
 | `HasModelLoaded` | Yes | No | `0x622A2E49ED7C4747` (fits the code layout) |
 | `HasNamedPtfxAssetLoaded` | Yes | No | `0x6EC70A299A448D0D` (fits the code layout) |
 | `HasPedGotWeapon` | Yes | No | `0x770BD74372134FD0` (fits the code layout) |
@@ -155,18 +155,18 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `IsEntityPlayingAnim` | Yes | No | `0x593B6EB7211B62A3` (fits the code layout) |
 | `IsModelInCdimage` | Yes | No | `0x8E930071290C4928` (fits the code layout) |
 | `IsModelValid` | Yes | No | `0xF848F103C6D37271` (fits the code layout) |
-| `IsPauseMenuActive` | No | No | Not named |
+| `IsPauseMenuActive` | Yes | No | Not named |
 | `IsPedAPlayer` | No | No | `0x73934974EDACB3CB` (fits the code layout) |
 | `IsPedArmed` | No | No | `0xF5C1568E3496F097` (fits the code layout) |
 | `IsPedDeadOrDying` | Yes | No | `0x7736AFC7CCE82124` (fits the code layout) |
-| `IsPedFatallyInjured` | No | No | `0xA912A57F27C6BAF8` (fits the code layout) |
+| `IsPedFatallyInjured` | Yes | No | `0xA912A57F27C6BAF8` (fits the code layout) |
 | `IsPedInAnyVehicle` | Yes | No | `0xE2DA35F466854298` (fits the code layout) |
-| `IsPedOnFoot` | No | No | `0x4C80A64DFE011982` (fits the code layout) |
+| `IsPedOnFoot` | Yes | No | `0x4C80A64DFE011982` (fits the code layout) |
 | `IsPedRagdoll` | No | No | `0xA7E3A4AAB81B1688` (fits the code layout) |
 | `IsPedShooting` | No | No | `0x32F80E5ECB9E97D7` (fits the code layout) |
 | `IsPlayerFreeAiming` | No | No | `0xB41E31626C906982` (fits the code layout) |
-| `IsScreenFadedIn` | No | No | `0x0430B50DC8065BD9` (fits the code layout) |
-| `IsScreenFadedOut` | No | No | `0x20D007B80AB8D37F` (fits the code layout) |
+| `IsScreenFadedIn` | Yes | No | `0x0430B50DC8065BD9` (fits the code layout) |
+| `IsScreenFadedOut` | Yes | No | `0x20D007B80AB8D37F` (fits the code layout) |
 | `IsVehicleSeatFree` | No | No | `0x355B131B1FAD3E4E` (fits the code layout) |
 | `NetworkDoesNetworkIdExist` | Yes | No | Not named |
 | `NetworkGetEntityFromNetworkId` | Yes | Yes | Not named |
@@ -177,8 +177,8 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `NetworkIsSessionStarted` | No | No | Not named |
 | `NetworkOverrideClockTime` | Yes | No | Not named |
 | `NetworkRequestControlOfEntity` | Yes | No | Not named |
-| `NetworkResurrectLocalPlayer` | No | No | `0x557C530415DC3B61` (fits the code layout) |
-| `NetworkSetFriendlyFireOption` | No | No | Not named |
+| `NetworkResurrectLocalPlayer` | Yes | No | `0x557C530415DC3B61` (fits the code layout) |
+| `NetworkSetFriendlyFireOption` | Yes | No | Not named |
 | `NewLoadSceneStart` | No | No | `0x1C49648FC78528B6` (inferred) |
 | `PauseClock` | No | No | `0x6D40C881B2E5A6F3` (fits the code layout) |
 | `PlaySound` | Off | No | Not named |
@@ -192,7 +192,7 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `RemoveWeaponFromPed` | Yes | Yes | Not named |
 | `RenderScriptCams` | No | No | `0x1B6BD1B0CCD7EE98` (fits the code layout) |
 | `RequestAnimDict` | Off | No | `0xCDE06B4B579D5D52` (fits the code layout) |
-| `RequestCollisionAtCoord` | No | No | `0x9D5FCC36F5C8DF0E` (fits the code layout) |
+| `RequestCollisionAtCoord` | Yes | No | `0x9D5FCC36F5C8DF0E` (fits the code layout) |
 | `RequestModel` | Yes | No | `0x9DB903CF05D701C5` (fits the code layout) |
 | `RequestNamedPtfxAsset` | Yes | No | `0x43F2B1700D4DCAC4` (fits the code layout) |
 | `RequestScriptAudioBank` | No | No | Not named |
@@ -208,14 +208,14 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `SetCamCoord` | No | No | `0x611B6219061182BE` (fits the code layout) |
 | `SetCamFov` | No | No | `0x77262BD6D89991A6` (fits the code layout) |
 | `SetCamRot` | No | No | `0xF52878E69C20597E` (fits the code layout) |
-| `SetCanAttackFriendly` | No | No | Not named |
+| `SetCanAttackFriendly` | Yes | No | Not named |
 | `SetClockTime` | Yes | No | `0x04D21127C5AD3A60` (tested) |
 | `SetCurrentPedWeapon` | Yes | No | `0xAB6883F352096D4D` (fits the code layout) |
 | `SetDrawOrigin` | Yes | No | Not named |
 | `SetEntityAlpha` | No | No | `0xE2618458F20896D4` (fits the code layout) |
 | `SetEntityAsMissionEntity` | Yes | No | `0xF7D1A79123E63D77` (fits the code layout) |
 | `SetEntityAsNoLongerNeeded` | Yes | No | `0xE9D4698BB68E2D07` (fits the code layout) |
-| `SetEntityCollision` | No | No | `0xF6BAC47309907DF6` (fits the code layout) |
+| `SetEntityCollision` | Off | No | `0xF6BAC47309907DF6` (fits the code layout) |
 | `SetEntityCoords` | Yes | Yes | `0xF9F5FD94F97BC258` (tested) |
 | `SetEntityCoordsNoOffset` | Yes | No | `0x53E25C7ADC65CCAE` (fits the code layout) |
 | `SetEntityHeading` | Yes | Yes | `0xBA3B9AE430D463F9` (fits the code layout) |
@@ -244,7 +244,7 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `SetPedPropIndex` | No | No | Not named |
 | `SetPedRelationshipGroupHash` | No | No | `0x7D62226D37F58B53` (fits the code layout) |
 | `SetPedToRagdoll` | No | No | Not named |
-| `SetPlayerControl` | No | Yes | Not named |
+| `SetPlayerControl` | Yes | Yes | Not named |
 | `SetPlayerInvincible` | No | No | Not named |
 | `SetPlayerModel` | No | Yes | `0x895CEAF912BFC7FF` (fits the code layout) |
 | `SetPlayerWantedLevel` | Yes | Yes | Not named |
@@ -280,7 +280,7 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 | `SetWeatherTypeNow` | Yes | No | Not named |
 | `SetWeatherTypeNowPersist` | Yes | No | Not named |
 | `ShootSingleBulletBetweenCoords` | No | No | `0x389F90D37989AB34` (fits the code layout) |
-| `ShutdownLoadingScreen` | No | No | `0x7779252003E86281` (fits the code layout) |
+| `ShutdownLoadingScreen` | Yes | No | `0x7779252003E86281` (fits the code layout) |
 | `StartExpensiveSynchronousShapeTestLosProbe` | No | No | `0x5CE1AA79C886F927` (fits the code layout) |
 | `StartParticleFxLoopedOnEntity` | Yes | No | Not named |
 | `StartScriptFire` | Yes | Yes | `0xFBAFC777947C9E81` (fits the code layout) |
@@ -307,9 +307,9 @@ wrong. The same name doesn't promise GTA V's arguments, and SixM may do the work
 Functions FiveM adds to the game's natives. The names come from VI:MP's comparison, which leaves out 422 more that depend
 on GTA V itself.
 
-**Server:** `ClearTimeout`, `CreateColshapeCircle`, `CreateColshapeCuboid`, `CreateColshapeCylinder`, `CreateColshapeRectangle`, `CreateColshapeSphere`, `CreateThreadNow`, `DeleteTrain`, `DoesBoatSinkWhenWrecked`, `DoesPlayerExist`, `GetAirDragMultiplierForPlayersVehicle`, `GetAllObjects`, `GetAllPeds`, `GetAllVehicles`, `GetColshapeCircleData`, `GetColshapeCuboidData`, `GetColshapeCylinderData`, `GetColshapePolygonData`, `GetColshapeRectangleData`, `GetColshapeSphereData`, `GetConsoleBuffer`, `GetEntityAttachedTo`, `GetEntityCollisionDisabled`, `GetEntityFromStateBagName`, `GetEntityOrphanMode`, `GetEntityRotationVelocity`, `GetEntityScript`, `GetGameName`, `GetIsVehiclePrimaryColourCustom`, `GetIsVehicleSecondaryColourCustom`, `GetLastPedInVehicleSeat`, `GetNetTypeFromEntity`, `GetNumPlayerIndices`, `GetPasswordHash`, `GetPedDesiredHeading`, `GetPedMaxHealth`, `GetPedRelationshipGroupHash`, `GetPedScriptTaskCommand`, `GetPedScriptTaskStage`, `GetPedSourceOfDamage`, `GetPedSpecificTaskType`, `GetPedStealthMovement`, `GetPlayerCameraRotation`, `GetPlayerEndpoint`, `GetPlayerFakeWantedLevel`, `GetPlayerFocusPos`, `GetPlayerFromIndex`, `GetPlayerFromStateBagName`, `GetPlayerInvincible`, `GetPlayerMaxArmour`, `GetPlayerMaxHealth`, `GetPlayerPeerStatistics`, `GetPlayerTeam`, `GetPlayerTimeInPursuit`, `GetPlayerTimeOnline`, `GetPlayerWantedCentrePosition`, `GetRegisteredCommands`, `GetResourceCommands`, `GetResourcePath`, `GetSeatPedIsUsing`, `GetStateBagKeys`, `GetStateBagValue`, `GetVehicleColours`, `GetVehicleCustomPrimaryColour`, `GetVehicleCustomSecondaryColour`, `GetVehicleDashboardColour`, `GetVehicleDirtLevel`, `GetVehicleDoorsLockedForPlayer`, `GetVehicleExtraColours`, `GetVehicleHeadlightsColour`, `GetVehicleHomingLockonState`, `GetVehicleInteriorColour`, `GetVehicleLivery`, `GetVehicleLockOnTarget`, `GetVehicleNeonColour`, `GetVehicleNeonEnabled`, `GetVehicleNumberPlateTextIndex`, `GetVehiclePetrolTankHealth`, `GetVehicleRadioStationIndex`, `GetVehicleRoofLivery`, `GetVehicleTotalRepairs`, `GetVehicleTyreSmokeColor`, `GetVehicleWheelType`, `GetVehicleWindowTint`, `HasEntityBeenMarkedAsNoLongerNeeded`, `HasVehicleBeenDamagedByBullets`, `HasVehicleBeenOwnedByPlayer`, `IsAceAllowed`, `IsBoatAnchoredAndFrozen`, `IsBoatWrecked`, `IsColshapeCircle`, `IsColshapeCuboid`, `IsColshapeCylinder`, `IsColshapePolygon`, `IsColshapeRectangle`, `IsColshapeSphere`, `IsDuplicityVersion`, `IsEntityVisible`, `IsFlashLightOn`, `IsPedHandcuffed`, `IsPedInVehicle`, `IsPedStrafing`, `IsPedUsingActionMode`, `IsPlayerEvadingWantedLevel`, `IsPlayerInFreeCamMode`, `IsPlayerUsingSuperJump`, `IsPrincipalAceAllowed`, `IsVehicleExtraTurnedOn`, `IsVehicleWindowIntact`, `NetworkGetFirstEntityOwner`, `NetworkGetVoiceProximityOverrideForPlayer`, `PerformHttpRequestInternal`, `PerformHttpRequestInternalEx`, `RegisterConsoleListener`, `RegisterResourceAsset`, `RegisterResourceBuildTaskFactory`, `SetEntityDistanceCullingRadius`, `SetEntityIgnoreRequestControlFilter`, `SetEntityOrphanMode`, `SetPlayerCullingRadius`, `SetPlayerName`, `SetStateBagValue`, `StartResource`, `StateBagHasKey`, `StopResource`, `TempBanPlayer`, `TriggerClientEventInternal`, `TriggerEventInternal`, `TriggerLatentClientEventInternal`, `VerifyPasswordHash`.
+**Server:** `CreateColshapeCircle`, `CreateColshapeCuboid`, `CreateColshapeCylinder`, `CreateColshapeRectangle`, `CreateColshapeSphere`, `DeleteTrain`, `DoesBoatSinkWhenWrecked`, `DoesPlayerExist`, `GetAirDragMultiplierForPlayersVehicle`, `GetColshapeCircleData`, `GetColshapeCuboidData`, `GetColshapeCylinderData`, `GetColshapePolygonData`, `GetColshapeRectangleData`, `GetColshapeSphereData`, `GetConsoleBuffer`, `GetEntityAttachedTo`, `GetEntityCollisionDisabled`, `GetEntityFromStateBagName`, `GetEntityRotationVelocity`, `GetEntityScript`, `GetIsVehiclePrimaryColourCustom`, `GetIsVehicleSecondaryColourCustom`, `GetLastPedInVehicleSeat`, `GetNetTypeFromEntity`, `GetNumPlayerIndices`, `GetPasswordHash`, `GetPedDesiredHeading`, `GetPedMaxHealth`, `GetPedRelationshipGroupHash`, `GetPedScriptTaskCommand`, `GetPedScriptTaskStage`, `GetPedSourceOfDamage`, `GetPedSpecificTaskType`, `GetPedStealthMovement`, `GetPlayerCameraRotation`, `GetPlayerEndpoint`, `GetPlayerFakeWantedLevel`, `GetPlayerFocusPos`, `GetPlayerFromIndex`, `GetPlayerFromStateBagName`, `GetPlayerInvincible`, `GetPlayerMaxArmour`, `GetPlayerMaxHealth`, `GetPlayerPeerStatistics`, `GetPlayerTeam`, `GetPlayerTimeInPursuit`, `GetPlayerWantedCentrePosition`, `GetRegisteredCommands`, `GetResourceCommands`, `GetResourcePath`, `GetSeatPedIsUsing`, `GetStateBagKeys`, `GetStateBagValue`, `GetVehicleColours`, `GetVehicleCustomPrimaryColour`, `GetVehicleCustomSecondaryColour`, `GetVehicleDashboardColour`, `GetVehicleDirtLevel`, `GetVehicleDoorsLockedForPlayer`, `GetVehicleExtraColours`, `GetVehicleHeadlightsColour`, `GetVehicleHomingLockonState`, `GetVehicleInteriorColour`, `GetVehicleLivery`, `GetVehicleLockOnTarget`, `GetVehicleNeonColour`, `GetVehicleNeonEnabled`, `GetVehicleNumberPlateTextIndex`, `GetVehiclePetrolTankHealth`, `GetVehicleRadioStationIndex`, `GetVehicleRoofLivery`, `GetVehicleTotalRepairs`, `GetVehicleTyreSmokeColor`, `GetVehicleWheelType`, `GetVehicleWindowTint`, `HasEntityBeenMarkedAsNoLongerNeeded`, `HasVehicleBeenDamagedByBullets`, `HasVehicleBeenOwnedByPlayer`, `IsAceAllowed`, `IsBoatAnchoredAndFrozen`, `IsBoatWrecked`, `IsColshapeCircle`, `IsColshapeCuboid`, `IsColshapeCylinder`, `IsColshapePolygon`, `IsColshapeRectangle`, `IsColshapeSphere`, `IsEntityVisible`, `IsFlashLightOn`, `IsPedHandcuffed`, `IsPedInVehicle`, `IsPedStrafing`, `IsPedUsingActionMode`, `IsPlayerEvadingWantedLevel`, `IsPlayerInFreeCamMode`, `IsPlayerUsingSuperJump`, `IsPrincipalAceAllowed`, `IsVehicleExtraTurnedOn`, `IsVehicleWindowIntact`, `NetworkGetFirstEntityOwner`, `NetworkGetVoiceProximityOverrideForPlayer`, `PerformHttpRequestInternal`, `PerformHttpRequestInternalEx`, `RegisterConsoleListener`, `RegisterResourceAsset`, `RegisterResourceBuildTaskFactory`, `SetEntityDistanceCullingRadius`, `SetEntityIgnoreRequestControlFilter`, `SetPlayerCullingRadius`, `SetPlayerName`, `SetStateBagValue`, `StateBagHasKey`, `TempBanPlayer`, `VerifyPasswordHash`.
 
-**Client:** `ActivateTimecycleEditor`, `ApplyWeatherCycles`, `ClearTimeout`, `CloneTimecycleModifier`, `CreateColshapeCircle`, `CreateColshapeCuboid`, `CreateColshapeCylinder`, `CreateColshapeRectangle`, `CreateColshapeSphere`, `CreateThreadNow`, `CreateTimecycleModifier`, `DisableRawKeyThisFrame`, `DisableWorldhorizonRendering`, `DoesTimecycleModifierHasVar`, `DoorSystemGetActive`, `DoorSystemGetSystemSize`, `ExperimentalLoadCloneCreate`, `ExperimentalLoadCloneSync`, `ExperimentalSaveCloneCreate`, `ExperimentalSaveCloneSync`, `GetCamMatrix`, `GetColshapeCircleData`, `GetColshapeCuboidData`, `GetColshapeCylinderData`, `GetColshapePolygonData`, `GetColshapeRectangleData`, `GetColshapeSphereData`, `GetCurrentGameName`, `GetEntityAddress`, `GetGameName`, `GetNuiCursorPosition`, `GetNumResourceMetadata`, `GetRegisteredCommands`, `GetResourceCommands`, `GetResourceMetadata`, `GetResourcePath`, `GetStateBagKeys`, `GetStateBagValue`, `GetTimecycleModifierCount`, `GetTimecycleModifierIndexByName`, `GetTimecycleModifierNameByIndex`, `GetTimecycleModifierStrength`, `GetTimecycleModifierVar`, `GetTimecycleModifierVarCount`, `GetTimecycleModifierVarNameByIndex`, `GetTimecycleVarCount`, `GetTimecycleVarDefaultValueByIndex`, `GetTimecycleVarNameByIndex`, `GetVehicleHasFlag`, `GetVehicleType`, `GetVehicleTypeRaw`, `GetVisualSettingFloat`, `GetWorldCoordFromScreenCoord`, `IsAceAllowed`, `IsColshapeCircle`, `IsColshapeCuboid`, `IsColshapeCylinder`, `IsColshapePolygon`, `IsColshapeRectangle`, `IsColshapeSphere`, `IsDisabledRawKeyDown`, `IsDisabledRawKeyPressed`, `IsDisabledRawKeyReleased`, `IsDisabledRawKeyUp`, `IsDuplicityVersion`, `IsPrincipalAceAllowed`, `IsRawKeyDown`, `IsRawKeyPressed`, `IsRawKeyReleased`, `IsRawKeyUp`, `IsVehicleWheelBrokenOff`, `RegisterFontFile`, `RegisterFontId`, `RegisterRawKeymap`, `RegisterRawNuiCallback`, `RemoveTimecycleModifier`, `RemoveTimecycleModifierVar`, `RequestResourceFileSet`, `SetCursorLocation`, `SetDiscordAppId`, `SetDiscordRichPresenceAction`, `SetDiscordRichPresenceAsset`, `SetDiscordRichPresenceAssetSmall`, `SetDiscordRichPresenceAssetSmallText`, `SetDiscordRichPresenceAssetText`, `SetKeyMappingHideResources`, `SetManualShutdownLoadingScreenNui`, `SetNuiZindex`, `SetPlayerTalkingOverride`, `SetRichPresence`, `SetSnakeoilForEntry`, `SetStateBagValue`, `SetTextChatEnabled`, `SetTimecycleModifierVar`, `SetVehicleCurrentGear`, `SetVehicleFlag`, `SetVehicleNextGear`, `SetVisualSettingFloat`, `SetWeatherCycleEntry`, `SetWeatherOwnedByNetwork`, `StateBagHasKey`, `TriggerEventInternal`, `TriggerLatentServerEventInternal`, `TriggerServerEventInternal`, `UnregisterRawNuiCallback`.
+**Client:** `ActivateTimecycleEditor`, `ApplyWeatherCycles`, `CloneTimecycleModifier`, `CreateColshapeCircle`, `CreateColshapeCuboid`, `CreateColshapeCylinder`, `CreateColshapeRectangle`, `CreateColshapeSphere`, `CreateTimecycleModifier`, `DisableRawKeyThisFrame`, `DisableWorldhorizonRendering`, `DoesTimecycleModifierHasVar`, `DoorSystemGetActive`, `DoorSystemGetSystemSize`, `ExperimentalLoadCloneCreate`, `ExperimentalLoadCloneSync`, `ExperimentalSaveCloneCreate`, `ExperimentalSaveCloneSync`, `GetCamMatrix`, `GetColshapeCircleData`, `GetColshapeCuboidData`, `GetColshapeCylinderData`, `GetColshapePolygonData`, `GetColshapeRectangleData`, `GetColshapeSphereData`, `GetCurrentGameName`, `GetEntityAddress`, `GetNuiCursorPosition`, `GetNumResourceMetadata`, `GetRegisteredCommands`, `GetResourceCommands`, `GetResourceMetadata`, `GetResourcePath`, `GetStateBagKeys`, `GetStateBagValue`, `GetTimecycleModifierCount`, `GetTimecycleModifierIndexByName`, `GetTimecycleModifierNameByIndex`, `GetTimecycleModifierStrength`, `GetTimecycleModifierVar`, `GetTimecycleModifierVarCount`, `GetTimecycleModifierVarNameByIndex`, `GetTimecycleVarCount`, `GetTimecycleVarDefaultValueByIndex`, `GetTimecycleVarNameByIndex`, `GetVehicleHasFlag`, `GetVehicleType`, `GetVehicleTypeRaw`, `GetVisualSettingFloat`, `GetWorldCoordFromScreenCoord`, `IsAceAllowed`, `IsColshapeCircle`, `IsColshapeCuboid`, `IsColshapeCylinder`, `IsColshapePolygon`, `IsColshapeRectangle`, `IsColshapeSphere`, `IsDisabledRawKeyDown`, `IsDisabledRawKeyPressed`, `IsDisabledRawKeyReleased`, `IsDisabledRawKeyUp`, `IsPrincipalAceAllowed`, `IsRawKeyDown`, `IsRawKeyPressed`, `IsRawKeyReleased`, `IsRawKeyUp`, `IsVehicleWheelBrokenOff`, `RegisterFontFile`, `RegisterFontId`, `RegisterRawKeymap`, `RegisterRawNuiCallback`, `RemoveTimecycleModifier`, `RemoveTimecycleModifierVar`, `RequestResourceFileSet`, `SetCursorLocation`, `SetDiscordRichPresenceAssetSmall`, `SetDiscordRichPresenceAssetSmallText`, `SetKeyMappingHideResources`, `SetManualShutdownLoadingScreenNui`, `SetNuiZindex`, `SetPlayerTalkingOverride`, `SetSnakeoilForEntry`, `SetStateBagValue`, `SetTextChatEnabled`, `SetTimecycleModifierVar`, `SetVehicleCurrentGear`, `SetVehicleFlag`, `SetVehicleNextGear`, `SetVisualSettingFloat`, `SetWeatherCycleEntry`, `SetWeatherOwnedByNetwork`, `StateBagHasKey`, `UnregisterRawNuiCallback`.
 
 ## Functions that are off in the game, and natives that could turn them on
 
@@ -325,6 +325,7 @@ using it. Those marked *not named* still have to be found.
 | **Mission trains**: `CreateMissionTrain` | `CREATE_MISSION_TRAIN`, *not named* |
 | **Scenario groups**: `SetScenarioGroupEnabled` | `SET_SCENARIO_GROUP_ENABLED`, *not named* |
 | **Spectating**: `SixM.SpectatePlayer`, `NetworkSetInSpectatorMode` | `NETWORK_SET_IN_SPECTATOR_MODE`, *not named* |
+| **Settings frameworks make as they load**: `SetEntityCollision`, `SetHudComponentSize`, `SetHudComponentPosition`, `DisplayAmmoThisFrame`, `SetAudioFlag`, `SetUserRadioControlEnabled`, `SetVehRadioStation`, `SetPlayerTargetingMode`, `SetPlayerHealthRechargeMultiplier`, `SetPedConfigFlag`, `ToggleUsePickupsForPlayer`, `DisablePlayerVehicleRewards`, `SetDefaultVehicleNumberPlateTextPattern`, `SetAmbientVehicleRangeMultiplierThisFrame`, `SetRichPresence`, `SetDiscordAppId`, `SetDiscordRichPresenceAsset`, `SetDiscordRichPresenceAssetText`, `SetDiscordRichPresenceAction` | `0xF6BAC47309907DF6` `SET_ENTITY_COLLISION(entity, bool, bool, bool)`, fits the code layout<br>`0x40BE3B9CE6EC01B3` `SET_PED_CONFIG_FLAG(entity, int, bool)`, fits the code layout<br>`0x0B980F3A6C922340` `SET_AUDIO_FLAG(int, bool)`, unchecked |
 
 ## Hashes the game client uses under another name
 

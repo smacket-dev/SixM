@@ -34,7 +34,7 @@ use rquickjs::allocator::{Allocator, RustAllocator};
 use rquickjs::context::EvalOptions;
 use rquickjs::function::{Opt, Rest};
 use rquickjs::{qjs, Array, Context, Ctx, Function, Object, Persistent, Runtime, Value};
-use sixm_lua_core::{ConnectingAction, ConnectingScope, Foreign, FuncRef, Host, Limits, ScriptValue, Side, Source, Vector, MAX_DEPTH, MAX_ENTRIES};
+use sixm_lua_core::{Called, ConnectingAction, ConnectingScope, Foreign, FuncRef, Host, Limits, Reply, ScriptValue, Side, Source, Vector, MAX_DEPTH, MAX_ENTRIES};
 
 const PRELUDE: &str = include_str!("prelude.js");
 const BUDGET_ERROR: &str = "script ran past its time budget and was stopped (await Wait in long loops)";
@@ -152,6 +152,8 @@ struct JsRes {
     vectors: RefCell<Option<VectorProtos>>,
     /// The prelude's notes of which reference each function made by [`JsRes::function`] calls: (note, find).
     ref_callers: RefCell<Option<(Persistent<Function<'static>>, Persistent<Function<'static>>)>>,
+    /// The prelude's helpers for functions of the other side of the network: (pending, answer).
+    remote: RefCell<Option<(Persistent<Function<'static>>, Persistent<Function<'static>>)>>,
     timers: RefCell<BTreeMap<u64, Timer>>,
     next_timer: Cell<u64>,
     deadline: Rc<Cell<Option<Instant>>>,
@@ -296,6 +298,55 @@ impl JsRes {
     /// Calls a stored function with copied arguments; `source` is set for the call. An async one is an error, or
     /// with `may_wait` it goes on by itself and returns nothing.
     fn call(&self, id: u64, args: Vec<ScriptValue>, source: Source, budget: Duration, may_wait: bool) -> Result<Vec<ScriptValue>, String> {
+        self.call_with(id, args, source, budget, |_, v| {
+            if v.is_promise() && may_wait {
+                return Ok(Vec::new());
+            }
+            if v.is_promise() {
+                return Err("it returned a Promise; exports and handlers called from other resources must return a value".into());
+            }
+            self.returned(&v)
+        })
+    }
+
+    /// What a function returned, copied: nothing for undefined.
+    fn returned(&self, v: &Value) -> Result<Vec<ScriptValue>, String> {
+        if v.is_undefined() {
+            return Ok(Vec::new());
+        }
+        Ok(vec![self.copy_out(v, true)?])
+    }
+
+    /// SixM v0.4 (protocol 33): calls a stored function for the other side. A promise answers once it settles.
+    fn call_net(&self, id: u64, args: Vec<ScriptValue>, source: Source, reply: Reply) {
+        let reply = Rc::new(Cell::new(Some(reply)));
+        let later = reply.clone();
+        let out = self.call_with(id, args, source, self.limits.call, |ctx, v| {
+            if !v.is_promise() {
+                return self.returned(&v).map(Some);
+            }
+            let me = self.me.clone();
+            let done = Function::new(ctx.clone(), move |ok: bool, v: Value| {
+                if let (Some(reply), Some(r)) = (later.take(), me.upgrade()) {
+                    reply.answer(if ok { r.returned(&v) } else { Err(r.describe_value(&v)) });
+                }
+            });
+            let helpers = self.remote.borrow().clone();
+            let answer = helpers.ok_or("it returned a Promise")?.1;
+            done.and_then(|done| answer.restore(ctx)?.call::<_, ()>((v, done))).map_err(|e| self.describe(ctx, e))?;
+            Ok(None)
+        });
+        let result = match out {
+            Ok(None) => return,
+            Ok(Some(values)) => Ok(values),
+            Err(e) => Err(e),
+        };
+        if let Some(reply) = reply.take() {
+            reply.answer(result);
+        }
+    }
+
+    fn call_with<R>(&self, id: u64, args: Vec<ScriptValue>, source: Source, budget: Duration, then: impl for<'js> FnOnce(&Ctx<'js>, Value<'js>) -> Result<R, String>) -> Result<R, String> {
         self.run(budget, |ctx| {
             let f = Self::func(&self.funcs, ctx, id).ok_or("it was removed")?;
             let vals = args.iter().map(|a| self.to_js(ctx, a)).collect::<rquickjs::Result<Vec<_>>>().map_err(|e| self.describe(ctx, e))?;
@@ -318,17 +369,7 @@ impl JsRes {
                 // FiveM: `source` is only valid for the initial (synchronous) part of a handler.
                 let _ = g.set("source", b);
             }
-            let v = r.map_err(|e| self.describe(ctx, e))?;
-            if v.is_promise() && may_wait {
-                return Ok(Vec::new());
-            }
-            if v.is_promise() {
-                return Err("it returned a Promise; exports and handlers called from other resources must return a value".into());
-            }
-            if v.is_undefined() {
-                return Ok(Vec::new());
-            }
-            Ok(vec![self.copy_out(&v, true)?])
+            then(ctx, r.map_err(|e| self.describe(ctx, e))?)
         })?
     }
 }
@@ -348,6 +389,7 @@ impl Drop for JsRes {
         let timers = std::mem::take(&mut *self.timer_funcs.borrow_mut());
         drop(self.vectors.take());
         drop(self.ref_callers.take());
+        drop(self.remote.take());
         drop(funcs);
         drop(timers);
         self.runtime.run_gc();
@@ -476,19 +518,51 @@ impl JsRes {
         let caller = Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Rest<Value<'js>>| -> rquickjs::Result<Value<'js>> {
             let r = me.upgrade().ok_or_else(|| err_js(&ctx, "this resource has stopped"))?;
             let copied = r.copy_args(&args.0, true).map_err(|e| err_js(&ctx, format!("function of {}: {e}", f.owner())))?;
-            let out = r.host.call_ref(&f, copied).map_err(|e| err_js(&ctx, e))?;
-            // As the prelude's `unwrap`: none is undefined, one is the value, more are an array.
-            match out.as_slice() {
-                [] => Ok(Value::new_undefined(ctx.clone())),
-                [v] => r.to_js(&ctx, v),
-                _ => Ok(r.results(&ctx, &out)?.into_value()),
+            if f.is_remote() {
+                return r.call_remote(&ctx, &f, &copied);
             }
+            let called = r.host.start_ref(&f, copied).map_err(|e| err_js(&ctx, e))?;
+            r.called(&ctx, called)
         })?;
         let callers = self.ref_callers.borrow().clone();
         if let Some((set, _)) = callers {
             set.restore(ctx)?.call::<_, ()>((caller.clone(), note.0, note.1))?;
         }
         Ok(caller)
+    }
+
+    /// SixM v0.4 (protocol 33): calls a function of the other side. Returns a promise of its answer.
+    fn call_remote<'js>(&self, ctx: &Ctx<'js>, f: &FuncRef, args: &[ScriptValue]) -> rquickjs::Result<Value<'js>> {
+        let (promise, settle) = self.pending(ctx, false)?;
+        self.host.call_remote(&self.name, f, args, settle).map_err(|e| err_js(ctx, e))?;
+        Ok(promise)
+    }
+
+    /// A promise, and the function that settles it: of `all` a call's results, or the first.
+    fn pending<'js>(&self, ctx: &Ctx<'js>, all: bool) -> rquickjs::Result<(Value<'js>, FuncRef)> {
+        let helpers = self.remote.borrow().clone();
+        let (pending, _) = helpers.ok_or_else(|| err_js(ctx, "this resource has stopped"))?;
+        let made: Array = pending.restore(ctx)?.call((all,))?;
+        let settle = self.host.new_ref(&self.name).map_err(|e| err_js(ctx, e))?;
+        self.funcs.borrow_mut().insert(settle.id(), Persistent::save(ctx, made.get::<Function>(1)?));
+        Ok((made.get(0)?, settle))
+    }
+
+    /// What a call into another resource gives: undefined for no result, the value for one, an array for more, or a
+    /// promise of that if the function waits.
+    fn called<'js>(&self, ctx: &Ctx<'js>, called: Called) -> rquickjs::Result<Value<'js>> {
+        match called {
+            Called::Done(out) => match out.as_slice() {
+                [] => Ok(Value::new_undefined(ctx.clone())),
+                [v] => self.to_js(ctx, v),
+                _ => Ok(self.results(ctx, &out)?.into_value()),
+            },
+            Called::Waits(w) => {
+                let (promise, settle) = self.pending(ctx, true)?;
+                w.settle(settle);
+                Ok(promise)
+            }
+        }
     }
 
     /// The reference `f` calls, if [`Self::function`] made it, or the one it was given out as.
@@ -673,6 +747,13 @@ fn natives<'js>(ctx: &Ctx<'js>, me: &Rc<JsRes>, side: Side) -> rquickjs::Result<
     })?)?;
 
     let g = get.clone();
+    n.set("remote", Function::new(ctx.clone(), move |ctx: Ctx<'js>, pending: Function<'js>, answer: Function<'js>| -> rquickjs::Result<()> {
+        let r = g(&ctx)?;
+        *r.remote.borrow_mut() = Some((Persistent::save(&ctx, pending), Persistent::save(&ctx, answer)));
+        Ok(())
+    })?)?;
+
+    let g = get.clone();
     n.set("ref_callers", Function::new(ctx.clone(), move |ctx: Ctx<'js>, note: Function<'js>, find: Function<'js>| -> rquickjs::Result<()> {
         let r = g(&ctx)?;
         *r.ref_callers.borrow_mut() = Some((Persistent::save(&ctx, note), Persistent::save(&ctx, find)));
@@ -730,11 +811,11 @@ fn natives<'js>(ctx: &Ctx<'js>, me: &Rc<JsRes>, side: Side) -> rquickjs::Result<
     })?)?;
 
     let g = get.clone();
-    n.set("call_export", Function::new(ctx.clone(), move |ctx: Ctx<'js>, target: String, name: String, args: Rest<Value<'js>>| -> rquickjs::Result<Array<'js>> {
+    n.set("call_export", Function::new(ctx.clone(), move |ctx: Ctx<'js>, target: String, name: String, args: Rest<Value<'js>>| -> rquickjs::Result<Value<'js>> {
         let r = g(&ctx)?;
         let copied = r.copy_args(&args.0, true).map_err(|e| fail(&ctx, format!("export {target}.{name}: {e}")))?;
-        let out = r.host.call_export(&target, &name, copied).map_err(|e| fail(&ctx, e))?;
-        r.results(&ctx, &out)
+        let called = r.host.start_export(&target, &name, copied).map_err(|e| fail(&ctx, e))?;
+        r.called(&ctx, called)
     })?)?;
 
     let g = get.clone();
@@ -807,7 +888,7 @@ fn natives<'js>(ctx: &Ctx<'js>, me: &Rc<JsRes>, side: Side) -> rquickjs::Result<
     let g = get;
     n.set("native", Function::new(ctx.clone(), move |ctx: Ctx<'js>, path: String, args: Rest<Value<'js>>| -> rquickjs::Result<Array<'js>> {
         let r = g(&ctx)?;
-        let copied = r.copy_args(&args.0, false).map_err(|e| fail(&ctx, format!("{path}: {e}")))?;
+        let copied = r.copy_args(&args.0, true).map_err(|e| fail(&ctx, format!("{path}: {e}")))?;
         let out = r.host.call_native(&r.name, &path, copied).map_err(|e| fail(&ctx, e))?;
         r.results(&ctx, &out)
     })?)?;
@@ -862,6 +943,7 @@ impl Foreign for JsRuntime {
             me: me.clone(),
             vectors: RefCell::default(),
             ref_callers: RefCell::default(),
+            remote: RefCell::default(),
             name: res.to_string(),
             host,
             limits,
@@ -905,7 +987,7 @@ impl Foreign for JsRuntime {
         let out = r.run(self.inner.limits.start, |ctx| {
             let mut opts = EvalOptions::default();
             opts.strict = false;
-            opts.filename = Some(format!("@{res}/{file}"));
+            opts.filename = Some(sixm_lua_core::chunk_name(res, file));
             ctx.eval_with_options::<(), _>(text.to_vec(), opts).map_err(|e| r.describe(ctx, e))
         });
         if let Err(e) | Ok(Err(e)) = out {
@@ -988,10 +1070,48 @@ impl Foreign for JsRuntime {
         r.call(func, args, Source::None, self.inner.limits.call, true)
     }
 
+    fn call_net(&self, res: &str, func: u64, args: Vec<ScriptValue>, source: Source, reply: Reply) {
+        match self.inner.get(res) {
+            Some(r) => r.call_net(func, args, source, reply),
+            None => reply.answer(Err("its resource stopped".into())),
+        }
+    }
+
+    fn call_waiting(&self, res: &str, func: u64, args: Vec<ScriptValue>, _export: bool, reply: Reply) {
+        self.call_net(res, func, args, Source::None, reply);
+    }
+
     fn forget_ref(&self, res: &str, func: u64) {
         if let Some(r) = self.inner.get(res) {
             let f = r.funcs.borrow_mut().remove(&func);
             drop(f);
+        }
+    }
+
+    fn offer_global(&self, res: &str, name: &str) -> bool {
+        const OFFER: &str = "(function (name, exports) {
+            if (typeof globalThis[name] !== 'function') return false;
+            exports(name, (...args) => {
+                const f = globalThis[name];
+                if (typeof f !== 'function') throw new Error('there is no global function ' + name);
+                return f(...args);
+            });
+            return true;
+        })";
+        let Some(r) = self.inner.get(res) else { return false };
+        let out = r.run(self.inner.limits.call, |ctx| -> Result<bool, String> {
+            let mut opts = EvalOptions::default();
+            opts.filename = Some("sixm-exports.js".into());
+            let f: Function = ctx.eval_with_options(OFFER, opts).map_err(|e| r.describe(ctx, e))?;
+            let exports: Value = ctx.globals().get("exports").map_err(|e| r.describe(ctx, e))?;
+            f.call((name, exports)).map_err(|e| r.describe(ctx, e))
+        });
+        match out {
+            Ok(Ok(found)) => found,
+            Err(e) | Ok(Err(e)) => {
+                r.host.log(res, true, format!("export {name}: {e}"));
+                false
+            }
         }
     }
 

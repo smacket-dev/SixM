@@ -469,16 +469,7 @@ fn bucket(v: &Value, f: &str) -> mlua::Result<u8> {
 
 /// FiveM's `GetHashKey`: Jenkins one-at-a-time over the lowercased bytes, as a signed 32-bit number.
 pub fn hash_key(s: &[u8]) -> i32 {
-    let mut h: u32 = 0;
-    for &b in s {
-        h = h.wrapping_add(u32::from(b.to_ascii_lowercase()));
-        h = h.wrapping_add(h << 10);
-        h ^= h >> 6;
-    }
-    h = h.wrapping_add(h << 3);
-    h ^= h >> 11;
-    h = h.wrapping_add(h << 15);
-    h as i32
+    sixm_lua_core::dialect::joaat(s)
 }
 
 /// A model as scripts pass it: a hash (signed or unsigned 32-bit) or a name to hash.
@@ -583,6 +574,16 @@ pub(crate) fn install(n: &Table, lua: &Lua, sh: Weak<Shared>, handle: &ResHandle
             Target::Creating(..) | Target::Ped(..) => true,
             Target::None => false,
         })
+    })?)?;
+
+    // The handles of every entity of a kind the server's scripts know: what scripts made, and players' peds.
+    let c = ctx.clone();
+    n.set("all", lua.create_function(move |lua, kind: u8| {
+        let (sh, _) = c()?;
+        let w = sh.world.borrow();
+        let made = w.entities.iter().filter(|(_, e)| e.info.kind == kind && !e.pending).map(|(h, _)| *h);
+        let peds = w.ped_owner.keys().copied().filter(|_| kind == net_kind::PED);
+        lua.create_sequence_from(made.chain(peds))
     })?)?;
 
     // (kind, model, x, y, z, heading, bucket, net id, owner) of a handle; nothing for an unknown one.

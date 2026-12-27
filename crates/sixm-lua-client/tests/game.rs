@@ -15,7 +15,7 @@ const DOG: u64 = 0x5555_6666_7777_8888;
 fn deliver(c: &mut ClientScripts, name: &str, src: &str) {
     let files = vec![("client.lua".to_string(), src.as_bytes().to_vec())];
     let list = FileList::of(&files).encode();
-    c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: name.into(), list: resource::digest(&list), size: list.len() as u32 }));
+    c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: name.into(), list: resource::digest(&list), size: list.len() as u32, more: false }));
     for blob in [&list, &files[0].1] {
         for ev in resource::split(blob) {
             c.on_link_event(&LinkEvent::Event(ev));
@@ -389,4 +389,37 @@ fn wanted_limits_do_not_outlive_the_session() {
     deliver(&mut c, "next", "print(GetMaxWantedLevel(), IsDispatchServiceActive(1), IsDispatchServiceActive(2), GetPlayerWantedLevel(7))");
     let log = c.take_log();
     assert_eq!(log.last().map(String::as_str), Some("[next] 6\ttrue\ttrue\t0"), "{log:?}");
+}
+
+/// What FiveM's frameworks call as they load and spawn the player.
+#[test]
+fn frameworks_find_what_they_call_while_spawning() {
+    let (mut c, host) = setup();
+    let pistol = sixm_lua_client::hash_key(b"WEAPON_PISTOL") as u32;
+    host.borrow_mut().body = Some(sixm_lua_client::LocalBody { weapons: Some([(pistol, 60)].into()), ..Default::default() });
+    deliver(&mut c, "core", r#"
+        local ped = PlayerPedId()
+        Citizen.CreateThreadNow(function() print('first') Wait(0) print('third') end)
+        print('second')
+        RequestCollisionAtCoord(1.0, 2.0, 3.0)
+        SetEntityCollision(ped, false, false); SetEntityCollision(ped, true, true)
+        NetworkResurrectLocalPlayer(5.0, 6.0, 30.0, 90.0, 0, true)
+        print(GetEntityCoords(ped).x, math.floor(GetEntityHeading(ped) + 0.5), HasCollisionLoadedAroundEntity(ped), IsPedOnFoot(ped), IsPedFatallyInjured(ped))
+        print(GetAmmoInPedWeapon(ped, 'WEAPON_PISTOL'), GetAmmoInPedWeapon(ped, 'WEAPON_RPG'), GetAmmoInPedWeapon(77, 'WEAPON_PISTOL'))
+        SetPlayerControl(PlayerId(), false, 0)
+        CreateThread(function() Wait(100) SetPlayerControl(PlayerId(), true, 0) end)
+    "#);
+    let log = c.take_log();
+    assert_eq!(log[1..], [
+        "[core] first", "[core] second", "[core] SetEntityCollision does nothing in SixM yet",
+        "[core] 5.0\t90\ttrue\ttrue\tfalse", "[core] 60\t0\t0",
+    ], "{log:?}");
+    let _ = c.tick(20);
+    let _ = c.tick(40);
+    assert_eq!(c.take_log(), ["[core] third"]);
+    assert_ne!(host.borrow().blocked, Default::default(), "without control");
+    for t in [200, 220, 240] {
+        let _ = c.tick(t);
+    }
+    assert_eq!(host.borrow().blocked, Default::default(), "given back");
 }

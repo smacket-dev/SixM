@@ -12,6 +12,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Instant;
 use std::rc::Rc;
 
 use sixm_lua_core::mlua::{self, Lua, MultiValue, Table, Value};
@@ -20,6 +21,7 @@ use sixm_resources::{PreparedRestartSources, Resource, RestartSourceBudget, Runt
 
 pub use sixm_lua_core::latent::Progress as LatentProgress;
 pub use sixm_lua_core::budget::{self, Action as LimitAction, Budget, BudgetChange, LimitNotice, Overuse};
+pub use sixm_lua_core::{NetArgsError, NetOut};
 pub use sixm_lua_core::{kvp, Bag, ConsoleCall, ConvarKind, INTERNAL_EVENT_PREFIX, KvpLimits, KvpValue, Limits, LogLine, ResourceStats, RuntimeMeasurement, RuntimeUsage, ScriptValue, StateWrite, KVP_FLUSH_MS, MAX_DEPTH, MAX_ENTRIES, MAX_NESTING};
 
 mod http;
@@ -67,6 +69,8 @@ pub struct ClientEvent {
     pub payload: Vec<u8>,
     /// SixM v0.4: a `TriggerLatentClientEvent`.
     pub latent: Option<Latent>,
+    /// SixM v0.4 (protocol 33): the functions in the arguments. Goes to [`LuaRuntime::net_sent`] with who got the event.
+    pub out: NetOut,
 }
 
 /// SixM v0.3 (protocol 8): what scripts decided about a connecting player, for the host to apply.
@@ -107,6 +111,8 @@ struct ServerSide {
     /// SixM v0.3: `deferrals.handover` data of joined players.
     handovers: RefCell<BTreeMap<u8, Vec<(ScriptValue, ScriptValue)>>>,
     players: RefCell<BTreeMap<u8, String>>,
+    /// When each of them joined (`GetPlayerTimeOnline`).
+    joined_at: RefCell<BTreeMap<u8, Instant>>,
     client_events: RefCell<Vec<ClientEvent>>,
     /// SixM v0.4 (protocol 21): latent events on their way.
     latent: LatentBook,
@@ -309,6 +315,11 @@ impl Extension for ServerExt {
     fn can_write_owned_entity_state(&self, author: &str, handle: u32) -> bool {
         self.0.world.borrow().has_live_entity_created_by(handle, author)
     }
+    fn send_net(&self, peer: u8, resource: &str, name: &str, payload: Vec<u8>, out: NetOut) {
+        self.0.client_events.borrow_mut().push(ClientEvent {
+            resource: resource.into(), target: ClientEventTarget::Player(peer), name: name.into(), payload, latent: None, out,
+        });
+    }
     fn bind_connecting(&self, temp: u32, owner: &str) -> Option<ConnectingEffect> {
         let token = Rc::downgrade(&self.0.connecting.borrow().get(&temp)?.lifetime);
         let side = Rc::downgrade(&self.0);
@@ -331,8 +342,9 @@ impl Extension for ServerExt {
     }
 }
 
-/// `TriggerClientEvent`'s target: a player's server ID, or -1.
-fn event_target(v: &Value) -> Result<ClientEventTarget, String> {
+/// `TriggerClientEvent`'s target: a player's server ID, or -1. `None` is a player still connecting (a temporary id),
+/// whose scripts aren't running yet: as in FiveM, nobody gets the event and it isn't an error.
+fn event_target(v: &Value) -> Result<Option<ClientEventTarget>, String> {
     let id = match v {
         Value::Integer(i) => Some(*i),
         Value::Number(n) if n.fract() == 0.0 => Some(*n as i64),
@@ -340,8 +352,9 @@ fn event_target(v: &Value) -> Result<ClientEventTarget, String> {
         _ => None,
     };
     match id {
-        Some(-1) => Ok(ClientEventTarget::All),
-        Some(id @ 1..=255) => Ok(ClientEventTarget::Player(id as u8)),
+        Some(-1) => Ok(Some(ClientEventTarget::All)),
+        Some(id @ 1..=255) => Ok(Some(ClientEventTarget::Player(id as u8))),
+        Some(id) if u32::try_from(id).is_ok_and(|id| id >= FIRST_TEMP_ID) => Ok(None),
         _ => Err("the target must be a player's server ID or -1 for everyone".into()),
     }
 }
@@ -367,9 +380,9 @@ fn server_natives(side: &Rc<ServerSide>, res: &ResHandle, lua: &Lua, n: &Table) 
     n.set("trigger_client", lua.create_function(move |_, (event, target, args): (String, Value, MultiValue)| {
         let (side, res) = c()?;
         let what = |e: String| lua_err(format!("TriggerClientEvent {event}: {e}"));
-        let target = event_target(&target).map_err(what)?;
-        let payload = sixm_lua_core::pack_event(&event, &args).map_err(what)?;
-        side.client_events.borrow_mut().push(ClientEvent { resource: res.name().to_string(), target, name: event, payload, latent: None });
+        let Some(target) = event_target(&target).map_err(what)? else { return Ok(()) };
+        let (payload, out) = res.pack_event(&event, &args).map_err(what)?;
+        side.client_events.borrow_mut().push(ClientEvent { resource: res.name().to_string(), target, name: event, payload, latent: None, out });
         Ok(())
     })?)?;
 
@@ -379,12 +392,12 @@ fn server_natives(side: &Rc<ServerSide>, res: &ResHandle, lua: &Lua, n: &Table) 
     n.set("trigger_latent_client", lua.create_function(move |_, (event, target, bps, args): (String, Value, Value, MultiValue)| {
         let (side, res) = c()?;
         let what = |e: String| lua_err(format!("TriggerLatentClientEvent {event}: {e}"));
-        let target = event_target(&target).map_err(what)?;
+        let Some(target) = event_target(&target).map_err(what)? else { return Ok(None) };
         let bps = latent::rate_arg(&bps).map_err(what)?;
-        let payload = sixm_lua_core::pack_latent_event(&event, &args).map_err(what)?;
+        let (payload, out) = res.pack_latent_event(&event, &args).map_err(what)?;
         let id = side.latent.0.borrow_mut().start(res.name(), payload.len()).map_err(what)?;
-        side.client_events.borrow_mut().push(ClientEvent { resource: res.name().to_string(), target, name: event, payload, latent: Some(Latent { id, bps }) });
-        Ok(id)
+        side.client_events.borrow_mut().push(ClientEvent { resource: res.name().to_string(), target, name: event, payload, latent: Some(Latent { id, bps }), out });
+        Ok(Some(id))
     })?)?;
 
     let c = ctx.clone();
@@ -396,9 +409,9 @@ fn server_natives(side: &Rc<ServerSide>, res: &ResHandle, lua: &Lua, n: &Table) 
             Value::Number(n) if n.fract() == 0.0 && (0.0..=255.0).contains(&n) => n as u8,
             _ => return Err(what("the bucket must be an integer from 0 to 255".into())),
         };
-        let payload = sixm_lua_core::pack_event(&event, &args).map_err(what)?;
+        let (payload, out) = res.pack_event(&event, &args).map_err(what)?;
         side.client_events.borrow_mut().push(ClientEvent {
-            resource: res.name().to_string(), target: ClientEventTarget::Bucket(bucket), name: event, payload, latent: None,
+            resource: res.name().to_string(), target: ClientEventTarget::Bucket(bucket), name: event, payload, latent: None, out,
         });
         Ok(())
     })?)?;
@@ -417,6 +430,13 @@ fn server_natives(side: &Rc<ServerSide>, res: &ResHandle, lua: &Lua, n: &Table) 
             return Ok(side.connecting.borrow().get(&t).map(|c| c.name.clone())); // SixM v0.3: a connecting player
         }
         Ok(player_id(&id).and_then(|id| side.players.borrow().get(&id).cloned()))
+    })?)?;
+
+    let c = ctx.clone();
+    n.set("player_online", lua.create_function(move |_, id: Value| {
+        let (side, _) = c()?;
+        let joined = player_id(&id).and_then(|id| side.joined_at.borrow().get(&id).copied());
+        Ok(joined.map_or(0, |at| at.elapsed().as_secs()))
     })?)?;
 
     // SixM v0.5: GetPlayerIdentifiers and DropPlayer.
@@ -549,6 +569,11 @@ impl LuaRuntime {
         sixm_js::JsRuntime::install(&mut engine);
         // SixM v0.4: `.net.dll` server scripts run in their own .NET process each (crates/sixm-dotnet).
         sixm_dotnet::DotNetRuntime::install(&mut engine, sixm_dotnet::Config::default());
+        // What FiveM's frameworks look at before they let anyone in. The server always holds the world's state, as
+        // FiveM does with OneSync Infinity; a server.cfg may still say otherwise.
+        for (name, value) in [("onesync", "on"), ("onesync_enabled", "true"), ("onesync_enableInfinity", "true"), ("gamename", "gta6")] {
+            engine.convar(name, value);
+        }
         Self { engine, side }
     }
 
@@ -712,6 +737,32 @@ impl LuaRuntime {
         self.engine.trigger_net_event(u32::from(source), event, args)
     }
 
+    /// SixM v0.4 (protocol 33): the arguments of an event from player `source` ([`Engine::net_args`]).
+    pub fn net_args(&self, source: u8, payload: &[u8]) -> Result<Vec<ScriptValue>, NetArgsError> {
+        self.engine.net_args(source, payload)
+    }
+
+    /// SixM v0.4 (protocol 33): one of the runtime's events about functions from player `source`
+    /// ([`Engine::net_function`]). The error says why it makes no sense.
+    pub fn net_function(&mut self, source: u8, name: &str, payload: &[u8]) -> Result<(), String> {
+        self.engine.net_function(source, name, payload)
+    }
+
+    /// SixM v0.4 (protocol 33): the players an event went to ([`Engine::net_sent`]).
+    pub fn net_sent(&mut self, out: NetOut, to: &[u8]) {
+        self.engine.net_sent(out, to);
+    }
+
+    /// SixM v0.4 (protocol 33): player `id`'s game started over: functions of its last session are gone, both ways.
+    pub fn net_reset(&mut self, id: u8) {
+        self.engine.net_reset(id);
+    }
+
+    /// SixM v0.4 (protocol 33), for tests and diagnostics: [`Engine::net_counts`].
+    pub fn net_counts(&self) -> (usize, usize, usize) {
+        self.engine.net_counts()
+    }
+
     /// A player joined: `GetPlayers` lists them and `playerJoining` runs with `source` set.
     pub fn player_joined(&mut self, id: u8, name: &str) {
         self.player_joined_from(id, name, None)
@@ -720,7 +771,9 @@ impl LuaRuntime {
     /// SixM v0.3: as [`Self::player_joined`], for a player that connected as `temp`: its handover data moves to
     /// it and `playerJoining` gets `temp` as its oldID argument (a string).
     pub fn player_joined_from(&mut self, id: u8, name: &str, temp: Option<u32>) {
+        self.engine.net_reset(id);
         self.side.players.borrow_mut().insert(id, name.to_string());
+        self.side.joined_at.borrow_mut().insert(id, Instant::now());
         self.side.world.borrow_mut().player_joined(id);
         let mut args = Vec::new();
         if let Some(t) = temp {
@@ -770,7 +823,9 @@ impl LuaRuntime {
     /// state bag are forgotten.
     pub fn player_dropped(&mut self, id: u8, reason: &str) {
         self.engine.trigger_event_from(u32::from(id), "playerDropped", vec![ScriptValue::str(reason)]);
+        self.engine.net_reset(id);
         self.side.players.borrow_mut().remove(&id);
+        self.side.joined_at.borrow_mut().remove(&id);
         self.side.world.borrow_mut().player_dropped(id);
         self.side.identifiers.borrow_mut().remove(&id);
         self.side.handovers.borrow_mut().remove(&id);
@@ -947,7 +1002,6 @@ impl Runtime for LuaRuntime {
     ) -> Result<Option<PreparedRestartSources>, String> {
         let limit = self.limits().memory;
         let mut compiler = None;
-        let dir = self.root().join(&resource.path);
         let mut sources = Vec::new();
         for file in resource.shared_scripts.iter().chain(resource.scripts(ScriptKind::Server)) {
             let lower = file.to_ascii_lowercase();
@@ -955,9 +1009,8 @@ impl Runtime for LuaRuntime {
             if !lua_file && !lower.ends_with(".js") { continue; }
             let check = if lua_file { "Lua restart preflight" } else { "JavaScript restart staging" };
             let bytes_left = budget.next_entry().map_err(|e| format!("{check}, {file}: {e}"))?;
-            let text = sixm_resources::files::read_file(&dir, file, bytes_left.min(sixm_lua_core::MAX_RESOURCE_FILE))
-                .map_err(|e| format!("{check}, {file}: {e}"))?
-                .ok_or_else(|| format!("{check}, {file}: missing script"))?;
+            let text = resource.read_script(self.root(), file, bytes_left.min(sixm_lua_core::MAX_RESOURCE_FILE))
+                .map_err(|e| format!("{check}, {e}"))?;
             budget.record_bytes(text.len() as u64).map_err(|e| format!("{check}, {file}: {e}"))?;
             if lua_file {
                 if compiler.is_none() {
@@ -965,8 +1018,8 @@ impl Runtime for LuaRuntime {
                     lua.set_memory_limit(limit).map_err(|e| format!("Lua restart preflight: {e}"))?;
                     compiler = Some(lua);
                 }
-                compiler.as_ref().expect("Lua compiler initialized").load(&text[..])
-                    .set_name(format!("@{}/{file}", resource.name))
+                compiler.as_ref().expect("Lua compiler initialized").load(&sixm_lua_core::dialect::plain(&text)[..])
+                    .set_name(sixm_lua_core::chunk_name(&resource.name, file))
                     .set_mode(mlua::chunk::ChunkMode::Text).into_function()
                     .map_err(|e| format!("{check}, {file}: {e}"))?;
             }
@@ -992,6 +1045,10 @@ impl Runtime for LuaRuntime {
         }
         self.side.world.borrow_mut().release(&resource.name); // SixM v0.4: its entities go with it
         self.side.http.borrow_mut().stop(&resource.name); // SixM v0.4: and its HTTP handler and requests
+    }
+
+    fn found(&mut self, names: Vec<String>) {
+        self.engine.set_known_resources(names);
     }
 
     fn convar(&mut self, name: &str, value: &str) {

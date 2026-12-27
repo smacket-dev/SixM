@@ -22,7 +22,8 @@ without scripts. This is roadmap item "Live administration". It changes no wire 
 | `allowlist add <id or identifier>`, `allowlist remove <id or identifier>`, `allowlist list` | Edits or shows the allowlist. |
 
 `<id>` is a server ID from `status`. An identifier is `sixm:<40 hex digits>` (a player's
-proven key on this server, see [permissions.md](permissions.md#identity)) or `ip:<address>`.
+proven key on this server, see [permissions.md](permissions.md#identity)), the same digits as `license:<40 hex digits>`
+(the name FiveM scripts use; not a Rockstar account), or `ip:<address>`.
 Banning a server ID bans that player's `sixm:` identifier. An `ip:` ban shuts out everyone
 behind that address, so prefer `sixm:`. A reason may have spaces; quotes are optional.
 

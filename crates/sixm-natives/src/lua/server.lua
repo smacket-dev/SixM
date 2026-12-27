@@ -66,3 +66,17 @@ function SetHttpHandler(handler) end
 ---@param changes { [1]: string, [2]: string|false }[]
 ---@return true
 function SixMCommitResourceKvpBatch(changes) end
+
+---TriggerClientEvent with arguments from msgpack.pack_args.
+---@param eventName string
+---@param target integer|string
+---@param data string
+---@param length? integer
+function TriggerClientEventInternal(eventName, target, data, length) end
+---@param eventName string
+---@param target integer|string
+---@param data string
+---@param length integer
+---@param bps integer
+---@return integer
+function TriggerLatentClientEventInternal(eventName, target, data, length, bps) end

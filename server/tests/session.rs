@@ -1352,6 +1352,8 @@ mod admin;
 // SixM v0.4: script network events (protocol 5).
 #[path = "session/latent.rs"]
 mod latent; // SixM v0.4: latent script events
+#[path = "session/net_functions.rs"]
+mod net_functions; // SixM v0.4: functions in network events (protocol 33)
 #[path = "session/limits.rs"]
 mod limits; // SixM: per-resource time and memory limits
 #[path = "session/netevent.rs"]

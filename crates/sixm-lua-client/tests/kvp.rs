@@ -20,7 +20,7 @@ fn play(dir: &Path, key: Option<u8>, resources: &[(&str, &str, &str)]) -> Vec<St
     for (name, file, code) in resources {
         let files = vec![(file.to_string(), code.as_bytes().to_vec())];
         let list = FileList::of(&files).encode();
-        c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: (*name).into(), list: resource::digest(&list), size: list.len() as u32 }));
+        c.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: (*name).into(), list: resource::digest(&list), size: list.len() as u32, more: false }));
         for ev in [&list, &files[0].1].into_iter().flat_map(|b| resource::split(b)) {
             c.on_link_event(&LinkEvent::Event(ev));
         }

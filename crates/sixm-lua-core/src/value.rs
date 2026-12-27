@@ -98,9 +98,10 @@ impl ScriptValue {
 
     /// Copies plain data out of a Lua state, taking its entries and bytes from `budget` (shared by several
     /// values, so a string referred to many times can't be copied without end).
-    pub fn from_lua_within(v: &Value, budget: &mut CopyBudget) -> Result<Self, String> {
+    /// Functions become what `func` makes of them.
+    pub(crate) fn from_lua_within(v: &Value, budget: &mut CopyBudget, func: &mut dyn FnMut(&mlua::Function) -> Result<Self, String>) -> Result<Self, String> {
         budget.entry()?;
-        copy_out(v, 0, budget, &mut |f| Err(format!("a {} can't be sent", Value::Function(f.clone()).type_name())))
+        copy_out(v, 0, budget, func)
     }
 
     /// Makes the value in a Lua state, with `func` making its function references.
@@ -171,12 +172,14 @@ pub struct CopyBudget {
     entries: usize,
     bytes: usize,
     max_bytes: usize,
+    /// The tables around the value being copied.
+    around: Vec<*const std::ffi::c_void>,
 }
 
 impl CopyBudget {
     /// [`MAX_ENTRIES`] entries and `max_bytes` bytes of strings.
     pub fn new(max_bytes: usize) -> Self {
-        Self { entries: MAX_ENTRIES, bytes: max_bytes, max_bytes }
+        Self { entries: MAX_ENTRIES, bytes: max_bytes, max_bytes, around: Vec::new() }
     }
 
     fn entry(&mut self) -> Result<(), String> {
@@ -205,16 +208,25 @@ fn copy_out(v: &Value, depth: usize, budget: &mut CopyBudget, func: &mut dyn FnM
                 return Ok(ScriptValue::Vec(v));
             }
             if depth >= MAX_DEPTH {
-                return Err(format!("tables nest deeper than {MAX_DEPTH} levels (or refer to themselves)"));
+                return Err(format!("tables nest deeper than {MAX_DEPTH} levels"));
             }
+            budget.around.push(t.to_pointer());
             let mut items = Vec::new();
             for pair in t.pairs::<Value, Value>() {
                 let (k, v) = pair.map_err(|e| e.to_string())?;
                 budget.entry()?;
+                // A table inside itself is left out: every class in Lua holds itself as `__index`, and FiveM's
+                // scripts hand whole objects to each other.
+                if [&k, &v].iter().any(|v| matches!(v, Value::Table(t) if budget.around.contains(&t.to_pointer()))) {
+                    continue;
+                }
                 items.push((copy_out(&k, depth + 1, budget, func)?, copy_out(&v, depth + 1, budget, func)?));
             }
+            budget.around.pop();
             ScriptValue::Table(items)
         }
+        // What `json.decode` makes of null.
+        v if v.is_null() => ScriptValue::Nil,
         Value::Function(f) => func(f)?,
         other => {
             return Err(format!(
@@ -229,6 +241,12 @@ impl ScriptValue {
     /// The value as a network event argument. A table whose keys are exactly 1..n becomes an array (in
     /// key order), any other table a map, as FiveM's MessagePack serialization of Lua tables does.
     pub fn to_arg(&self) -> Arg {
+        // Whatever can't hold functions is copied without them first, so this is never one a script passed.
+        self.to_arg_with(&mut |_| Arg::Nil)
+    }
+
+    /// [`Self::to_arg`], with `func` for each function reference.
+    pub(crate) fn to_arg_with(&self, func: &mut dyn FnMut(&FuncRef) -> Arg) -> Arg {
         match self {
             ScriptValue::Nil => Arg::Nil,
             ScriptValue::Bool(b) => Arg::Bool(*b),
@@ -247,20 +265,24 @@ impl ScriptValue {
                         _ => false,
                     });
                 if is_array {
-                    Arg::Array(slots.into_iter().map(|v| v.expect("every slot filled").to_arg()).collect())
+                    Arg::Array(slots.into_iter().map(|v| v.expect("every slot filled").to_arg_with(func)).collect())
                 } else {
-                    Arg::Map(items.iter().map(|(k, v)| (k.to_arg(), v.to_arg())).collect())
+                    Arg::Map(items.iter().map(|(k, v)| (k.to_arg_with(func), v.to_arg_with(func))).collect())
                 }
             }
             ScriptValue::Vec(v) => Arg::Vec(*v),
-            // Whatever is sent is copied without functions first, so this is never one a script passed.
-            ScriptValue::Func(_) => Arg::Nil,
+            ScriptValue::Func(f) => func(f),
         }
     }
 
     /// A network event argument as a script value. Arrays become tables keyed 1..n; nil elements and nil
     /// map values leave holes, as in Lua.
     pub fn from_arg(a: &Arg) -> Self {
+        Self::from_arg_with(a, &mut |_| ScriptValue::Nil)
+    }
+
+    /// [`Self::from_arg`], with `func` for each function of the other side.
+    pub(crate) fn from_arg_with(a: &Arg, func: &mut dyn FnMut(u64) -> ScriptValue) -> Self {
         match a {
             Arg::Nil => ScriptValue::Nil,
             Arg::Bool(b) => ScriptValue::Bool(*b),
@@ -268,17 +290,18 @@ impl ScriptValue {
             Arg::Float(f) => ScriptValue::Num(*f),
             Arg::Str(s) => ScriptValue::Str(s.clone()),
             Arg::Vec(v) => ScriptValue::Vec(*v),
+            Arg::Func(token) => func(*token),
             Arg::Array(v) => ScriptValue::Table(
                 v.iter()
                     .enumerate()
                     .filter(|(_, x)| !matches!(x, Arg::Nil))
-                    .map(|(i, x)| (ScriptValue::Int(i as i64 + 1), ScriptValue::from_arg(x)))
+                    .map(|(i, x)| (ScriptValue::Int(i as i64 + 1), ScriptValue::from_arg_with(x, func)))
                     .collect(),
             ),
             Arg::Map(v) => ScriptValue::Table(
                 v.iter()
                     .filter(|(k, x)| !matches!(x, Arg::Nil) && !matches!(k, Arg::Nil))
-                    .map(|(k, x)| (ScriptValue::from_arg(k), ScriptValue::from_arg(x)))
+                    .map(|(k, x)| (ScriptValue::from_arg_with(k, func), ScriptValue::from_arg_with(x, func)))
                     .collect(),
             ),
         }

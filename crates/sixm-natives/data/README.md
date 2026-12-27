@@ -11,11 +11,17 @@ compare with. [`tools/sixm/Import-Natives.py`](../../../tools/sixm/Import-Native
 | GTA VI NativeDB from ScriptHook VI (`github.com/modpapi/scripthook-vi`, no longer online), as carried by [ViceHook](https://github.com/0x000NULL/vicehook) in `data/natives-1794606036.json` | `7cc1112` | [CC BY 4.0](LICENSE-CC-BY-4.0.txt) | Names, hashes, types, confidence |
 | [ViceHook](https://github.com/0x000NULL/vicehook)'s own names, `data/native-names.json` | `7cc1112` | [MIT](LICENSE-MIT.txt), Copyright (c) 2026 Ethan Aldrich | Names the NativeDB lacks |
 | [VI:MP](https://github.com/VI-MP/VI-MP): `tools/natives_vimp_names.json`, `tools/vimp_api_docs.json`, `tools/compat_report.py`, `docs/FIVEM-NATIVES.md` | `5386a2f` | GPL-3.0-or-later | Corrections and names it found itself; FiveM's function names |
-| [argonz-dev/gtavi-natives-db](https://github.com/argonz-dev/gtavi-natives-db) | `720aec0` | [MIT](LICENSE-MIT.txt), Copyright (c) 2026 ARGONZ Dev | Comparison only |
+| [argonz-dev/gtavi-natives-db](https://github.com/argonz-dev/gtavi-natives-db) | `720aec0` | [MIT](LICENSE-MIT.txt), Copyright (c) 2026 ARGONZ Dev | Comparison, and which controls exist (below) |
 | ScriptHookVI SDK names, [`tools/shvi`](../../../tools/shvi) | | Its own terms | Comparison, and names no other source has |
 
 `gta6-natives.json` is adapted from the NativeDB and stays under CC BY 4.0, apart from the names marked with another
 `source`. That licence covers the database, not GTA VI or anything of Rockstar Games or Take-Two Interactive.
+
+## Controls
+
+Which of FiveM's control names GTA VI 1.0.2.1 has as `INPUT_<name>` comes from `docs/CONTROLS.md` in
+[argonz-dev/gtavi-natives-db](https://github.com/argonz-dev/gtavi-natives-db) (MIT, as above). The names and numbers themselves are from FiveM's
+public documentation. `ACTIONS` in [controls.rs](../../sixm-lua-client/src/controls.rs) holds the result. Not verified in game.
 
 ## Changes from the NativeDB
 

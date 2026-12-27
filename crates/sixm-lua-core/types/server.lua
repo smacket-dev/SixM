@@ -71,6 +71,20 @@ function SetHttpHandler(handler) end
 ---@return true
 function SixMCommitResourceKvpBatch(changes) end
 
+---TriggerClientEvent with arguments from msgpack.pack_args.
+---@param eventName string
+---@param target integer|string
+---@param data string
+---@param length? integer
+function TriggerClientEventInternal(eventName, target, data, length) end
+---@param eventName string
+---@param target integer|string
+---@param data string
+---@param length integer
+---@param bps integer
+---@return integer
+function TriggerLatentClientEventInternal(eventName, target, data, length, bps) end
+
 ---@param eventName string
 ---@param target number|string
 ---@param ... any
@@ -99,6 +113,22 @@ function SetConvarReplicated(name, value) end
 ---@param value string
 function SetConvarServerInfo(name, value) end
 
+---`sets gametype` and `sets mapname`: what the server says it plays.
+---@param gametypeName string
+function SetGameType(gametypeName) end
+
+---@param mapName string
+function SetMapName(mapName) end
+
+---As the console's `start` and `stop`. False if there is no such resource.
+---@param resourceName string
+---@return boolean
+function StartResource(resourceName) end
+
+---@param resourceName string
+---@return boolean
+function StopResource(resourceName) end
+
 ---@return string[]
 function GetPlayers() end
 
@@ -120,6 +150,11 @@ function GetPlayerIdentifier(player, index) end
 ---@return string|nil
 function GetPlayerIdentifierByType(player, identifierType) end
 
+---Whole seconds since the player joined.
+---@param player number|string
+---@return number
+function GetPlayerTimeOnline(player) end
+
 ---@param player number|string
 ---@param reason? string
 function DropPlayer(player, reason) end
@@ -132,6 +167,16 @@ function GetPlayerHandoverData(player) end
 ---@param name string
 ---@return number
 function GetHashKey(name) end
+
+---Handles of the vehicles, peds (players' included) or objects the server's scripts know, not of traffic.
+---@return number[]
+function GetAllVehicles() end
+
+---@return number[]
+function GetAllPeds() end
+
+---@return number[]
+function GetAllObjects() end
 
 ---@param model number|string
 ---@param x number
@@ -307,6 +352,15 @@ function GetPedCauseOfDeath(ped) end
 ---@param entity number
 ---@return number
 function GetEntityRoutingBucket(entity) end
+
+---What the server makes always stays until it is deleted: mode 2, KeepEntity.
+---@param entity number
+---@param orphanMode number
+function SetEntityOrphanMode(entity, orphanMode) end
+
+---@param entity number
+---@return number
+function GetEntityOrphanMode(entity) end
 
 ---@param entity number
 ---@param bucket number

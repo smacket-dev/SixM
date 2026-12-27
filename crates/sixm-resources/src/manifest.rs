@@ -105,6 +105,17 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    /// SixM v0.4: the global functions of this side's scripts that other resources may call: `export` lines for client
+    /// scripts, `server_export` lines for server ones.
+    pub fn exports(&self, kind: ScriptKind) -> Vec<&str> {
+        let key = match kind {
+            ScriptKind::Client => "export",
+            ScriptKind::Server => "server_export",
+            ScriptKind::Shared => return Vec::new(),
+        };
+        self.metadata(key).collect()
+    }
+
     /// Metadata values for `key`, in order.
     pub fn metadata<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a str> + 'a {
         self.metadata.iter().filter(move |e| e.key == key).map(|e| e.value.as_str())
@@ -119,14 +130,15 @@ impl Manifest {
     }
 }
 
+/// Most names one resource's `export` or `server_export` lines may list, and the longest one in bytes. The client's
+/// list travels to players (`revived_proto::resource::FileList`), which has the same limits.
+pub const MAX_EXPORTS: usize = 256;
+pub const MAX_EXPORT_NAME: usize = 128;
+
 /// FiveM directives SixM recognises but does not support yet, with the reason given to
 /// resource authors. They are refused rather than stored as custom metadata so that a
 /// resource never starts with behaviour silently missing.
 const UNSUPPORTED: &[(&str, &str)] = &[
-    ("export", "register exports from script code with exports('name', fn) instead"),
-    ("exports", "register exports from script code with exports('name', fn) instead"),
-    ("server_export", "register exports from script code with exports('name', fn) instead"),
-    ("server_exports", "register exports from script code with exports('name', fn) instead"),
     ("provide", "resource aliasing is not supported yet"),
     ("data_file", "the game can't add data files (docs/sixm/addons.md); files in stream/ need no data_file"),
     ("data_files", "the game can't add data files (docs/sixm/addons.md); files in stream/ need no data_file"),
@@ -136,11 +148,17 @@ const UNSUPPORTED: &[(&str, &str)] = &[
     ("server_only", "server-only resources are not supported yet; nothing is sent to clients yet anyway"),
     ("escrow_ignore", "asset escrow does not exist in SixM"),
     ("node_version", "the JavaScript runtime has no selectable versions yet"),
-    ("use_experimental_fxv2_oal", "this FiveM runtime option has no SixM equivalent"),
     ("clr_disable_task_scheduler", "SixM's C# runtime always runs continuations on its own script thread"),
     ("convar_category", "convar categories are not supported yet"),
     ("resource_manifest_version", "use fxmanifest.lua with fx_version instead (deprecated in FiveM)"),
 ];
+
+/// Whether `pattern` names one script of another resource, `@resource/file.lua`.
+fn borrowed_script(pattern: &str) -> bool {
+    let Some((resource, file)) = pattern.strip_prefix('@').and_then(|p| p.split_once('/')) else { return false };
+    let lower = file.to_ascii_lowercase();
+    !resource.is_empty() && crate::files::clean_path(file).is_ok_and(|c| c == file) && (lower.ends_with(".lua") || lower.ends_with(".js"))
+}
 
 fn singular(name: &str) -> &str {
     match name {
@@ -150,6 +168,8 @@ fn singular(name: &str) -> &str {
         "shared_scripts" => "shared_script",
         "files" => "file",
         "dependencies" => "dependency",
+        "exports" => "export",
+        "server_exports" => "server_export",
         other => other,
     }
 }
@@ -221,13 +241,16 @@ impl Builder {
 
     fn path(&mut self, d: &Directive, raw: &str) -> Option<PathSpec> {
         let pattern = raw.replace('\\', "/");
+        let script = matches!(singular(&d.name), "client_script" | "server_script" | "shared_script");
         let bad = |why: &str| format!("path `{raw}` in `{}` {why}", d.name);
         let msg = if pattern.is_empty() {
             Some(bad("is empty"))
         } else if pattern.contains('\0') {
             Some(bad("contains a NUL character"))
-        } else if pattern.starts_with('@') {
-            Some(bad("refers to another resource with `@`, which SixM does not support yet; copy the file into this resource"))
+        } else if pattern.starts_with('@') && !script {
+            Some(bad("refers to another resource with `@`, which only script lines may do"))
+        } else if pattern.starts_with('@') && !borrowed_script(&pattern) {
+            Some(bad("must be `@resource/file.lua` or `@resource/file.js`: one script, without a pattern"))
         } else if pattern.starts_with('/') || pattern.as_bytes().get(1) == Some(&b':') {
             Some(bad("is absolute; paths must be relative to the resource folder"))
         } else if pattern.split('/').any(|c| c == "..") {
@@ -368,7 +391,11 @@ impl Builder {
             }
             "dependency" => {
                 for name in self.strings(d) {
-                    if name.starts_with('/') {
+                    if ["/onesync", "/native:", "/server:"].iter().any(|r| name.starts_with(r)) {
+                        // What these ask of a FiveM server says nothing about SixM: SixM's own version numbers and
+                        // GTA VI's natives are others, and its server always knows the players and entities.
+                        self.diags.push(Diagnostic::warning(format!("FiveM's requirement `{name}` isn't checked by SixM")).at_line(d.line));
+                    } else if name.starts_with('/') {
                         self.err(d.line, format!("runtime requirement `{name}` is not supported yet; only resource names can be dependencies"));
                     } else if name.trim().is_empty() || name.contains(['/', '\\']) {
                         self.err(d.line, format!("dependency `{name}` is not a valid resource name"));
@@ -378,6 +405,22 @@ impl Builder {
                     self.meta(key, name);
                 }
             }
+            "export" | "server_export" => {
+                for name in self.strings(d) {
+                    if name.is_empty() || name.len() > MAX_EXPORT_NAME || name.chars().any(char::is_control) {
+                        self.err(d.line, format!("`{}`: {name:?} is not a function name (at most {MAX_EXPORT_NAME} bytes)", d.name));
+                    } else if self.metadata.iter().any(|e| e.key == key && e.value == name) {
+                        self.diags.push(Diagnostic::warning(format!("`{}` lists {name} twice", d.name)).at_line(d.line));
+                    } else if self.metadata.iter().filter(|e| e.key == key).count() == MAX_EXPORTS {
+                        self.err(d.line, format!("`{}`: a resource may list {MAX_EXPORTS} of them", d.name));
+                        return;
+                    } else {
+                        self.meta(key, name);
+                    }
+                }
+            }
+            // How FiveM's Lua calls natives fast. SixM's scripts call them one way, so there is nothing to switch.
+            "use_experimental_fxv2_oal" | "use_fxv2_oal" => {}
             "lua54" => {
                 // Deprecated in FiveM: every Lua script now runs as Lua 5.4, as SixM's will.
                 self.diags.push(
@@ -504,13 +547,30 @@ my_data 'one' { two = 42 }
 
     #[test]
     fn unsupported_directives_are_refused() {
-        for key in ["export 'x'", "exports { 'x' }", "data_file 'A' 'b'", "provide 'x'"] {
+        for key in ["data_file 'A' 'b'", "provide 'x'"] {
             let e = errors(&format!("{HEAD}{key}"));
             assert!(e[0].contains("is not supported by SixM"), "{key}: {e:?}");
             assert!(e[0].contains("line 3"), "{e:?}");
         }
-        let e = errors(&format!("{HEAD}dependency '/onesync'"));
-        assert!(e[0].contains("runtime requirement `/onesync`"), "{e:?}");
+        let e = errors(&format!("{HEAD}dependency '/gameBuild:h4'"));
+        assert!(e[0].contains("runtime requirement `/gameBuild:h4`"), "{e:?}");
+        let (m, d) = parse_manifest(&format!("{HEAD}dependencies {{ '/onesync', '/server:5104', '/native:0x6AE51D4B', 'base' }}"));
+        assert_eq!(m.unwrap().dependencies, ["base"]);
+        assert_eq!(d.iter().filter(|d| d.to_string().contains("isn't checked by SixM")).count(), 3, "{d:?}");
+    }
+
+    #[test]
+    fn export_lines_name_each_sides_functions() {
+        let m = ok(&format!("{HEAD}export 'a'\nexports {{ 'b', 'c', 'a' }}\nserver_export 'd'\nserver_exports {{ 'a' }}"));
+        assert_eq!(m.exports(ScriptKind::Client), ["a", "b", "c"]);
+        assert_eq!(m.exports(ScriptKind::Server), ["d", "a"]);
+        assert!(m.exports(ScriptKind::Shared).is_empty());
+        let long = format!("export '{}'", "x".repeat(MAX_EXPORT_NAME + 1));
+        for bad in ["export ''", "export { 1 }", "export 'a\\n'", &long] {
+            assert!(errors(&format!("{HEAD}{bad}"))[0].contains("line 3"), "{bad}");
+        }
+        let many: String = (0..=MAX_EXPORTS).map(|i| format!("export 'f{i}'\n")).collect();
+        assert!(errors(&format!("{HEAD}{many}"))[0].contains("may list 256"));
     }
 
     #[test]
@@ -521,12 +581,23 @@ my_data 'one' { two = 42 }
             ("..\\\\x.lua", "`..`"),
             ("/etc/x.lua", "absolute"),
             ("C:/x.lua", "absolute"),
-            ("@other/x.lua", "`@`"),
+            ("@other/*.lua", "`@resource/file.lua`"),
+            ("@other/../x.lua", "`@resource/file.lua`"),
+            ("@other", "`@resource/file.lua`"),
+            ("@/x.lua", "`@resource/file.lua`"),
+            ("@other/x.net.dll", "`@resource/file.lua`"),
             ("", "empty"),
         ] {
             let e = errors(&format!("{HEAD}client_script '{p}'"));
             assert!(e[0].contains(needle), "{p}: {e:?}");
         }
+    }
+
+    #[test]
+    fn scripts_may_come_from_another_resource() {
+        let m = ok(&format!("{HEAD}shared_script '@lib/imports.lua'\nserver_scripts {{ '@db/lib/a.js', 'b.lua' }}"));
+        assert_eq!((m.shared_scripts[0].pattern.as_str(), m.server_scripts[0].pattern.as_str()), ("@lib/imports.lua", "@db/lib/a.js"));
+        assert!(errors(&format!("{HEAD}file '@lib/x.lua'"))[0].contains("only script lines"));
     }
 
     #[test]
@@ -554,6 +625,12 @@ my_data 'one' { two = 42 }
         assert!(errors(&format!("{HEAD}client_scripts {{ }}"))[0].contains("empty list"));
         assert!(errors(&format!("{HEAD}version '1' '2'"))[0].contains("exactly one"));
         assert!(errors(&format!("{HEAD}client_script {{ 1 }}"))[0].contains("strings only"));
+    }
+
+    #[test]
+    fn fast_native_calls_have_nothing_to_switch() {
+        let (_, d) = parse_manifest(&format!("{HEAD}use_experimental_fxv2_oal 'yes'\nuse_fxv2_oal 'yes'"));
+        assert!(d.is_empty(), "{d:?}");
     }
 
     #[test]

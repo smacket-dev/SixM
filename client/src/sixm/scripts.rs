@@ -973,6 +973,12 @@ impl GameHost for TickHost {
             }
         }
     }
+    fn block_controls(&mut self, blocked: &sixm_lua_client::BlockedControls) {
+        let on = self.0.borrow().on(Feature::Controls).is_ok() && *blocked != Default::default();
+        if let Ok(mut b) = bridge::BLOCKED.lock() {
+            *b = on.then(|| (blocked.clone(), std::time::Instant::now()));
+        }
+    }
     fn world_to_screen(&self, pos: [f64; 3]) -> Option<[f32; 2]> {
         let s = self.0.borrow();
         let p = s.camera?.project(pos)?;
@@ -1183,6 +1189,7 @@ impl Scripts {
 
     /// One link event the net thread passed on.
     pub fn on_link_event(&mut self, ev: &LinkEvent) {
+        self.rt.files_coming(crate::sixm::assets::COMING.load(Relaxed));
         match ev {
             LinkEvent::Joined { .. } => self.rt.set_server(SERVER_KEY.lock().map_or(None, |k| *k)),
             LinkEvent::Event(Event::Health { .. } | Event::Explosion { .. } | Event::Fire { .. } | Event::FireClear { .. } | Event::Ptfx { .. } | Event::Pickup { .. } | Event::PlayerOrder { .. } | Event::NetSpawn { .. }) => self.fx_seen = true,
@@ -1243,8 +1250,8 @@ impl Scripts {
                 self.rt.engine().log(&res, false, format!("key bindings: {why}"));
             }
         }
-        self.take_assets();
         self.nui_before_tick();
+        self.take_assets(); // after asking whether files are still coming: scripts held for them start in this tick
         self.rt.set_latent_room(LATENT_ROOM.swap(0, Relaxed));
         let out = self.rt.tick(now_us / 1000);
         self.nui_after_tick();
@@ -1356,6 +1363,7 @@ impl Scripts {
     /// SixM v0.5: what the browser reported, the asset sync's state, before scripts run.
     fn nui_before_tick(&mut self) {
         self.rt.set_assets_ready(crate::sixm::assets::READY.load(Relaxed));
+        self.rt.files_coming(crate::sixm::assets::COMING.load(Relaxed));
         if let Some(p) = crate::sixm::assets::PROGRESS.try_lock().ok().and_then(|mut p| p.take()) {
             self.rt.loading_progress(p);
         }
@@ -1524,7 +1532,7 @@ pub(crate) mod tests {
         s.on_link_event(&LinkEvent::Joined { player_id: 3, players: vec![] });
         let files = vec![("c.lua".to_string(), b"CreateThread(function() Wait(0) local p = GetEntityCoords(PlayerPedId()) SixM.ChatLine(('at %.0f'):format(p.x)) SetEntityCoords(PlayerPedId(), 1.0, 2.0, 3.0) end)".to_vec())];
         let list = FileList::of(&files).encode();
-        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "t".into(), list: resource::digest(&list), size: list.len() as u32 }));
+        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "t".into(), list: resource::digest(&list), size: list.len() as u32, more: false }));
         for blob in [&list, &files[0].1] {
             for ev in resource::split(blob) {
                 s.on_link_event(&LinkEvent::Event(ev));
@@ -1572,7 +1580,7 @@ pub(crate) mod tests {
             end)
         "#.to_vec())];
         let list = FileList::of(&files).encode();
-        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "g".into(), list: resource::digest(&list), size: list.len() as u32 }));
+        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "g".into(), list: resource::digest(&list), size: list.len() as u32, more: false }));
         for blob in [&list, &files[0].1] {
             for ev in resource::split(blob) {
                 s.on_link_event(&LinkEvent::Event(ev));
@@ -1755,7 +1763,7 @@ pub(crate) mod tests {
             end)
         "#.to_vec())];
         let list = FileList::of(&files).encode();
-        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "m".into(), list: resource::digest(&list), size: list.len() as u32 }));
+        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "m".into(), list: resource::digest(&list), size: list.len() as u32, more: false }));
         for blob in [&list, &files[0].1] {
             for ev in resource::split(blob) {
                 s.on_link_event(&LinkEvent::Event(ev));
@@ -1893,7 +1901,7 @@ pub(crate) mod tests {
             end)
         "#.to_vec())];
         let list = FileList::of(&files).encode();
-        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "v".into(), list: resource::digest(&list), size: list.len() as u32 }));
+        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "v".into(), list: resource::digest(&list), size: list.len() as u32, more: false }));
         for blob in [&list, &files[0].1] {
             for ev in resource::split(blob) {
                 s.on_link_event(&LinkEvent::Event(ev));
@@ -1934,7 +1942,7 @@ pub(crate) mod tests {
             CreateThread(function() while true do DrawRect(0.5, 0.5, 0.1, 0.1, 255, 0, 0, 255) Wait(0) end end)
         "#.to_vec())];
         let list = FileList::of(&files).encode();
-        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "k".into(), list: resource::digest(&list), size: list.len() as u32 }));
+        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "k".into(), list: resource::digest(&list), size: list.len() as u32, more: false }));
         for blob in [&list, &files[0].1] {
             for ev in resource::split(blob) {
                 s.on_link_event(&LinkEvent::Event(ev));
@@ -1982,7 +1990,7 @@ pub(crate) mod tests {
         s.apply_assets(&cache.active("k").unwrap());
         let files = vec![("c.lua".to_string(), b"print(LoadResourceFile('t', 'cfg.json')) print(LoadResourceFile('t', '../../secret.txt')) print(SaveResourceFile('t', 'x.txt', 'x', -1))".to_vec())];
         let list = FileList::of(&files).encode();
-        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "t".into(), list: resource::digest(&list), size: list.len() as u32 }));
+        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: "t".into(), list: resource::digest(&list), size: list.len() as u32, more: false }));
         for blob in [&list, &files[0].1] {
             for ev in resource::split(blob) {
                 s.on_link_event(&LinkEvent::Event(ev));

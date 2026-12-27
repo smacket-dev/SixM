@@ -28,6 +28,8 @@ pub struct ClientResource {
     pub epoch: u64,
     /// `(path, contents)`: shared scripts, then client scripts, in manifest order.
     pub files: Vec<(String, Vec<u8>)>,
+    /// The manifest's `export` lines.
+    pub exports: Vec<String>,
 }
 
 /// What a resource can't be sent for.
@@ -90,7 +92,7 @@ impl ClientFiles {
     fn build(list: &[ClientResource]) -> Self {
         let mut out = ClientFiles::default();
         for r in list {
-            let fl = FileList::of(&r.files).encode();
+            let fl = FileList::of(&r.files).with_exports(r.exports.clone()).encode();
             let d = resource::digest(&fl);
             out.announced.push((r.name.clone(), r.epoch, d, fl.len() as u32));
             out.blobs.insert(d, Arc::new(fl));
@@ -108,8 +110,8 @@ impl ClientFiles {
 
     /// Queues the announcement of every resource on a new session.
     pub(crate) fn announce(&self, conn: &mut Connection) {
-        for (name, _, list, size) in &self.announced {
-            conn.send_event(Event::ResourceStart { name: name.clone(), list: *list, size: *size });
+        for (i, (name, _, list, size)) in self.announced.iter().enumerate() {
+            conn.send_event(Event::ResourceStart { name: name.clone(), list: *list, size: *size, more: i + 1 < self.announced.len() });
         }
     }
 }
@@ -213,10 +215,9 @@ impl Server {
                 events.push(Event::ResourceStop { name: a.0.clone() });
             }
         }
-        for b in &new.announced {
-            if !old.announced.iter().any(|a| key(a) == key(b)) {
-                events.push(Event::ResourceStart { name: b.0.clone(), list: b.2, size: b.3 });
-            }
+        let fresh: Vec<_> = new.announced.iter().filter(|b| !old.announced.iter().any(|a| key(a) == key(b))).collect();
+        for (i, b) in fresh.iter().enumerate() {
+            events.push(Event::ResourceStart { name: b.0.clone(), list: b.2, size: b.3, more: i + 1 < fresh.len() });
         }
         self.apply_client_files(&new, &events);
         let buckets: Vec<u8> = self.buckets.keys().copied().collect();

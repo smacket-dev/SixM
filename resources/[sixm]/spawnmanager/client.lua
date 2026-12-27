@@ -1,8 +1,8 @@
 -- SixM stock spawn manager, client side.
 --
 -- GTA VI notes: the player's ped moves by the game's long teleport (it lands on the ground near the height
--- asked for), the game respawns a dead player itself, and scripts can't change the player's model or fade
--- the screen yet. So a spawn here waits until the player is alive and in the world, moves them to the spawn
+-- asked for), the game respawns a dead player itself, and the player's model isn't changed and the screen
+-- isn't faded. So a spawn here waits until the player is alive and in the world, moves them to the spawn
 -- point, turns them to its heading, restores health and fires `playerSpawned`. A spawn point's `model` is
 -- kept and passed on, and logged once as not applied.
 

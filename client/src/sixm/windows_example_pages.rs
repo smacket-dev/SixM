@@ -45,7 +45,7 @@ fn loading_page_closes_and_hud_answers() {
     for name in names {
         let files = vec![("client.lua".to_string(), std::fs::read(root.join(name).join("client.lua")).unwrap())];
         let list = FileList::of(&files).encode();
-        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: name.into(), list: resource::digest(&list), size: list.len() as u32 }));
+        s.on_link_event(&LinkEvent::Event(Event::ResourceStart { name: name.into(), list: resource::digest(&list), size: list.len() as u32, more: false }));
         for blob in [&list, &files[0].1] {
             for ev in resource::split(blob) {
                 s.on_link_event(&LinkEvent::Event(ev));

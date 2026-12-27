@@ -33,16 +33,33 @@ pub static PROGRESS: Mutex<Option<f64>> = Mutex::new(None);
 /// The player is back on the same server after it restarted: look at its files now, not at the next [`POLL`].
 static AGAIN: AtomicBool = AtomicBool::new(false);
 
+/// The files of the first look are still on their way: client scripts wait for them, so `LoadResourceFile` finds them.
+pub static COMING: AtomicBool = AtomicBool::new(false);
+/// The thread gave up for good.
+static OFF: AtomicBool = AtomicBool::new(false);
+
 /// SixM: joined the server the thread runs for again; its files may have changed. Loading screens wait for the answer.
 pub fn check_again() {
+    if OFF.load(Ordering::SeqCst) {
+        return;
+    }
     AGAIN.store(true, Ordering::SeqCst); // first: see `ready`
     READY.store(false, Ordering::SeqCst);
+    COMING.store(true, Ordering::SeqCst);
+}
+
+/// No files will come: nothing should wait for them.
+fn gave_up() {
+    OFF.store(true, Ordering::SeqCst);
+    READY.store(true, Ordering::SeqCst);
+    COMING.store(false, Ordering::SeqCst);
 }
 
 /// The first look is over. Not if [`check_again`] came while it ran: that one began before the server was back.
 fn ready() {
     if !AGAIN.load(Ordering::Relaxed) {
         READY.store(true, Ordering::Relaxed);
+        COMING.store(false, Ordering::Relaxed);
     }
 }
 
@@ -84,6 +101,8 @@ fn publish(set: ActiveSet) {
 pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBool>, log: impl Fn(String) + Send + 'static) {
     // A new session: the last server's pages and readiness don't carry over.
     READY.store(false, Ordering::Relaxed);
+    OFF.store(false, Ordering::Relaxed);
+    COMING.store(true, Ordering::Relaxed);
     if let Ok(mut u) = UI.lock() {
         *u = None;
     }
@@ -95,7 +114,7 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
             Ok(c) => c,
             Err(e) => {
                 log(format!("assets: off: can't use {}: {e}", dir.display()));
-                return;
+                return gave_up();
             }
         };
         let fetch = HttpFetch::signed_by(server, key);
@@ -104,7 +123,7 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
         // A set kept from an earlier session is usable before the first sync finishes, if it came from this same server.
         if let Err(e) = cache.only_from(&slot, &key) {
             log(format!("assets: off: can't use {}: {e}", dir.display()));
-            return;
+            return gave_up();
         }
         if let Some(set) = cache.active(&slot) {
             log(format!("assets: {} kept files from the last session (manifest {})", set.manifest.files.len(), &sixm_assets::hex(&set.id)[..12]));
@@ -198,6 +217,7 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
     });
     if let Err(e) = spawned {
         eprintln!("sixm assets: can't start the download thread: {e}");
+        gave_up();
     }
 }
 
@@ -238,8 +258,9 @@ mod tests {
         start(addr, id.server_key(), base.join("cache"), stop.clone(), |_| {});
         soon("first look", ready);
         check_again();
-        assert!(!ready());
+        assert!(!ready() && COMING.load(Ordering::Relaxed), "scripts wait for the files again");
         soon("a look at a server without files", ready);
+        assert!(!COMING.load(Ordering::Relaxed));
 
         let server = sixm_assets::serve(addr, Default::default()).unwrap();
         server.sign_with(Box::new(move |nonce, digest| id.sign_assets(nonce, digest)));

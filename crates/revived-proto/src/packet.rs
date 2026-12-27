@@ -54,10 +54,12 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"RVV0");
 /// events 120-121). `State` carries the newest order behind it.
 /// 32 (SixM v0.4): script vectors stay vectors in events ([`crate::netevent::Vector`]) and state bags, and state bags hold
 /// tables and longer strings (`Value::Packed`, in several pieces past [`crate::STATE_CHUNK`] bytes: `StateChunk`; event 115).
+/// 33 (SixM v0.4): functions in script events ([`crate::netevent::Arg::Func`]), called, answered and let go with the
+/// internal events of [`crate::netevent`] (`FUNC_CALL_EVENT` and the two after it), and exports in [`crate::resource::FileList`].
 /// The header, Hello (kind 1) and Refuse (kind 4) keep their v0 layout in every version, so a
 /// server can read a Hello of any version and answer it with a Refuse the sender can read
 /// ([`Packet::decode_mismatched`], [`Packet::encode_as`]).
-pub const PROTO: u16 = 32;
+pub const PROTO: u16 = 33;
 /// Largest UDP payload we send or accept.
 pub const MAX_PACKET: usize = 1200;
 /// Header bytes before the reliable part and the body.
@@ -663,8 +665,9 @@ pub enum Event {
     /// `TriggerLatentClientEvent` s→c), numbered by its sender. See [`crate::netevent::LatentPart`].
     Latent { id: u32, part: LatentPart, data: Vec<u8> },
     /// SixM v0.4 (protocol 6), s→c: resource `name` has client scripts; `list` is the digest and `size` the
-    /// size of its file list (`crate::resource::FileList`). Sent in start order. See [`crate::resource`].
-    ResourceStart { name: String, list: crate::resource::Digest, size: u32 },
+    /// size of its file list (`crate::resource::FileList`). Sent in start order. `more` (protocol 33): another one is
+    /// announced right after, and none starts before the last is known. See [`crate::resource`].
+    ResourceStart { name: String, list: crate::resource::Digest, size: u32, more: bool },
     /// SixM v0.4 (protocol 6), s→c: resource `name` stopped; the client stops its scripts.
     ResourceStop { name: String },
     /// SixM v0.4 (protocol 6), c→s: send these blobs (a file list, or files a list names), 1 to 16 digests.

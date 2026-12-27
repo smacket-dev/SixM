@@ -74,9 +74,8 @@ death. The auto-spawn callback, if set, decides where instead.
 
 GTA VI differs: the game respawns a dead player itself, so a spawn waits until the player is alive
 and in the world, then moves them with the game's long teleport (they land on the ground near the
-height asked for), turns them to the heading and restores full health. Scripts can't change the
-player's model or fade the screen yet: `model` is kept and passed on but not applied (logged once),
-and `skipFade` changes nothing.
+height asked for), turns them to the heading and restores full health. `model` is kept and
+passed on but not applied (logged once), and the screen isn't faded, so `skipFade` changes nothing.
 
 ## mapmanager
 

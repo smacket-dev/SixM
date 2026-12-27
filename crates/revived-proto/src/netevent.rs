@@ -41,6 +41,16 @@ pub const MAX_LATENT_OPEN_BYTES: usize = 2 * MAX_LATENT_PAYLOAD;
 pub const MAX_CLIENT_LATENT_OPEN_BYTES: usize = MAX_LATENT_PAYLOAD;
 /// Event names starting so belong to SixM's runtime. They never travel as latent events.
 pub const INTERNAL_NAME_PREFIX: &str = "__sixm_internal:";
+/// SixM v0.4 (protocol 33): most functions the arguments of one event, call or answer may hold.
+pub const MAX_EVENT_FUNCS: usize = 256;
+/// Protocol 33: calls a function the other side sent: `(function, call, [arguments])`. `call` names the answer, 0: none wanted.
+pub const FUNC_CALL_EVENT: &str = "__sixm_internal:funcCall";
+/// Protocol 33: answers one: `(call, true, [results])` or `(call, false, reason)`.
+pub const FUNC_REPLY_EVENT: &str = "__sixm_internal:funcReply";
+/// Protocol 33: lets go of functions the other side sent: `(function, times received, function, times received...)`.
+pub const FUNC_DROP_EVENT: &str = "__sixm_internal:funcDrop";
+/// The server's own mark among a player's events, never on the wire: the player's session started over here.
+pub const FUNC_RESET_EVENT: &str = "__sixm_internal:funcReset";
 
 /// One chunk of a script event, as it travels in [`Event::ScriptEvent`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -269,7 +279,13 @@ pub enum Arg {
     Map(Vec<(Arg, Arg)>),
     /// SixM v0.4 (protocol 32): a script vector or quaternion.
     Vec(Vector),
+    /// SixM v0.4 (protocol 33): a function of the sender, by the number the sender gave it. On the wire a MessagePack
+    /// extension (`ext 8`) of type [`FUNC_EXT`] with the number as a big-endian u64.
+    Func(u64),
 }
+
+/// The MessagePack extension type of [`Arg::Func`].
+pub const FUNC_EXT: u8 = 6;
 
 /// SixM v0.4 (protocol 32): a vector as scripts have it, which stays one on the way to another runtime. On the wire
 /// it is a MessagePack extension (`ext 8`) whose type is [`Vector::kind`] and whose data is the components,
@@ -437,6 +453,10 @@ fn pack_one(out: &mut Vec<u8>, a: &Arg) {
             }
         }
         Arg::Vec(v) => v.pack(out),
+        Arg::Func(id) => {
+            out.extend([0xc7, 8, FUNC_EXT]);
+            out.extend_from_slice(&id.to_be_bytes());
+        }
     }
 }
 
@@ -452,9 +472,18 @@ impl std::fmt::Display for UnpackError {
 
 /// Unpacks a payload made by [`pack`] (or any MessagePack array of the types [`Arg`] holds). Refuses
 /// other extension types than [`Vector`]'s, map keys that are nil or NaN, nesting past [`MAX_ARG_DEPTH`], more than
-/// [`MAX_ARG_VALUES`] values, and trailing bytes.
+/// [`MAX_ARG_VALUES`] values, trailing bytes, and functions: only script events carry those ([`unpack_event`]).
 pub fn unpack(buf: &[u8]) -> std::result::Result<Vec<Arg>, UnpackError> {
-    let mut u = Unpacker { buf, at: 0, budget: MAX_ARG_VALUES };
+    unpack_with(buf, 0)
+}
+
+/// SixM v0.4 (protocol 33): [`unpack`] for script events, whose arguments may hold up to [`MAX_EVENT_FUNCS`] functions.
+pub fn unpack_event(buf: &[u8]) -> std::result::Result<Vec<Arg>, UnpackError> {
+    unpack_with(buf, MAX_EVENT_FUNCS)
+}
+
+fn unpack_with(buf: &[u8], funcs: usize) -> std::result::Result<Vec<Arg>, UnpackError> {
+    let mut u = Unpacker { buf, at: 0, budget: MAX_ARG_VALUES, funcs };
     let Arg::Array(args) = u.one(0)? else { return Err(UnpackError("the payload is not an array")) };
     if u.at != buf.len() {
         return Err(UnpackError("bytes after the arguments"));
@@ -466,6 +495,8 @@ struct Unpacker<'a> {
     buf: &'a [u8],
     at: usize,
     budget: usize,
+    /// Functions it may still hold.
+    funcs: usize,
 }
 
 impl Unpacker<'_> {
@@ -545,6 +576,13 @@ impl Unpacker<'_> {
             0xc7 => {
                 let n = self.be(1)? as usize;
                 let kind = self.be(1)? as u8;
+                if kind == FUNC_EXT {
+                    self.funcs = self.funcs.checked_sub(1).ok_or(UnpackError("a function where none may be, or too many"))?;
+                    if n != 8 {
+                        return Err(UnpackError("not a function"));
+                    }
+                    return Ok(Arg::Func(self.be(8)?));
+                }
                 Arg::Vec(Vector::unpack(kind, self.take(n)?).ok_or(UnpackError("not a vector"))?)
             }
             _ => return Err(UnpackError("unsupported MessagePack type")),
@@ -610,6 +648,7 @@ mod tests {
             Arg::Vec(Vector::V3([0.1, 2.0, 3.0])),
             Arg::Vec(Vector::V4([1.0, 2.0, 3.0, 90.0])),
             Arg::Vec(Vector::Quat([0.0, 0.0, 0.1, 1.0])),
+            Arg::Func(77),
         ]
     }
 
@@ -634,9 +673,23 @@ mod tests {
     }
 
     #[test]
+    fn functions_travel_only_in_script_events() {
+        let f = Arg::Map(vec![(Arg::Str(b"cb".to_vec()), Arg::Func(0x0102_0304_0506_0708))]);
+        let bytes = pack(std::slice::from_ref(&f));
+        assert_eq!(&bytes[bytes.len() - 11..], [0xc7, 8, FUNC_EXT, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(unpack_event(&bytes).unwrap(), [f]);
+        assert!(unpack(&bytes).is_err(), "a state value or an answer to a screenshot has no functions");
+        assert!(unpack_event(&pack(&vec![Arg::Func(1); MAX_EVENT_FUNCS])).is_ok());
+        assert!(unpack_event(&pack(&vec![Arg::Func(1); MAX_EVENT_FUNCS + 1])).is_err());
+        for bad in [vec![0x91, 0xc7, 7, FUNC_EXT, 0, 0, 0, 0, 0, 0, 0], vec![0x91, 0xc7, 8, FUNC_EXT, 0, 0]] {
+            assert!(unpack_event(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn args_round_trip() {
         let a = sample();
-        assert_eq!(unpack(&pack(&a)).unwrap(), a);
+        assert_eq!(unpack_event(&pack(&a)).unwrap(), a);
         assert_eq!(unpack(&pack(&[])).unwrap(), Vec::<Arg>::new());
     }
 
@@ -692,7 +745,7 @@ mod tests {
     fn unpack_never_panics_on_truncations_flips_and_noise() {
         let good = pack(&sample());
         for cut in 0..good.len() {
-            let _ = unpack(&good[..cut]);
+            let _ = unpack_event(&good[..cut]);
         }
         let mut rng = 0x2545_F491_4F6C_DD1Du64;
         let mut next = || {
@@ -707,9 +760,9 @@ mod tests {
                 let i = (next() % b.len() as u64) as usize;
                 b[i] = next() as u8;
             }
-            let _ = unpack(&b);
+            let _ = unpack_event(&b);
             let noise: Vec<u8> = (0..next() % 64).map(|_| next() as u8).collect();
-            let _ = unpack(&noise);
+            let _ = unpack_event(&noise);
         }
     }
 

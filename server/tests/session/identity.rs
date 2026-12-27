@@ -132,6 +132,7 @@ fn two_players_with_one_name_are_two_identities() {
     assert_eq!(first[0], Identity::for_bot("sam").identifier(&SCOPE));
     assert_eq!(first[0], sixm_identifier(&SCOPE, &Identity::for_bot("sam").public_key(&SCOPE)));
     assert_eq!(first[1], "ip:127.0.0.1");
+    assert_eq!(first[2], first[0].replace("sixm:", "license:"), "the type FiveM scripts ask for");
     // Another key under the same name, live sam: refused.
     let other = ClientConfig { identity: Identity::for_bot("someone else"), ..cfg("Sam", "") };
     let b = w.add(other.clone());

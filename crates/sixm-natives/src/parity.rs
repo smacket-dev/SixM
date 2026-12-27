@@ -47,6 +47,17 @@ pub const OFF: &[Off] = &[
         functions: &["SixM.SpectatePlayer", "NetworkSetInSpectatorMode"],
         candidates: &["NETWORK_SET_IN_SPECTATOR_MODE"],
     },
+    Off {
+        what: "Settings frameworks make as they load",
+        functions: &[
+            "SetEntityCollision", "SetHudComponentSize", "SetHudComponentPosition", "DisplayAmmoThisFrame", "SetAudioFlag",
+            "SetUserRadioControlEnabled", "SetVehRadioStation", "SetPlayerTargetingMode", "SetPlayerHealthRechargeMultiplier",
+            "SetPedConfigFlag", "ToggleUsePickupsForPlayer", "DisablePlayerVehicleRewards",
+            "SetDefaultVehicleNumberPlateTextPattern", "SetAmbientVehicleRangeMultiplierThisFrame", "SetRichPresence",
+            "SetDiscordAppId", "SetDiscordRichPresenceAsset", "SetDiscordRichPresenceAssetText", "SetDiscordRichPresenceAction",
+        ],
+        candidates: &["SET_ENTITY_COLLISION", "SET_PED_CONFIG_FLAG", "SET_AUDIO_FLAG"],
+    },
 ];
 
 /// A native the game client calls by hash: `const N_NAME: u64 = 0x…;`.

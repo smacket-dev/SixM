@@ -20,6 +20,14 @@ declare function NetworkIsPlayerActive(player: number): boolean;
 
 // Entities.
 declare function GetEntityHealth(entity: number): number;
+declare function GetVehiclePedIsUsing(ped: number): number;
+declare function IsPedOnFoot(ped: number): boolean;
+/** The player in that seat (-1 is the driver's), or 0. NPCs' seats aren't known. */
+declare function GetPedInVehicleSeat(vehicle: number, seat: number): number;
+/** Always 0: SixM hears of a vehicle once the ped sits in it. */
+declare function GetVehiclePedIsTryingToEnter(ped: number): number;
+/** Always -3, as GetVehiclePedIsTryingToEnter. */
+declare function GetSeatPedIsTryingToEnter(ped: number): number;
 declare function IsPedInAnyVehicle(ped: number, atGetIn?: boolean): boolean;
 
 // Game control (docs/sixm/scripting.md#game-control-on-the-client). Models are GTA VI 64-bit hashes,
@@ -34,6 +42,7 @@ declare function IsEntityAPed(entity: number): boolean;
 declare function IsEntityAVehicle(entity: number): boolean;
 declare function IsEntityAnObject(entity: number): boolean;
 declare function IsEntityDead(entity: number): boolean;
+declare function IsPedFatallyInjured(ped: number): boolean;
 declare function IsPedDeadOrDying(ped: number, p1?: boolean): boolean;
 declare function IsPedInVehicle(ped: number, vehicle: number, atGetIn?: boolean): boolean;
 declare function GetVehiclePedIsIn(ped: number, lastVehicle?: boolean): number;
@@ -51,6 +60,8 @@ declare function AddArmourToPed(ped: number, amount: number): void;
 declare function GiveWeaponToPed(ped: number, weapon: number | string, ammo: number, isHidden: boolean, equipNow: boolean): void;
 declare function RemoveWeaponFromPed(ped: number, weapon: number | string): void;
 declare function RemoveAllPedWeapons(ped: number, p1?: boolean): void;
+/** This player's own rounds; 0 for other peds. */
+declare function GetAmmoInPedWeapon(ped: number, weapon: number | string): number;
 declare function HasPedGotWeapon(ped: number, weapon: number | string, p2?: boolean): boolean;
 declare function GetSelectedPedWeapon(ped: number): number;
 /** [has a weapon, its hash]. */
@@ -224,6 +235,13 @@ declare function DrawText(x: number, y: number): void;
 /** Later text and rectangles are placed relative to this world point on screen, until ClearDrawOrigin. */
 declare function SetDrawOrigin(x: number, y: number, z: number, p3: number): void;
 declare function ClearDrawOrigin(): void;
+/** Fades the screen to black over duration milliseconds. It comes back when this resource stops. */
+declare function DoScreenFadeOut(duration: number): void;
+declare function DoScreenFadeIn(duration: number): void;
+declare function IsScreenFadedOut(): boolean;
+declare function IsScreenFadingOut(): boolean;
+declare function IsScreenFadedIn(): boolean;
+declare function IsScreenFadingIn(): boolean;
 declare function DrawRect(x: number, y: number, width: number, height: number, r: number, g: number, b: number, a: number): void;
 declare function DrawMarker(type: number, posX: number, posY: number, posZ: number, dirX: number, dirY: number, dirZ: number, rotX: number, rotY: number, rotZ: number, scaleX: number, scaleY: number, scaleZ: number, red: number, green: number, blue: number, alpha: number, bobUpAndDown: boolean, faceCamera: boolean, p19: number, rotate: boolean, textureDict: string | null, textureName: string | null, drawOnEnts: boolean): void;
 /** [on screen, x, y] (0..1). */
@@ -236,11 +254,19 @@ declare function IsControlPressed(padIndex: number, control: number): boolean;
 declare function IsControlJustPressed(padIndex: number, control: number): boolean;
 declare function IsControlReleased(padIndex: number, control: number): boolean;
 declare function IsControlJustReleased(padIndex: number, control: number): boolean;
-/** SixM can't take controls away from the game, so these read the same as those above. */
+/** These read the key even while the control is turned off (DisableControlAction); the four above count it as up. */
 declare function IsDisabledControlPressed(padIndex: number, control: number): boolean;
 declare function IsDisabledControlJustPressed(padIndex: number, control: number): boolean;
 declare function IsDisabledControlReleased(padIndex: number, control: number): boolean;
 declare function IsDisabledControlJustReleased(padIndex: number, control: number): boolean;
+/** False while the control is turned off in this frame. */
+declare function IsControlEnabled(padIndex: number, control: number): boolean;
+/** Turns a control off for this frame: call it every frame. padIndex 0 is the player, 1 the camera, 2 menus. */
+declare function DisableControlAction(padIndex: number, control: number, disableRelatedActions?: boolean): void;
+/** Undoes this frame's DisableControlAction, or excepts the control from DisableAllControlActions. */
+declare function EnableControlAction(padIndex: number, control: number, enableRelatedActions?: boolean): void;
+/** Turns every control of a group off for this frame. */
+declare function DisableAllControlActions(padIndex: number): void;
 declare function GetDistanceBetweenCoords(x1: number, y1: number, z1: number, x2: number, y2: number, z2: number, useZ: boolean): number;
 declare function Vdist(x1: number, y1: number, z1: number, x2: number, y2: number, z2: number): number;
 /** The distance squared. */
@@ -268,6 +294,46 @@ declare function SendLoadingScreenMessage(jsonString: string): boolean;
 declare function SixMIsLoadingScreenReady(): boolean | null | undefined;
 /** Closes a `loadscreen_manual_shutdown 'yes'` loading screen. */
 declare function ShutdownLoadingScreenNui(): void;
+/** Does nothing: the game's own loading screen is over before scripts run. */
+declare function ShutdownLoadingScreen(): void;
+/** Nothing to do: SetEntityCoords moves the player by the game's long teleport, which loads the place itself. */
+declare function RequestCollisionAtCoord(x: number, y: number, z: number): void;
+declare function HasCollisionLoadedAroundEntity(entity: number): boolean;
+declare function HaveAllStreamingRequestsCompleted(ped: number): boolean;
+declare function NetworkSetLocalPlayerSyncLookAt(toggle: boolean): void;
+/** Moves the player there. The game brings a dead player back by itself. */
+declare function NetworkResurrectLocalPlayer(x: number, y: number, z: number, heading: number, ...rest: any[]): void;
+/** Without control, every control of the player is off until it is given back or this resource stops. */
+declare function SetPlayerControl(player: number, toggle: boolean, flags?: number): void;
+declare function IsPlayerControlOn(player: number): boolean;
+/** Always false: not read from the game yet. */
+declare function IsPauseMenuActive(): boolean;
+/** Always -1 (none): not read from the game yet. */
+declare function GetPedParachuteState(ped: number): number;
+// These do nothing yet, and say so once in the log. They are here so that frameworks which call them load.
+declare function SetEntityCollision(entity: number, toggle: boolean, keepPhysics?: boolean): void;
+declare function SetHudComponentSize(id: number, x: number, y: number): void;
+declare function SetHudComponentPosition(id: number, x: number, y: number): void;
+declare function DisplayAmmoThisFrame(display: boolean): void;
+declare function SetAudioFlag(flagName: string, toggle: boolean): void;
+declare function SetUserRadioControlEnabled(toggle: boolean): void;
+declare function SetVehRadioStation(vehicle: number, radioStation: string): void;
+declare function SetPlayerTargetingMode(targetMode: number): void;
+declare function SetPlayerHealthRechargeMultiplier(player: number, regenRate: number): void;
+declare function SetPedConfigFlag(ped: number, flagId: number, value: boolean): void;
+declare function ToggleUsePickupsForPlayer(player: number, pickupHash: number, toggle: boolean): void;
+declare function DisablePlayerVehicleRewards(player: number): void;
+declare function SetDefaultVehicleNumberPlateTextPattern(plateIndex: number, pattern: string): void;
+declare function SetAmbientVehicleRangeMultiplierThisFrame(value: number): void;
+declare function SetRichPresence(presenceState: string): void;
+declare function SetDiscordAppId(appId: string): void;
+declare function SetDiscordRichPresenceAsset(assetName: string): void;
+declare function SetDiscordRichPresenceAssetText(text: string): void;
+declare function SetDiscordRichPresenceAction(index: number, label: string, url: string): void;
+/** Does nothing but say so once: the server decides whether players can hurt each other. */
+declare function NetworkSetFriendlyFireOption(toggle: boolean): void;
+/** As NetworkSetFriendlyFireOption. */
+declare function SetCanAttackFriendly(ped: number, toggle: boolean, p2?: boolean): void;
 // SixM v0.5: in-world pages (FiveM's DUI). A page opens at its own size and shows on a runtime texture; draw it
 // each frame with DrawSpritePoly (in the world) or DrawSprite (on the screen). Pages close when the resource stops.
 /** Opens a page: https://, http://, nui://<this resource>/file.html or https://cfx-nui-<this resource>/file.html, 1 to 2048 pixels a side. 0 if it can't (see the log). */

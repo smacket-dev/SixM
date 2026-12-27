@@ -439,12 +439,12 @@ fn csharp_keeps_vectors_and_passes_functions_both_ways() {
             "race: state Ammo 1.5 2",
         ]
     );
-    assert!(l[3].contains("function") && l[4].contains("function") && l.len() == 5, "{l:?}");
+    assert!(l[3].contains("function") && l.len() == 4, "{l:?}");
     assert_eq!(run(&mut m, "callbacks"), ["race: core 10 15 16", "race: same True", "race: passed on True", "race: waits True"]);
     m.runtime_mut().tick(1050);
     m.runtime_mut().tick(1100);
     let l: Vec<String> = log(&mut m).into_iter().filter(|l| !l.contains("tick") && !l.contains("after delay")).collect();
-    assert_eq!(l, ["race: waited 1", "race: later done 2"]);
+    assert_eq!(l, ["race: waited 1", "race: answered 1", "race: caught True", "race: later done 2"]);
     assert_eq!(
         run(&mut m, "lua"),
         ["user_lua: price\t26.0", "user_lua: maker\t42", "user_lua: echo\tvector3\t3.0\tquat", "user_lua: same\ttrue"]

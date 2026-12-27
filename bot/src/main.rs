@@ -101,6 +101,7 @@
 //! Logs go to stdout. Exit code 0 on a clean stop, 3 if refused, 4 if the server went silent, 5 if its key is not --server-key.
 
 mod addons; // SixM v0.5
+mod files; // SixM v0.4
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::process::ExitCode;
@@ -1009,6 +1010,7 @@ fn main() -> ExitCode {
     let (mut voice_tone_samples, mut voice_heard_samples) = (0u64, 0u64);
     let mut voice_heard: std::collections::BTreeMap<u8, u64> = Default::default();
     let (mut voice_level, mut voice_level_n, mut next_voice_log) = (0f32, 0u32, 0u64);
+    let mut script_files = args.client_scripts.as_ref().map(|cache| files::Files::new(cache.as_deref(), args.server));
     let mut client_scripts = args.client_scripts.clone().map(|cache| {
         let kvp = cache.as_ref().map(|dir| dir.join("kvp"));
         let scripts = sixm_lua_client::ClientScripts::new(sixm_lua_client::Limits::default(), Box::new(bot_game.clone()), cache);
@@ -1137,6 +1139,9 @@ fn main() -> ExitCode {
                 route.borrow_mut().answered(from);
                 if let Some(s) = client_scripts.as_mut() {
                     s.set_server(Some(key));
+                    if let Some(f) = &script_files {
+                        f.fetch(key, s);
+                    }
                 }
                 log(format!("server key {} ({})", revived_net::proto::fingerprint(&key), revived_net::proto::hex32(&key)));
             }
@@ -1198,6 +1203,9 @@ fn main() -> ExitCode {
         }
         let mut stop = None;
         if let Some(cs) = &mut client_scripts {
+            if let Some(line) = script_files.as_mut().and_then(|f| f.poll(cs)) {
+                log(line);
+            }
             for e in &events {
                 if !matches!(e, LinkEvent::Event(Event::PlayerOrder { .. })) {
                     cs.on_link_event(e); // the bot itself carries orders out

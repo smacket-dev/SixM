@@ -29,7 +29,7 @@ namespace CitizenFX.Core.Host
 
     internal static class Runtime
     {
-        public const uint Version = 4;
+        public const uint Version = 5;
 
         private static Stream _in = Stream.Null;
         private static Stream _out = Stream.Null;
@@ -151,6 +151,19 @@ namespace CitizenFX.Core.Host
                             var args = r.Values();
                             r.End();
                             var v = Functions.Run(id, args);
+                            if (v != null) results.Add(v);
+                            break;
+                        }
+                    case Kind.CallNet:
+                        {
+                            Now = (long)r.U64();
+                            ulong id = r.U64();
+                            var src = new CallSource(r.U8(), r.U32());
+                            ulong token = r.U64();
+                            var args = r.Values();
+                            r.End();
+                            var (finished, v) = Functions.RunNet(id, args, src, token);
+                            results.Add(finished);
                             if (v != null) results.Add(v);
                             break;
                         }
@@ -354,6 +367,9 @@ namespace CitizenFX.Core.Host
         }
 
         // --- Timers, ticks and continuations -------------------------------------------------------
+
+        /// <summary>Has <paramref name="job"/> run on the script thread soon.</summary>
+        public static void Post(Action job) => Posted.Enqueue((_ => job(), null));
 
         public static Task Delay(int ms)
         {

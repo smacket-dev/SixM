@@ -13,7 +13,7 @@ use std::io::{self, Read, Write};
 use sixm_lua_core::{FuncRef, ScriptValue, Vector, MAX_DEPTH, MAX_ENTRIES};
 
 /// Version both ends check in [`Msg::Init`]; bump it on any change to the frames below.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 /// Largest frame either end accepts (assemblies are at most 16 MiB).
 pub const MAX_FRAME: usize = 32 * 1024 * 1024;
 
@@ -30,6 +30,9 @@ pub mod to {
     pub const COLLECT: u8 = 8;
     /// Calls one of the process's functions others hold, by its [`super::func::PROCESS`] number.
     pub const CALL_REF: u8 = 9;
+    /// The same for the other side of the network, with who calls (as in [`CALL`]) and a number for the answer. Done
+    /// says whether it has finished, then its result; if not, [`super::op::ANSWER`] follows.
+    pub const CALL_NET: u8 = 10;
 }
 
 /// Whose function a value is.
@@ -38,6 +41,8 @@ pub mod func {
     pub const PROCESS: u8 = 0;
     /// Another resource's, by the engine's id. The process says how often it let go of one with its statistics.
     pub const HOST: u8 = 1;
+    /// As [`HOST`], but of the other side of the network: calling it ([`super::op::CALL_REMOTE`]) answers later.
+    pub const REMOTE: u8 = 2;
 }
 
 /// Process to host.
@@ -68,6 +73,15 @@ pub mod op {
     pub const ADD_CONVAR_HANDLER: u8 = 16;
     /// Calls another resource's function: the function, then its arguments.
     pub const CALL_REF: u8 = 17;
+    /// Calls a function of the other side of the network: the function, one of the process's that takes the outcome
+    /// (whether it worked, then the result or why not), then its arguments.
+    pub const CALL_REMOTE: u8 = 18;
+    /// What a function [`super::to::CALL_NET`] called gave in the end: the answer's number, whether it worked, then the
+    /// result or why not.
+    pub const ANSWER: u8 = 19;
+    /// `(number, function)`: the call that [`CALL_EXPORT`] or [`CALL_REF`] said waits, and what takes its answer:
+    /// `true` and the results, or `false` and why it failed.
+    pub const AWAIT: u8 = 20;
 }
 
 /// Writes frame bodies.
