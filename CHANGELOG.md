@@ -2,6 +2,15 @@
 
 ## 0.0.92-sixm.7 (experimental) · Launcher 3.0.9
 
+- Server scripts can keep their data in MySQL or MariaDB (docs/sixm/database.md). A stock resource named `oxmysql` has the
+  functions oxmysql documents, for Lua, JavaScript and C#. Off until `mysql_connection_string` is set. No protocol change.
+  - Values always travel apart from the SQL, queries run beside the game tick with limits on time, size and number, slow ones are
+    logged, and SixM connects again after the database restarts. TLS is supported.
+  - The connection string never shows in the log, the dashboard, crash reports or to scripts, and backups leave it out.
+  - QBCore's and ESX's cores keep money and jobs over a server restart with it (with the bot, not verified in game).
+- New stock resource `skinchanger`: lets ESX logins finish without GTA V's characters. Looks are kept but not shown yet.
+- When a server stops or restarts, `playerDropped` runs for everyone still on it before resources stop, as in FiveM, so scripts can
+  save players. Scripts get up to 5 s for it, and queries that still wait up to 10 s more.
 - FiveM's big script libraries get much further (docs/sixm/scripting.md#running-a-fivem-resource), **protocol 33** (functions in
   script events, exports in file lists; protocols 0-32 are refused). The cores of QBCore and ESX start, log a bot in and save it
   with a stand-in database; what still needs a database or GTA V content is listed there. Not verified in game.

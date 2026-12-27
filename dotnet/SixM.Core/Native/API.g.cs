@@ -468,6 +468,12 @@ namespace CitizenFX.Core.Native
             /// <summary>Used by SetHttpHandler; call that instead.</summary>
             /// <remarks>From server.d.ts: <c>SixM.HttpRespond(id: number, status: number, headers: object | null, body: string): boolean</c></remarks>
             public static bool HttpRespond(object id, object status, object headers, string body) => Native.Invoke<bool>("SixM.HttpRespond", new object?[] { id, status, headers, body });
+            /// <summary>Used by SixM.DatabaseQuery.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.DatabaseSubmit(kind: string, sql: string | object, params?: any, loud?: boolean, caller?: string | null): number</c></remarks>
+            public static int DatabaseSubmit(string kind, object sql, object? @params = null, bool? loud = null, object? caller = null) => Native.Invoke<int>("SixM.DatabaseSubmit", new object?[] { kind, sql, @params, loud, caller });
+            /// <summary>Whether the database in mysql_connection_string answers. `off`: there is none.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.DatabaseState(): 'ready' | 'connecting' | 'off'</c></remarks>
+            public static string DatabaseState() => Native.Invoke<string>("SixM.DatabaseState", System.Array.Empty<object?>());
             /// <summary>SixM v0.6: one record in the server's audit log under this resource's name. False when too many are pending.</summary>
             /// <remarks>From server.d.ts: <c>SixM.AuditLog(player: number | string, action: string, outcome?: 'ok' | 'denied' | 'failed', detail?: string): boolean</c></remarks>
             public static bool AuditLog(object player, string action, string? outcome = null, string? detail = null) => Native.Invoke<bool>("SixM.AuditLog", new object?[] { player, action, outcome, detail });

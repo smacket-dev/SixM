@@ -119,6 +119,28 @@ function PerformHttpRequestAwait(url, method, data, headers, options)
     return table.unpack(out, 1, 4)
 end
 
+-- SixM v0.4: the database (crates/sixm-lua/src/db.rs, docs/sixm/database.md), for the stock resource oxmysql.
+-- SixM.DatabaseQuery(kind, sql, params, cb(value, err), loud, caller): cb runs on a later tick. loud: an error goes
+-- to the log. caller: the resource it is for, in the log.
+-- SixM.DatabaseState(): 'ready', 'connecting' or 'off'.
+SixM.DatabaseSubmit = N.db_submit
+SixM.DatabaseState = N.db_state
+
+local dbCallbacks, dbListening = {}, false
+function SixM.DatabaseQuery(kind, sql, params, cb, loud, caller)
+    if not dbListening then
+        dbListening = true
+        N.add_handler('__sixm_internal:dbResult', function(id, value, err)
+            local f = dbCallbacks[id]
+            dbCallbacks[id] = nil
+            if f then f(value, err) end
+        end)
+    end
+    local id = N.db_submit(kind, sql, params, loud and true or false, caller)
+    dbCallbacks[id] = cb
+    return id
+end
+
 -- SetHttpHandler(function(req, res)): requests to http://127.0.0.1:<health_port>/<resource>/...
 -- when the server's http_handlers setting is on. req: method, path, headers, address, body and
 -- setDataHandler(cb); res: writeHead(status, headers), write(data), send(data). Answer within 30 s.

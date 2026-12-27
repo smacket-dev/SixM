@@ -43,6 +43,16 @@ function PerformHttpRequest(url, callback, method, data, headers, options) end
 ---@return string? errorData
 function PerformHttpRequestAwait(url, method, data, headers, options) end
 
+---Used by the stock resource oxmysql; use its MySQL functions instead (docs/sixm/database.md).
+---@param kind string query, single, scalar, insert, update, prepare, rawExecute or transaction
+---@param sql string|table
+---@param params? any
+---@param callback? fun(value: any, error: string?)
+---@param loud? boolean Errors go to the log.
+---@param caller? string
+---@return number
+function SixM.DatabaseQuery(kind, sql, params, callback, loud, caller) end
+
 ---@class SixMHttpRequest
 ---@field method string
 ---@field path string The path after /<resource>, with the query string.

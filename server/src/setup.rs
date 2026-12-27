@@ -45,6 +45,7 @@ macro_rules! stock {
 }
 
 stock! {
+    "oxmysql", false, "MySQL or MariaDB for scripts, under oxmysql's name (needs mysql_connection_string)": ["fxmanifest.lua", "server.lua", "lib/MySQL.lua", "lib/MySQL.js"];
     "chat", true, "Players' chat, for scripts too": ["fxmanifest.lua", "client.lua", "server.lua"];
     "spawnmanager", true, "Spawn points and respawning": ["fxmanifest.lua", "client.lua"];
     "sessionmanager", true, "Answers FiveM scripts that ask who hosts the session": ["fxmanifest.lua", "server.lua"];
@@ -54,6 +55,7 @@ stock! {
     "baseevents", true, "Tells scripts about deaths and vehicles, as FiveM's baseevents": ["fxmanifest.lua", "client.lua", "server.lua"];
     "playernames", false, "Names over players drawn by a script, so you can restyle them": ["fxmanifest.lua", "client.lua", "server.lua"];
     "interiors", false, "Loads interiors from your own lists (brings no map data)": ["fxmanifest.lua", "server.lua"];
+    "skinchanger", false, "Lets ESX logins finish: stands in for ESX's skinchanger, without clothing": ["fxmanifest.lua", "client.lua", "server.lua"];
     "hardcap", false, "Refuses players when the server is full instead of queueing them": ["fxmanifest.lua", "server.lua"];
 }
 

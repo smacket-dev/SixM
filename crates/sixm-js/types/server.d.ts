@@ -217,6 +217,12 @@ declare namespace SixM {
     function HttpHandler(on: boolean): void;
     /** Used by SetHttpHandler; call that instead. */
     function HttpRespond(id: number, status: number, headers: object | null, body: string): boolean;
+    /** Used by the stock resource oxmysql; use MySQL instead (docs/sixm/database.md). `kind` is query, single, scalar, insert, update, prepare, rawExecute or transaction. */
+    function DatabaseQuery(kind: string, sql: string | object, params?: any, callback?: ((value: any, error: string | null) => void) | null, loud?: boolean, caller?: string | null): number;
+    /** Used by SixM.DatabaseQuery. */
+    function DatabaseSubmit(kind: string, sql: string | object, params?: any, loud?: boolean, caller?: string | null): number;
+    /** Whether the database in mysql_connection_string answers. `off`: there is none. */
+    function DatabaseState(): 'ready' | 'connecting' | 'off';
     /** SixM v0.6: one record in the server's audit log under this resource's name. False when too many are pending. */
     function AuditLog(player: number | string, action: string, outcome?: 'ok' | 'denied' | 'failed', detail?: string): boolean;
     /** SixM v0.6: brings a dead player back where they are, at full health. */

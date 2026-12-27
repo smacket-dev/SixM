@@ -13,6 +13,7 @@ members = [
     "crates/sixm-dotnet",
     "crates/sixm-natives",
     "crates/sixm-http",
+    "crates/sixm-db",
     "crates/sixm-voice",
     "crates/sixm-nui",
     "crates/sixm-relay",

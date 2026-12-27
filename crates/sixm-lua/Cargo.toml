@@ -13,6 +13,7 @@ sixm-dotnet = { path = "../sixm-dotnet" } # SixM v0.4: C# scripts
 sixm-resources = { path = "../sixm-resources" }
 revived-proto = { path = "../revived-proto" }
 sixm-http = { path = "../sixm-http" } # SixM v0.4: PerformHttpRequest, SetHttpHandler
+sixm-db = { path = "../sixm-db" } # SixM v0.4: MySQL and MariaDB
 
 [dev-dependencies]
 sixm-natives = { path = "../sixm-natives" }

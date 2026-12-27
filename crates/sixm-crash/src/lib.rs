@@ -111,9 +111,38 @@ fn redact_homes(text: &str) -> String {
     out
 }
 
-/// `text` with memory addresses, IP addresses, long hex values and home folder user names replaced.
+/// Hides logins in addresses (`mysql://user:password@host`) and the rest of a line that has
+/// `mysql_connection_string` with a value.
+fn redact_logins(text: &str) -> String {
+    let mut out = text.to_string();
+    let mut from = 0;
+    while let Some(at) = out[from..].find("://").map(|p| p + from + 3) {
+        // A password may hold anything but the space or quote after the address.
+        let end = out[at..].find(|c: char| c.is_whitespace() || matches!(c, '"' | '`' | '<' | '>')).map_or(out.len(), |n| at + n);
+        match out[at..end].rfind('@') {
+            Some(login) => {
+                out.replace_range(at..at + login, "<hidden>");
+                from = at + "<hidden>@".len();
+            }
+            None => from = at,
+        }
+    }
+    const NAME: &str = "mysql_connection_string";
+    let mut from = 0;
+    while let Some(at) = out[from..].to_ascii_lowercase().find(NAME).map(|p| p + from + NAME.len()) {
+        let end = out[at..].find('\n').map_or(out.len(), |n| at + n);
+        let rest = out[at..end].to_ascii_lowercase();
+        from = at;
+        if ["://", "password", "pwd", "pass=", "host="].iter().any(|w| rest.contains(w)) && !rest.contains("user:password@host") {
+            out.replace_range(at..end, " <hidden>");
+        }
+    }
+    out
+}
+
+/// `text` with memory addresses, IP addresses, long hex values, home folder user names and logins replaced.
 pub fn redact(text: &str) -> String {
-    let s = redact_homes(text);
+    let s = redact_homes(&redact_logins(text));
     let b = s.as_bytes();
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
@@ -482,6 +511,20 @@ mod tests {
         for (input, want) in cases {
             assert_eq!(redact(input), want, "{input}");
         }
+    }
+
+    #[test]
+    fn redacts_the_database_login() {
+        for (input, want) in [
+            ("set mysql_connection_string \"mysql://sixm:s3@cret/x@db.example/city\"", "set mysql_connection_string <hidden>"),
+            ("set MySQL_Connection_String \"user=a;password=s3cret;host=b\"\nnext", "set MySQL_Connection_String <hidden>\nnext"),
+            ("panicked at mysql://a:s3cret@h/d and http://127.0.0.1:1/x", "panicked at mysql://<hidden>@h/d and http://<ip>/x"),
+        ] {
+            assert_eq!(redact(input), want);
+            assert!(!redact_strict(input).contains("s3"));
+        }
+        let keep = "no database server answers at the address in mysql_connection_string";
+        assert_eq!(redact(keep), keep);
     }
 
     #[test]

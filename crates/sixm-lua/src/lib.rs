@@ -24,12 +24,14 @@ pub use sixm_lua_core::budget::{self, Action as LimitAction, Budget, BudgetChang
 pub use sixm_lua_core::{NetArgsError, NetOut};
 pub use sixm_lua_core::{kvp, Bag, ConsoleCall, ConvarKind, INTERNAL_EVENT_PREFIX, KvpLimits, KvpValue, Limits, LogLine, ResourceStats, RuntimeMeasurement, RuntimeUsage, ScriptValue, StateWrite, KVP_FLUSH_MS, MAX_DEPTH, MAX_ENTRIES, MAX_NESTING};
 
+mod db;
 mod http;
 mod voice; // SixM v0.3: voice channels and mute (protocol 9)
 mod world;
 
 pub use voice::VoiceHost;
 
+pub use db::CONVAR as DATABASE_CONVAR;
 pub use http::{describe as describe_http_policy, CONVAR_ALLOWED as HTTP_CONVAR_ALLOWED, CONVAR_PRIVATE as HTTP_CONVAR_PRIVATE};
 pub use sixm_http::{Incoming as HttpIncoming, Policy as HttpPolicy, Reply as HttpReply};
 
@@ -124,6 +126,8 @@ struct ServerSide {
     world: RefCell<world::World>,
     /// SixM v0.4: PerformHttpRequest and SetHttpHandler (http.rs).
     http: RefCell<http::Http>,
+    /// SixM v0.4: scripts' MySQL or MariaDB database (db.rs).
+    db: RefCell<db::Database>,
     /// SixM v0.3: the server's voice channels (voice.rs).
     voice: RefCell<Option<Rc<dyn VoiceHost>>>,
     /// SixM v0.6: `IsPlayerAceAllowed(player, object)`, answered by the host's access list. `None`: always no.
@@ -363,6 +367,7 @@ fn server_natives(side: &Rc<ServerSide>, res: &ResHandle, lua: &Lua, n: &Table) 
     sixm_lua_core::json::install(lua)?;
     world::install(n, lua, Rc::downgrade(side), res)?; // SixM v0.4: entities, players, buckets
     http::install(n, lua, Rc::downgrade(side), res)?; // SixM v0.4: PerformHttpRequest, SetHttpHandler
+    db::install(n, lua, Rc::downgrade(side), res)?; // SixM v0.4: the database
     voice::install(n, lua, Rc::downgrade(side), res)?; // SixM v0.3: voice channels and mute
     let w = Rc::downgrade(side);
     let ctx = {
@@ -650,6 +655,14 @@ impl LuaRuntime {
         self.engine.tick(now_ms);
         // SixM v0.4: finished HTTP requests run their callbacks.
         http::pump(&self.side, &mut self.engine);
+        // SixM v0.4: and so do answers of the database.
+        db::pump(&self.side, &mut self.engine);
+    }
+
+    /// SixM v0.4: runs the database queries still waiting, for at most `most`, and logs what fails. For the server's
+    /// end, once the resources have stopped: scripts save on stop. How many were left undone.
+    pub fn finish_database(&mut self, most: std::time::Duration) -> usize {
+        db::finish(&self.side, &mut self.engine, most)
     }
 
     /// SixM v0.4: a request from the server's listener for a resource's `SetHttpHandler` handler. The
@@ -830,6 +843,26 @@ impl LuaRuntime {
         self.side.identifiers.borrow_mut().remove(&id);
         self.side.handovers.borrow_mut().remove(&id);
         self.engine.clear_bag(Bag::Player(id));
+    }
+
+    /// SixM v0.4: the server stops, so everyone who is still here leaves: `playerDropped(reason)` runs for each, as in
+    /// FiveM, and frameworks save the player there. Their threads go on for at most `most` while the database works.
+    /// Call it before the resources stop.
+    pub fn drop_everyone(&mut self, reason: &str, most: std::time::Duration) {
+        let players: Vec<u8> = self.side.players.borrow().keys().copied().collect();
+        for id in players {
+            self.player_dropped(id, reason);
+        }
+        // A script saves in steps, with a tick or two between them.
+        const QUIET: std::time::Duration = std::time::Duration::from_millis(100);
+        let (start, first) = (Instant::now(), self.engine.host().now());
+        let mut busy = Instant::now();
+        while self.side.db.borrow().waiting() > 0 || busy.elapsed() < QUIET && self.side.db.borrow().is_on() {
+            if start.elapsed() >= most { break; }
+            if self.side.db.borrow().waiting() > 0 { busy = Instant::now(); }
+            self.tick(first + start.elapsed().as_millis() as u64);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     /// A state bag change the server accepted (from a script, the server or a client). Updates
@@ -1052,7 +1085,10 @@ impl Runtime for LuaRuntime {
     }
 
     fn convar(&mut self, name: &str, value: &str) {
-        self.engine.convar(name, value);
+        // SixM v0.4: scripts read the database's name in it, but not its address and password.
+        let shown = db::for_scripts(name, value);
+        self.engine.convar(name, shown.as_deref().unwrap_or(value));
+        self.side.db.borrow_mut().convar(name, value);
         // SixM v0.4: the HTTP allowlist and limits.
         if let Some(warn) = self.side.http.borrow_mut().convar(name, value) {
             self.engine.log("http", true, warn);

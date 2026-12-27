@@ -55,7 +55,7 @@ fn a_fresh_server_is_set_up_in_one_go() {
     assert_eq!((c.name.as_str(), c.password.as_str(), c.max_players, c.dashboard_port), ("Vice \"Nights\"", "hunter2 # x", 32, DASHBOARD_PORT));
     assert!(c.ambient);
     // The files are the repository's, and everything the startup file starts is there.
-    assert!(read(&f, "resources/[sixm]/chat/server.lua") == STOCK[0].files[2].1);
+    assert!(read(&f, "resources/[sixm]/chat/server.lua") == STOCK.iter().find(|s| s.name == "chat").unwrap().files[2].1);
     let findings = f.check_startup(&read(&f, "server.cfg"), &read(&f, "sixm-server.toml"), &[]);
     assert_eq!(findings, Default::default());
     assert!(!f.dir.join("sixm-setup.part").exists());

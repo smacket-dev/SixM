@@ -45,8 +45,13 @@ fn operator_only(word: &str, args: &[String]) -> Option<&'static str> {
     if word == "resource_limit" {
         return Some("Error: only the operator can change resource limits (server.cfg or the console)");
     }
-    let http = CONVAR.contains(&word) && args.first().is_some_and(|n| n.to_ascii_lowercase().starts_with("sixm_http"));
-    http.then_some("Error: sixm_http* convars can only be set by the operator (server.cfg or the console)")
+    let name = args.first().filter(|_| CONVAR.contains(&word))?.to_ascii_lowercase();
+    if name.starts_with("sixm_http") {
+        return Some("Error: sixm_http* convars can only be set by the operator (server.cfg or the console)");
+    }
+    // Scripts share one database: none may turn the others' queries elsewhere.
+    (name.starts_with("mysql_") || name.starts_with("sixm_mysql"))
+        .then_some("Error: mysql_* and sixm_mysql* convars can only be set by the operator (server.cfg or the console)")
 }
 
 const RESOURCE: &[&str] = &["start", "stop", "restart", "ensure", "refresh"];
