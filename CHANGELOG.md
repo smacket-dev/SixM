@@ -2,6 +2,8 @@
 
 ## 0.0.92-sixm.7 (experimental) · Launcher 3.0.9
 
+- LarpMoreBetter: player bodies, the F8 menu and scripts' game control no longer turn off because this host replaces the
+  game's lock function. Not verified in game.
 - The street race is also written in JavaScript, with the same rules, routes, texts and page. Four lines in its manifest choose
   the language (docs/sixm/race.md). Its Lua scripts moved to `lua/` and its texts to `locales.json`. Not verified in game.
 - TypeScript typings: `Vector3` has `x`, `y` and `z`, and `CreateVehicleServerSetter` takes only the vehicle types there are.

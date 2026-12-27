@@ -103,6 +103,40 @@ pub static BUILDS: &[Build] = &[Build {
     },
 }];
 
+/// Whether the game's `Lock_Enter` at `at` is the known one, `code`, apart from changes hosts make in memory:
+///
+/// - The thread storage load at byte 18 (`mov rax, gs:[0x58]`) calls the host's adapter, which adds an offset (VODKA,
+///   larp and LarpMoreBetter).
+/// - The 12-byte prologue jumps to the host's own version of the function (LarpMoreBetter 0.8.1). The jump must go
+///   through a `jmp [rip]` stub into the host's program, `host` (start and end). Then the game takes this lock through
+///   the host too, so calling it is calling what the game calls.
+///
+/// `read` fills a buffer from an address in this process. Anything else in or around these places is refused.
+pub fn host_lock(at: usize, code: &[u8], host: (usize, usize), read: impl Fn(usize, &mut [u8]) -> bool) -> bool {
+    const PROLOGUE: usize = 12;
+    const TLS: usize = 18;
+    let mut got = [0; TLS + 9];
+    if code.len() < TLS || !read(at, &mut got) {
+        return false;
+    }
+    let target = |i: usize| (at + i + 5).wrapping_add_signed(i32::from_le_bytes(got[i + 1..i + 5].try_into().unwrap()) as isize);
+    let prologue = got[..PROLOGUE] == code[..PROLOGUE] || {
+        let mut stub = [0; 14];
+        got[0] == 0xe9 && got[5..PROLOGUE] == [0xcc; PROLOGUE - 5] && read(target(0), &mut stub) && stub[..6] == [0xff, 0x25, 0, 0, 0, 0] && {
+            let to = usize::from_le_bytes(stub[6..].try_into().unwrap());
+            (host.0..host.1).contains(&to)
+        }
+    };
+    let mut adapter = [0; 17];
+    prologue
+        && got[PROLOGUE..TLS] == code[PROLOGUE..TLS]
+        && got[TLS] == 0xe8
+        && got[TLS + 5..] == [0x0f, 0x1f, 0x40, 0]
+        && read(target(TLS), &mut adapter)
+        && adapter[..12] == [0x65, 0x48, 0x8b, 4, 0x25, 0x58, 0, 0, 0, 0x48, 0x8d, 0x80]
+        && adapter[16] == 0xc3
+}
+
 /// What to tell a player whose game version SixM doesn't know.
 pub fn unknown_build(p: &Profile) -> String {
     format!("SixM is off: it doesn't know this version of the game (running on {}). It works with game version 1.0.2.1", p.label)
@@ -149,17 +183,83 @@ mod win {
         ((a, b, c, d) != (0, 0, 0, 0)).then(|| if d == 0 { format!("{a}.{b}.{c}") } else { format!("{a}.{b}.{c}.{d}") })
     }
 
+    /// Where the host's program is in memory: start and end, both 0 if its header can't be read.
+    pub fn exe_range() -> (usize, usize) {
+        // SAFETY: no name means this process's own program, which is never unloaded.
+        let at = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+        let u32_at = |p: usize| {
+            let mut b = [0; 4];
+            crate::game::mem::read_into(p, &mut b).then(|| u32::from_le_bytes(b) as usize)
+        };
+        // The PE header's offset, then its SizeOfImage.
+        let size = (at != 0).then(|| u32_at(at + 0x3c).and_then(|pe| u32_at(at + pe + 0x50))).flatten();
+        size.map_or((0, 0), |n| (at, at + n))
+    }
+
     pub fn loaded(module: &str) -> bool {
         // SAFETY: a 0-ended name; the handle is only compared.
         !unsafe { GetModuleHandleW(wide(module).as_ptr()) }.is_null()
     }
 }
 #[cfg(windows)]
-pub use win::{file_version, loaded};
+pub use win::{exe_range, file_version, loaded};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Memory with a stand-in for `Lock_Enter` as VODKA leaves it: the thread storage load calls the adapter.
+    fn lock_memory() -> (Vec<u8>, [u8; 27]) {
+        let mut code = [0; 27];
+        code[..18].copy_from_slice(&std::array::from_fn::<u8, 18, _>(|i| i as u8 + 1)); // made up, not the game's
+        code[18..].copy_from_slice(&[0x65, 0x48, 0x8b, 4, 0x25, 0x58, 0, 0, 0]);
+        let mut m = vec![0; 0x400];
+        m[0x100..0x11b].copy_from_slice(&code);
+        m[0x112] = 0xe8;
+        m[0x113..0x117].copy_from_slice(&(0x200i32 - 0x117).to_le_bytes());
+        m[0x117..0x11b].copy_from_slice(&[0x0f, 0x1f, 0x40, 0]);
+        m[0x200..0x211].copy_from_slice(&[0x65, 0x48, 0x8b, 4, 0x25, 0x58, 0, 0, 0, 0x48, 0x8d, 0x80, 0x88, 0, 0, 0, 0xc3]);
+        (m, code)
+    }
+
+    /// The same with LarpMoreBetter's jump over the prologue, through a stub before the image, to `to`.
+    fn detoured(to: u64) -> (Vec<u8>, [u8; 27]) {
+        let (mut m, code) = lock_memory();
+        m[0x100] = 0xe9;
+        m[0x101..0x105].copy_from_slice(&(0x40i32 - 0x105).to_le_bytes());
+        m[0x105..0x10c].fill(0xcc);
+        m[0x40..0x46].copy_from_slice(&[0xff, 0x25, 0, 0, 0, 0]);
+        m[0x46..0x4e].copy_from_slice(&to.to_le_bytes());
+        (m, code)
+    }
+
+    fn accepts((m, code): &(Vec<u8>, [u8; 27])) -> bool {
+        host_lock(0x100, code, (0x7000, 0x8000), |at, out| m.get(at..at + out.len()).map(|b| out.copy_from_slice(b)).is_some())
+    }
+
+    #[test]
+    fn the_lock_is_known_with_each_hosts_changes() {
+        assert!(accepts(&lock_memory()));
+        assert!(accepts(&detoured(0x7010)));
+    }
+
+    #[test]
+    fn a_lock_changed_in_another_way_is_refused() {
+        for to in [0, 0x6fff, 0x8000, u64::MAX] {
+            assert!(!accepts(&detoured(to)), "a jump to {to:#x}, outside the host's program");
+        }
+        // Each byte of the jump's padding, the kept code, the adapter call, the stub and the adapter.
+        for at in (0x105..0x112).chain([0x112]).chain(0x117..0x11b).chain(0x40..0x46).chain(0x200..0x20c).chain([0x210]) {
+            let mut m = detoured(0x7010);
+            m.0[at] ^= 1;
+            assert!(!accepts(&m), "byte {at:#x}");
+        }
+        // Targets that can't be read.
+        let mut m = detoured(0x7010);
+        m.0[0x103] = 0x7f;
+        assert!(!accepts(&m));
+        assert!(!host_lock(0x100, &[], (0, 0), |_, _| true));
+    }
 
     #[test]
     fn programs_have_their_profiles() {
