@@ -27,8 +27,8 @@ ensure street-race
 ensure city-track
 ```
 
-`interiors` (loads interiors from your own lists), `playernames` (restyles the names over players) and `hardcap` are
-there too. A comment needs a line of its own.
+`interiors` (loads interiors from your own lists), `playernames` (restyles the names over players), `hardcap`,
+[`oxmysql`](database.md) (a MySQL or MariaDB database for scripts) and [`skinchanger`](#skinchanger) (for ESX) are there too. A comment needs a line of its own.
 The dashboard's [Setup page](dashboard.md#setup) adds these resources for you.
 
 Start mapmanager before your game type and map, and spawnmanager before mapmanager, as in FiveM.
@@ -248,6 +248,24 @@ SixM's tags. It is a small script to copy and change.
 | `exports.playernames:setVisible(id, false)` | Hides one player's name |
 
 The exports are client side and take server IDs. They aren't FiveM's own `playernames` exports.
+
+## skinchanger
+
+For servers that run ESX. Its login waits for a resource of this name to load the character's looks. ESX's own one waits for GTA V's
+freemode characters, which GTA VI doesn't have, so nobody would ever get in. This one answers to the same events
+(`skinchanger:loadSkin`, `loadClothes`, `loadDefaultModel`, `change`, `getSkin`, `getData`, `modelLoaded`) and exports (`GetSkin`,
+`LoadSkin`, `Change`, `GetData`). It keeps the looks and gives them back, so they stay in the database, but it can't show them:
+SixM doesn't dress peds yet. The player keeps the character they came with.
+
+If you want one body for men and one for women, name two ped models of GTA VI:
+
+```
+setr skinchanger_male "0x1234ABCD"
+setr skinchanger_female "0x5678ABCD"
+```
+
+SixM has no list of ped model names. F8 › Appearance › Model lists the game's as `Ped model 1234abcd`. Try them there and
+write the number with `0x` in front. A player can only get one of these two.
 
 ## Callbacks between resources
 

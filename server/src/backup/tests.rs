@@ -110,6 +110,51 @@ fn a_backup_holds_the_server_and_nothing_else() {
     fs::remove_dir_all(&src.dir).unwrap();
 }
 
+#[test]
+fn the_database_password_stays_out_and_comes_back() {
+    let src = server("database");
+    let line = |v: &str| format!("ensure chat\nset mysql_connection_string \"mysql://sixm:{v}@localhost/city\"\n");
+    put(&src.dir, "server.cfg", line("s3cret"));
+    put(&src.dir, "resources/mine/db.cfg", line("s3cret"));
+    let file = make(&src);
+    let path = archive::find(&src.dir, &file).unwrap();
+    let mut zip = zip::ZipArchive::new(fs::File::open(&path).unwrap()).unwrap();
+    for i in 0..zip.len() {
+        let mut text = Vec::new();
+        std::io::Read::read_to_end(&mut zip.by_index(i).unwrap(), &mut text).unwrap();
+        assert!(!String::from_utf8_lossy(&text).contains("s3cret"), "file {i}");
+    }
+    // The password changed since: the restored files get the current one. The link makes the server keep the old files.
+    put(&src.dir, "server.cfg", format!("# mine\n{}", line("n3w")));
+    put(&src.dir, "resources/mine/db.cfg", "");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/etc/passwd", src.dir.join("resources/mine/link.txt")).unwrap();
+    let (_, notes) = restore::stage(&src, &Settings::default(), &file, &Part::ALL, "kim").unwrap();
+    assert!(!notes.iter().any(|n| n.contains("mysql")), "{notes:?}");
+    assert!(restore::apply_pending(&src, &Settings::default(), NOW + 60).unwrap().last.ok);
+    for f in ["server.cfg", "resources/mine/db.cfg"] {
+        assert_eq!(fs::read_to_string(src.dir.join(f)).unwrap(), line("n3w"), "{f}");
+    }
+    let mut kept = 0;
+    for e in fs::read_dir(src.dir.join(DIR)).unwrap().flatten().filter(|e| e.path().is_dir()) {
+        for f in fs::read_dir(e.path()).unwrap().flatten().filter(|f| f.path().is_file()) {
+            kept += 1;
+            assert!(!String::from_utf8_lossy(&fs::read(f.path()).unwrap()).contains("n3w"), "{:?}", f.path());
+        }
+    }
+    assert_eq!(kept > 0, cfg!(unix));
+    // On a server without one, and into a backup from before there was one.
+    put(&src.dir, "server.cfg", "ensure chat\n");
+    put(&src.dir, "resources/mine/db.cfg", "");
+    let (_, notes) = restore::stage(&src, &Settings::default(), &file, &[Part::Config], "kim").unwrap();
+    assert!(notes.iter().any(|n| n.contains("set it again")), "{notes:?}");
+    let file = archive::create(&src, &Settings::default(), Kind::Manual, NOW + 120).unwrap().file;
+    put(&src.dir, "server.cfg", line("n3w"));
+    let (_, notes) = restore::stage(&src, &Settings::default(), &file, &[Part::Config], "kim").unwrap();
+    assert!(notes.iter().any(|n| n.contains("copy that line")), "{notes:?}");
+    fs::remove_dir_all(&src.dir).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn links_are_left_out_and_said() {

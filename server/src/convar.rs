@@ -86,6 +86,10 @@ impl fmt::Display for Convar {
             Kind::Replicated => " (replicated)",
             Kind::ServerInfo => " (server info)",
         };
+        // It holds the database's password, and what the console prints also goes to the log and the dashboard.
+        if self.name.eq_ignore_ascii_case("mysql_connection_string") && !self.value.is_empty() {
+            return write!(f, "{} is set (its value is hidden)", self.name);
+        }
         write!(f, "{} = \"{}\"{kind}", self.name, self.value)
     }
 }
@@ -230,6 +234,13 @@ mod tests {
         assert!(!c.set(Kind::Server, "sv_secret", "a").unwrap(), "same value and kind is no change");
         assert_eq!(c.take_changed(), ["sv_secret", "game_mode", "tags"]);
         assert!(c.take_changed().is_empty());
+    }
+
+    #[test]
+    fn the_connection_string_is_never_printed() {
+        let mut c = Convars::default();
+        c.set(Kind::Server, "MySQL_connection_string", "mysql://u:s3cret@h/d").unwrap();
+        assert_eq!(c.get("mysql_connection_string").unwrap().to_string(), "MySQL_connection_string is set (its value is hidden)");
     }
 
     #[test]
