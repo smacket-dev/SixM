@@ -72,7 +72,11 @@ larp data layout. SixM leaves the frame hook disabled on this host.
 
 **Experimental support.** In the [0.8.1 Windows run](evidence/2026-12-24-lmb.md),
 the client entered the world and exchanged player states. Dedicated bodies
-failed validation at `LOCK_ENTER`. The launcher defaults to the name and
+failed validation at `LOCK_ENTER`: this host replaces the game's `Lock_Enter`
+with its own through a jump at the function's start ([addresses compared](evidence/2026-12-26-lmb-menus.md)).
+SixM accepts that jump only when it leads into the host's program and the rest
+of the function is as expected. Bodies with this change haven't been seen in
+the game yet. The launcher defaults to the name and
 distance overlay on LarpMoreBetter. Set `SIXM_OVERLAY=0` in extra settings
 to turn it off. A marker does not confirm a spawned body.
 
