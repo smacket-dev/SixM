@@ -20,6 +20,8 @@ This is roadmap v0.4 item 4 (commands and convars). Replicated convars reach cli
 | `setr <name> <value>` | Sets a replicated convar, which every client's scripts may read. Only the server changes it. See [below](#who-reads-a-convar). |
 | `sets <name> <value>` | Sets a server info convar, shown in the server's public status answer. |
 | `<name>` | Prints a convar's value and kind, such as `game_mode = "race" (replicated)`. |
+| `<name> <value>` | Sets a convar that is there already, which keeps its kind, or one of [FiveM's settings](#fivems-settings). |
+| `say <message>` | Speaks in the chat as "console". From the stock [`chat`](stock-resources.md#chat) resource. |
 | `exec <file>`, `exec @<resource>/<file>` | Runs each line of a file as console commands. Paths start in the server's working folder (its data folder), or in the folder of a resource, which need not run and may be named by what it `provide`s. A resource's file can't be outside its folder. |
 | `add_ace`, `remove_ace`, `add_principal`, `remove_principal`, `test_ace`, `list_aces`, `list_principals` | Access control. See [permissions.md](permissions.md). |
 | `status`, `clientkick`/`kick`, `ban`, `unban`, `banlist`, `allowlist` | Player management. See [admin.md](admin.md). |
@@ -65,7 +67,7 @@ startup recipes or the dashboard.
 
 Command words and convar names ignore case. Double quotes group words, as in
 `set sv_hostname "Drift night"`, and are removed. Lines starting with `#` or `//` are
-comments. An unknown word gets `Error: no such command`, and every error starts with
+comments, and in files so is the rest of a line after a `#` that stands alone (`ensure chat # talk`; `#ff8800` is a value). An unknown word gets `Error: no such command`, and every error starts with
 `Error:`.
 
 ## Runtime measurement
@@ -91,7 +93,7 @@ Collection does not change script deadlines or limits.
 `server_cfg = "server.cfg"` in `sixm-server.toml` runs that file at boot, before anyone can
 join, exactly as `exec server.cfg` would. It no longer needs `resources`, since it can hold
 convars and ACE lines too. Each printed line starts with `file:line:`. A failed line does not
-stop the lines after it. A comment (`#` or `//`) needs a line of its own. The dashboard's
+stop the lines after it. The dashboard's
 [Settings page](dashboard.md#settings) checks the file before it saves it.
 
 ```cfg
@@ -102,6 +104,32 @@ sets tags "drift, race"
 exec cfg/permissions.cfg
 ensure race
 ```
+
+### FiveM's settings
+
+A `server.cfg` in FiveM's style works: `sv_hostname "My city"`, `sv_maxclients 48`, `sv_projectName`, `sv_projectDesc`,
+`gametype`, `mapname`, `steam_webApiKey` and `rcon_password` need no `set`. Others have no use here. Their line changes nothing and
+says what does the job in SixM, so the file still runs to its end. With `set` in front the value is kept for scripts to read, and
+the console says the same:
+
+| Setting | In SixM |
+| --- | --- |
+| `endpoint_add_tcp`, `endpoint_add_udp` | `port` in `sixm-server.toml` |
+| `sv_licenseKey`, `sv_tebexSecret` | Not needed. The value is never printed. |
+| `sv_scriptHookAllowed`, `sv_pureLevel` | [`mods_default` and `mods_allow`](client-mods.md) |
+| `sv_enforceGameBuild`, `sv_replaceExeToSwitchBuilds` | [`sixm_allowedHosts`](hosts.md#for-server-owners) |
+| `onesync` and its kin | Always on |
+| `sv_master1` | [`directory`](directory.md). Without it the server is listed nowhere. |
+| `sv_entityLockdown` | `SetRoutingBucketEntityLockdownMode` in a script |
+| `sv_stateBagStrictMode` | `state_bag_strict` in `sixm-server.toml` |
+| `sv_lan`, `sv_enforceSteamAuth`, `sv_endpointPrivacy`, `voice_internal` | Nothing to set |
+| `add_convar_permission`, `add_filesystem_permission`, `banner_connecting`, `load_server_icon`, `sv_requestParanoia` and some others | Nothing yet: every server script can read a convar, except `rcon_password` |
+
+A resource can't register a command named like one of these settings, a secret or a `sixm_` setting: the operator's line always
+reaches the server and never the script.
+
+`basic-gamemode`, which FiveM's example starts, doesn't come with SixM: use your own, or the `freeroam` one the
+[setup page](dashboard.md#setup) makes.
 
 ### On the command line
 
@@ -139,7 +167,8 @@ Three convars change the server:
   reaches the log. Read a value back by typing its name.
 - **The last command decides the kind.** `setr` on a `set` convar makes it replicated, and
   `set` makes it server-only again.
-- **A bare name only reads.** `sv_hostname "x"` is refused with a pointer to `set`.
+- **Changing by name needs what `set` needs.** For a player or a resource, `sv_hostname "x"` takes `command.set`, and reading it
+  `command.sv_hostname`. What only the operator may set stays that way.
 - **One value.** A value with spaces must be in quotes; `set a b c` is refused.
 - **Limits.** Names are 1 to 64 letters, digits and `_ - . :`. Values are at most 4096 bytes
   with no control characters. There are at most 1024 convars.

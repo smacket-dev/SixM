@@ -48,8 +48,22 @@ local function targets(routing)
     return out
 end
 
-local function deliver(routing, message)
-    for _, id in ipairs(targets(routing)) do
+-- With a security object, only to those of them who have it.
+local function deliver(routing, message, seObject)
+    local ids = targets(routing)
+    if seObject ~= nil then
+        local all, asked = false, {}
+        for _, id in ipairs(ids) do
+            if id == -1 then all = true end
+            asked[id] = true
+        end
+        ids = {}
+        for _, id in ipairs(GetPlayers()) do
+            id = tonumber(id)
+            if (all or asked[id]) and IsPlayerAceAllowed(id, tostring(seObject)) then ids[#ids + 1] = id end
+        end
+    end
+    for _, id in ipairs(ids) do
         if id == -1 or GetPlayerName(id) then
             TriggerClientEvent('chat:addMessage', id, message)
         end
@@ -72,8 +86,8 @@ end)
 
 -- exports.chat:registerMode({ name, displayName, color, seObject, cb = function(source, message, cbs) end })
 -- The game's chat box has no mode picker yet, so a mode is used by a client script that sends a line with
--- `TriggerServerEvent('chat:sendInMode', name, text)`. Its callback runs like a message hook. SixM scripts
--- can't check ACEs yet, so `seObject` is kept but doesn't limit who receives the line.
+-- `TriggerServerEvent('chat:sendInMode', name, text)`. Its callback runs like a message hook. With a `seObject`,
+-- only players who have that ACE object may use the mode and read its lines.
 exports('registerMode', function(mode)
     if type(mode) ~= 'table' or type(mode.name) ~= 'string' or mode.name == '' then
         error('registerMode needs a table with a name', 2)
@@ -101,7 +115,7 @@ end)
 
 local function route(src, author, color, text, mode)
     local message = { color = color, multiline = true, args = { author, text } }
-    local state = { canceled = false, routing = -1 }
+    local state = { canceled = false, routing = -1, seObject = mode and mode.seObject }
     local ref = {
         updateMessage = function(m)
             if type(m) ~= 'table' then return end
@@ -114,6 +128,7 @@ local function route(src, author, color, text, mode)
     if mode and mode.cb then
         local ok, err = pcall(mode.cb, src, message, ref)
         if not ok then print(('mode %s failed: %s'):format(tostring(mode.displayName), err)) end
+        if state.canceled then return end
     end
     for _, h in ipairs(hooks) do
         local ok, err = pcall(h.fn, src, message, ref)
@@ -122,7 +137,7 @@ local function route(src, author, color, text, mode)
     end
     if TriggerEvent('chatMessage', src, author, text) then return end -- a handler called CancelEvent
     local m = normalize(message)
-    if m then deliver(state.routing, m) end
+    if m then deliver(state.routing, m, state.seObject) end
 end
 
 -- A typed line, as FiveM's chat client sends it: (author, color, message).
@@ -140,5 +155,12 @@ RegisterNetEvent('chat:sendInMode', function(modeName, text)
     local src = source
     local mode = modes[tostring(modeName)]
     if not mode or type(text) ~= 'string' or text == '' then return end
+    if mode.seObject ~= nil and not IsPlayerAceAllowed(src, tostring(mode.seObject)) then return end
     route(src, GetPlayerName(src) or '?', { 255, 255, 255 }, trimmed(text), mode)
 end)
+
+-- `say Hi, everybody!` in the server console speaks in the chat as "console". A player needs command.say.
+RegisterCommand('say', function(_, _, raw)
+    local text = trimmed(raw:gsub('^%s*%S+%s*', '', 1))
+    if text ~= '' then deliver(-1, { args = { 'console', text } }) end
+end, true)

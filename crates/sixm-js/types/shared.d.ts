@@ -81,7 +81,9 @@ declare function addRawEventListener(eventName: string, callback: (...args: any[
 declare function addRawEventHandler(eventName: string, callback: (...args: any[]) => void): void;
 
 // Commands and convars.
-declare function RegisterCommand(name: string, handler: (source: number, args: string[], raw: string) => void, restricted: boolean): void;
+declare function RegisterCommand(name: string, handler: (source: number, args: string[], raw: string) => void, restricted: boolean): number;
+/** Takes back a command of this resource, by the id `RegisterCommand` returned. */
+declare function UnregisterCommand(id: number): void;
 declare function ExecuteCommand(commandString: string): void;
 declare function GetConvar(name: string, defaultValue: string): string;
 declare function GetConvarInt(name: string, defaultValue: number): number;

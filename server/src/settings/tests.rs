@@ -132,16 +132,18 @@ fn a_config_that_would_not_start_is_refused() {
 fn a_startup_file_is_checked_line_by_line() {
     let f = files("badcfg");
     let found = |t: &str| f.check_startup(t, CONFIG, &[]);
-    for bad in ["ensure\n", "ensure chat # my chat\n", "set \"open\n", "add_ace group.admin\n", "exec\n", "quit\n"] {
+    for bad in ["ensure\n", "ensure chat #my chat\n", "set \"open\n", "add_ace group.admin\n", "exec\n", "quit\n"] {
         let r = found(&format!("# one\n{bad}"));
         assert_eq!(r.errors.first().map(|e| e.0), Some(2), "{bad:?}: {r:?}");
     }
-    for odd in ["ensure nothere\n", "exec nothere.cfg\n", "my_command 1\n"] {
+    for odd in ["ensure nothere\n", "exec nothere.cfg\n", "my_command 1\n", "sv_licenseKey changeme\n", "endpoint_add_udp \"0.0.0.0:30120\"\n"] {
         let r = found(odd);
         assert!(r.ok() && r.warnings.len() == 1, "{odd:?}: {r:?}");
     }
-    let r = found("# a comment\n// another\n\nensure chat\nset a \"b # c\"\nadd_ace group.admin command allow\nadd_principal identifier.ip:25.1.2.3 group.admin\nstatus\n");
+    let r = found("# a comment\n// another\n\nensure chat\nset a \"b # c\"\nadd_ace group.admin command allow\nadd_principal identifier.ip:25.1.2.3 group.admin\nstatus\n\
+        ensure chat # my chat\nadd_ace group.admin command.quit deny # no\nsv_maxclients 48 # slots\nset mood calm\nmood wild\n");
     assert_eq!(r, Findings::default());
+    assert!(!found("sv_maxclients 900\n").ok());
     assert!(f.check_startup("ensure soon\n", CONFIG, &["soon".into()]).warnings.is_empty());
     fs::remove_dir_all(&f.dir).unwrap();
 }
@@ -192,4 +194,11 @@ fn a_saved_file_keeps_its_mode_and_a_link_stays_a_link() {
     assert_eq!(fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o640);
     assert_eq!(fs::metadata(undo_path(&f.config)).unwrap().permissions().mode() & 0o777, 0o640);
     fs::remove_dir_all(&f.dir).unwrap();
+}
+
+#[test]
+fn a_secret_in_a_bare_line_is_hidden() {
+    let (shown, h) = hide(Which::Startup, "db_url mysql://u:hunter2@db/x\nensure chat\nsv_hostname \"My city\"\n");
+    assert_eq!(shown, "db_url \"<hidden 1>\"\nensure chat\nsv_hostname \"My city\"\n");
+    assert!(h.fill(Which::Startup, &shown).unwrap().contains("hunter2"));
 }

@@ -819,9 +819,9 @@ fn natives<'js>(ctx: &Ctx<'js>, me: &Rc<JsRes>, side: Side) -> rquickjs::Result<
     })?)?;
 
     let g = get.clone();
-    n.set("register_command", Function::new(ctx.clone(), move |ctx: Ctx<'js>, name: String, f: Function<'js>, restricted: bool| -> rquickjs::Result<()> {
+    n.set("register_command", Function::new(ctx.clone(), move |ctx: Ctx<'js>, name: String, f: Function<'js>, restricted: bool| -> rquickjs::Result<f64> {
         let r = g(&ctx)?;
-        keep(&ctx, &r, f, r.host.register_command(&r.name, &name, restricted)).map(|_| ())
+        keep(&ctx, &r, f, r.host.register_command(&r.name, &name, restricted)).map(|id| id as f64)
     })?)?;
 
     let g = get.clone();

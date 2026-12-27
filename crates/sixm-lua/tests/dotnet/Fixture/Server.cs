@@ -40,6 +40,8 @@ namespace Fixture
                 Debug.WriteLine($"laps by {src} {args.Count} {args[0]} {raw}");
                 TriggerEvent("race:finish", "cmd", 1);
             }), false);
+            var gone = API.RegisterCommand("gone", new Action<int, List<object>, string>((src, args, raw) => { }), false);
+            API.RegisterCommand("ungone", new Action<int, List<object>, string>((src, args, raw) => API.UnregisterCommand(gone)), false);
             GlobalState["mode"] = "race";
             GlobalState.Set("secret", 42, false);
             Debug.WriteLine($"mode {GlobalState["mode"]} {GlobalState["secret"]}");

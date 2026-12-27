@@ -399,7 +399,8 @@ fn state_bags_players_and_change_handlers() {
             print('joining', src, GetPlayerName(src), #GetPlayers())
             Player(src).state.score = 0
         end)
-        AddEventHandler('playerDropped', function(reason) print('dropped', source, reason) end)
+        AddEventHandler('playerDropped', function(reason, resource, code) print('dropped', source, reason, resource, code) end)
+        RegisterCommand('kick', function() DropPlayer(4, 'spam') end)
         RegisterCommand('state', function(src)
             print('score', Player(3).state.score, pcall(function() Player(9).state.x = 1 end))
             print('function refused', pcall(function() GlobalState.t = { f = print } end))
@@ -423,7 +424,15 @@ fn state_bags_players_and_change_handlers() {
     assert!(l[0].starts_with("bags: score\t5\tfalse\t") && l[0].contains("no player 9"), "{l:?}");
     assert!(l[1].starts_with("bags: function refused\tfalse\t"), "{l:?}");
     m.runtime_mut().player_dropped(3, "Exiting");
-    assert_eq!(log(&mut m), ["bags: dropped\t3\tExiting"]);
+    // The third argument is FiveM's own number for the reason, which its docs don't list: always 0.
+    assert_eq!(log(&mut m), ["bags: dropped\t3\tExiting\t\t0"]);
+    m.runtime_mut().player_joined(4, "Bo");
+    m.runtime_mut().run_command(0, "kick", &[], "kick").unwrap();
+    m.runtime_mut().player_dropped(4, "spam");
+    m.runtime_mut().player_joined(4, "Al");
+    m.runtime_mut().player_dropped(4, "Exiting");
+    let l = log(&mut m);
+    assert_eq!([&l[1], &l[3]], ["bags: dropped\t4\tspam\tbags\t0", "bags: dropped\t4\tExiting\t\t0"], "{l:?}");
 }
 
 #[test]

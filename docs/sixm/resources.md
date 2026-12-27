@@ -84,10 +84,10 @@ It runs in a sandbox of its own that is gone afterwards:
 | `ui_page` | One file, which must also be listed in `files`, or an `http://` or `https://` URL. See [Browser UI](nui.md). |
 | `loadscreen` | SixM v0.5: the same forms as `ui_page`; shown while the player joins ([Browser UI](nui.md)). |
 | `loadscreen_manual_shutdown` | `'yes'` keeps the loading screen until `ShutdownLoadingScreenNui()`. |
-| `this_is_a_map` | `'yes'` or `'no'`. Accepted for FiveM resources; map files load with the rest of `stream/` ([add-ons](addons.md)). |
+| `this_is_a_map` | Any value. Accepted for FiveM resources; map files load with the rest of `stream/` ([add-ons](addons.md)). |
 | `dependency`, `dependencies` | Resource names. Missing dependencies and cycles block the resource and everything that needs it. |
 | `provide`, `provides` | Names this resource stands in for, up to 32. Dependencies, exports, `GetResourceState` and `@name/file.lua` for a provided name reach this resource. A real resource of that name wins, and so does the first by name when several provide it. |
-| `server_only` | `'yes'` keeps everything of the resource on the server: players get neither its files nor its name. |
+| `server_only` | Any value but `'no'` and `'false'` keeps everything of the resource on the server: players get neither its files nor its name. |
 | `permission(s)` | ACE objects its scripts need, such as `command.ensure`. They are never given by the manifest: the console warns at the start about each one that `resource.<name>` doesn't hold, with the line that [grants it](permissions.md#resources). |
 | `convar_category` | FiveM's settings page data. Checked and kept as metadata; SixM has no page for it. |
 | `escrow_ignore`, `node_version`, `clr_disable_task_scheduler`, `resource_manifest_version` | Accepted, sometimes with a warning, and without effect: nothing in SixM depends on them. |

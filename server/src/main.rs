@@ -780,7 +780,7 @@ fn main() -> ExitCode {
             sock.rcon_from = console.convars.value(PASSWORD).filter(|v| !v.is_empty()).map(|_| Box::new(move |ip| allowed.has(ip)) as _);
         }
         for (datagram, from) in std::mem::take(&mut sock.rcon) {
-            use revived_server::dashboard::audit::{redact_console, Outcome};
+            use revived_server::dashboard::audit::Outcome;
             use revived_server::rcon::{answer, Request, ALLOWED, PASSWORD};
             let ip = from.ip().to_canonical();
             let note = |action: &str, outcome: Outcome, detail: &str| {
@@ -798,7 +798,7 @@ fn main() -> ExitCode {
                     vec!["Invalid password.".into()]
                 }
                 Request::Run(line) => {
-                    let shown = redact_console(&line);
+                    let shown = console.shown(&line);
                     log(format!("rcon: {ip}: {shown}"));
                     let mut out = console.run(Source::Rcon, &line);
                     let failed = out.iter().any(|l| l.starts_with("Error:"));
@@ -998,7 +998,7 @@ fn main() -> ExitCode {
         // SixM v0.6: dashboard changes, checked again here against the live ACL.
         if let Some(rx) = &dashboard_jobs {
             while let Ok((job, reply)) = rx.try_recv() {
-                let shown = revived_server::dashboard::audit::redact_console(&job.line);
+                let shown = console.shown(&job.line);
                 let result = revived_server::dashboard::run_job(&mut console, &job);
                 let mut out = result.clone().unwrap_or_default();
                 out.extend(restart_commands(&mut console, &mut restarts, &mut updates, &mut server, &log));
@@ -1009,7 +1009,7 @@ fn main() -> ExitCode {
                 for l in &out {
                     log(format!("dashboard: {l}"));
                 }
-                let _ = reply.send(result.map(|_| out));
+                let _ = reply.send(revived_server::dashboard::Ran { shown, result: result.map(|_| out) });
                 apply_convars(&mut console, &mut server, &log);
             }
         }
@@ -1278,7 +1278,7 @@ fn restart_commands(
 }
 
 /// A dashboard change waiting for the main loop, and where to send its answer.
-type DashboardJob = (revived_server::dashboard::Job, mpsc::Sender<Result<Vec<String>, String>>);
+type DashboardJob = (revived_server::dashboard::Job, mpsc::Sender<revived_server::dashboard::Ran>);
 
 /// SixM v0.6: starts the web admin dashboard on 127.0.0.1:`port` (docs/sixm/dashboard.md): gives its roles their
 /// default ACEs, prints the setup PIN when no host account exists, and returns where its changes arrive. `None`:
@@ -1301,7 +1301,7 @@ fn start_dashboard(
     let exec: dashboard::Exec = Box::new(move |job| {
         let (reply_tx, reply_rx) = mpsc::channel();
         tx.send((job, reply_tx)).map_err(|_| "the server is stopping".to_string())?;
-        reply_rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "the server did not answer in time".to_string())?
+        reply_rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "the server did not answer in time".to_string())
     });
     let dash_log = Box::new(move |l: String| println!("[{:9.3}] {l}", started.elapsed().as_secs_f64()));
     let (d, pin) = match dashboard::Dashboard::new(std::path::Path::new("."), view.clone(), controls.clone(), exec, dash_log) {

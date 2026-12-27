@@ -115,6 +115,10 @@ impl ScriptWorld {
                         match server.move_entity_to(b.bucket, b.net, bucket, now_us) {
                             Ok(new) => {
                                 self.handles.insert(handle, Binding { bucket, net: new, ..b });
+                                if bucket != b.bucket {
+                                    let args = [i64::from(handle), i64::from(bucket), i64::from(b.bucket)].map(sixm_lua::ScriptValue::Int);
+                                    rt.trigger_event("onEntityBucketChange", args.into());
+                                }
                             }
                             Err(code) => out.push(format!("entity {handle} could not move to routing bucket {bucket}: {}", refusal(code))),
                         }

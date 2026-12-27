@@ -90,7 +90,7 @@ end
 local rawtype = type
 local vector_metas = {}
 do
-    local sqrt, sin, cos, rad = math.sqrt, math.sin, math.cos, math.rad
+    local sqrt, sin, cos, rad, deg, atan = math.sqrt, math.sin, math.cos, math.rad, math.deg, math.atan
     local rawget, getmetatable, byte, raw_unpack = rawget, getmetatable, string.byte, table.unpack
     local kinds, sizes = {}, {}
     local QUAT = 5
@@ -140,6 +140,16 @@ do
         end
     end
 
+    -- What turning by a quaternion comes to: degrees about an axis. No rotation has any axis; this one is z.
+    local turn = {
+        angle = function(q) return deg(2 * atan(sqrt(q.x * q.x + q.y * q.y + q.z * q.z), q.w)) end,
+        axis = function(q)
+            local len = sqrt(q.x * q.x + q.y * q.y + q.z * q.z)
+            if len == 0.0 then return new3(0.0, 0.0, 1.0) end
+            return new3(q.x / len, q.y / len, q.z / len)
+        end,
+    }
+
     for n, m in pairs({ [2] = m2, [3] = m3, [4] = m4, [QUAT] = mq }) do
         local new = makers[n]
         local size = n == QUAT and 4 or n
@@ -149,7 +159,9 @@ do
         m.__sixm_vec = n
         m.__index = function(v, k)
             if rawtype(k) == 'number' then return rawget(v, names[k]) end
-            if rawtype(k) ~= 'string' or #k < 2 or #k > 4 then return nil end
+            if rawtype(k) ~= 'string' then return nil end
+            if n == QUAT and turn[k] then return turn[k](v) end
+            if #k < 2 or #k > 4 then return nil end
             local a, b, c, d = byte(k, 1, 4)
             a, b = rawget(v, letters[a]), rawget(v, letters[b])
             if a == nil or b == nil then return nil end
@@ -227,10 +239,37 @@ do
     vec2, vec3, vec4 = vector2, vector3, vector4
     function vec(...)
         local out, n = flatten(...)
-        if n == nil or n < 2 or n > 4 then error('vec needs 2 to 4 numbers', 2) end
+        if n == nil or n < 1 or n > 4 then error('vec needs 1 to 4 numbers', 2) end
+        if n == 1 then return out[1] end
         return makers[n](raw_unpack(out, 1, n))
     end
+    vector = vec
+    -- A "vector" of one number is the number.
+    function vector1(x)
+        x = tonumber(x)
+        if x == nil then error('vector1 needs a number', 2) end
+        return x + 0.0
+    end
+    vec1 = vector1
+
+    -- The shortest rotation that turns one vector's direction into the other's.
+    local function between(a, b)
+        local la, lb = #a, #b
+        if la == 0.0 or lb == 0.0 then error('quat needs two vectors with a length', 2) end
+        a, b = a / la, b / lb
+        local d = a.x * b.x + a.y * b.y + a.z * b.z
+        if d < -1.0 + 1e-12 then
+            -- Opposite: half a turn about any axis across it.
+            local axis = cross3(a, math.abs(a.x) < 0.9 and new3(1.0, 0.0, 0.0) or new3(0.0, 1.0, 0.0))
+            axis = axis / #axis
+            return newq(0.0, axis.x, axis.y, axis.z)
+        end
+        local c = cross3(a, b)
+        local q = newq(1.0 + d, c.x, c.y, c.z)
+        return q / #q
+    end
     function quat(w, x, y, z)
+        if type(w) == 'vector3' and type(x) == 'vector3' and y == nil then return between(w, x) end
         if type(x) == 'vector3' and tonumber(w) and y == nil then
             local len = #x
             if len == 0.0 then error('quat needs an axis with a length', 2) end
@@ -239,7 +278,7 @@ do
             return newq(cos(half), x.x * s, x.y * s, x.z * s)
         end
         w, x, y, z = tonumber(w), tonumber(x), tonumber(y), tonumber(z)
-        if not (w and x and y and z) then error('quat needs four numbers (w, x, y, z), or degrees and an axis', 2) end
+        if not (w and x and y and z) then error('quat needs four numbers (w, x, y, z), degrees and an axis, or two vectors', 2) end
         return newq(w + 0.0, x + 0.0, y + 0.0, z + 0.0)
     end
 
@@ -251,13 +290,43 @@ do
         if size > 3 then s = s + a.w * b.w end
         return s
     end
-    -- The rotation of both for quaternions, as FiveM's cross.
+    -- The opposite rotation.
+    function inv(q)
+        if type(q) ~= 'quat' then error('inv needs a quat', 2) end
+        local d = q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z
+        -- A rotation's length is 1 but for rounding: dividing would only add more of that.
+        if d == 0.0 or (d > 1.0 - 1e-12 and d < 1.0 + 1e-12) then d = 1.0 end
+        return newq(q.w / d, -q.x / d, -q.y / d, -q.z / d)
+    end
+    -- From x (a = 0) to y (a = 1) at an even turning speed; quaternions take the shorter way round.
+    function slerp(x, y, a)
+        local kind, size = type(x), rawtype(x) == 'table' and sizes[getmetatable(x)]
+        a = tonumber(a)
+        if not size or kind ~= type(y) or a == nil then
+            error('slerp needs two vectors of one size, or two quats, and a number', 2)
+        end
+        if a == 0 then return x elseif a == 1 then return y end
+        local lx, ly = #x, #y
+        if lx == 0.0 or ly == 0.0 then return x + (y - x) * a end
+        local c = dot(x, y) / (lx * ly)
+        if kind == 'quat' and c < 0.0 then y, c = y * -1, -c end
+        -- The directions turn, the length goes evenly from one to the other.
+        local dx, dy = x / lx, y / ly
+        local angle = atan(sqrt(math.max(0.0, 1.0 - c * c)), c)
+        local s = sin(angle)
+        -- The same direction, or opposite ones, which have no one way between them: a straight line.
+        if s < 1e-9 then return x + (y - x) * a end
+        return (dx * (sin((1 - a) * angle) / s) + dy * (sin(a * angle) / s)) * (lx + (ly - lx) * a)
+    end
+    -- The rotation of both for quaternions, as FiveM's cross. A quaternion turns the vector after it, and turns the
+    -- one before it back.
     function cross(a, b)
         local ka, kb = type(a), type(b)
         if ka == 'vector3' and kb == 'vector3' then return cross3(a, b) end
         if ka == 'vector2' and kb == 'vector2' then return a.x * b.y - a.y * b.x end
-        if ka == 'quat' and kb == 'quat' then return a * b end
-        error('cross needs two vector3, vector2 or quat values', 2)
+        if ka == 'quat' and (kb == 'quat' or kb == 'vector3') then return a * b end
+        if ka == 'vector3' and kb == 'quat' then return inv(b) * a end
+        error('cross needs two vector3, vector2 or quat values, or a vector3 and a quat', 2)
     end
     -- A zero vector stays as it is.
     function norm(v)
@@ -586,10 +655,15 @@ end
 CancelEvent = N.cancel
 WasEventCanceled = N.was_canceled
 
--- Commands and convars.
+-- Commands and convars. RegisterCommand returns an id for UnregisterCommand.
 function RegisterCommand(name, fn, restricted)
     if type(fn) ~= 'function' then error('RegisterCommand needs a function', 2) end
-    N.register_command(tostring(name), fn, restricted and true or false)
+    return N.register_command(tostring(name), fn, restricted and true or false)
+end
+
+function UnregisterCommand(id)
+    id = tointeger(tonumber(id))
+    if id and id > 0 then N.unregister_command(id) end
 end
 
 function ExecuteCommand(line)
