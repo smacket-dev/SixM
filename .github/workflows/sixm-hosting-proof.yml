@@ -17,16 +17,13 @@ on:
         description: Minutes of each load test (0 = none)
         type: string
         default: '30'
-  push:
-    branches: [claude/project-thread-7vgqy6]
-    paths: [.github/workflows/sixm-hosting-proof.yml]
 permissions:
   contents: read
   actions: read
 env:
   GH_TOKEN: ${{ github.token }}
   GH_REPO: ${{ github.repository }}
-  RELEASE_RUN: '52076338808'
+  RELEASE_RUN: ${{ inputs.release_run }}
   RAW: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}
 jobs:
   bot:
@@ -249,7 +246,7 @@ jobs:
 
   load:
     needs: bot
-    if: true
+    if: inputs.load_minutes != '0'
     strategy:
       fail-fast: false
       matrix:
@@ -264,7 +261,7 @@ jobs:
         shell: bash
     env:
       SHA: ${{ needs.bot.outputs.sha }}
-      MINUTES: '30'
+      MINUTES: ${{ inputs.load_minutes }}
     steps:
       - name: "${{ matrix.load.name }}: ${{ matrix.load.args }}"
         run: |
