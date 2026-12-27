@@ -189,6 +189,21 @@ fn csharp_runs_handlers_exports_commands_ticks_and_natives_beside_lua() {
     assert!(log(&mut m).iter().all(|l| !l.contains("finish late")));
 }
 
+/// .NET compiles a method the first time it runs, which can take longer than a call may.
+#[test]
+fn the_first_call_of_a_csharp_function_has_time_to_compile_it() {
+    let Some((_, fixture)) = built() else { return };
+    let dir = folder(fixture, &[("race", "", &[("Fixture.net.dll", "@fixture")])]);
+    let mut m = manager(&dir, Limits { call: Duration::from_millis(500), ..limits() });
+    ensure(&mut m, "race");
+    log(&mut m);
+    m.runtime_mut().run_command(0, "slow", &[], "slow").unwrap();
+    assert_eq!(log(&mut m), ["race: slow done"]);
+    m.runtime_mut().run_command(0, "slow", &[], "slow").unwrap();
+    let l = log(&mut m);
+    assert!(l.iter().any(|l| l.contains("ERROR command /slow: C# ran past its time budget")), "{l:?}");
+}
+
 #[test]
 fn a_runaway_csharp_handler_ends_its_process_not_the_server() {
     let Some((_, fixture)) = built() else { return };
