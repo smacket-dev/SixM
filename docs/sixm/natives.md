@@ -13,7 +13,7 @@ A named native is a lead, not a feature. SixM scripts can call only the function
 
 | What | Count |
 | --- | --- |
-| Functions in SixM's client scripts | 540 |
+| Functions in SixM's client scripts | 541 |
 | Functions in SixM's server scripts | 250 |
 | Natives common FiveM resources call, in SixM's client scripts | 171 of 273 (12 of them do nothing in the game yet) |
 | FiveM's own functions, each counted once per side it runs on | 180 of 386 |

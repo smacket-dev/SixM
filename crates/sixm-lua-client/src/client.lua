@@ -598,6 +598,8 @@ end
 -- SixM v0.4: what a ped wears (docs/sixm/clothing.md), as plain data: { { item = , variant = }, ... }.
 SixM.GetPedOutfit = N.outfit
 SixM.SetPedOutfit = N.set_outfit
+-- Whether a server script's outfit is on the ped: client scripts can't change it then.
+SixM.IsPedOutfitHeld = N.outfit_held
 function SixM.AddPedOutfitItem(ped, item, variant) return N.outfit_item(ped, item, variant, true) end
 function SixM.RemovePedOutfitItem(ped, item) return N.outfit_item(ped, item, nil, false) end
 function SixM.ResetPedOutfit(ped) return N.reset_outfit('SixM.ResetPedOutfit', ped) end

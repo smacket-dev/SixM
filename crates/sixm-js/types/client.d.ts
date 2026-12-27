@@ -401,13 +401,15 @@ declare function IsPedComponentVariationValid(ped: number, componentId: number, 
 declare namespace SixM {
     /** SixM: what this player's ped or a script-made ped wears, as plain data; null while it isn't known. */
     function GetPedOutfit(ped: number): SixMOutfitItem[] | null;
-    /** SixM: dresses this player's ped or a script-made ped in exactly these items (at most 64). */
-    function SetPedOutfit(ped: number, outfit: SixMOutfitInput): void;
+    /** SixM: dresses this player's ped or a script-made ped in exactly these items (at most 64). False when that can't be done; the log says why. */
+    function SetPedOutfit(ped: number, outfit: SixMOutfitInput): boolean;
+    /** SixM: whether a server script holds the player's outfit. Client scripts can't change it then. */
+    function IsPedOutfitHeld(ped: number): boolean;
     /** SixM: puts one item on, over what is worn. */
-    function AddPedOutfitItem(ped: number, item: number | string, variant?: number | string): void;
-    function RemovePedOutfitItem(ped: number, item: number | string): void;
+    function AddPedOutfitItem(ped: number, item: number | string, variant?: number | string): boolean;
+    function RemovePedOutfitItem(ped: number, item: number | string): boolean;
     /** SixM: gives back the clothes the ped had before scripts dressed it. */
-    function ResetPedOutfit(ped: number): void;
+    function ResetPedOutfit(ped: number): boolean;
     /** SixM: says what FiveM's component, drawable and texture numbers stand for in GTA VI. Replaces this resource's earlier entries. */
     function RegisterClothing(entries: SixMClothingEntry[]): void;
     /** How far a latent event of this side is: the slowest receiver's bytes, the payload's size and how many players still get it. Null once it is over (sent, cancelled or its receivers left). */

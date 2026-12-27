@@ -43,7 +43,8 @@ They work in Lua, JavaScript and C#.
   bucket, and is put on again after a respawn, a new model or a reconnect in the same session.
 - Another script's outfit takes its place: the last one counts. It stays when the resource that set it stops.
 - **Items the game doesn't take** come off for everyone, and the server's log says which. If no item is left, or the player's game
-  can't change clothes, the player keeps their own and the log says why.
+  can't change clothes, the player keeps their own and the log says why. This is decided on the body the player has when the outfit
+  is set. A later model may take fewer of the items, which is not reported.
 - A player's game gets at most four outfits a second and the others see at most two, after three at once. In between only the newest counts.
 - Leaving the server ends it. Save the outfit yourself to give it back at the next visit.
 
@@ -58,10 +59,13 @@ For the player's own ped (`PlayerPedId()`) and peds that client scripts made:
 | `SixM.AddPedOutfitItem(ped, item, variant)` | Puts one item on. The same item in another variant is replaced. |
 | `SixM.RemovePedOutfitItem(ped, item)` | Takes one item off |
 | `SixM.ResetPedOutfit(ped)` | Gives back the clothes from before |
+| `SixM.IsPedOutfitHeld(ped)` | Whether a server script's outfit is on the player |
+
+The four that change something return true, or false when it can't be done. The log then says why.
 
 - Other players see what a client script puts on the player.
-- Client scripts can't change an outfit the server holds: the call fails with an error.
-- It comes back after a respawn. After a new model it is gone, and so it is when the resource that set it stops.
+- Client scripts can't change an outfit the server holds: the functions return false.
+- It comes back after a respawn. After a new model it is gone, and so it is when the resource that changed it last stops.
 - An item doesn't push off another one of its kind: take the old shirt off when you put a new one on.
 
 ## Save and load
@@ -80,7 +84,8 @@ end, false)
 ```
 
 A server that saves outfits players send should put a limit on their size. `SixM.SetPlayerOutfit` checks the form of what it is given and fails with an
-error if it is wrong. The [`skinchanger` stand-in](stock-resources.md#skinchanger) for ESX saves the outfit with the character's looks.
+error if it is wrong. The [`skinchanger` stand-in](stock-resources.md#skinchanger) for ESX saves the outfit with the character's looks,
+but not one the server holds.
 
 ## FiveM's numbers
 
@@ -133,4 +138,5 @@ joiners, bucket moves, respawns, new models, two scripts at once, and forged and
 2. `SixM.SetPlayerOutfit` with some of them: the clothes change, and a second game sees it. `SixM.ResetPlayerOutfit` gives back all of the old ones.
 3. Die and respawn, then change model with an outfit on: it comes back.
 4. An outfit with a made-up item: the rest goes on, and the server's log names the item.
-5. `SetPlayerModel` and `CreatePed` without any outfit: the ped is drawn with clothes, and no backpack is left in the air.
+5. Change model with an outfit on, then go back to your own character: it wears its own clothes.
+6. `SetPlayerModel` and `CreatePed` without any outfit: the ped is drawn with clothes, and no backpack is left in the air.

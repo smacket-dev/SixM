@@ -719,6 +719,7 @@ pub(crate) fn cleanup(side: &ClientSide, resource: &str) -> Cleanup {
     side.blocked.borrow_mut().forget(resource);
     side.fade.borrow_mut().forget(resource);
     side.clothing.borrow_mut().forget(resource);
+    side.clothes.borrow_mut().forget(resource);
     sound::cleanup(side, resource);
     let mut host = side.host.borrow_mut();
     let mut hidden = side.back_hidden.borrow_mut();

@@ -78,6 +78,8 @@ pub(super) fn install(lua: &Lua, n: &Table, cx: &Rc<Ctx>) -> mlua::Result<()> {
         }
     })?)?;
     let c = cx.clone();
+    n.set("outfit_held", lua.create_function(move |_, e: Value| Ok(c.get()?.clothes.borrow().held(entity(&e))))?)?;
+    let c = cx.clone();
     n.set("set_outfit", lua.create_function(move |_, (e, items): (Value, Value)| {
         let items = clothing::from_script("SixM.SetPedOutfit", &items)?;
         c.dress("SixM.SetPedOutfit", entity(&e), Some(items))

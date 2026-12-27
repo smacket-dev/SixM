@@ -343,3 +343,73 @@ fn a_saved_outfit_comes_back_as_it_was() {
     let log = g.script(r#"SixM.SetPedOutfit(PlayerPedId(), json.decode('[{"item":4294967295,"variant":1155669136},{"item":10,"variant":0}]')) print('ok')"#);
     assert_eq!((has(&log, "ok"), g.wears()), (1, vec![[0xFFFF_FFFF, 0x44E2_1C90], [10, 0]]));
 }
+
+#[test]
+fn a_stopped_resource_takes_its_outfit_along() {
+    let mut g = Game::new();
+    g.resource("shop", "SixM.SetPedOutfit(PlayerPedId(), { { item = 20, variant = 1 } })");
+    assert_eq!(g.wears(), [[20, 1]]);
+    g.c.on_link_event(&LinkEvent::Event(Event::ResourceStop { name: "shop".into() }));
+    g.run(500);
+    assert_eq!(g.wears(), OWN);
+    g.respawn();
+    g.run(1_000);
+    assert_eq!(g.wears(), OWN);
+}
+
+#[test]
+fn own_clothes_the_game_refuses_are_not_tried_for_ever() {
+    for takes in [vec![1, 10, 11], vec![10, 11]] {
+        let mut g = Game::new();
+        g.host.borrow_mut().item_types = takes.into_iter().collect();
+        g.server(1, Some(&COP));
+        g.run(500);
+        g.server(2, None);
+        g.run(10_000);
+        assert_eq!(g.host.borrow().dresses.len(), 2);
+        assert_eq!(has(&g.log(), "items of the ped's own clothes"), 1);
+    }
+}
+
+#[test]
+fn a_new_session_does_not_take_the_old_outfit_for_worn() {
+    let mut g = Game::new();
+    g.server(1, Some(&COP));
+    g.run(500);
+    g.c.on_link_event(&LinkEvent::Closed(CloseReason::Silent));
+    // The game side took it off, as it does when scripts stop.
+    g.host.borrow_mut().outfits.insert(LOCAL_PED, OWN.to_vec());
+    g.c.on_link_event(&LinkEvent::Joined { player_id: 1, players: vec![] });
+    g.server(1, Some(&COP));
+    g.run(500);
+    assert_eq!((g.wears(), g.answers.len()), (COP.to_vec(), 2));
+    g.server(2, None);
+    g.run(500);
+    assert_eq!(g.wears(), OWN);
+}
+
+#[test]
+fn a_body_that_takes_less_does_not_end_the_servers_hold() {
+    let mut g = Game::new();
+    g.server(1, Some(&COP));
+    g.run(500);
+    let change = |g: &mut Game, model: u32, takes: &[u32]| {
+        g.respawn();
+        let mut h = g.host.borrow_mut();
+        h.player.as_mut().unwrap().model = model;
+        h.item_types = takes.iter().copied().collect();
+        drop(h);
+        g.run(1_500);
+    };
+    change(&mut g, 8, &[1, 2, 10]);
+    assert_eq!(g.wears(), [COP[0]]);
+    change(&mut g, 9, &[1, 2]);
+    assert_eq!(g.wears(), OWN);
+    let log = g.script("print('try', SixM.IsPedOutfitHeld(PlayerPedId()), SixM.SetPedOutfit(PlayerPedId(), { { item = 1 } }))");
+    assert_eq!(has(&log, "try true false"), 1, "{log:#?}");
+    change(&mut g, 7, &[1, 2, 10, 11]);
+    assert_eq!((g.wears(), g.answers.len()), (COP.to_vec(), 1));
+    g.server(2, None);
+    g.run(500);
+    assert_eq!(g.wears(), OWN);
+}

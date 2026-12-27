@@ -32,12 +32,16 @@ struct Job {
     ticket: u64,
     since_ms: u64,
     items: Vec<Item>,
+    /// The ped's own clothes, put back on.
+    back: bool,
 }
 
 #[derive(Default)]
 struct Ped {
     model: u32,
     body: u64,
+    /// The server's outfit, and what of it this body takes: `None` with nothing left. Another body may take more.
+    held: Option<Vec<Item>>,
     server: Option<Vec<Item>>,
     /// With the resource that asked last, for the log.
     script: Option<(String, Vec<Item>)>,
@@ -53,12 +57,16 @@ struct Ped {
 
 impl Ped {
     fn wanted(&self) -> Option<&Vec<Item>> {
-        self.server.as_ref().or(self.script.as_ref().map(|(_, i)| i))
+        match self.held {
+            Some(_) => self.server.as_ref(),
+            None => self.script.as_ref().map(|(_, i)| i),
+        }
     }
 
     /// Another body: nothing was put on it.
     fn undressed(&mut self) {
         (self.on, self.job, self.failing_ms, self.unread_ms) = (None, None, None, None);
+        self.server.clone_from(&self.held);
     }
 }
 
@@ -79,8 +87,24 @@ impl Clothes {
         self.peds.retain(|e, _| *e == LOCAL_PED);
         self.said.clear();
         if let Some(p) = self.peds.get_mut(&LOCAL_PED) {
-            (p.server, p.script) = (None, None);
+            (p.held, p.server, p.script) = (None, None, None);
+            // The game side gives the player its own clothes back too, so nobody knows what is on.
+            if p.job.take().is_some() || p.on.is_some() {
+                p.on = Some(vec![]);
+            }
         }
+    }
+
+    /// `resource` stopped: what it put on comes off.
+    pub(crate) fn forget(&mut self, resource: &str) {
+        for p in self.peds.values_mut() {
+            p.script.take_if(|(r, _)| r == resource);
+        }
+    }
+
+    /// Whether a server script's outfit is on `e`, or about to be.
+    pub(crate) fn held(&self, e: Entity) -> bool {
+        self.peds.get(&e).is_some_and(|p| p.held.is_some())
     }
 
     pub(crate) fn on_event(&mut self, ev: &Event) {
@@ -90,6 +114,7 @@ impl Clothes {
         }
         self.owed = items.is_some().then_some(*rev);
         let p = self.peds.entry(LOCAL_PED).or_default();
+        p.held.clone_from(items);
         p.server.clone_from(items);
         p.failing_ms = None;
     }
@@ -115,7 +140,7 @@ impl Clothes {
         if host.entity(e).is_none_or(|i| i.kind != EntityKind::Ped) {
             return Err(HostError::failed("there is no such ped"));
         }
-        if self.peds.get(&e).is_some_and(|p| p.server.is_some()) {
+        if self.peds.get(&e).is_some_and(|p| p.held.is_some()) {
             return Err(HostError::failed("a server script holds this player's outfit"));
         }
         if !self.peds.contains_key(&e) && (items.is_none() || self.peds.len() >= MAX_PEDS) {
@@ -135,7 +160,8 @@ impl Clothes {
         let off = host.feature(Feature::Clothes).err();
         if let (Some(why), Some(rev)) = (&off, self.owed.take_if(|_| off.is_some())) {
             out.push(answer(rev, dressed::OFF, vec![], why.clone()));
-            self.peds.entry(LOCAL_PED).or_default().server = None;
+            let p = self.peds.entry(LOCAL_PED).or_default();
+            (p.held, p.server) = (None, None);
         }
         let mut busy = self.peds.values().filter(|p| p.job.is_some()).count();
         for e in self.peds.keys().copied().collect::<Vec<_>>() {
@@ -160,7 +186,7 @@ impl Clothes {
             self.finish(host, e, now_ms, out);
             self.start(host, e, now_ms, &mut busy, out);
             // Its own clothes, and nothing to put over them.
-            if self.peds.get(&e).is_some_and(|p| p.wanted().is_none() && p.on.is_none() && p.job.is_none()) {
+            if self.peds.get(&e).is_some_and(|p| p.held.is_none() && p.wanted().is_none() && p.on.is_none() && p.job.is_none()) {
                 self.peds.remove(&e);
             }
         }
@@ -178,6 +204,16 @@ impl Clothes {
         let Some(job) = p.job.take() else { return };
         match end {
             Err(why) => self.failed(e, why, now_ms, out),
+            // Whatever the game refused of them: asking again would give the same.
+            Ok(refused) if job.back => {
+                (p.failing_ms, p.on) = (None, None);
+                if p.wanted().is_none() {
+                    p.own = None;
+                }
+                if !refused.is_empty() {
+                    self.log.push(format!("outfit: the game refused {} of the {} items of the ped's own clothes", refused.len(), job.items.len()));
+                }
+            }
             Ok(refused) => {
                 p.failing_ms = None;
                 let has = |i: &Item| !refused.contains(&i[0]);
@@ -186,6 +222,8 @@ impl Clothes {
                     s.retain(has);
                     if let Some(rev) = self.owed.take() {
                         out.push(answer(rev, dressed::WORN, refused.clone(), String::new()));
+                        // The server holds the rest from here, or nothing.
+                        p.held = Some(s.clone()).filter(|s| !s.is_empty());
                     }
                 }
                 if let Some((res, s)) = p.script.as_mut().filter(|(_, s)| *s == job.items) {
@@ -212,6 +250,7 @@ impl Clothes {
         if p.job.is_some() {
             return;
         }
+        let back = p.wanted().is_none();
         let items = match (p.wanted(), &p.on) {
             (Some(w), Some(on)) if w == on => {
                 // Worn already, before the server asked.
@@ -247,7 +286,7 @@ impl Clothes {
         p.next_ms = now_ms + EVERY_MS;
         match host.dress(e, &items) {
             Ok(ticket) => {
-                p.job = Some(Job { ticket, since_ms: now_ms, items });
+                p.job = Some(Job { ticket, since_ms: now_ms, items, back });
                 *busy += 1;
             }
             Err(HostError::Failed(why)) => self.failed(e, why, now_ms, out),
@@ -270,13 +309,13 @@ impl Clothes {
         if p.server.is_some() {
             match self.owed.take() {
                 Some(rev) => {
-                    p.server = None;
+                    (p.held, p.server) = (None, None);
                     out.push(answer(rev, dressed::FAILED, vec![], why));
                 }
                 // The others see it on the player: it is put on as soon as the game does.
                 None => p.next_ms = now_ms + TRY_MS,
             }
-        } else if let Some((res, _)) = p.script.take() {
+        } else if let Some((res, _)) = p.script.take_if(|_| p.held.is_none()) {
             self.log.push(format!("[{res}] outfit: it was not put on: {why}"));
         } else {
             (p.on, p.own) = (None, None);

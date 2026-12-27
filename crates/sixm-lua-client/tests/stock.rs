@@ -266,6 +266,12 @@ fn skinchanger_dresses_by_the_owners_table_and_saves_the_outfit() {
     assert_eq!(go(&mut c, "job"), [[1, 9], [2, 9], [71, 7], [80, 8]]);
     assert_eq!(go(&mut c, "load"), dressed);
     assert_eq!(go(&mut c, "broken"), dressed);
+    // On duty in the server's uniform: the player's own look is what is saved.
+    c.on_link_event(&LinkEvent::Event(Event::Dress { rev: 1, items: Some(vec![[90, 9]]) }));
+    assert_eq!(go(&mut c, "nothing"), [[90, 9]]);
+    go(&mut c, "save");
+    c.on_link_event(&LinkEvent::Event(Event::Dress { rev: 2, items: None }));
+    assert_eq!(go(&mut c, "load"), dressed);
     quiet(&mut c);
     go(&mut c, "outfit");
     let log = c.take_log();

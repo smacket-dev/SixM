@@ -1447,23 +1447,32 @@ function IsPedComponentVariationValid(ped, componentId, drawableId, textureId) e
 ---@return SixMOutfitItem[]|nil
 function SixM.GetPedOutfit(ped) end
 
----SixM: dresses this player's ped or a script-made ped in exactly these items (at most 64).
+---SixM: dresses this player's ped or a script-made ped in exactly these items (at most 64). False when that can't be done; the log says why.
 ---@param ped number
 ---@param outfit SixMOutfitInput
+---@return boolean
 function SixM.SetPedOutfit(ped, outfit) end
+
+---SixM: whether a server script holds the player's outfit. Client scripts can't change it then.
+---@param ped number
+---@return boolean
+function SixM.IsPedOutfitHeld(ped) end
 
 ---SixM: puts one item on, over what is worn.
 ---@param ped number
 ---@param item number|string
 ---@param variant? number|string
+---@return boolean
 function SixM.AddPedOutfitItem(ped, item, variant) end
 
 ---@param ped number
 ---@param item number|string
+---@return boolean
 function SixM.RemovePedOutfitItem(ped, item) end
 
 ---SixM: gives back the clothes the ped had before scripts dressed it.
 ---@param ped number
+---@return boolean
 function SixM.ResetPedOutfit(ped) end
 
 ---SixM: says what FiveM's component, drawable and texture numbers stand for in GTA VI. Replaces this resource's earlier entries.

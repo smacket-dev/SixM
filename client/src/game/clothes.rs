@@ -20,6 +20,8 @@ const READ_EVERY: Duration = Duration::from_secs(2);
 const FRESH_S: u64 = 8;
 /// The two game functions that find and load a ped model's own clothes match this build.
 pub(super) static PRESETS_OK: AtomicBool = AtomicBool::new(false);
+/// Stands for a body the player left while a script's outfit was on it: it gets its own clothes back.
+const LEFT: Entity = 0;
 /// Results nobody asked for yet.
 const MAX_ENDS: usize = 64;
 
@@ -65,9 +67,14 @@ impl Clothes {
     /// The local player's clothes as the world tick just read them.
     pub(super) fn read_local(&mut self, items: &[Item]) {
         let items = outfit::items(items);
-        if !items.is_empty() && !self.fresh.iter().any(|f| f.ptr == self.body.0) {
+        if !items.is_empty() && !self.changing(self.body.0) {
             self.worn.insert(LOCAL_PED, items.to_vec());
         }
+    }
+
+    /// The ped at `ptr` is about to wear its own clothes: what it wears now isn't them.
+    fn changing(&self, ptr: usize) -> bool {
+        self.fresh.iter().any(|f| f.ptr == ptr) || self.jobs.iter().any(|j| j.ptr == ptr && j.ticket == 0 && !matches!(j.applied, Some((_, true))))
     }
 
     fn end(&mut self, ticket: u64, end: Result<Vec<u32>, String>) {
@@ -148,12 +155,17 @@ impl World {
     /// `None`: under way.
     unsafe fn clothes_start(&mut self, local: usize, ticket: u64, e: Entity, items: &[Item]) -> Result<Option<Vec<u32>>, String> {
         let Some((ptr, EntityKind::Ped)) = self.script_ent(local, e) else { return Err(format!("ped {e} isn't there")) };
-        if ped_cloth(ptr).is_none() || self.script.clothes.fresh.iter().any(|f| f.ptr == ptr) {
+        if ped_cloth(ptr).is_none() || self.script.clothes.changing(ptr) {
             return Err("the ped has no clothes yet".into());
         }
         if e == LOCAL_PED && self.script.clothes.own.is_none() {
             self.script.clothes.own = self.script.clothes.worn.get(&LOCAL_PED).cloned();
         }
+        self.clothes_put(ticket, e, ptr, items)
+    }
+
+    /// Starts putting `items` on the live ped at `ptr`. `None`: under way.
+    unsafe fn clothes_put(&mut self, ticket: u64, e: Entity, ptr: usize, items: &[Item]) -> Result<Option<Vec<u32>>, String> {
         let h = cmd::call(&g::OUTFIT_CREATE, &Args::new(), 1).u32();
         if h & 0xffff == 0xffff {
             return Err("the game has no room for another outfit".into());
@@ -199,6 +211,14 @@ impl World {
                 self.script.clothes.worn.remove(&LOCAL_PED);
                 self.outfit_read = None;
             }
+            // The body it left may still be there, for the way back (trainer.rs): not in a script's outfit.
+            if body.0 != was.0 && was.1.is_some() && engine::Pool::Peds.slot_of(was.0) == was.1 {
+                if let Some(own) = self.script.clothes.own.clone() {
+                    if let Err(why) = self.clothes_put(0, LEFT, was.0, &own) {
+                        self.script.log.push(format!("outfit: the character left behind didn't get its own clothes back: {why}"));
+                    }
+                }
+            }
             if body.3 != was.3 {
                 self.script.clothes.own = None; // another model's
             }
@@ -206,6 +226,8 @@ impl World {
         self.clothes_fresh_step();
         for mut job in std::mem::take(&mut self.script.clothes.jobs) {
             let live = engine::Pool::Peds.slot_of(job.ptr) == job.slot && job.slot.is_some();
+            // The player may have another body since, with the old one still there.
+            let left = job.ped == LOCAL_PED && job.ptr != self.script.clothes.body.0;
             let end = match job.applied {
                 Some((at, true)) => {
                     if live && at.elapsed() < Duration::from_secs(OUTFIT_KEEP_S) {
@@ -215,15 +237,23 @@ impl World {
                     }
                     continue;
                 }
-                _ if !live => Err("the ped is gone".to_string()),
+                Some((at, false)) if live && left => {
+                    self.script.clothes.end(job.ticket, Err("the player has another body now".into()));
+                    job.applied = Some((at, true)); // worn by the old body: let go of later
+                    self.script.clothes.jobs.push(job);
+                    continue;
+                }
+                _ if !live || left => Err("the ped is gone".to_string()),
                 Some((at, _)) if at.elapsed() >= SHOWS => {
                     if let Some(now) = read_outfit(job.ptr) {
                         let now = outfit::items(&now).to_vec();
                         let there = job.items.iter().filter(|i| now.contains(i)).count();
                         self.script.log.push(format!("outfit: ped {} wears {there} of the {} items asked for, {} in all, {} refused", job.ped, job.items.len(), now.len(), job.refused.len()));
-                        self.script.clothes.worn.insert(job.ped, now);
+                        if job.ped != LEFT {
+                            self.script.clothes.worn.insert(job.ped, now);
+                        }
                     }
-                    if job.ped == LOCAL_PED {
+                    if job.ptr == self.script.clothes.body.0 {
                         self.script.clothes.own.take_if(|o| *o == job.items);
                         self.outfit_read = None; // the others hear of it at once
                     }
@@ -288,8 +318,16 @@ impl World {
     /// # Safety
     /// As [`World::clothes_step`].
     pub(super) unsafe fn clothes_stop(&mut self, local: usize) {
-        for job in std::mem::take(&mut self.script.clothes.jobs) {
-            release(job.outfit);
+        for mut job in std::mem::take(&mut self.script.clothes.jobs) {
+            match job.applied {
+                None if job.ped != LEFT => {
+                    release(job.outfit);
+                    continue;
+                }
+                Some((at, _)) => job.applied = Some((at, true)), // worn: let go of when others are (clothes_step)
+                None => {}
+            }
+            self.script.clothes.jobs.push(job);
         }
         let own = self.script.clothes.own.take();
         self.script.clothes.ends.clear();
@@ -300,6 +338,10 @@ impl World {
                 self.script.log.push(format!("outfit: the player's own clothes didn't come back: {why}"));
             }
             self.script.clothes.own = None;
+            // Scripts that start again find a body without anything of theirs on it.
+            self.script.clothes.bodies += 1;
+            self.script.clothes.worn.remove(&LOCAL_PED);
+            self.outfit_read = None;
         }
     }
 }

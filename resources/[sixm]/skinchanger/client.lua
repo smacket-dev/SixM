@@ -9,6 +9,7 @@
 
 local skin = { sex = 0 }
 local shown -- the sex whose model was asked for
+local outfit -- what the player wore last that wasn't put on by a server script
 
 -- What belongs to the body and not to the clothes, by the start of its name.
 local body = {
@@ -78,6 +79,7 @@ local function load(new, cb, clothes)
         if type(k) == 'string' and k ~= 'outfit' then skin[k] = v end
     end
     show()
+    if type(new.outfit) == 'table' then outfit = new.outfit end
     -- A saved outfit is what the look's numbers looked like. A bad one must not keep a login from finishing.
     local saved = type(new.outfit) == 'table' and pcall(SixM.SetPedOutfit, PlayerPedId(), new.outfit)
     if clothes or not saved then wear(clothes or new) end
@@ -86,7 +88,10 @@ end
 
 local function get()
     local out = copy(skin)
-    out.outfit = SixM.GetPedOutfit(PlayerPedId())
+    local ped = PlayerPedId()
+    -- A uniform from the server isn't the player's own look.
+    if not SixM.IsPedOutfitHeld(ped) then outfit = SixM.GetPedOutfit(ped) or outfit end
+    out.outfit = outfit
     return out
 end
 
