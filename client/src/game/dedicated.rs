@@ -4845,6 +4845,14 @@ impl World {
         if !blend.is_finite() {
             return;
         }
+        // SixM: a script's weather stays until it is let go; the game's own cycle or a mission may have moved it on.
+        let held = crate::sixm::game_bridge::WEATHER_WANT.lock().ok().and_then(|w| *w);
+        if let Some((hash, _)) = held.filter(|(_, from)| Instant::now() >= *from) {
+            let index = engine::weather_index(hash);
+            if index.is_some() && engine::persisting_weather_index() != index {
+                engine::set_weather(hash);
+            }
+        }
         let want = super::WEATHER_IN.lock().ok().and_then(|mut w| w.take());
         // SixM v0.4: a client script holds the weather (SetWeatherTypeNowPersist ...): the authority's waits.
         let want = want.filter(|_| !crate::sixm::game_bridge::WEATHER_HELD.load(Relaxed));

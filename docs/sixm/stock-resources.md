@@ -36,6 +36,9 @@ Start mapmanager before your game type and map, and spawnmanager before mapmanag
 
 ## chat
 
+**T** opens SixM's text box: a line goes to everyone, and one that starts with `/` runs a command, a client script's or the
+server's. Players can change the key in **F8 > Settings > Server key bindings**. The client command `/chat` opens it too.
+
 Players' typed lines (not `/commands`) go to the chat resource while it runs: the server hands each line
 to the net event `_chat:messageEntered` instead of relaying it. Without the chat resource the server
 relays lines itself, as before. No protocol change: the lines come back to players as ordinary script
