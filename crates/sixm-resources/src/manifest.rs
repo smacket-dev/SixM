@@ -178,6 +178,7 @@ fn singular(name: &str) -> &str {
 }
 
 /// Directives with a meaning of their own, by singular name. Any other name is custom metadata.
+#[cfg(feature = "lua")]
 const DIRECTIVES: &[&str] = &[
     "fx_version", "game", "author", "description", "version", "client_script", "server_script", "shared_script", "file",
     "ui_page", "loadscreen", "loadscreen_manual_shutdown", "this_is_a_map", "dependency", "export", "server_export", "provide",

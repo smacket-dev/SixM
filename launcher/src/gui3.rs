@@ -857,6 +857,33 @@ impl App {
                     *copy = Some(format!("{}:{}", l.host, l.port));
                 }
             });
+            let details = servers::details(&i);
+            if !details.is_empty() {
+                ui.add_space(10.0);
+                ui.label(text("Server details", 13.5, MUTED()));
+                egui::Frame::NONE.fill(PAGE()).stroke(Stroke::new(1.0, LINE())).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(10, 8)).show(
+                    ui,
+                    |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().interact_size.y = 18.0;
+                        const SHOWN: usize = 6;
+                        // One line each: the whole value is in the tooltip.
+                        for (label, value) in details.iter().take(SHOWN) {
+                            ui.horizontal(|ui| {
+                                ui.allocate_ui_with_layout(egui::vec2(78.0, 18.0), Layout::left_to_right(Align::Center), |ui| {
+                                    ui.set_min_width(78.0);
+                                    ui.add(egui::Label::new(text(label, 13.0, MUTED())).truncate()).on_hover_text(label);
+                                });
+                                ui.add(egui::Label::new(text(value, 13.5, INK())).truncate()).on_hover_text(value);
+                            });
+                        }
+                        if details.len() > SHOWN {
+                            let rest: Vec<String> = details[SHOWN..].iter().map(|(l, v)| format!("{l}: {v}")).collect();
+                            ui.label(text(format!("and {} more", rest.len()), 13.0, FAINT())).on_hover_text(rest.join("\n"));
+                        }
+                    },
+                );
+            }
         });
     }
 

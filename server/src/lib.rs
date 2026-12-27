@@ -35,6 +35,7 @@ pub mod pickups; // SixM v0.2: pickups the server holds (protocol 26)
 pub mod perf; // SixM: tick timing and traffic reports
 pub mod pvp;
 pub mod record;
+pub mod rcon; // SixM: the remote console, off by default
 pub mod restart; // SixM v0.6: scheduled restarts with warnings
 mod scope; // SixM: per-recipient replication
 mod snapshot;

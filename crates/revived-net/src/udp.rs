@@ -30,6 +30,9 @@ pub struct MismatchedHello {
     pub version: [u16; 3],
 }
 
+/// SixM: what a remote console request and its answer start with (docs/sixm/console.md). No SixM packet does.
+pub const RCON_HEAD: [u8; 4] = [0xff; 4];
+
 pub struct Socket {
     inner: UdpSocket,
     buf: Box<[u8; sixm_relay::wire::MAX_DATAGRAM]>,
@@ -40,6 +43,11 @@ pub struct Socket {
     pub queries: Vec<(u32, SocketAddr)>,
     /// SixM v0.2: Hellos from peers on another protocol version, at most 64 kept (the server drains them).
     pub mismatched: Vec<MismatchedHello>,
+    /// SixM: take remote console requests ([`RCON_HEAD`]) into [`Socket::rcon`]. Off, they are dropped like noise.
+    pub take_rcon: bool,
+    /// SixM: remote console requests, unchecked, straight from their senders (never through a relay, where anyone can
+    /// write any address on one). At most 16 are kept; more are dropped.
+    pub rcon: Vec<(Vec<u8>, SocketAddr)>,
     /// SixM: datagrams and bytes moved, for performance reports (see `traffic`).
     traffic: std::cell::Cell<Traffic>,
     /// SixM: the relay this server is reachable through, if any (docs/sixm/hosting.md).
@@ -65,6 +73,8 @@ impl Socket {
             rejected: 0,
             queries: Vec::new(),
             mismatched: Vec::new(),
+            take_rcon: false,
+            rcon: Vec::new(),
             traffic: Default::default(),
             relay: None,
             relay_msgs: Vec::new(),
@@ -235,6 +245,12 @@ impl Socket {
                                 }
                                 self.relay_msgs.push((bytes.to_vec(), from));
                             }
+                        }
+                        continue;
+                    }
+                    if self.take_rcon && bytes.starts_with(&RCON_HEAD) {
+                        if self.rcon.len() < 16 && bytes.len() <= 1400 {
+                            self.rcon.push((bytes.to_vec(), from));
                         }
                         continue;
                     }

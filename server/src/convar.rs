@@ -3,8 +3,9 @@
 //! [convars](https://docs.fivem.net/docs/scripting-reference/convars/) pages only.
 //!
 //! `set` makes a server-only convar, `setr` one that clients may read (replicated), and `sets`
-//! one shown in the server's public details (server info). Where the public pages are silent,
-//! SixM chose the strict option: the last command to set a convar decides its kind, names ignore
+//! one shown in the server's public details (server info). `seta` makes a server-only one that is
+//! archived: kept in [`ARCHIVE_FILE`] and set again at the next start. Where the public pages are silent,
+//! SixM chose the strict option: the last command to set a convar decides its kind and whether it is archived, names ignore
 //! case, and startup-only convars refuse changes once `server.cfg` has run. `convar_sync.rs` sends them out. See
 //! docs/sixm/console.md.
 
@@ -23,6 +24,9 @@ pub const MAX_VALUE: usize = convar::MAX_CONVAR_VALUE;
 /// SixM v0.4 (protocol 28): names and values of all replicated convars together take at most this many bytes, as every
 /// joining player waits for them.
 pub const MAX_REPLICATED_BYTES: usize = 32 * 1024;
+
+/// Archived convars (`seta`), in the server's data folder: one `seta <name> "<value>"` a line.
+pub const ARCHIVE_FILE: &str = "sixm-convars.cfg";
 
 /// Who may read a convar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,10 +49,10 @@ impl Kind {
         }
     }
 
-    /// `set`, `setr` or `sets`, ignoring case.
+    /// `set`, `seta`, `setr` or `sets`, ignoring case.
     pub fn from_command(word: &str) -> Option<Self> {
         match word.to_ascii_lowercase().as_str() {
-            "set" => Some(Kind::Server),
+            "set" | "seta" => Some(Kind::Server),
             "setr" => Some(Kind::Replicated),
             "sets" => Some(Kind::ServerInfo),
             _ => None,
@@ -60,14 +64,19 @@ impl Kind {
 /// `setr` (no client reads them), and names that say they hold a secret with either.
 pub fn withheld(kind: Kind, name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    let own = name.starts_with("sv_") || name.starts_with("sixm_");
-    let secret = matches!(name.as_str(), "rcon_password" | "steam_webapikey" | "mysql_connection_string")
-        || own && ["password", "secret", "token", "licensekey", "apikey"].iter().any(|w| name.contains(w));
     match kind {
         Kind::Server => true,
-        Kind::Replicated => secret || name.starts_with("sv_"),
-        Kind::ServerInfo => secret,
+        Kind::Replicated => is_secret(&name) || name.starts_with("sv_"),
+        Kind::ServerInfo => is_secret(&name),
     }
+}
+
+/// Whether the convar's name says that it holds a secret. Its value is never printed, archived or sent to anyone.
+pub fn is_secret(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let own = name.starts_with("sv_") || name.starts_with("sixm_");
+    matches!(name.as_str(), "rcon_password" | "steam_webapikey" | "mysql_connection_string")
+        || own && ["password", "secret", "token", "licensekey", "apikey"].iter().any(|w| name.contains(w))
 }
 
 /// One convar.
@@ -77,17 +86,20 @@ pub struct Convar {
     pub name: String,
     pub value: String,
     pub kind: Kind,
+    /// Set with `seta`: kept for the next start.
+    pub archived: bool,
 }
 
 impl fmt::Display for Convar {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let kind = match self.kind {
+            Kind::Server if self.archived => " (archived)",
             Kind::Server => "",
             Kind::Replicated => " (replicated)",
             Kind::ServerInfo => " (server info)",
         };
-        // It holds the database's password, and what the console prints also goes to the log and the dashboard.
-        if self.name.eq_ignore_ascii_case("mysql_connection_string") && !self.value.is_empty() {
+        // What the console prints also goes to the log, the dashboard and the remote console.
+        if is_secret(&self.name) && !self.value.is_empty() {
             return write!(f, "{} is set (its value is hidden)", self.name);
         }
         write!(f, "{} = \"{}\"{kind}", self.name, self.value)
@@ -104,7 +116,11 @@ const STARTUP_ONLY: &[(&str, Check)] = &[("sv_maxclients", |v| match v.parse::<u
 })];
 
 /// Convars whose value is checked whenever they are set.
-const CHECKED: &[(&str, Check)] = &[(crate::hosts::CONVAR, |v| crate::hosts::Allowed::parse(v).map(drop))];
+const CHECKED: &[(&str, Check)] = &[
+    (crate::hosts::CONVAR, |v| crate::hosts::Allowed::parse(v).map(drop)),
+    (crate::rcon::PASSWORD, crate::rcon::check_password),
+    (crate::rcon::ALLOWED, |v| crate::rcon::Allowed::parse(v).map(drop)),
+];
 
 /// Every convar, by lower-case name.
 #[derive(Clone, Debug, Default)]
@@ -116,11 +132,29 @@ pub struct Convars {
     changed: Vec<String>,
     /// Goes up with every change.
     revision: u64,
+    /// An archived convar changed since [`Convars::archive`] was last written.
+    unsaved: bool,
 }
 
 impl Convars {
     /// Sets `name` to `value` with `kind`. `Ok(true)`: the value or kind changed.
     pub fn set(&mut self, kind: Kind, name: &str, value: &str) -> Result<bool, String> {
+        self.put(kind, false, name, value)
+    }
+
+    /// `seta`: as [`Convars::set`] with [`Kind::Server`], and kept for the next start.
+    pub fn set_archived(&mut self, name: &str, value: &str) -> Result<bool, String> {
+        if is_secret(name) {
+            return Err(format!("{name} holds a secret, which is not saved to {ARCHIVE_FILE}: put `set {name} ...` in server.cfg"));
+        }
+        // Scripts' values may hold one, and a line of the file can't.
+        if value.contains('"') {
+            return Err(format!("the value of {name} has a double quote, which can't be saved"));
+        }
+        self.put(Kind::Server, true, name, value)
+    }
+
+    fn put(&mut self, kind: Kind, archived: bool, name: &str, value: &str) -> Result<bool, String> {
         if !valid_name(name) {
             return Err(format!("{name:?} is not a convar name (letters, digits, _ - . : and at most {MAX_NAME} characters)"));
         }
@@ -143,7 +177,8 @@ impl Convars {
         if !self.vars.contains_key(&key) && self.vars.len() >= MAX_CONVARS {
             return Err(format!("there are already {MAX_CONVARS} convars"));
         }
-        let new = Convar { name: name.to_string(), value: value.to_string(), kind };
+        let new = Convar { name: name.to_string(), value: value.to_string(), kind, archived };
+        let was_archived = self.vars.get(&key).is_some_and(|c| c.archived);
         if kind == Kind::Replicated && !withheld(kind, name) {
             let others: usize = self.replicated().filter(|c| !c.name.eq_ignore_ascii_case(name)).map(|c| c.name.len() + c.value.len()).sum();
             if others + name.len() + value.len() > MAX_REPLICATED_BYTES {
@@ -151,11 +186,16 @@ impl Convars {
             }
         }
         let changed = match self.vars.get_mut(&key) {
-            Some(old) if old.value == new.value && old.kind == new.kind => false,
+            Some(old) if old.value == new.value && old.kind == new.kind => {
+                self.unsaved |= old.archived != archived;
+                old.archived = archived;
+                false
+            }
             Some(old) => {
                 // Keep the first spelling so a log reads the same way throughout.
                 old.value = new.value;
                 old.kind = new.kind;
+                old.archived = archived;
                 true
             }
             None => {
@@ -164,6 +204,7 @@ impl Convars {
             }
         };
         self.revision += u64::from(changed);
+        self.unsaved |= changed && (archived || was_archived);
         if changed && !self.changed.contains(&key) {
             self.changed.push(key);
         }
@@ -193,6 +234,24 @@ impl Convars {
     /// The convars for the server's public details: `sets`, without what is [`withheld`].
     pub fn server_info(&self) -> impl Iterator<Item = &Convar> {
         self.vars.values().filter(|c| c.kind == Kind::ServerInfo && !withheld(c.kind, &c.name))
+    }
+
+    /// [`ARCHIVE_FILE`]'s text, if it changed since the last call.
+    pub fn take_unsaved(&mut self) -> Option<String> {
+        std::mem::take(&mut self.unsaved).then(|| self.archive())
+    }
+
+    /// The archive changed but could not be written: it is due again.
+    pub fn not_saved(&mut self) {
+        self.unsaved = true;
+    }
+
+    fn archive(&self) -> String {
+        let mut text = String::from("# Convars set with seta. SixM rewrites this file: change them with seta or set, or with the server stopped.\n");
+        for c in self.vars.values().filter(|c| c.archived) {
+            text.push_str(&format!("seta {} \"{}\"\n", c.name, c.value));
+        }
+        text
     }
 
     /// A number that is different after every change.
@@ -248,7 +307,7 @@ mod tests {
         let mut c = Convars::default();
         for kind in [Kind::Server, Kind::Replicated, Kind::ServerInfo] {
             for name in ["sv_licenseKey", "SV_tebexSecret", "sixm_dashboardPassword", "rcon_password", "steam_webApiKey", "mysql_connection_string"] {
-                c.set(kind, name, "s3cret").unwrap();
+                c.set(kind, name, "Blue-Heron7-crate").unwrap();
                 assert_eq!((c.replicated().count(), c.server_info().count()), (0, 0), "{name} {kind:?}");
             }
         }

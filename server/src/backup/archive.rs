@@ -193,6 +193,7 @@ pub fn part_of(path: &str) -> Result<Part, String> {
         ["config.toml"] => Ok(Part::Config),
         // A folder of the server's own (sixm-kvp, sixm-updates, ...) is no place for a .cfg file.
         ["cfg", first, ..] if parts.len() <= 6 && path.ends_with(".cfg") && !first.to_ascii_lowercase().starts_with("sixm-") => Ok(Part::Config),
+        ["cfg", crate::convar::ARCHIVE_FILE] => Ok(Part::Config),
         ["resources", _, ..] => Ok(Part::Resources),
         ["bans", f] if [BANS_FILE, ALLOWLIST_FILE].contains(f) => Ok(Part::Bans),
         ["kvp", f] if f.strip_suffix(".kvp").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'%'))) => Ok(Part::Kvp),

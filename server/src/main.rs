@@ -42,7 +42,7 @@ use revived_server::scripting::Scripting;
 use sixm_lua::{Limits, LuaRuntime};
 use sixm_resources::Manager;
 
-const USAGE: &str = "usage: sixm-server [--supervise [--max-failures N]] [--setup] [--config FILE] [--port N] [--bind ADDR] [--password PW] [--ambient] [--record DIR] [--pvp off|opt-in|on|teams]\n       sixm-server --check-config FILE\n       sixm-server --check-config-ace FILE GROUP OBJECT allow|deny\n       sixm-server --check-host-layout CONFIG WORKDIR\n       sixm-server --snapshot-config FILE NEW_DIR\n       sixm-server --restore-config FILE NEW_DIR\n       sixm-server --restore-resource-kvp RESOURCE COLD_FILE NEW_DIR\n       sixm-server --version\n       sixm-server --make-update-key NEW_FILE\n       sixm-server --sign-update KEY_FILE DIR VERSION PLATFORM=ARCHIVE... [--valid-days N] [--revoke VERSION]..."; // SixM: name
+const USAGE: &str = "usage: sixm-server [--supervise [--max-failures N]] [--setup] [--config FILE] [--port N] [--bind ADDR] [--password PW] [--ambient] [--record DIR] [--pvp off|opt-in|on|teams] [+set NAME VALUE] [+exec FILE] [+COMMAND ...]\n       sixm-server --check-config FILE\n       sixm-server --check-config-ace FILE GROUP OBJECT allow|deny\n       sixm-server --check-host-layout CONFIG WORKDIR\n       sixm-server --snapshot-config FILE NEW_DIR\n       sixm-server --restore-config FILE NEW_DIR\n       sixm-server --restore-resource-kvp RESOURCE COLD_FILE NEW_DIR\n       sixm-server --version\n       sixm-server --make-update-key NEW_FILE\n       sixm-server --sign-update KEY_FILE DIR VERSION PLATFORM=ARCHIVE... [--valid-days N] [--revoke VERSION]..."; // SixM: name
 
 static STOP: AtomicBool = AtomicBool::new(false);
 /// SixM v0.6: what `quit <reason>` said, told to players as they are let go.
@@ -378,7 +378,14 @@ fn main() -> ExitCode {
             _ => {}
         }
     }
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // SixM v0.4: `+set name value`, `+exec file` and other commands, as FiveM's server takes them.
+    let (mut args, commands) = match revived_server::console::split_command_line(std::env::args().skip(1).collect()) {
+        Ok(split) => split,
+        Err(e) => {
+            eprintln!("{e}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
     // SixM v0.6: `--setup` turns the dashboard on in the config, then the server starts as usual.
     if args.iter().any(|a| a == "--setup") {
         args.retain(|a| a != "--setup");
@@ -392,7 +399,7 @@ fn main() -> ExitCode {
     }
     // SixM v0.6: the supervisor runs the server as its child and does nothing else.
     if args.iter().any(|a| a == "--supervise") {
-        return supervise(args);
+        return supervise(args, commands);
     }
     revived_server::crash::install_panic_hook(revived_server::crash::DIR.into(), Instant::now());
     // SixM v0.6: a restore from the dashboard goes in before anything is read. Held until the server stops, so a
@@ -476,7 +483,7 @@ fn main() -> ExitCode {
         }
     };
     // SixM: resources are scanned and server.cfg runs before anyone can join; it may set sv_maxClients.
-    let mut console = match boot_console(&mut cfg, &log) {
+    let mut console = match boot_console(&mut cfg, &commands, &log) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("{e}");
@@ -705,6 +712,8 @@ fn main() -> ExitCode {
     };
     let mut next_tick = now_us();
     let mut next_status = 60_000_000;
+    let mut rcon = revived_server::rcon::Rcon::default();
+    let mut next_archive = 0u64;
     let (mut query_window, mut query_seen): ((u64, u32), Vec<SocketAddr>) = ((0, 0), Vec::new());
     let mut drain_quit_armed = false;
     let mut drain_completed = false;
@@ -742,6 +751,54 @@ fn main() -> ExitCode {
                 query_window.1 += 1;
                 query_seen.push(from);
                 let _ = sock.send_raw(&info.answer(nonce), from);
+            }
+        }
+        // SixM: the remote console (docs/sixm/console.md#remote-console).
+        sock.take_rcon = console.convars.value(revived_server::rcon::PASSWORD).is_some_and(|v| !v.is_empty());
+        for (datagram, from) in std::mem::take(&mut sock.rcon) {
+            use revived_server::dashboard::audit::{redact_console, Outcome};
+            use revived_server::rcon::{answer, Request, ALLOWED, PASSWORD};
+            let ip = from.ip().to_canonical();
+            let note = |action: &str, outcome: Outcome, detail: &str| {
+                let failed = audit.lock().ok().and_then(|mut a| a.record(unix_now(), "remote console", action, outcome, detail));
+                failed.into_iter().for_each(&log);
+            };
+            let vars = &console.convars;
+            let said = match rcon.request(&datagram, ip, vars.value(PASSWORD).unwrap_or_default(), vars.value(ALLOWED).unwrap_or_default(), now_us()) {
+                Request::Silent => continue,
+                Request::Refused(why) => vec![why.to_string()],
+                Request::Wrong { locked } => {
+                    let then = locked.map(|s| format!("; not heard for {s} s")).unwrap_or_default();
+                    log(format!("rcon: wrong password from {ip}{then}"));
+                    note("rcon.password", Outcome::Denied, &format!("wrong password{then}"));
+                    vec!["Invalid password.".into()]
+                }
+                Request::Run(line) => {
+                    let shown = redact_console(&line);
+                    log(format!("rcon: {ip}: {shown}"));
+                    let mut out = console.run(Source::Rcon, &line);
+                    let failed = out.iter().any(|l| l.starts_with("Error:"));
+                    out.extend(restart_commands(&mut console, &mut restarts, &mut updates, &mut server, &log));
+                    note("rcon.command", if failed { Outcome::Failed } else { Outcome::Ok }, &shown);
+                    out.iter().for_each(|l| log(format!("rcon: {l}")));
+                    apply_convars(&mut console, &mut server, &log);
+                    // A script command answers by printing.
+                    for l in scripting.pump(&mut console, &mut server, None) {
+                        log(l.clone());
+                        out.push(l);
+                    }
+                    out
+                }
+            };
+            for d in answer(&said) {
+                let _ = sock.send_raw(&d, from);
+            }
+        }
+        // SixM v0.4: archived convars (seta) that changed, at most once a second.
+        if now_us() >= next_archive {
+            next_archive = now_us() + 1_000_000;
+            if !save_archived(&mut console, &log) {
+                next_archive += 60_000_000;
             }
         }
         // SixM v0.2: a Hello from another protocol version hears why in its own version's Refuse, within the
@@ -1093,6 +1150,7 @@ fn main() -> ExitCode {
             log(l);
         }
     }
+    save_archived(&mut console, &log);
     if let Some(m) = &mut console.resources {
         // SixM v0.4: scripts hear that everyone leaves, and may save them, before they stop.
         m.runtime_mut().drop_everyone(if reason.is_empty() { "Server stopping" } else { &reason }, Duration::from_secs(5));
@@ -1360,7 +1418,7 @@ fn wait_for(child: &mut std::process::Child) -> std::io::Result<std::process::Ex
 /// SixM v0.6: `--supervise`: runs this program again without `--supervise` (and `--max-failures`), restarts it
 /// after planned restarts and failures, and writes a crash report with the last log lines after each failure.
 /// The server's stdin is this process's (console commands reach it); its output passes through here.
-fn supervise(args: Vec<String>) -> ExitCode {
+fn supervise(args: Vec<String>, commands: Vec<Vec<String>>) -> ExitCode {
     use revived_server::supervise::{run_loop, Outcome, Policy};
     use std::collections::VecDeque;
     use std::io::BufRead;
@@ -1382,6 +1440,10 @@ fn supervise(args: Vec<String>) -> ExitCode {
             },
             _ => child_args.push(a),
         }
+    }
+    for mut words in commands {
+        words[0].insert(0, '+');
+        child_args.extend(words);
     }
     let exe = match std::env::current_exe() {
         Ok(e) => e,
@@ -1899,7 +1961,7 @@ fn load_or_create_scope(path: &std::path::Path) -> Result<[u8; 32], String> {
     }
 }
 
-fn boot_console(cfg: &mut Config, log: &dyn Fn(String)) -> Result<Console<LuaRuntime>, String> {
+fn boot_console(cfg: &mut Config, commands: &[Vec<String>], log: &dyn Fn(String)) -> Result<Console<LuaRuntime>, String> {
     let resources = if cfg.resources.is_empty() {
         None
     } else {
@@ -1939,20 +2001,42 @@ fn boot_console(cfg: &mut Config, log: &dyn Fn(String)) -> Result<Console<LuaRun
         revived_server::admin::ALLOWLIST_FILE
     ));
     console.access = access.shared();
-    if !cfg.server_cfg.is_empty() {
-        std::fs::metadata(&cfg.server_cfg).map_err(|e| format!("can't read {}: {e}", cfg.server_cfg))?;
-        let hosts_error = format!("{}: ", revived_server::hosts::CONVAR_NAME);
-        let mut refused = None;
-        for l in console.exec(&cfg.server_cfg) {
+    let hosts_error = format!("{}: ", revived_server::hosts::CONVAR_NAME);
+    let mut refused = None;
+    let mut say = |from: &str, lines: Vec<String>| {
+        for l in lines {
             if l.contains(&hosts_error) {
-                refused = Some(l.clone());
+                refused = Some(format!("{from}: {l}"));
             }
             log(l);
         }
-        // SixM (protocol 29): a rule with a mistake would otherwise leave the server open to every host.
-        if let Some(l) = refused {
-            return Err(format!("{}: {l}", cfg.server_cfg));
+    };
+    // SixM v0.4: archived convars first, so everything after them wins.
+    {
+        use revived_server::convar::ARCHIVE_FILE;
+        match std::fs::read_to_string(ARCHIVE_FILE) {
+            Ok(text) => say(ARCHIVE_FILE, console.load_archived(&text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // Going on would write a new one over it.
+            Err(e) => return Err(format!("can't read {ARCHIVE_FILE}: {e}")),
         }
+    }
+    say("the command line", console.command_line(commands, true, ""));
+    if !cfg.server_cfg.is_empty() {
+        std::fs::metadata(&cfg.server_cfg).map_err(|e| format!("can't read {}: {e}", cfg.server_cfg))?;
+        say(&cfg.server_cfg, console.exec(&cfg.server_cfg));
+    }
+    say("the command line", console.command_line(commands, false, &cfg.server_cfg));
+    // SixM (protocol 29): a rule with a mistake would otherwise leave the server open to every host.
+    if let Some(l) = refused {
+        return Err(l);
+    }
+    if console.convars.value(revived_server::rcon::PASSWORD).is_some_and(|v| !v.is_empty()) {
+        let more = console.convars.value(revived_server::rcon::ALLOWED).filter(|v| !v.trim().is_empty());
+        log(match more {
+            None => "rcon: the remote console is on, for programs on this machine only".into(),
+            Some(v) => format!("rcon: WARNING: the remote console is on for this machine and {v}. It is not encrypted: anyone on the way can read the password. Use it through a VPN or an SSH tunnel."),
+        });
     }
     if let Some(v) = console.convars.value(revived_server::hosts::CONVAR).filter(|v| !v.trim().is_empty()) {
         log(format!("access: only games running on {v} may join ({})", revived_server::hosts::CONVAR_NAME));
@@ -1976,6 +2060,20 @@ fn boot_console(cfg: &mut Config, log: &dyn Fn(String)) -> Result<Console<LuaRun
         ));
     }
     Ok(console)
+}
+
+/// SixM v0.4: writes archived convars (`seta`) if they changed. `false`: it failed, and they wait for the next time.
+fn save_archived(console: &mut Console<LuaRuntime>, log: &dyn Fn(String)) -> bool {
+    use revived_server::convar::ARCHIVE_FILE;
+    let Some(text) = console.convars.take_unsaved() else { return true };
+    match revived_server::settings::write_atomic(std::path::Path::new(ARCHIVE_FILE), &text, None) {
+        Ok(()) => true,
+        Err(e) => {
+            log(format!("convars: {e}; trying again in a minute"));
+            console.convars.not_saved();
+            false
+        }
+    }
 }
 
 /// SixM v0.4: convars the running server follows. `sv_hostname` renames it in the server list.
