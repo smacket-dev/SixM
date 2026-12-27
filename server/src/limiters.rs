@@ -66,9 +66,9 @@ fn parts(key: &str) -> Option<(&str, bool)> {
     rest.strip_suffix("_rate").map(|n| (n, false)).or_else(|| rest.strip_suffix("_burst").map(|n| (n, true)))
 }
 
-/// Whether `key` (lower case) is one of FiveM's limiter settings, with or without a use here.
+/// Whether `key` (lower case) is written like one of FiveM's limiter settings, with or without a use here.
 pub fn is_limiter(key: &str) -> bool {
-    parts(key).is_some_and(|(n, _)| find(n).is_some() || UNUSED.iter().any(|(u, _)| *u == n))
+    parts(key).is_some()
 }
 
 fn find(name: &str) -> Option<&'static Limiter> {
@@ -120,6 +120,49 @@ pub fn rate(vars: &Convars, name: &str) -> Rate {
     Rate { rate: read("rate", l.default.rate), burst: read("burst", l.default.burst) }
 }
 
+/// Kinds of game event `block_net_game_event` turns away, under FiveM's names. Those from server scripts still work.
+const EVENTS: [&str; 7] = [
+    "WEAPON_DAMAGE_EVENT",
+    "EXPLOSION_EVENT",
+    "START_PROJECTILE_EVENT",
+    "FIRE_EVENT",
+    "NETWORK_PTFX_EVENT",
+    "NETWORK_PLAY_SOUND_EVENT",
+    "REQUEST_PICKUP_EVENT",
+];
+
+/// One of [`EVENTS`], by its place there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GameEventKind {
+    Damage,
+    Explosion,
+    Projectile,
+    Fire,
+    Ptfx,
+    Sound,
+    Pickup,
+}
+
+/// The kinds of game event players may not cause.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Blocked(u8);
+
+impl Blocked {
+    pub fn has(self, kind: GameEventKind) -> bool {
+        self.0 & (1 << kind as u8) != 0
+    }
+
+    /// `block_net_game_event <name>` (`on`) and `unblock_net_game_event <name>`. `Err`: SixM can't block it.
+    pub fn set(&mut self, name: &str, on: bool) -> Result<(), String> {
+        let Some(i) = EVENTS.iter().position(|e| e.eq_ignore_ascii_case(name)) else {
+            return Err(format!("SixM can't block {name:?}, only {}", EVENTS.join(", ")));
+        };
+        if on { self.0 |= 1 << i } else { self.0 &= !(1 << i) }
+        Ok(())
+    }
+}
+
 /// The limits the game server itself keeps, in every world.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Limits {
@@ -129,10 +172,11 @@ pub struct Limits {
     pub state_bag: Rate,
     pub state_bag_size: Rate,
     pub timeout_us: u64,
+    pub blocked: Blocked,
 }
 
 impl Limits {
-    pub fn of(vars: &Convars) -> Self {
+    pub fn of(vars: &Convars, blocked: Blocked) -> Self {
         Self {
             net_command: rate(vars, "netCommand"),
             net_event: rate(vars, "netEvent"),
@@ -140,12 +184,13 @@ impl Limits {
             state_bag: rate(vars, "stateBag"),
             state_bag_size: rate(vars, "stateBagSize"),
             timeout_us: vars.value(TIMEOUT).and_then(|v| v.trim().parse().ok()).unwrap_or(TIMEOUT_MS) * 1000,
+            blocked,
         }
     }
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self::of(&Convars::default())
+        Self::of(&Convars::default(), Blocked::default())
     }
 }

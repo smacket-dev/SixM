@@ -3,7 +3,7 @@
 
 use super::script_world::{run_with, setup_configured, setup_files};
 use super::*;
-use revived_server::console::Console;
+use revived_server::console::{Console, Source};
 use revived_server::scripting::Scripting;
 use sixm_lua::LuaRuntime;
 use std::collections::BTreeSet;
@@ -238,7 +238,7 @@ fn no_scope_event_is_missed_or_doubled_on_a_lossy_network() {
 }
 
 #[test]
-fn csharp_hears_scope_events() {
+fn csharp_hears_scope_events_and_reads_only_permitted_convars() {
     let Some((_, out)) = build::build(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."), "server/tests/session/scope_events", "sixm-dotnet-scope-events") else { return };
     let dll = std::fs::read(out.join("Scopes.net.dll")).unwrap();
     let manifest = "fx_version 'cerulean'\ngame 'gta6'\nserver_script 'Scopes.net.dll'\n";
@@ -251,4 +251,12 @@ fn csharp_hears_scope_events() {
     p.leave(1);
     p.run(12, |_| Some(0.0));
     p.expect(&[]);
+    // `add_convar_permission` holds for C# too.
+    p.console.run(Source::Console, "set db_url hunter2");
+    p.console.run(Source::Console, "cs-read db_url");
+    assert!(p.run(4, |_| None).iter().any(|l| l.ends_with("cs reads hunter2")));
+    p.console.run(Source::Console, "add_convar_permission other read db_url");
+    p.console.run(Source::Console, "cs-read DB_url");
+    let lines = p.run(4, |_| None);
+    assert!(lines.iter().any(|l| l.ends_with("cs reads nothing")), "{lines:?}");
 }

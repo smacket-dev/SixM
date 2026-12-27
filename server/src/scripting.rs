@@ -89,6 +89,8 @@ pub struct Scripting {
     ace_key: Option<(u64, Vec<(u8, String)>)>,
     /// SixM v0.4: the convars' revision the server was last given.
     convars_at: u64,
+    /// SixM: the blocked game events it was last given.
+    blocked_at: crate::limiters::Blocked,
     /// SixM: when the public pages were last written (info_pages.rs).
     pages_at: Option<u64>,
 }
@@ -137,7 +139,7 @@ impl Scripting {
         });
         // SixM v0.2 (protocol 7): hits, explosions and projectiles wait for the scripts' verdict (one pass).
         server.set_script_gate(true);
-        Self { changes: rx, unregistered_events: 0, malformed_events: 0, client_sig: Vec::new(), client_files: BTreeMap::new(), world: Default::default(), now_us: 0, deferrals: false, http: None, assets: None, audit: None, captures: Default::default(), ace_key: None, convars_at: 0, pages_at: None }
+        Self { changes: rx, unregistered_events: 0, malformed_events: 0, client_sig: Vec::new(), client_files: BTreeMap::new(), world: Default::default(), now_us: 0, deferrals: false, http: None, assets: None, audit: None, captures: Default::default(), ace_key: None, convars_at: 0, blocked_at: Default::default(), pages_at: None }
     }
 
     /// SixM v0.4: passes requests from `rx` to resources' `SetHttpHandler` handlers on every pump.
@@ -698,10 +700,14 @@ impl Scripting {
     /// SixM v0.4 (protocol 28): gives the server the convars players may read and its public details, when any changed.
     fn sync_convars(&mut self, console: &Console<LuaRuntime>, server: &mut Server) {
         let vars = &console.convars;
+        let limits = (vars.revision() != self.convars_at || console.blocked_events != self.blocked_at).then(|| crate::limiters::Limits::of(vars, console.blocked_events));
+        if let Some(limits) = limits {
+            self.blocked_at = console.blocked_events;
+            server.set_limits(limits);
+        }
         if vars.revision() != self.convars_at {
             self.convars_at = vars.revision();
             server.set_client_convars(vars.replicated().map(|c| (c.name.as_str(), c.value.as_str())), self.now_us);
-            server.set_limits(crate::limiters::Limits::of(vars));
             server.set_info_vars(vars.server_info().map(|c| (c.name.clone(), c.value.clone())).collect());
         }
     }

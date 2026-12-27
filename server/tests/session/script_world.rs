@@ -134,6 +134,7 @@ pub(super) fn setup_files(name: &str, files: &[(&str, &[u8])], config: Config) -
     let res = dir.join("resources/garage");
     std::fs::create_dir_all(&res).unwrap();
     for (file, body) in files {
+        std::fs::create_dir_all(res.join(file).parent().unwrap()).unwrap();
         std::fs::write(res.join(file), body).unwrap();
     }
     let root = dir.join("resources");

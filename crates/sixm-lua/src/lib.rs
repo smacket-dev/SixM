@@ -1154,6 +1154,10 @@ impl Runtime for LuaRuntime {
         Some(PreparedRestartSources::new(resource, self.engine.running_sources(&resource.name)?))
     }
 
+    fn permit_convar(&mut self, resource: &str, name: &str) {
+        self.engine.permit_convar(resource, name);
+    }
+
     fn convar(&mut self, name: &str, value: &str) {
         // SixM v0.4: scripts read the database's name in it, but not its address and password.
         let shown = db::for_scripts(name, value);

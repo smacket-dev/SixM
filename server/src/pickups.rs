@@ -206,6 +206,9 @@ impl Server {
             })
             .map(|(id, _)| *id)
             .collect();
+        if self.limits.blocked.has(crate::limiters::GameEventKind::Pickup) {
+            return; // before anything is claimed
+        }
         let mut claims = 0;
         for pickup in near {
             if claims == CLAIMS_PER_STATE {

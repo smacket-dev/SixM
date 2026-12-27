@@ -55,6 +55,9 @@ fn remote_access(sets: Option<&str>) -> Option<&'static str> {
 
 /// SixM: why a script may not run this command: it could lift its own limits.
 fn operator_only(word: &str, sets: Option<&str>) -> Option<&'static str> {
+    if word == "add_convar_permission" {
+        return Some("Error: only the operator can give convars to resources (server.cfg or the console)");
+    }
     if word == "resource_limit" {
         return Some("Error: only the operator can change resource limits (server.cfg or the console)");
     }
@@ -102,7 +105,6 @@ const SETTINGS: &[(&str, Option<&str>)] = &[
     ("voice_internal", Some(VOICE_NOTE)),
     ("voice_external_host", Some(VOICE_NOTE)),
     ("voice_external_connect", Some(VOICE_NOTE)),
-    ("add_convar_permission", Some(NOT_YET)),
     ("add_filesystem_permission", Some(NOT_YET)),
     ("add_unsafe_child_process_permission", Some(NOT_YET)),
     ("add_unsafe_worker_permission", Some(NOT_YET)),
@@ -114,12 +116,18 @@ const SETTINGS: &[(&str, Option<&str>)] = &[
     ("sv_authmintrust", Some(NOT_YET)),
     ("sv_devmode", Some(NOT_YET)),
     ("sv_endpoints", Some(NOT_YET)),
-    ("sv_filterrequestcontrol", Some(NOT_YET)),
+    ("sv_filterrequestcontrol", Some(CONTROL_NOTE)),
+    ("sv_filterrequestcontrolsettletimer", Some(CONTROL_NOTE)),
+    ("sv_clientconnectedtimeoutmilliseconds", None),
+    ("sv_clientconnectingtimeoutmilliseconds", Some("deferral_timeout in sixm-server.toml says how long a join may take")),
+    ("sv_pingintervalmilliseconds", Some("SixM's games always report often enough to be missed quickly")),
+    ("sv_resourcefiledownloadtimeout", Some("a download goes on for as long as data comes, and picks up where it stopped")),
     ("sv_proxyipranges", Some(NOT_YET)),
     ("sv_requestparanoia", None),
     ("sv_synctickrate", Some(NOT_YET)),
 ];
 const VOICE_NOTE: &str = "SixM's server always carries voice itself";
+const CONTROL_NOTE: &str = "no player's game can ask for another's entity in SixM, which is FiveM's strictest setting (4)";
 const NOT_YET: &str = "SixM has nothing like it yet";
 const PORT_NOTE: &str = "SixM listens on the port in sixm-server.toml, or --port";
 const MODS_NOTE: &str = "mods_default and mods_allow in sixm-server.toml say which client mods may join";
@@ -152,10 +160,10 @@ pub fn is_setting(word: &str) -> bool {
 const RESOURCES_OFF: &str = "Error: resources are off; set resources = \"FOLDER\" in sixm-server.toml";
 /// Never run for a player.
 const CONSOLE_ONLY: &[&str] =
-    &["exec", "quit", "resource_limit", "saved_entities", "add_ace", "remove_ace", "add_principal", "remove_principal", "test_ace", "list_aces", "list_principals"];
+    &["exec", "quit", "resource_limit", "add_convar_permission", "saved_entities", "add_ace", "remove_ace", "add_principal", "remove_principal", "test_ace", "list_aces", "list_principals"];
 /// What a player's role is and may do ([`Perms::command`]). Players only: the console has the ACE commands.
 const ROLES: &[&str] = &["role", "perms"];
-const OTHER: &[&str] = &["cmdlist", "resmon"];
+const OTHER: &[&str] = &["cmdlist", "resmon", "block_net_game_event", "unblock_net_game_event"];
 /// SixM v0.5: player management (docs/sixm/admin.md). Players need `command.<name>` like any command.
 /// SixM v0.6: `screenshot` (docs/sixm/screenshots.md).
 const ADMIN: &[&str] = &["status", "clientkick", "kick", "ban", "unban", "banlist", "allowlist", "screenshot"];
@@ -380,6 +388,8 @@ pub struct Console<R: Runtime> {
     pub screenshots: Vec<crate::captures::ShotRequest>,
     /// SixM: `saved_entities` (`None`) and `saved_entities clear <resource>`, for the script host to carry out.
     pub saved_entities: Vec<Option<String>>,
+    /// SixM: `block_net_game_event`.
+    pub blocked_events: crate::limiters::Blocked,
 }
 
 impl<R: Runtime> Console<R> {
@@ -398,6 +408,7 @@ impl<R: Runtime> Console<R> {
             updates: Vec::new(),
             screenshots: Vec::new(),
             saved_entities: Vec::new(),
+            blocked_events: Default::default(),
         }
     }
 
@@ -526,7 +537,7 @@ impl<R: Runtime> Console<R> {
     pub fn sets_bare(&self, words: &[String]) -> bool {
         let [first, _, ..] = words else { return false };
         let word = first.to_ascii_lowercase();
-        !is_command(&word) && self.script_command(&word).is_none() && (self.convars.get(&word).is_some() || setting(&word).is_some())
+        !is_command(&word) && self.script_command(&word).is_none() && (self.convars.get(&word).is_some() || is_setting(&word))
     }
 
     /// A line as logs and the audit show it: without what is, or may be, a convar's value.
@@ -656,6 +667,31 @@ impl<R: Runtime> Console<R> {
                     Vec::new()
                 }
                 _ => vec!["Error: usage: saved_entities [clear <resource>]".into()],
+            },
+            // SixM: FiveM's `add_convar_permission <resource> read <convar>`.
+            "add_convar_permission" => match args {
+                [resource, access, name] if access.eq_ignore_ascii_case("read") && !resource.is_empty() && crate::convar::valid_name(name) => {
+                    let Some(m) = &mut self.resources else { return vec![RESOURCES_OFF.into()] };
+                    let known = m.discovery().resources.iter().any(|r| r.name == *resource);
+                    m.runtime_mut().permit_convar(resource, name);
+                    let mut out = Vec::new();
+                    if !known {
+                        out.push(format!("Warning: there is no resource {resource}, so this lets nobody read {name}"));
+                    }
+                    if self.convars.get(name).is_some_and(|c| c.kind != Kind::Server && !withheld(c.kind, name)) {
+                        out.push(format!("Warning: {name} is public (setr or sets): players and their scripts still get it"));
+                    }
+                    out
+                }
+                _ => vec!["Error: usage: add_convar_permission <resource> read <convar>".into()],
+            },
+            // SixM: FiveM's commands for game events that players may not cause (limiters.rs).
+            "block_net_game_event" | "unblock_net_game_event" => match args {
+                [name] => match self.blocked_events.set(name, word.starts_with("block")) {
+                    Ok(()) => Vec::new(),
+                    Err(e) => vec![format!("Error: {e}")],
+                },
+                _ => vec![format!("Error: usage: {word} <event>, such as FIRE_EVENT")],
             },
             // SixM: per-resource time and memory (docs/sixm/resource-limits.md).
             "resmon" | "resource_limit" => {
@@ -1328,7 +1364,7 @@ set tag "a # b" # kept
     #[test]
     fn settings_without_a_use_say_so_with_set_too() {
         let mut c = console(&[], &[]);
-        for line in ["setr sv_stateBagStrictMode true", "set onesync on", "sv_requestParanoia 3", "voice_internal"] {
+        for line in ["setr sv_stateBagStrictMode true", "set onesync on", "sv_filterRequestControl 4", "voice_internal", "set rateLimiter_netEventFlood_rate 5", "rateLimiter_made_up_rate 5"] {
             assert!(c.run(Source::Console, line).iter().any(|l| l.starts_with("Note: ")), "{line}");
         }
         assert_eq!(c.convars.value("onesync"), Some("on"), "scripts can still read it");
