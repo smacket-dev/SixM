@@ -133,7 +133,7 @@ jobs:
           python guide.py powershell NetFirewallRule > fw.ps1; python guide.py powershell ScheduledTask > task.ps1
           powershell -NoProfile -Command '$ErrorActionPreference = "Stop"; Set-NetFirewallProfile -All -Enabled True; ./fw.ps1; ./task.ps1' | tail -8
           sleep 8
-          here=$(python -c 'from importlib import import_module; print(import_module("Test-ReleaseHosting").own_address())')
+          here=$(python -c 'from importlib import import_module; print(import_module("Test-ReleaseHosting").own_address())' | tr -d '\r')
           ./bot/revived-bot.exe --server $here:7777 --name task --password 'first night 7' --seconds 5 | grep 'joined as'
           powershell -NoProfile -Command '$p = Get-CimInstance Win32_Process -Filter "Name=\"sixm-server.exe\""; "processes " + $p.Count; ($p | Invoke-CimMethod -MethodName GetOwner).User; Stop-ScheduledTask "SixM server"; Start-Sleep 5; $left = @(Get-Process sixm-server -ErrorAction SilentlyContinue).Count; "left after the stop: $left"; Disable-ScheduledTask "SixM server" | Out-Null; if ($left) { exit 1 }'
       - name: The archive's server on a system with nothing installed
@@ -154,8 +154,8 @@ jobs:
         id: find
         run: |
           mkdir me
-          echo "SERVER_PORT=$(python test/udp_meet.py find --port 7777 --tries 20 --out me/server.txt)" | tee -a "$GITHUB_ENV"
-          echo "BOT_PORT=$(python test/udp_meet.py find --port 7001 --tries 20 --out me/bot.txt)" | tee -a "$GITHUB_ENV"
+          echo "SERVER_PORT=$(python test/udp_meet.py find --port 7777 --tries 20 --out me/server.txt | tr -d '\r')" | tee -a "$GITHUB_ENV"
+          echo "BOT_PORT=$(python test/udp_meet.py find --port 7001 --tries 20 --out me/bot.txt | tr -d '\r')" | tee -a "$GITHUB_ENV"
           test -s me/server.txt; test -s me/bot.txt
       - uses: actions/upload-artifact@v4
         with: {name: "ports-${{ runner.os }}", path: me, retention-days: 1}
