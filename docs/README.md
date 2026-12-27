@@ -28,6 +28,7 @@
 - [Stock resources](sixm/stock-resources.md)
 - [Street race](sixm/race.md): a whole multiplayer race made of scripts, with your own routes
 - [Browser UI](sixm/nui.md)
+- [Files for server scripts](sixm/files.md) and [Node.js modules and packages](sixm/nodejs.md)
 - [Files and asset streaming](sixm/assets.md) and the [asset policy](sixm/assets-policy.md)
 - [Add-on vehicles, maps and clothing](sixm/addons.md)
 - [Clothing from scripts](sixm/clothing.md)

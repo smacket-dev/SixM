@@ -91,7 +91,8 @@ It runs in a sandbox of its own that is gone afterwards:
 | `server_only` | Any value but `'no'` and `'false'` keeps everything of the resource on the server: players get neither its files nor its name. |
 | `permission(s)` | ACE objects its scripts need, such as `command.ensure`. They are never given by the manifest: the console warns at the start about each one that `resource.<name>` doesn't hold, with the line that [grants it](permissions.md#resources). |
 | `convar_category` | FiveM's settings page data. Checked and kept as metadata; SixM has no page for it. |
-| `escrow_ignore`, `node_version`, `clr_disable_task_scheduler`, `resource_manifest_version` | Accepted, sometimes with a warning, and without effect: nothing in SixM depends on them. |
+| `node_version` | Accepted with a warning: SixM has one JavaScript engine, with [its own versions of Node.js's modules](nodejs.md). |
+| `escrow_ignore`, `clr_disable_task_scheduler`, `resource_manifest_version` | Accepted, sometimes with a warning, and without effect: nothing in SixM depends on them. |
 | `lua54` | Warning only. It is deprecated in FiveM, and all Lua is 5.4. |
 | `use_experimental_fxv2_oal` | Accepted; there is nothing to switch. |
 | Any other key | Custom metadata, as in FiveM: `pizza_topping 'pineapple'`. A table argument is stored as JSON under `<key>_extra`. |

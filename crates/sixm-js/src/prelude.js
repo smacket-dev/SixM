@@ -20,6 +20,8 @@
     };
     const line = (args) => args.map(show).join(' ');
     const report = (e) => N.log(`unhandled error: ${show(e)}`, true);
+    // What this gives back, for `require` (node/loader.js).
+    const shared = { report };
     const needFn = (fn, what) => {
         if (typeof fn !== 'function') throw new TypeError(`${what} needs a function`);
     };
@@ -286,9 +288,7 @@
         // Results come as the runtime's own events, for this resource only.
         const httpCallbacks = new Map();
         let httpListening = false;
-        g.PerformHttpRequest = (url, cb, method, data, headers, options) => {
-            if (cb != null && typeof cb !== 'function') throw new TypeError('PerformHttpRequest: the callback must be a function');
-            options = options && typeof options === 'object' ? options : {};
+        const httpRequest = (request, cb) => {
             if (!httpListening) {
                 httpListening = true;
                 N.on('__sixm_internal:httpResponse', (id, status, body, rheaders, err) => {
@@ -297,16 +297,22 @@
                     if (f) f(status, body, rheaders, err);
                 });
             }
-            const id = unwrap(N.native('SixM.HttpRequest', {
+            const id = unwrap(N.native('SixM.HttpRequest', request));
+            httpCallbacks.set(id, cb);
+            return id;
+        };
+        shared.http = httpRequest;
+        g.PerformHttpRequest = (url, cb, method, data, headers, options) => {
+            if (cb != null && typeof cb !== 'function') throw new TypeError('PerformHttpRequest: the callback must be a function');
+            options = options && typeof options === 'object' ? options : {};
+            return httpRequest({
                 url: String(url),
                 method: method != null ? String(method) : 'GET',
                 data: data != null ? (typeof data === 'string' ? data : JSON.stringify(data)) : null,
                 headers: headers && typeof headers === 'object' ? headers : null,
                 followLocation: options.followLocation !== false,
                 timeout: options.timeout != null ? Number(options.timeout) : null,
-            }));
-            httpCallbacks.set(id, cb || null);
-            return id;
+            }, cb || null);
         };
         // SixM: `const [status, body, headers, err] = await PerformHttpRequestAwait(url, ...)`.
         g.PerformHttpRequestAwait = (url, method, data, headers, options) =>
@@ -378,4 +384,5 @@
             return on(nuiPrefix + String(name), fn);
         };
     }
+    return shared;
 })

@@ -419,9 +419,9 @@ fn memory_limit_is_per_resource() {
 }
 
 #[test]
-fn the_sandbox_has_no_modules_files_or_processes() {
+fn the_sandbox_has_no_engine_modules_or_browser_functions() {
     let probe = r#"
-        console.log(typeof require, typeof process, typeof std, typeof os, typeof Deno, typeof fetch, typeof XMLHttpRequest);
+        console.log(typeof std, typeof os, typeof Deno, typeof fetch, typeof XMLHttpRequest);
         console.log(typeof eval('1 + 1'), JSON.stringify({ a: [1, 'b'] }), typeof Promise, typeof Proxy);
         import('fs').then(() => console.log('imported!'), (e) => console.log('import refused'));
     "#;
@@ -431,7 +431,7 @@ fn the_sandbox_has_no_modules_files_or_processes() {
     assert_eq!(
         log(&mut m),
         [
-            "probe: undefined undefined undefined undefined undefined undefined undefined",
+            "probe: undefined undefined undefined undefined undefined",
             "probe: number {\"a\":[1,\"b\"]} function function",
             "probe: import refused",
         ]
