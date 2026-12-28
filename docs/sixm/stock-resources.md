@@ -240,8 +240,9 @@ player. As every event from a game, they reach the server scripts that call `Reg
 
 ## playernames
 
-Draws names over the other players within 60 m, and turns SixM's own name tags off while it runs. Without it players see
-SixM's tags. It is a small script to copy and change.
+Shows names over the other players within 60 m of the camera, and a loudspeaker while they talk. Nobody's name shows through a
+wall, if the game can tell. It turns SixM's own name tags off while it runs. Without it players see SixM's tags. It is a small
+script to copy and change, made with [gamer tags](scripting.md#gamer-tags).
 
 | Setting or export | What it does |
 | --- | --- |

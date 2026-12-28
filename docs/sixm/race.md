@@ -39,7 +39,8 @@ The older `resources/race` and `resources/race-lua` are headless checkpoint samp
 1. Go to a race's marker (a flag on the map) and press E, or type `/race` or `/race hamlet-sprint` anywhere.
 2. The race starts when the time is up, or 3 seconds after the grid is full. Everyone is put in a car on the grid, and the
    cars are held until GO.
-3. Drive through the checkpoints in order. The next one is on the map and in the world.
+3. Drive through the checkpoints in order. The next one is on the map and in the world, with an arrow to the one
+   after it. The last has a flag.
 4. When everyone has finished, or 60 seconds after the first, the results show for 10 seconds. Then everyone is back
    where they were when the race began.
 
@@ -165,7 +166,7 @@ with the JavaScript one.
 
 1. `/race hamlet-sprint`. After 30 seconds you sit in a car on the road, on the ground, facing down the street, and it doesn't move.
 2. The countdown runs, and the car is let go at GO.
-3. Each checkpoint is on the road and can be driven through. Note any that isn't, and record the route again if needed.
+3. Each checkpoint is on the road and can be driven through, its arrow points the way, and the last has a flag. Note any that isn't, and record the route again if needed.
 4. The clock, lap, position and lap times on the screen follow the race, and the results show at the end.
 5. You are back where you stood when the race began, on foot and able to move.
 6. Race again: F5 brings you back to the last checkpoint. Die once, and burn the car once. Each time the race goes on.

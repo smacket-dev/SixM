@@ -3,6 +3,13 @@
 ## Unreleased
 
 - **Protocol 37.** Players, server and bots need the same version.
+- **New:** voice effects (docs/sixm/voice.md#voice-effects). Client scripts send players' voices through submixes with FiveM's radio
+  effect and a volume for each ear. `resources/radio-example` is a radio and a phone. Not verified in game.
+- **New:** checkpoints and gamer tags for client scripts, with FiveM's functions (docs/sixm/scripting.md#checkpoints). SixM draws
+  them. No protocol change. Not verified in game.
+- **Changed:** the street race's checkpoints have an arrow to the next one and a flag at the finish. `playernames` shows who is talking,
+  and no names through walls.
+- **Fixed:** the outline of a marker the player stands in no longer vanishes.
 - **New:** the server keeps player records (docs/sixm/player-records.md): first and last visit, time played, names used, and a history
   of notes, warnings, kicks and bans with who did it and why. Search them, add notes, warn, ban and undo in the dashboard's
   new History page, the admin menu's Records page, the console and scripts. They hold no IP addresses, are deleted a year after the

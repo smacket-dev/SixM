@@ -430,6 +430,78 @@ What differs from FiveM, and why:
   routines differ (area blips also need the area blip routine), each refused native logs once, and a
   stopped resource's blips are taken off the map.
 
+## Checkpoints
+
+FiveM's [checkpoint functions](https://docs.fivem.net/docs/game-references/checkpoints/), in Lua and JavaScript
+([`checkpoint.rs`](../../crates/sixm-lua-client/src/game/checkpoint.rs)). Unlike a marker, a checkpoint stays until you delete it:
+
+```lua
+local next = vector3(120.0, 300.0, 30.0)
+local cp = CreateCheckpoint(0, 100.0, 200.0, 29.0, next.x, next.y, next.z, 12.0, 255, 134, 88, 200, 0)
+SetCheckpointCylinderHeight(cp, 4.0, 4.0, 6.0)
+DeleteCheckpoint(cp)
+```
+
+| Function | What it does |
+|---|---|
+| `CreateCheckpoint(type, x, y, z, nextX, nextY, nextZ, diameter, r, g, b, a, reserved)` | Makes one that points at the next. Returns its number, or 0 past the limit |
+| `DeleteCheckpoint` | Takes it away |
+| `SetCheckpointCylinderHeight(cp, near, far, radius)` | How high the cylinder is while the player is within `radius` of its middle, and otherwise. 5 m until set |
+| `SetCheckpointRgba`, `SetCheckpointIconRgba` (`SetCheckpointRgba2`) | The colour of the cylinder or ring, and of the icon |
+| `SetCheckpointIconHeight` (`SetCheckpointScale`), `SetCheckpointIconScale` | How high the icon is (1.0 is 2 m) and how large |
+
+| Types | Look |
+|---|---|
+| 0 to 4, 6 to 10, 22 to 36 | A cylinder with one, two or three arrows, the lap sign or the finish flag, in that order |
+| 5, 11 | A cylinder with a wrench |
+| 12 to 16 | A ring in the air with the same five |
+| 17 to 21 | The same five alone |
+| 37 to 40, 42 | A ring with a plane: level, rolled left, rolled right, upside down. 42 is a plain ring |
+| 44 to 46 | A cylinder with a number: `reserved` 0 to 99. From 100 on, the tens pick a sign beside the last digit, as in FiveM's list |
+| Others | A plain cylinder |
+
+GTA VI names no checkpoint function, so SixM draws them in its overlay, as lines and flat shapes. They show through
+walls. A resource may have 128, all together 512. Each frame the nearest 64 within 1,000 m are drawn. They go when the
+resource stops. Entering one is up to your script: compare distances.
+
+## Gamer tags
+
+Names, health bars and icons over people's heads, with FiveM's
+[gamer tag functions](https://docs.fivem.net/docs/game-references/gamer-tags/), in Lua and JavaScript
+([`gamertag.rs`](../../crates/sixm-lua-client/src/game/gamertag.rs)):
+
+```lua
+local tag = CreateFakeMpGamerTag(ped, 'Shopkeeper', false, false, '', 0)
+SetMpGamerTagVisibility(tag, 2, true) -- the health bar
+SetMpGamerTagAlpha(tag, 2, 255)       -- which starts invisible, as in FiveM
+SetMpGamerTagColour(tag, 0, 18)       -- the name in a HUD colour
+RemoveMpGamerTag(tag)
+```
+
+| Function | What it does |
+|---|---|
+| `CreateFakeMpGamerTag(ped, name, false, false, crew, rank)` (`CreateMpGamerTag`) | A tag over any ped, with its name showing. Returns its number, or -1 |
+| `CreateMpGamerTagWithCrewColor(player, name, false, false, crew, rank, r, g, b)` and its three older names | A player's tag, with nothing showing yet. Its number is the player's |
+| `RemoveMpGamerTag`, `IsMpGamerTagActive`, `IsMpGamerTagFree` | Takes it away, and whether there is one |
+| `SetMpGamerTagName`, `SetMpGamerTagBigText` (`...Chatting`) | The texts |
+| `SetMpGamerTagVisibility`, `...VisibilityAll`, `...Alpha`, `...Colour` | Of one part or all. Colours are [HUD colours](https://docs.fivem.net/docs/game-references/hud-colors/) |
+| `SixM.SetMpGamerTagRgb(tag, part, r, g, b)` | SixM's own: any colour |
+| `SetMpGamerTagHealthBarColour`, `...DisablePlayerHealthSync`, `...OverridePlayerHealth`, `...UseVehicleHealth` | The health bar: its colour, and what it shows |
+| `SetMpGamerTagWantedLevel`, `SetMpGamerTagMpBagLargeCount` | The numbers beside the star and the bag |
+| `SetMpGamerTagsVisibleDistance(metres)` | How far from the camera tags show, for all of them. 100 until set |
+| `IsMpGamerTagMovieActive`, `IsUpdatingMpGamerTagNameAndCrewDetails`, `SetMpGamerTagsUseVehicleBehavior` | Always true, always false, no effect |
+
+Parts are FiveM's numbers: 0 name, 1 crew, 2 health with armour above it, 3 big text, 4 talking, 5 in a menu, 6 passive, 7 wanted
+level, 8 driver, 9 co-driver, 10 tagged, 11 the name again, 12, 18 and 21 arrows, 13 package, 14 following, 15 rank, 16 typing,
+17 bag, 19 CEO, 20 biker and 22 to 27 the club's roles as letters, 28 transmitter, 29 bomb.
+
+- **SixM draws them** in its overlay, with icons of its own. An alpha below 40 hides a part, any other shows it solid.
+- **Behind walls** a tag is hidden when the player's character can't see that ped. SixM asks the game a few times a second.
+  This isn't checked in game yet. Where the game has no such function, the log says so and tags show through walls.
+- **Limits:** 256 a resource, 1,024 in all. They go when the resource stops, and a player's tag also when they leave.
+- SixM's own name tags still show too, until a script calls `SixM.ShowNameTags(false)`.
+  The stock [`playernames`](stock-resources.md#playernames) does, and is a short example of tags.
+
 ## Text input and language
 
 Client scripts ask the player for text with FiveM's natives, in Lua and JavaScript
