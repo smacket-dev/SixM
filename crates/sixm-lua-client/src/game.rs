@@ -45,7 +45,7 @@ pub fn hash_key(s: &[u8]) -> i32 {
 }
 
 /// An entity argument: an integer or an integral float. Anything else is no entity (0).
-fn entity(v: &Value) -> Entity {
+pub(crate) fn entity(v: &Value) -> Entity {
     match v {
         Value::Integer(i) => *i,
         Value::Number(n) if n.fract() == 0.0 && n.abs() < 9.0e15 => *n as i64,
@@ -114,14 +114,14 @@ fn look_up(side: &ClientSide, e: Entity) -> Option<EntityInfo> {
 }
 
 /// What a resource's natives share: the runtime side and the lines already logged.
-struct Ctx {
+pub(crate) struct Ctx {
     side: std::rc::Weak<ClientSide>,
     res: ResHandle,
     said: RefCell<BTreeSet<String>>,
 }
 
 impl Ctx {
-    fn get(&self) -> mlua::Result<Rc<ClientSide>> {
+    pub(crate) fn get(&self) -> mlua::Result<Rc<ClientSide>> {
         self.res.check()?;
         self.side.upgrade().ok_or_else(|| lua_err("the script runtime has shut down"))
     }
@@ -139,7 +139,7 @@ impl Ctx {
     }
 
     /// Runs `f` on the host; a refusal is noted and gives `None`.
-    fn host<T>(&self, native: &str, f: impl FnOnce(&mut dyn GameHost) -> HostResult<T>) -> mlua::Result<Option<T>> {
+    pub(crate) fn host<T>(&self, native: &str, f: impl FnOnce(&mut dyn GameHost) -> HostResult<T>) -> mlua::Result<Option<T>> {
         let side = self.get()?;
         let r = f(&mut **side.host.borrow_mut());
         Ok(match r {
@@ -182,6 +182,7 @@ impl Ctx {
 /// Adds the game control natives to `n` for one resource.
 pub(crate) fn natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Table) -> mlua::Result<()> {
     let cx = Rc::new(Ctx { side: Rc::downgrade(side), res: res.clone(), said: RefCell::default() });
+    crate::cars::natives(&cx, lua, n)?; // SixM v0.2 (protocol 38)
 
     n.set("hash", lua.create_function(|_, s: mlua::LuaString| Ok(i64::from(hash_key(&s.as_bytes()))))?)?;
 

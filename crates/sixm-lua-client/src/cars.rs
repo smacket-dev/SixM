@@ -7,10 +7,15 @@
 //! rest goes with `VehicleStatus` and `VehicleLook`.
 
 use revived_net::proto::car::kind::{CONDITION, DENTS, PARTS, PLATE};
-use revived_net::proto::car::{CarRef, Change, Dents, Edit, Sheet};
+use revived_net::proto::car::{CarRef, Change, Dents, Edit, Sheet, FUEL_UNKNOWN, FULL};
 use revived_net::proto::{Event, NetId};
+use sixm_lua_core::cars::{capacity, edits, table, to_text};
+use sixm_lua_core::mlua::{self, Lua, Table, Value};
 
-use crate::host::{Entity, GameHost};
+use crate::entities::NetEntities;
+use crate::game::{entity, Ctx};
+use crate::host::{edit_feature, Entity, GameHost, HostError, LOCAL_PED};
+use crate::ClientSide;
 
 /// How long the game may take to do each, before what it has counts whatever it is.
 const SETTLE_MS: [u64; 4] = [1_500, 10_000, 3_000, 3_000];
@@ -170,14 +175,109 @@ impl OwnCar {
     }
 }
 
-/// The parts of a car after a script fitted option `index` (from 0; below 0: none) of the slot with these options.
-pub(crate) fn fitted(parts: &[u32], options: &[u32], index: i64) -> Option<Vec<u32>> {
-    let new = match usize::try_from(index) {
-        Ok(i) => Some(*options.get(i)?),
-        Err(_) => None,
-    };
-    let mut out: Vec<u32> = parts.iter().copied().filter(|p| !options.contains(p)).chain(new).collect();
-    out.sort_unstable();
-    out.dedup();
-    revived_net::proto::car::valid_parts(&out).then_some(out)
+/// How fast this player's car burns fuel (`SetFuelConsumptionState`, `SetFuelConsumptionRateMultiplier`): the game burns
+/// it, and what it took is taken again or given back.
+pub(crate) struct Burn {
+    pub(crate) on: bool,
+    pub(crate) rate: f64,
+    /// The car, what it should have in thousandths of its tank, and what the game last had.
+    at: Option<(Entity, f64, u16)>,
+    next_ms: u64,
+}
+
+impl Default for Burn {
+    fn default() -> Self {
+        Burn { on: true, rate: 1.0, at: None, next_ms: 0 }
+    }
+}
+
+const BURN_EVERY_MS: u64 = 500;
+/// A change to the tank for the game: this many thousandths.
+const BURN_STEP: f64 = 3.0;
+
+impl Burn {
+    fn tick(&mut self, host: &mut dyn GameHost, net: &NetEntities, now: u64) {
+        let rate = if self.on { self.rate } else { 0.0 };
+        if rate == 1.0 {
+            self.at = None;
+            return;
+        }
+        if now < self.next_ms {
+            return;
+        }
+        self.next_ms = now + BURN_EVERY_MS;
+        // Another owner's game burns its fuel.
+        let car = host.entity(LOCAL_PED).map(|p| p.vehicle).filter(|v| *v != 0 && !net.is_others(*v));
+        let level = car.and_then(|v| Some((v, host.car(v).ok()??.condition?.fuel))).filter(|(_, f)| *f != FUEL_UNKNOWN);
+        let Some((car, has)) = level else {
+            self.at = None;
+            return;
+        };
+        let Some((_, want, last)) = self.at.as_mut().filter(|a| a.0 == car) else {
+            self.at = Some((car, has.into(), has));
+            return;
+        };
+        let used = f64::from(*last) - f64::from(has);
+        // Filled up: that counts as it is.
+        *want = (*want - if used > 0.0 { used * rate } else { used }).clamp(0.0, f64::from(FULL));
+        *last = has;
+        let to = want.round() as u16;
+        if ((*want - f64::from(has)).abs() >= BURN_STEP || to == 0 && has != 0) && host.edit_car(car, &Edit::Change(Change::Fuel(to))).is_ok() {
+            *last = to;
+        }
+    }
+}
+
+pub(crate) fn tick(side: &ClientSide, now: u64) {
+    side.burn.borrow_mut().tick(&mut **side.host.borrow_mut(), &side.net.borrow(), now);
+}
+
+/// What `cars.lua` and `client.lua` need.
+pub(crate) fn natives(cx: &std::rc::Rc<Ctx>, lua: &Lua, n: &Table) -> mlua::Result<()> {
+    let c = cx.clone();
+    n.set("car", lua.create_function(move |lua, (native, e): (String, Value)| {
+        c.host(&native, |h| h.car(entity(&e)))?.flatten().map(|s| table(lua, &s)).transpose()
+    })?)?;
+    let c = cx.clone();
+    n.set("car_dents", lua.create_function(move |_, e: Value| {
+        let s = c.host("SixM.GetVehicleProperties", |h| h.car(entity(&e)))?.flatten();
+        Ok(s.and_then(|s| s.dents).map(|d| to_text(&d)))
+    })?)?;
+    let c = cx.clone();
+    n.set("car_edit", lua.create_function(move |_, (native, e, what, a, b): (String, Value, String, Value, Value)| {
+        let e = entity(&e);
+        let now = c.get()?.host.borrow().car(e).ok().flatten().unwrap_or_default();
+        for edit in edits(&native, &what, &a, &b, &now)? {
+            c.host(&native, |h| {
+                h.feature(edit_feature(&edit)).map_err(HostError::Unsupported)?;
+                h.edit_car(e, &edit)
+            })?;
+        }
+        Ok(())
+    })?)?;
+    // The slots a car takes parts in; nil while the game hasn't read them.
+    let c = cx.clone();
+    n.set("car_slots", lua.create_function(move |lua, (native, e): (String, Value)| {
+        let Some(slots) = c.host(&native, |h| h.part_slots(entity(&e)))?.flatten() else { return Ok(Value::Nil) };
+        let all = slots.into_iter().map(|s| {
+            let t = lua.create_table()?;
+            t.set("slot", s.slot)?;
+            t.set("options", s.options)?;
+            Ok(t)
+        });
+        Ok(Value::Table(lua.create_sequence_from(all.collect::<mlua::Result<Vec<_>>>()?)?))
+    })?)?;
+    let c = cx.clone();
+    n.set("car_capacity", lua.create_function(move |_, (native, e): (String, Value)| {
+        Ok(c.host(&native, |h| h.car(entity(&e)))?.flatten().map_or(0.0, |s| capacity(&s)))
+    })?)?;
+    let c = cx.clone();
+    n.set("burn", lua.create_function(move |_, (on, rate): (Option<bool>, Option<f64>)| {
+        let side = c.get()?;
+        let mut b = side.burn.borrow_mut();
+        b.on = on.unwrap_or(b.on);
+        b.rate = rate.filter(|r| r.is_finite()).unwrap_or(b.rate).clamp(0.0, 1000.0);
+        Ok((b.on, b.rate))
+    })?)?;
+    Ok(())
 }

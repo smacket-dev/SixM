@@ -452,6 +452,7 @@ impl Server {
         if let Some(class) = e.class {
             let _ = w.net.set_vehicle(0, net, 0, netid::VehicleInfo { class, ext: Default::default(), engine: NetId::NONE });
         }
+        w.net.bring_car(net, e.sheet);
         for (key, s) in e.state {
             if w.apply_state(BagId::Entity(net), &key, Some(s.value), s.replicated, None, 0).is_ok() {
                 w.state.keep_writer(BagId::Entity(net), &key, s.by_client);

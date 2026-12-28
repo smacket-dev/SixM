@@ -40,7 +40,7 @@ pub use sixm_lua_core::{FileSource, Limits, LogLine, ResourceStats, RuntimeUsage
 /// The server, among the peers whose functions scripts here may hold ([`Engine::net_args`]).
 const SERVER_PEER: u8 = 0;
 
-const CLIENT_PRELUDE: &str = include_str!("client.lua");
+const CLIENT_PRELUDE: &str = concat!(include_str!("client.lua"), "\n", include_str!("../../sixm-lua-core/src/cars.lua"));
 
 pub mod warning; // SixM v0.6: moderators' warnings
 pub mod captures; // SixM v0.6: screenshots and crash reports
@@ -143,6 +143,7 @@ pub(crate) struct ClientSide {
     pickups: RefCell<game::pickup::Props>,
     /// SixM v0.2: network entities and their copies in this game (entities.rs).
     net: RefCell<entities::NetEntities>,
+    burn: RefCell<cars::Burn>,
     /// SixM v0.2: the server's health and weapons for the local player (fighter.rs).
     fighter: RefCell<fighter::Fighter>,
     /// SixM v0.4 (protocol 31): what the server's scripts have this game do (orders.rs).
@@ -427,6 +428,7 @@ impl ClientScripts {
             anims: RefCell::default(),
             pickups: RefCell::default(),
             net: RefCell::default(),
+            burn: RefCell::default(),
             fighter: RefCell::default(),
             orders: RefCell::default(),
             clothes: RefCell::default(),
@@ -794,6 +796,7 @@ impl ClientScripts {
                 self.latent_reset();
                 self.functions_reset();
                 entities::reset(&self.side);
+                *self.side.burn.borrow_mut() = Default::default();
                 self.state.clear();
                 self.engine.clear_entity_bags();
                 textbox::reset(&self.side);
@@ -1077,6 +1080,7 @@ impl ClientScripts {
         game::pickup::tick(&self.side, now_ms);
         self.log.append(&mut self.side.pickups.borrow_mut().log);
         entities::tick(&self.side, now_ms);
+        cars::tick(&self.side, now_ms);
         self.log.append(&mut self.side.net.borrow_mut().log);
         self.side.fade.borrow_mut().tick(now_ms);
         self.start_held(now_ms);

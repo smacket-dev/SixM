@@ -102,6 +102,17 @@ impl Condition {
         c.is_valid().then_some(c).ok_or(Error::BadValue("car condition"))
     }
 
+    /// As it travels, for storing.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut w = Writer::default();
+        self.encode(&mut w);
+        w.buf
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        Self::decode(&mut Reader::new(b)).ok().filter(|_| b.len() == Self::LEN)
+    }
+
     pub fn is_valid(&self) -> bool {
         self.lock <= MAX_LOCK
             && self.bits & !car_bits::ALL == 0
@@ -541,6 +552,15 @@ impl Sheet {
     /// What a receiver that never heard of `car` needs to know all of this.
     pub fn events(&self, car: CarRef, rev: u16) -> Vec<crate::Event> {
         (0..kind::ALL).filter(|k| *k != kind::DENTS || !self.bent().is_empty()).flat_map(|k| self.tell(k, car, rev)).collect()
+    }
+
+    /// Whether `other` is a copy of this: cheap for one whose dents nobody touched since.
+    pub fn same(&self, other: &Sheet) -> bool {
+        let dents = match (&self.dents, &other.dents) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b) || a == b,
+            (a, b) => a.is_none() == b.is_none(),
+        };
+        dents && (self.condition, self.plate, &self.parts) == (other.condition, other.plate, &other.parts)
     }
 
     pub fn is_empty(&self) -> bool {

@@ -158,6 +158,25 @@ function vector_length(v) end
 ---@field actions SixMPlayerAction[]
 
 ---One thing a ped wears: a GTA VI item and its variant, as hashes.
+---@class SixMVehicleProperties # what SixM.GetVehicleProperties gives; SetVehicleProperties leaves alone what is missing
+---@field model? number
+---@field lockStatus? number
+---@field doorsOpen? number[]
+---@field doorsBroken? number[]
+---@field windowsBroken? number[]
+---@field windowsDown? number[]
+---@field tyresBurst? number[]
+---@field tyresCanBurst? boolean
+---@field bodyHealth? number
+---@field engineHealth? number
+---@field tankHealth? number
+---@field dirtLevel? number
+---@field fuelLevel? number # litres
+---@field fuelCapacity? number
+---@field parts? number[] # the game's hashes
+---@field plate? string
+---@field dents? string # text only SetVehicleProperties reads
+
 ---@class SixMOutfitItem
 ---@field item integer
 ---@field variant integer

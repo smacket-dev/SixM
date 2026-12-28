@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use revived_net::proto::{net_refuse, NetId, PlayerOrder};
+use revived_net::proto::{net_kind, net_refuse, NetId, PlayerOrder};
 use sixm_lua::{AnimTarget, CombatInfo, ControlInfo, EntityInfo, Lockdown, LuaRuntime, MapChange, PlayerInfo, WantedRules, WeaponOp, WorldOp};
 
 use crate::routing;
@@ -158,6 +158,12 @@ impl ScriptWorld {
                 WorldOp::Move { handle, pos, heading } => {
                     if let Some(b) = self.handles.get(&handle).copied().filter(|b| b.live(server).is_some()) {
                         server.move_entity_in(b.bucket, b.net, pos, heading, now_us);
+                    }
+                }
+                // SixM v0.2 (protocol 38).
+                WorldOp::Car { handle, edit } => {
+                    if let Some((bucket, net)) = self.live_entity(handle, server) {
+                        server.edit_car(bucket, net, edit);
                     }
                 }
                 WorldOp::EntityBucket { handle, bucket } => {
@@ -370,6 +376,9 @@ impl ScriptWorld {
                 })
             });
             rt.world_entity(h, info);
+            if let Some(sheet) = self.handles.get(&h).and_then(|b| b.live(server)).filter(|e| e.kind == net_kind::VEHICLE).and_then(|e| e.sheet()) {
+                rt.world_car(h, sheet); // SixM v0.2 (protocol 38)
+            }
         }
         // SixM v0.2 (protocol 18): fires cleared or burnt out since.
         let burning: std::collections::BTreeSet<(u8, u32)> =
@@ -454,7 +463,7 @@ pub fn sync_combat(rt: &mut LuaRuntime, server: &Server) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use revived_net::proto::{net_kind, MAX_NET_ENTITIES};
+    use revived_net::proto::MAX_NET_ENTITIES;
 
     #[test]
     fn script_binding_follows_a_move_but_rejects_an_equal_network_id_in_another_world() {

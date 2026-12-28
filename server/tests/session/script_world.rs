@@ -2417,3 +2417,68 @@ RegisterCommand('car', function() print('made', CreateVehicle(1, 1.0, 2.0, 3.0, 
     assert_eq!(cmd(&mut w, &mut console, &mut s, &format!("ebucket {h} 2")), [format!("[garage] entity\t{h}\t2\t0\t2")]);
     assert!(cmd(&mut w, &mut console, &mut s, &format!("ebucket {h} 2")).is_empty(), "nothing changed");
 }
+
+/// SixM v0.2 (protocol 38): a script's changes to a car are there at once for it and reach its owner; what the owner
+/// says is there for the script; and a table of a car's properties makes another car like it.
+#[test]
+fn scripts_change_read_and_copy_cars() {
+    use revived_net::proto::car::{Change, Dents, Plate};
+    const GARAGE: &str = r#"
+RegisterCommand('make', function()
+    local v = CreateVehicle(GetHashKey('coquette'), 1.0, 2.0, 30.0, 0.0, true, true)
+    SetVehicleNumberPlateText(v, 'fresh')
+    print('made', v, GetVehicleNumberPlateText(v), GetVehicleBodyHealth(v), GetVehicleFuelLevel(v))
+end)
+RegisterCommand('hit', function(_, a)
+    local v = tonumber(a[1])
+    SetVehicleDoorsLocked(v, 2) SetVehicleDoorBroken(v, 1, true) SetVehicleBodyHealth(v, 250.0)
+    print('hit', GetVehicleDoorLockStatus(v), IsVehicleDoorDamaged(v, 1), GetVehicleBodyHealth(v), pcall(SetVehicleDoorsLocked, v, 1000))
+end)
+RegisterCommand('look', function(_, a)
+    local v = tonumber(a[1])
+    print('look', GetVehicleBodyHealth(v), IsVehicleTyreBurst(v, 2), GetVehicleFuelLevel(v), GetVehicleNumberPlateText(v), #(SixM.GetVehicleParts(v) or {}), GetVehicleDoorLockStatus(v))
+end)
+RegisterCommand('copy', function(_, a)
+    local text = json.encode(SixM.GetVehicleProperties(tonumber(a[1])))
+    local v = CreateVehicle(GetHashKey('coquette'), 9.0, 2.0, 30.0, 0.0, true, true)
+    SixM.SetVehicleProperties(v, json.decode(text))
+    print('made', v, json.encode(SixM.GetVehicleProperties(v)) == text)
+    print('none', SixM.GetVehicleProperties(12345), GetVehicleBodyHealth(GetPlayerPed(1)))
+end)
+"#;
+    let (mut w, mut console, mut s) = setup_scripts("garage", GARAGE, None);
+    let a = w.add(cfg("Driver", ""));
+    run(&mut w, &mut console, &mut s, 10);
+    let log = cmd(&mut w, &mut console, &mut s, "make");
+    let h = handle(&log);
+    assert!(log.iter().any(|l| l.ends_with("FRESH   \t1000.0\t0.0")), "{log:?}");
+    let net = s.world.entity(h.parse().unwrap()).unwrap().1;
+    run(&mut w, &mut console, &mut s, 10);
+    let mark = w.clients[a].events.len();
+    let log = cmd(&mut w, &mut console, &mut s, &format!("hit {h}"));
+    assert!(log.iter().any(|l| l.contains("hit\t2\ttrue\t250.0\tfalse")), "{log:?}");
+    run(&mut w, &mut console, &mut s, 10);
+    let told: Vec<Change> = w.clients[a].events[mark..].iter().filter_map(|e| match e {
+        LinkEvent::Event(Event::CarSet { change, .. }) => Some(*change),
+        _ => None,
+    }).collect();
+    assert_eq!(told, [Change::Lock(2), Change::DoorBroken(1), Change::Body(250)]);
+    // The owner's game goes on from there.
+    let e = view(&w.clients[a]).get(net).unwrap().clone();
+    assert_eq!(e.sheet.plate, Some(Plate::new("FRESH")));
+    let mut now = e.sheet.clone();
+    let c = now.condition.as_mut().unwrap();
+    (c.tyres, c.body, c.fuel, c.capacity) = (4, 100, 500, 600);
+    now.parts = Some(vec![5, 9]);
+    now.dents = Some(Dents { groups: vec![1], points: vec![[0.5, 0.0, 0.0]; 400] }.pack().unwrap().into());
+    let car = revived_net::proto::car::CarRef::Net { net, epoch: e.epoch };
+    now.events(car, e.rev).into_iter().for_each(|ev| w.clients[a].link.send_event(ev));
+    run(&mut w, &mut console, &mut s, 20);
+    let log = cmd(&mut w, &mut console, &mut s, &format!("look {h}"));
+    assert!(log.iter().any(|l| l.ends_with("look\t100.0\ttrue\t30.0\tFRESH   \t2\t2")), "{log:?}");
+    let log = cmd(&mut w, &mut console, &mut s, &format!("copy {h}"));
+    assert!(log.iter().any(|l| l.ends_with("\ttrue")) && log.iter().any(|l| l.ends_with("none\tnil\t0.0")), "{log:?}");
+    let twin = s.world.entity(handle(&log).parse().unwrap()).unwrap().1;
+    run(&mut w, &mut console, &mut s, 30);
+    assert_eq!(view(&w.clients[a]).get(twin).unwrap().sheet, now);
+}

@@ -253,6 +253,11 @@ impl NetEntities {
         self.bound.get(&net).map(|b| b.entity)
     }
 
+    /// SixM v0.2 (protocol 38): whether `e` is a network entity whose owner is someone else.
+    pub(crate) fn is_others(&self, e: Entity) -> bool {
+        self.ids.get(&e).and_then(|n| self.bound.get(n)).is_some_and(|b| b.mine.is_none())
+    }
+
     pub(crate) fn net_id(&self, e: Entity) -> Option<NetId> {
         self.ids.get(&e).copied()
     }
