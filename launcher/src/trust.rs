@@ -178,7 +178,7 @@ mod tests {
     #[test]
     fn a_real_server_proves_its_key_and_a_silent_one_does_not() {
         let mut s = Socket::bind("127.0.0.1:0").unwrap();
-        s.serve(Identity::from_seed([1; 32]));
+        s.serve(Identity::from_seed([1; 32]), "");
         let at = s.local_addr().unwrap();
         let ask = std::thread::spawn(move || revived_net::secure::ask_key(at, None, Duration::from_secs(5)));
         while !ask.is_finished() {

@@ -371,6 +371,11 @@ pub enum LogLine {
     Connecting { temp: u32, name: String, addr: SocketAddr, identifiers: Vec<String> },
     /// SixM v0.3: join `temp` ended before Welcome: the player left, timed out, was refused or joined again.
     ConnectEnded { temp: u32, why: String },
+    /// SixM (protocol 38): join `temp`'s player answered the card a script showed. For scripts, not for the server's log:
+    /// it may hold a password or a code.
+    CardAnswer { temp: u32, data: String },
+    /// Something the server's owner may want to know about join `temp`, which goes on.
+    ConnectNote { temp: u32, text: String },
     /// SixM v0.5 (protocol 19): the mods a joining player's game reported, each with the policy's verdict.
     Mods { name: String, addr: SocketAddr, mods: String },
     Left { id: u8, name: String, why: String },
@@ -924,6 +929,10 @@ impl Server {
         }
         if let Message::AuthProof { nonce, key, signature, game_host } = &p.msg {
             self.auth_proof(from, nonce, key, signature, game_host, p.header.channel, now_us, &mut out, reserved); // SixM v0.3
+            return out;
+        }
+        if let Message::Card(m) = p.msg {
+            self.connecting_card(from, &p.header.channel, m, now_us, &mut out); // SixM (protocol 38)
             return out;
         }
         if let Message::ModsReport { nonce, total, part, mods } = p.msg {

@@ -5,11 +5,13 @@
 //! ([`Socket::dial`], [`Socket::dial_poll`]). In the clear there are only those two messages, status queries, and the
 //! Hello and Refuse that tell a peer of another protocol version why it can't join.
 
+use std::collections::HashMap;
 use std::io;
-use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
 
 use crate::secure::{sealed_tag, Channels, Dial, Dialed};
 use revived_proto::{Message, Packet};
+use sixm_relay::forward::{Header, HEADER};
 
 /// SixM: what a socket has moved. UDP payload bytes only, without IP and UDP headers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,6 +35,18 @@ pub struct MismatchedHello {
 /// SixM: what a remote console request and its answer start with (docs/sixm/console.md). No SixM packet does.
 pub const RCON_HEAD: [u8; 4] = [0xff; 4];
 
+/// Whether the address is a trusted proxy's, and with a player's address, whether it may speak for that player.
+pub type ProxyRule = dyn Fn(IpAddr, Option<IpAddr>) -> bool + Send;
+
+struct Behind {
+    proxy: SocketAddr,
+    header: [u8; HEADER],
+    seen_us: u64,
+}
+
+/// Most players followed behind proxies. Past it the one heard longest ago goes.
+const MAX_BEHIND: usize = 4096;
+
 pub struct Socket {
     inner: UdpSocket,
     buf: Box<[u8; sixm_relay::wire::MAX_DATAGRAM]>,
@@ -54,6 +68,11 @@ pub struct Socket {
     relay: Option<sixm_relay::link::Link>,
     /// SixM: relay datagrams that arrived without a relay link (a client's punch answers), at most 16 kept.
     pub relay_msgs: Vec<(Vec<u8>, SocketAddr)>,
+    /// SixM: which addresses are this server's own proxies, and whom they may speak for: datagrams with a
+    /// [`sixm_relay::forward::Header`] count as the player's it names (docs/sixm/proxies.md). From all others they are noise.
+    pub proxies: Option<Box<ProxyRule>>,
+    /// The players who came through one, with the header their answers get.
+    behind: HashMap<SocketAddr, Behind>,
     /// SixM, testing only: a home router stand-in ([`Socket::emulate_nat`]) and what it dropped.
     nat: Option<Nat>,
     pub nat_dropped: u64,
@@ -78,6 +97,8 @@ impl Socket {
             traffic: Default::default(),
             relay: None,
             relay_msgs: Vec::new(),
+            proxies: None,
+            behind: HashMap::new(),
             nat: None,
             nat_dropped: 0,
             epoch: std::time::Instant::now(),
@@ -97,8 +118,9 @@ impl Socket {
     }
 
     /// SixM (protocol 27): a server's socket: answers clients that ask for an encrypted channel, with this key.
-    pub fn serve(&mut self, identity: crate::Identity) {
-        self.channels = Some(Channels::new(identity));
+    /// `files`: where the server's files are, for clients; empty: at its own address.
+    pub fn serve(&mut self, identity: crate::Identity, files: &str) {
+        self.channels = Some(Channels::new(identity, files.to_string()));
     }
 
     /// SixM (protocol 27): a client's socket: opens a channel to a server ([`Socket::dial_poll`]). `expected` is the key
@@ -181,12 +203,35 @@ impl Socket {
             }
             return Ok(bytes.len());
         }
+        if let Some(b) = self.behind.get(&to) {
+            return self.send_behind(bytes, b.proxy, &b.header);
+        }
         if let Some(nat) = &self.nat {
             nat.allowed.borrow_mut().insert(to);
         }
         let n = self.inner.send_to(bytes, to)?;
         self.count(true, n);
         Ok(n)
+    }
+
+    fn send_behind(&self, bytes: &[u8], proxy: SocketAddr, header: &[u8; HEADER]) -> io::Result<usize> {
+        let n = self.inner.send_to(&[header, bytes].concat(), proxy)?;
+        self.count(true, n);
+        Ok(bytes.len())
+    }
+
+    /// Whether a player's datagrams come through one of the server's proxies.
+    pub fn is_behind(&self, player: SocketAddr) -> bool {
+        self.behind.contains_key(&player)
+    }
+
+    /// `player` came through a proxy: answers go the same way.
+    fn saw_behind(&mut self, player: SocketAddr, proxy: SocketAddr, header: [u8; HEADER], now_us: u64) {
+        if self.behind.len() >= MAX_BEHIND && !self.behind.contains_key(&player) {
+            let oldest = self.behind.iter().min_by_key(|(_, b)| b.seen_us).map(|(a, _)| *a);
+            oldest.map(|a| self.behind.remove(&a));
+        }
+        self.behind.insert(player, Behind { proxy, header, seen_us: now_us });
     }
 
     /// The next valid packet, or `None` when nothing is waiting. Invalid datagrams are counted
@@ -227,6 +272,7 @@ impl Socket {
                                         Got::Nothing => false,
                                     };
                                     if moves {
+                                        self.behind.remove(&player);
                                         if let Some(link) = &mut self.relay {
                                             link.saw_relayed(player, now);
                                         }
@@ -248,6 +294,34 @@ impl Socket {
                         }
                         continue;
                     }
+                    let own = |player| self.proxies.as_ref().is_some_and(|f| f(from.ip(), player));
+                    if let Some((head, payload)) = Header::split(bytes).filter(|_| own(None)) {
+                        let player = head.player;
+                        if player.port() == 0 || !own(Some(player.ip())) {
+                            self.rejected += 1;
+                            continue;
+                        }
+                        let (header, payload) = (head.encode(), payload.to_vec());
+                        let got = self.take(&payload, player, now);
+                        // As with a relay: what someone could have sent in another's name never moves a player who is in.
+                        let moves = match got {
+                            Got::Packet(_) => true,
+                            Got::Asked(_) => !self.channels.as_ref().is_some_and(|c| c.is_kept(player)),
+                            Got::Nothing => false,
+                        };
+                        if moves {
+                            if let Some(link) = &mut self.relay {
+                                link.saw_direct(player);
+                            }
+                            self.saw_behind(player, from, header, now);
+                        }
+                        match got {
+                            Got::Packet(p) => return Ok(Some((p, player))),
+                            Got::Asked(Some(answer)) => drop(self.send_behind(&answer, from, &header)),
+                            _ => {}
+                        }
+                        continue;
+                    }
                     if bytes.starts_with(&RCON_HEAD) && self.rcon_from.as_ref().is_some_and(|f| f(from.ip())) {
                         let room = if from.ip().to_canonical().is_loopback() { 16 } else { 8 };
                         if self.rcon.len() < room && bytes.len() <= 1400 {
@@ -262,6 +336,7 @@ impl Socket {
                             if let Some(link) = &mut self.relay {
                                 link.saw_direct(from);
                             }
+                            self.behind.remove(&from);
                             return Ok(Some((p, from)));
                         }
                         // The answer goes back the way the request came, whatever path the player used before.
@@ -421,17 +496,18 @@ impl Socket {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use revived_proto::{Header, Message};
+    use revived_proto::Header as Header_;
+    use revived_proto::Message;
 
     /// A client and a server socket with an open channel, and the client as the server sees it.
     fn pair() -> (Socket, Socket, SocketAddr) {
         let (mut c, mut s) = (Socket::bind("127.0.0.1:0").unwrap(), Socket::bind("127.0.0.1:0").unwrap());
-        s.serve(crate::Identity::from_seed([1; 32]));
+        s.serve(crate::Identity::from_seed([1; 32]), "");
         c.dial(None, [0, 0, 1]).unwrap();
         let to = s.local_addr().unwrap();
         for _ in 0..200 {
             if let Some(d) = c.dial_poll(to) {
-                assert_eq!(d, Dialed::Ready { key: crate::Identity::from_seed([1; 32]).server_key(), from: to });
+                assert_eq!(d, Dialed::Ready { key: crate::Identity::from_seed([1; 32]).server_key(), from: to, files: String::new() });
                 break;
             }
             assert!(s.recv().unwrap().is_none() && c.recv().unwrap().is_none());
@@ -442,7 +518,7 @@ mod tests {
     }
 
     fn ping(t0: u64) -> Packet {
-        Packet { header: Header { seq: 7, ..Default::default() }, events: vec![], msg: Message::Ping { t0 } }
+        Packet { header: Header_ { seq: 7, ..Default::default() }, events: vec![], msg: Message::Ping { t0 } }
     }
 
     #[test]
@@ -462,15 +538,91 @@ mod tests {
         assert_eq!((s.traffic().datagrams_in - got.datagrams_in, s.traffic().bytes_in - got.bytes_in), (3, 12 + ping(4).encode().unwrap().len() as u64 + len));
         // The answer goes out on the channel it names, and never without one.
         assert!(s.send(&ping(6), from).is_err());
-        s.send(&Packet { header: Header { channel: p.header.channel, ..Default::default() }, ..ping(6) }, from).unwrap();
+        s.send(&Packet { header: Header_ { channel: p.header.channel, ..Default::default() }, ..ping(6) }, from).unwrap();
         assert_eq!(recv_one(&mut c).unwrap().0.msg, Message::Ping { t0: 6 });
         // Once the server proved its key, a Refuse in the clear is forged.
         let refuse = crate::raw(Message::Refuse { reason: revived_proto::RefuseReason::Rejected, text: "go away".into() });
         s.send_raw(&refuse.encode().unwrap(), from).unwrap();
         s.send_raw(&refuse.encode_as(revived_proto::PROTO + 1).unwrap(), from).unwrap();
-        s.send(&Packet { header: Header { channel: p.header.channel, ..Default::default() }, ..ping(8) }, from).unwrap();
+        s.send(&Packet { header: Header_ { channel: p.header.channel, ..Default::default() }, ..ping(8) }, from).unwrap();
         assert_eq!(recv_one(&mut c).unwrap().0.msg, Message::Ping { t0: 8 });
         assert_eq!(c.rejected, 2);
+    }
+
+    #[test]
+    fn players_behind_a_trusted_proxy_have_their_own_address() {
+        let (mut c, mut s) = (Socket::bind("127.0.0.1:0").unwrap(), Socket::bind("127.0.0.1:0").unwrap());
+        s.serve(crate::Identity::from_seed([1; 32]), "https://files.example.com");
+        // A proxy written out: it adds the header one way and takes it off the other way.
+        let proxy = UdpSocket::bind("127.0.0.1:0").unwrap();
+        proxy.set_read_timeout(Some(std::time::Duration::from_millis(100))).unwrap();
+        let (at, server, client) = (proxy.local_addr().unwrap(), s.local_addr().unwrap(), c.local_addr().unwrap());
+        let player: SocketAddr = "25.1.2.3:5000".parse().unwrap();
+        let head = |player| Header { player, proxy: at }.encode();
+        let mut b = [0; 2048];
+        let mut up = |c: &mut Socket, s: &mut Socket, player: SocketAddr| {
+            // What the client sent goes on to the server.
+            let mut got = Vec::new();
+            while let Ok((n, _)) = proxy.recv_from(&mut b) {
+                match Header::split(&b[..n]) {
+                    Some((h, rest)) => {
+                        assert_eq!(h.player, player);
+                        proxy.send_to(rest, client).unwrap();
+                    }
+                    None => drop(proxy.send_to(&[&head(player)[..], &b[..n]].concat(), server).unwrap()),
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                while let Some(p) = s.recv().unwrap() {
+                    got.push(p);
+                }
+                while let Some(p) = c.recv().unwrap() {
+                    got.push(p);
+                }
+            }
+            got
+        };
+        // Not trusted yet: noise.
+        c.dial(None, [0, 0, 1]).unwrap();
+        c.dial_poll(at);
+        assert!(up(&mut c, &mut s, player).is_empty());
+        assert!(!c.dialed() && s.rejected == 2);
+        s.proxies = Some(Box::new(|proxy, player| proxy.is_loopback() && player.is_none_or(|p| !p.is_multicast())));
+        c.dial(None, [0, 0, 1]).unwrap();
+        c.dial_poll(at);
+        assert!(up(&mut c, &mut s, player).is_empty());
+        assert_eq!(c.dial_poll(at), Some(Dialed::Ready { key: crate::Identity::from_seed([1; 32]).server_key(), from: at, files: "https://files.example.com".into() }));
+        c.send(&ping(5), at).unwrap();
+        let got = up(&mut c, &mut s, player);
+        let [(p, from)] = &got[..] else { panic!("{got:?}") };
+        assert_eq!((&p.msg, *from), (&Message::Ping { t0: 5 }, player));
+        let id = p.header.channel;
+        assert!(s.is_behind(player));
+        s.send(&Packet { header: Header_ { channel: id, ..Default::default() }, ..ping(6) }, player).unwrap();
+        assert_eq!(up(&mut c, &mut s, player)[0].0.msg, Message::Ping { t0: 6 });
+        // Copying the player's packet with another address on it does nothing, and neither do addresses nobody has, remote
+        // console requests or a second header.
+        s.keep(&[id]);
+        let before = s.rejected;
+        let sealed = c.seal(&ping(7), at, false).unwrap();
+        for (who, what) in [("25.1.2.4:5000", &sealed[..]), ("224.0.0.1:5", &sealed), ("25.1.2.3:0", &sealed), ("25.1.2.3:5000", b"\xff\xff\xff\xffrcon pw status")] {
+            proxy.send_to(&[&head(who.parse().unwrap())[..], what].concat(), server).unwrap();
+        }
+        proxy.send_to(&[&head(player)[..], &head(player), &sealed].concat(), server).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!(s.recv().unwrap().is_none() && s.rcon.is_empty());
+        assert_eq!(s.rejected, before + 5);
+        // A request in the player's name from elsewhere doesn't move them away from the proxy.
+        assert_eq!(s.behind.len(), 1);
+    }
+
+    #[test]
+    fn the_players_followed_behind_proxies_are_bounded() {
+        let mut s = Socket::bind("127.0.0.1:0").unwrap();
+        for i in 0..MAX_BEHIND as u32 + 50 {
+            s.saw_behind(SocketAddr::from((std::net::Ipv4Addr::from(0x1900_0000 + i), 5)), "10.0.0.1:1".parse().unwrap(), [0; HEADER], u64::from(i));
+        }
+        assert_eq!(s.behind.len(), MAX_BEHIND);
+        assert!(!s.is_behind("25.0.0.0:5".parse().unwrap()) && s.is_behind("25.0.0.50:5".parse().unwrap()));
     }
 
     #[test]
@@ -521,7 +673,7 @@ mod tests {
         let mut server = Socket::bind("127.0.0.1:0").unwrap();
         let (to_server, to_client) = (server.local_addr().unwrap(), client.local_addr().unwrap());
         // A Hello from a build one protocol version behind.
-        let hello = Packet { header: Header::default(), events: vec![], msg: Message::Hello { name: "old".into(), password_hash: [0; 32], version: [0, 0, 91], exe_sha256: [0; 32] } };
+        let hello = Packet { header: Header_::default(), events: vec![], msg: Message::Hello { name: "old".into(), password_hash: [0; 32], version: [0, 0, 91], exe_sha256: [0; 32] } };
         let mut bytes = hello.encode().unwrap();
         bytes[4..6].copy_from_slice(&(PROTO - 1).to_le_bytes());
         client.send_raw(&bytes, to_server).unwrap();
@@ -535,7 +687,7 @@ mod tests {
         assert_eq!(server.mismatched, vec![MismatchedHello { proto: PROTO - 1, from: to_client, version: [0, 0, 91] }]);
         // The answer in the sender's version reaches a client of any version as a Refuse, but not in the sender's words,
         // which anyone could have sent.
-        let refuse = Packet { header: Header::default(), events: vec![], msg: Message::Refuse { reason: RefuseReason::WrongVersion, text: "update".into() } };
+        let refuse = Packet { header: Header_::default(), events: vec![], msg: Message::Refuse { reason: RefuseReason::WrongVersion, text: "update".into() } };
         client.dial(None, [0, 0, 1]).unwrap();
         client.dial_poll(to_server);
         server.send_raw(&refuse.encode_as(PROTO + 1).unwrap(), to_client).unwrap();

@@ -482,7 +482,7 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    sock.serve(server_id.clone());
+    sock.serve(server_id.clone(), "");
     // SixM v0.6: cfg goes to the server below; the schedule and endpoint settings stay here.
     let (health_port, http_handlers, mut restarts) =
         (cfg.health_port, cfg.http_handlers, revived_server::restart::Restarts::new(cfg.restart_times.clone(), &cfg.restart_warnings));
@@ -927,6 +927,8 @@ fn main() -> ExitCode {
                     format!("connecting {temp} {name:?} from {addr} as {sixm}{}", if priority != 0 { format!(" (queue priority {priority})") } else { String::new() })
                 }
                 LogLine::Mods { name, addr, mods } => format!("mods of {name:?} from {addr}: {mods}"), // SixM v0.5
+                LogLine::CardAnswer { temp, .. } => format!("connecting {temp} answered a card"), // SixM (protocol 38)
+                LogLine::ConnectNote { temp, text } => format!("connecting {temp}: {text}"),
                 LogLine::ConnectEnded { temp, why } => format!("connecting {temp} ended: {why}"),
                 LogLine::Chat { id, text } => format!("chat  #{id}: {text}"),
                 LogLine::AmbientSource { id, source } if id == source => format!("world #{id} hosts its own area"),

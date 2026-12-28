@@ -3,18 +3,23 @@
 //! ```text
 //! sixm-relay [--bind ADDR:PORT] [--ports FIRST-LAST] [--secret-file FILE | --open] [--max-servers N]
 //!            [--max-sessions N] [--sessions-per-ip N] [--packets-per-ip N]
+//! sixm-relay forward --listen ADDR:PORT --to ADDR:PORT
 //! ```
 //! Defaults: control port `0.0.0.0:7800`, public ports 7801-7864. Give `--secret-file` so only servers that know the
 //! secret can register, or `--open` to let any server register (up to the limits).
+//!
+//! `forward` hides a server behind this machine's address instead (docs/sixm/proxies.md).
 
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
+use sixm_relay::forward::Forwarder;
 use sixm_relay::relay::{Options, Relay};
 
 const USAGE: &str = "usage: sixm-relay [--bind ADDR:PORT] [--ports FIRST-LAST] [--secret-file FILE | --open] [--max-servers N] \
-                     [--max-sessions N] [--sessions-per-ip N] [--packets-per-ip N]";
+                     [--max-sessions N] [--sessions-per-ip N] [--packets-per-ip N]\n       sixm-relay forward --listen ADDR:PORT --to ADDR:PORT";
 
 fn parse_args(args: &[String]) -> Result<(Options, Option<String>), String> {
     let mut o = Options::default();
@@ -56,8 +61,58 @@ fn parse_args(args: &[String]) -> Result<(Options, Option<String>), String> {
     Ok((o, secret_file))
 }
 
+/// The two addresses of `forward`. `--to` may be a host name.
+fn parse_forward(args: &[String]) -> Result<(SocketAddr, SocketAddr), String> {
+    let (mut listen, mut to) = (None, None);
+    for pair in args.chunks(2) {
+        let [name, v] = pair else { return Err(format!("{}: missing value", pair[0])) };
+        match name.as_str() {
+            "--listen" => listen = Some(v.parse().map_err(|_| format!("--listen: {v:?} isn't ADDR:PORT, like 0.0.0.0:7777"))?),
+            "--to" => to = Some(v.to_socket_addrs().ok().and_then(|mut a| a.next()).ok_or_else(|| format!("--to: {v:?} isn't an address and port"))?),
+            a => return Err(format!("unknown argument {a:?}")),
+        }
+    }
+    Ok((listen.ok_or("give --listen ADDR:PORT, where players connect")?, to.ok_or("give --to ADDR:PORT, the game server")?))
+}
+
+fn forward(args: &[String]) -> ExitCode {
+    let (listen, to) = match parse_forward(args) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("{e}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let run = || -> std::io::Result<()> {
+        let f = Forwarder::bind(listen, to)?;
+        println!("sixm-relay {}: players' udp {} goes to {to}", env!("CARGO_PKG_VERSION"), f.addr());
+        println!("On the game server, sv_proxyIPRanges has to name the address it sees this machine at (from here: {}).", f.from()?);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                use std::sync::atomic::Ordering::Relaxed;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(300));
+                    let c = &f.counts;
+                    println!("{} datagrams to the server, {} to players", c.to_server.load(Relaxed), c.to_players.load(Relaxed));
+                }
+            });
+            f.run(&|| false)
+        })
+    };
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("can't forward {listen} to {to}: {e}");
+            std::process::exit(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "forward") {
+        return forward(&args[1..]);
+    }
     let (mut opts, secret_file) = match parse_args(&args) {
         Ok(x) => x,
         Err(e) => {
@@ -108,6 +163,15 @@ mod tests {
 
     fn a(s: &[&str]) -> Result<(Options, Option<String>), String> {
         parse_args(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn forward_needs_both_addresses() {
+        let f = |s: &[&str]| parse_forward(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        assert_eq!(f(&["--listen", "0.0.0.0:7777", "--to", "25.1.2.3:7778"]), Ok(("0.0.0.0:7777".parse().unwrap(), "25.1.2.3:7778".parse().unwrap())));
+        for (bad, why) in [(&["--listen", "0.0.0.0:7777"][..], "--to"), (&["--to", "25.1.2.3:1"], "--listen"), (&["--listen"], "missing"), (&["--listen", "x", "--to", "25.1.2.3:1"], "ADDR"), (&["--what", "1"], "unknown")] {
+            assert!(f(bad).unwrap_err().contains(why), "{bad:?}");
+        }
     }
 
     #[test]

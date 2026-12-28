@@ -61,10 +61,12 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"RVV0");
 /// leaving ([`crate::netevent::QUIT_EVENT`]), both internal events of [`crate::netevent`].
 /// 37 (SixM v0.6): moderators' warnings, which the player confirms ([`crate::netevent::WARNING_EVENT`] and the two after it),
 /// internal events of [`crate::netevent`].
+/// 38: where a server's files are when not at its game address (`ServerKey::files`), and cards a player answers before
+/// Welcome ([`crate::card`]; message 23).
 /// The header, Hello (kind 1) and Refuse (kind 4) keep their v0 layout in every version, so a
 /// server can read a Hello of any version and answer it with a Refuse the sender can read
 /// ([`Packet::decode_mismatched`], [`Packet::encode_as`]).
-pub const PROTO: u16 = 37;
+pub const PROTO: u16 = 38;
 /// Largest UDP payload we send or accept.
 pub const MAX_PACKET: usize = 1200;
 /// Header bytes before the reliable part and the body.
@@ -286,12 +288,15 @@ pub enum Message {
     /// X25519 key; nothing in it says who asks. Padded to the size of the answer ([`KEY_REQUEST_PAD`]).
     KeyRequest { key: [u8; 32] },
     /// SixM (protocol 27), s→c, in the clear: the server's key ([`crate::server_public_key`]), its one-time X25519 key, and
-    /// its signature of the channel they make with the client's ([`crate::sign_channel`]).
-    ServerKey { server: [u8; 32], key: [u8; 32], signature: [u8; 64] },
+    /// its signature of the channel they make with the client's ([`crate::sign_channel`]). SixM (protocol 38): `files` is
+    /// the address its files are at (at most [`MAX_FILES_ADDRESS`] bytes), empty: its own; the signature covers it.
+    ServerKey { server: [u8; 32], key: [u8; 32], signature: [u8; 64], files: String },
+    /// SixM (protocol 38), both ways before Welcome: a script's card and the player's answer.
+    Card(crate::card::CardMsg),
 }
 
 /// Zero bytes after a [`Message::KeyRequest`]'s key, so a request with a forged address never draws a larger answer.
-pub const KEY_REQUEST_PAD: usize = 96;
+pub const KEY_REQUEST_PAD: usize = 96 + 1 + MAX_FILES_ADDRESS;
 
 /// SixM (protocol 38): the longest address of a server's files ([`Message::ServerKey::files`]).
 pub const MAX_FILES_ADDRESS: usize = 128;
@@ -324,6 +329,7 @@ impl Message {
             Message::BulkAck { .. } => 20,
             Message::KeyRequest { .. } => 21,
             Message::ServerKey { .. } => 22,
+            Message::Card(_) => 23,
         }
     }
 
@@ -340,10 +346,12 @@ impl Message {
                 w.bytes(key);
                 w.bytes(&[0; KEY_REQUEST_PAD]);
             }
-            Message::ServerKey { server, key, signature } => {
+            Message::Card(c) => c.encode(w),
+            Message::ServerKey { server, key, signature, files } => {
                 w.bytes(server);
                 w.bytes(key);
                 w.bytes(signature);
+                w.str(files, MAX_FILES_ADDRESS);
             }
             Message::Welcome { player_id, tick_rate, server_time_us, players, max_players, more } => {
                 w.u8(*player_id);
@@ -456,7 +464,8 @@ impl Message {
                 }
                 Message::KeyRequest { key }
             }
-            22 => Message::ServerKey { server: r.array()?, key: r.array()?, signature: r.array()? },
+            22 => Message::ServerKey { server: r.array()?, key: r.array()?, signature: r.array()?, files: r.str(MAX_FILES_ADDRESS)? },
+            23 => Message::Card(crate::card::CardMsg::decode(r)?),
             3 => {
                 let (player_id, tick_rate, server_time_us) = (r.u8()?, r.u8()?, r.u64()?);
                 let n = r.u8()?;
@@ -1965,7 +1974,13 @@ mod tests {
             Message::Entities { time_us: 6, writes: (1..=16).map(write).collect() },
             Message::AuthChallenge { scope: [4; 32], nonce: [5; 32] },
             Message::KeyRequest { key: [9; 32] },
-            Message::ServerKey { server: [1; 32], key: [2; 32], signature: [3; 64] },
+            Message::ServerKey { server: [1; 32], key: [2; 32], signature: [3; 64], files: String::new() },
+            Message::ServerKey { server: [1; 32], key: [2; 32], signature: [3; 64], files: "https://files.example.com".into() },
+            Message::Card(CardMsg::Offer { card: 7, size: 70_000, change: 3 }),
+            Message::Card(CardMsg::Piece { card: 7, index: 260, data: vec![9; crate::card::PIECE_BYTES] }),
+            Message::Card(CardMsg::Got { card: 7, n: 2, have: 5 }),
+            Message::Card(CardMsg::Get { card: 7, from: 300, count: 16 }),
+            Message::Card(CardMsg::Answer { card: 7, n: 2, piece: 1, pieces: 3, data: vec![1, 2, 3] }),
             Message::AuthProof { nonce: [5; 32], key: [6; 32], signature: [8; 64], game_host: HostInfo::new("vodka", "0.8.1", "1.0.2.1", 1) },
             Message::Connecting { text: "Checking your connection: 3 of 7".into(), position: 2, queued: 9 },
             Message::Voice { speaker: 2, gen: 1, epoch: 4, target: 0, range_dm: 150, seq: 7, frame: vec![1, 2, 3] },
@@ -1975,6 +1990,7 @@ mod tests {
         ]
     }
 
+    use crate::card::CardMsg;
     use crate::mods::MAX_MOD_NAME;
 
     fn mod_entry(i: u8) -> ModEntry {

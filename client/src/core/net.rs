@@ -520,7 +520,7 @@ mod tests {
     #[test]
     fn mock_game_sees_a_second_player_through_the_real_server() {
         let mut srv_sock = Socket::bind("127.0.0.1:0").unwrap();
-        srv_sock.serve(revived_net::Identity::from_seed([1; 32]));
+        srv_sock.serve(revived_net::Identity::from_seed([1; 32]), "");
         let addr = srv_sock.local_addr().unwrap();
         let mut server = revived_server::Server::new(revived_server::Config::default(), [0, 0, 1]);
         let stop = Arc::new(AtomicBool::new(false));
@@ -590,7 +590,7 @@ mod tests {
     #[test]
     fn a_server_with_a_mod_policy_gets_our_mod_list() {
         let mut srv_sock = Socket::bind("127.0.0.1:0").unwrap();
-        srv_sock.serve(revived_net::Identity::from_seed([1; 32]));
+        srv_sock.serve(revived_net::Identity::from_seed([1; 32]), "");
         let addr = srv_sock.local_addr().unwrap();
         let config = revived_server::Config::parse("mods_refuse = \"trainer.asi\"").unwrap();
         let mut server = revived_server::Server::new(config, [0, 0, 1]);
@@ -624,7 +624,7 @@ mod tests {
     fn only_a_server_with_the_right_key_is_talked_to() {
         for (seed, right) in [(1, true), (2, false)] {
             let mut srv = Socket::bind("127.0.0.1:0").unwrap();
-            srv.serve(revived_net::Identity::from_seed([seed; 32]));
+            srv.serve(revived_net::Identity::from_seed([seed; 32]), "");
             let addr = srv.local_addr().unwrap();
             let expected = revived_net::Identity::from_seed([1; 32]).server_key();
             let trust = Trust::new(std::path::Path::new("unused"), "local", addr, Some(expected)).unwrap();
@@ -658,7 +658,7 @@ mod tests {
     impl Process {
         fn start(addr: SocketAddr, key: u8, config: &str) -> Self {
             let mut sock = Socket::bind(addr).unwrap();
-            sock.serve(revived_net::Identity::from_seed([key; 32]));
+            sock.serve(revived_net::Identity::from_seed([key; 32]), "");
             let addr = sock.local_addr().unwrap();
             let (stop, kick) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
             let mut server = revived_server::Server::new(revived_server::Config::parse(config).unwrap(), [0, 0, 1]);
@@ -917,7 +917,7 @@ mod tests {
         let _l = crate::core::parting::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::core::parting::disarm();
         let mut srv_sock = Socket::bind("127.0.0.1:0").unwrap();
-        srv_sock.serve(revived_net::Identity::from_seed([1; 32]));
+        srv_sock.serve(revived_net::Identity::from_seed([1; 32]), "");
         let addr = srv_sock.local_addr().unwrap();
         let mut server = revived_server::Server::new(revived_server::Config::default(), [0, 0, 1]);
         let stop = Arc::new(AtomicBool::new(false));
