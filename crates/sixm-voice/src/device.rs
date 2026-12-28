@@ -1,14 +1,15 @@
 //! Microphone and speakers through cpal (WASAPI on Windows). Feature `device`.
 //!
 //! The capture callback downmixes to mono, resamples to 48 kHz and pushes into the engine's [`Capture`]; the
-//! playback callback pulls 48 kHz mono from the [`SharedMixer`], resamples to the device's rate and copies it to
-//! every channel. Neither callback blocks for long: each takes one short lock.
+//! playback callback pulls 48 kHz sound for two ears from the [`SharedMixer`], resamples to the device's rate and copies it to
+//! the device's channels, left and right in turn. Neither callback blocks for long: each takes one short lock.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
 
 use crate::control::Control;
 use crate::engine::{Capture, SharedMixer};
+use crate::mixer::{channel, render_shared};
 use crate::resample::Resampler;
 use crate::SAMPLE_RATE;
 
@@ -124,9 +125,11 @@ where
 {
     let channels = usize::from(cfg.channels.max(1));
     let rate = cfg.sample_rate;
-    let mut rs = Resampler::new(SAMPLE_RATE, rate);
+    // One for each ear.
+    let mut rs = [Resampler::new(SAMPLE_RATE, rate), Resampler::new(SAMPLE_RATE, rate)];
     let mut src = Vec::new();
-    let mut ready: std::collections::VecDeque<f32> = Default::default();
+    let mut one = Vec::new();
+    let mut ready: std::collections::VecDeque<[f32; 2]> = Default::default();
     d.build_output_stream::<T, _, _>(
         cfg,
         move |data: &mut [T], _| {
@@ -134,19 +137,20 @@ where
             // Enough 48 kHz input for this many device frames, a little over.
             let need = (frames as u64 * u64::from(SAMPLE_RATE) / u64::from(rate.max(1))) as usize + 2;
             while ready.len() < frames {
-                src.resize(need, 0.0);
-                {
-                    let mut ctl = control.lock();
-                    mixer.lock().render(&mut ctl, &mut src);
+                src.resize(need, [0.0; 2]);
+                render_shared(&control, &mixer, &mut src);
+                let mut ears = [Vec::with_capacity(frames + 4), Vec::with_capacity(frames + 4)];
+                for (ear, (rs, tmp)) in rs.iter_mut().zip(&mut ears).enumerate() {
+                    one.clear();
+                    one.extend(src.iter().map(|s: &[f32; 2]| s[ear]));
+                    rs.process(&one, tmp);
                 }
-                let mut tmp = Vec::with_capacity(frames + 4);
-                rs.process(&src, &mut tmp);
-                ready.extend(tmp);
+                ready.extend(ears[0].iter().zip(&ears[1]).map(|(l, r)| [*l, *r]));
             }
             for frame in data.chunks_mut(channels) {
-                let v = ready.pop_front().unwrap_or(0.0);
-                for s in frame {
-                    *s = T::from_sample(v);
+                let v = ready.pop_front().unwrap_or_default();
+                for (i, s) in frame.iter_mut().enumerate() {
+                    *s = T::from_sample(channel(i, channels, v));
                 }
             }
         },

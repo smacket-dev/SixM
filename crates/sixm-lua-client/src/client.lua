@@ -534,6 +534,52 @@ function DrawRect(x, y, width, height, r, g, b, a) N.draw_rect(x, y, width, heig
 function DrawMarker(markerType, posX, posY, posZ, dirX, dirY, dirZ, rotX, rotY, rotZ, scaleX, scaleY, scaleZ, red, green, blue, alpha, bobUpAndDown, faceCamera, p19, rotate, _textureDict, _textureName, _drawOnEnts)
     N.draw_marker(markerType, posX, posY, posZ, dirX, dirY, dirZ, rotX, rotY, rotZ, scaleX, scaleY, scaleZ, red, green, blue, alpha, bobUpAndDown, faceCamera, p19, rotate)
 end
+
+-- Checkpoints: drawn by SixM until they are deleted. The reserved number is what types 44 to 46 show.
+function CreateCheckpoint(checkpointType, posX1, posY1, posZ1, posX2, posY2, posZ2, diameter, red, green, blue, alpha, reserved)
+    return N.checkpoint_add(checkpointType, posX1, posY1, posZ1, posX2, posY2, posZ2, diameter, red, green, blue, alpha, reserved)
+end
+function DeleteCheckpoint(checkpoint) N.checkpoint_remove(checkpoint) end
+function SetCheckpointCylinderHeight(checkpoint, nearHeight, farHeight, radius) N.checkpoint_set(checkpoint, 'height', nearHeight, farHeight, radius) end
+function SetCheckpointRgba(checkpoint, red, green, blue, alpha) N.checkpoint_set(checkpoint, 'rgba', red, green, blue, alpha) end
+function SetCheckpointIconRgba(checkpoint, red, green, blue, alpha) N.checkpoint_set(checkpoint, 'icon_rgba', red, green, blue, alpha) end
+SetCheckpointRgba2 = SetCheckpointIconRgba
+function SetCheckpointIconHeight(checkpoint, multiplier) N.checkpoint_set(checkpoint, 'icon_height', multiplier) end
+SetCheckpointScale = SetCheckpointIconHeight
+function SetCheckpointIconScale(checkpoint, scale) N.checkpoint_set(checkpoint, 'icon_scale', scale) end
+
+-- Gamer tags: names, health bars and icons over peds, drawn by SixM until they are removed.
+function CreateFakeMpGamerTag(ped, username, _crewIsPrivate, _crewIsRockstar, crewName, crewRank)
+    return N.tag_add('CreateFakeMpGamerTag', false, ped, username, crewName, crewRank)
+end
+CreateMpGamerTag = CreateFakeMpGamerTag
+function CreateMpGamerTagWithCrewColor(player, username, _crewIsPrivate, _crewIsRockstar, crewName, crewRank, crewR, crewG, crewB)
+    return N.tag_add('CreateMpGamerTagWithCrewColor', true, player, username, crewName, crewRank, crewR, crewG, crewB)
+end
+CreateMpGamerTagColor = CreateMpGamerTagWithCrewColor
+SetMpGamerTagColor = CreateMpGamerTagWithCrewColor
+CreateMpGamerTagForNetPlayer = CreateMpGamerTagWithCrewColor
+function RemoveMpGamerTag(tag) N.tag_remove(tag) end
+function IsMpGamerTagActive(tag) return N.tag_active(tag) end
+function IsMpGamerTagFree(tag) return not N.tag_active(tag) end
+function IsMpGamerTagMovieActive() return true end
+function IsUpdatingMpGamerTagNameAndCrewDetails(_player) return false end
+function SetMpGamerTagName(tag, name) N.tag_set(tag, 'name', name) end
+function SetMpGamerTagBigText(tag, text) N.tag_set(tag, 'big_text', text) end
+SetMpGamerTagChatting = SetMpGamerTagBigText
+function SetMpGamerTagColour(tag, component, hudColour) N.tag_set(tag, 'colour', component, hudColour) end
+function SetMpGamerTagAlpha(tag, component, alpha) N.tag_set(tag, 'alpha', component, alpha) end
+function SetMpGamerTagVisibility(tag, component, toggle) N.tag_set(tag, 'visible', component, toggle) end
+function SetMpGamerTagVisibilityAll(tag, toggle) N.tag_set(tag, 'visible_all', toggle) end
+function SetMpGamerTagHealthBarColour(tag, hudColour) N.tag_set(tag, 'health_colour', hudColour) end
+SetMpGamerTagHealthBarColor = SetMpGamerTagHealthBarColour
+function SetMpGamerTagDisablePlayerHealthSync(tag, toggle) N.tag_set(tag, 'own_health', toggle) end
+function SetMpGamerTagOverridePlayerHealth(tag, health, maximumHealth) N.tag_set(tag, 'health', health, maximumHealth) end
+function SetMpGamerTagUseVehicleHealth(tag, toggle) N.tag_set(tag, 'vehicle_health', toggle) end
+function SetMpGamerTagWantedLevel(tag, level) N.tag_set(tag, 'wanted', level) end
+function SetMpGamerTagMpBagLargeCount(tag, count) N.tag_set(tag, 'bags', count) end
+function SetMpGamerTagsVisibleDistance(distance) N.tag_distance(distance) end
+function SetMpGamerTagsUseVehicleBehavior(_enabled) end
 function GetScreenCoordFromWorldCoord(x, y, z) return N.world_to_screen('GetScreenCoordFromWorldCoord', x, y, z) end
 function World3dToScreen2d(x, y, z) return N.world_to_screen('World3dToScreen2d', x, y, z) end
 
@@ -708,10 +754,23 @@ NetworkSetTalkerProximity = MumbleSetTalkerProximity
 NetworkGetTalkerProximity = MumbleGetTalkerProximity
 NetworkSetVoiceChannel = MumbleSetVoiceChannel
 NetworkClearVoiceChannel = MumbleClearVoiceChannel
--- Accepted for compatibility; SixM has one voice server (the game server) and no submixes yet.
+-- Accepted for compatibility; SixM has one voice server (the game server).
 function MumbleSetAudioInputIntent(_intent) end
 function MumbleSetServerAddress(_address, _port) end
-function MumbleSetSubmixForServerId(_serverId, _submix) end
+
+-- Submixes: buses voices go through, with a radio effect, connections and a volume for each ear. -1 is no submix.
+function CreateAudioSubmix(name) return N.submix('create', 'CreateAudioSubmix', name) end
+function SetAudioSubmixEffectRadioFx(submix, slot) N.submix('radio', 'SetAudioSubmixEffectRadioFx', submix, slot) end
+function SetAudioSubmixEffectParamInt(submix, slot, param, value) N.submix('param', 'SetAudioSubmixEffectParamInt', submix, slot, param, value) end
+function SetAudioSubmixEffectParamFloat(submix, slot, param, value) N.submix('param', 'SetAudioSubmixEffectParamFloat', submix, slot, param, value) end
+function AddAudioSubmixOutput(submix, output) N.submix('connect', 'AddAudioSubmixOutput', submix, output) end
+-- Voices play on two channels, so only the front volumes count.
+function SetAudioSubmixOutputVolumes(submix, outputSlot, frontLeft, frontRight, _rearLeft, _rearRight, _channel5, _channel6)
+    N.submix('volumes', 'SetAudioSubmixOutputVolumes', submix, outputSlot, frontLeft, frontRight)
+end
+function MumbleSetSubmixForServerId(serverId, submix) N.submix('player', 'MumbleSetSubmixForServerId', submix, serverId) end
+function SixM.SetMpGamerTagRgb(tag, component, red, green, blue) N.tag_set(tag, 'rgb', component, red, green, blue) end
+function SixM.SetSubmixForEveryone(submix) N.submix('everyone', 'SixM.SetSubmixForEveryone', submix) end
 -- SixM v0.5: browser UI, as FiveM's NUI (crates/sixm-lua-client/src/nui.rs, crates/sixm-nui). The resource's
 -- `ui_page` opens when it starts; messages arrive on the page as `message` events with the table in
 -- `event.data`; the page calls back with fetch(`https://${GetParentResourceName()}/name`, { method: 'POST',
@@ -943,7 +1002,7 @@ H.flatten(_G, [[
     GetDistanceBetweenCoords Vdist Vdist2
     SetEntityCoords SetEntityCoordsNoOffset CreateVehicle CreatePed CreateObject CreateObjectNoOffset
     ClearArea ClearAreaOfEverything ClearAreaOfPeds ClearAreaOfVehicles PlaySoundFromCoord AddBlipForCoord
-    AddBlipForRadius SetBlipCoords GetInteriorAtCoords AddDoorToSystem SetDrawOrigin DrawMarker
+    AddBlipForRadius SetBlipCoords GetInteriorAtCoords AddDoorToSystem SetDrawOrigin DrawMarker CreateCheckpoint
     GetScreenCoordFromWorldCoord World3dToScreen2d TaskStartScenarioAtPosition AttachEntityToEntity DrawSpritePoly DrawTexturedPoly
 ]])
 

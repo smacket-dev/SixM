@@ -13,6 +13,7 @@ pub mod scripts; // v0.4: the server's client scripts
 pub mod host; // v0.1: what the game runs on: VODKA, larp and later ones (protocol 29)
 pub mod input; // v0.4: keys and pads for script key mappings
 pub mod map_rules; // v0.2: what the game side of map state, doors and script fires decides
+pub mod sight; // v0.4: whom a wall hides, for gamer tags
 pub mod boom; // v0.4: which explosions are ours to tell, and who is kept from others'
 pub mod throws; // v0.4: other players' grenades and rockets in flight
 pub mod steer; // v0.2: how the game side moves the network entities other players own

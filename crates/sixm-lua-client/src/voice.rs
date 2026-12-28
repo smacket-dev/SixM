@@ -5,11 +5,16 @@
 //! channel, listens, targets), and the server decides who hears whom. Players are server IDs, as everywhere in
 //! SixM's client scripts.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use sixm_lua_core::mlua::{self, Lua, Table, Value};
 use sixm_lua_core::{script_error as lua_err, ResHandle};
 
+use sixm_voice::submix::Param;
+
+use crate::game::hash_key;
 use crate::{player_arg, ClientSide};
 
 fn num(v: &Value) -> Option<f64> {
@@ -30,6 +35,7 @@ fn channel(v: &Value) -> Option<u32> {
 }
 
 pub(crate) fn install(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Table) -> mlua::Result<()> {
+    submixes(side, res, lua, n)?;
     let w = Rc::downgrade(side);
     let res = res.clone();
     n.set("voice", lua.create_function(move |_, (op, a, b): (String, Value, Value)| -> mlua::Result<Value> {
@@ -128,6 +134,88 @@ pub(crate) fn install(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Tab
             "active" => Value::Boolean(c.active),
             _ => return Err(lua_err(format!("unknown voice call {op}"))),
         })
+    })?)?;
+    Ok(())
+}
+
+/// The effect parameters by the hash of the names FiveM's voice documentation gives them.
+fn param(hash: &Value) -> Option<Param> {
+    const NAMES: [(&str, Param); 9] = [
+        ("enabled", Param::Enabled),
+        ("default", Param::Default),
+        ("freq_low", Param::Low),
+        ("freq_hi", Param::High),
+        ("fudge", Param::Fudge),
+        ("rm_mod_freq", Param::ModFreq),
+        ("rm_mix", Param::ModMix),
+        ("o_freq_lo", Param::OutLow),
+        ("o_freq_hi", Param::OutHigh),
+    ];
+    let hash = num(hash).filter(|h| h.fract() == 0.0)? as i64 as u32;
+    NAMES.iter().find(|(name, _)| hash_key(name.as_bytes()) as u32 == hash).map(|(_, p)| *p)
+}
+
+/// SixM v0.4: audio submixes ([`sixm_voice::submix`]), for the voices of players.
+fn submixes(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Table) -> mlua::Result<()> {
+    let w = Rc::downgrade(side);
+    let res = res.clone();
+    let said = RefCell::new(BTreeSet::new());
+    n.set("submix", lua.create_function(move |_, (op, native, id, a, b, v): (String, String, Value, Value, Value, Value)| -> mlua::Result<i32> {
+        res.check()?;
+        let side = w.upgrade().ok_or_else(|| lua_err("the script runtime has shut down"))?;
+        let whole = |v: &Value| num(v).filter(|x| x.fract() == 0.0 && (-1.0..=f64::from(i32::MAX)).contains(x)).map(|x| x as i32);
+        let slot = |v: &Value| whole(v).and_then(|x| usize::try_from(x).ok()).unwrap_or(usize::MAX);
+        let control = side.voice.borrow().clone();
+        let mut c = control.lock();
+        let s = &mut c.submixes;
+        let sm = whole(&id).unwrap_or(i32::MAX);
+        let done = match op.as_str() {
+            "create" => {
+                let name = match &id {
+                    Value::String(s) => s.to_string_lossy().chars().take(64).collect::<String>(),
+                    _ => return Err(lua_err("CreateAudioSubmix: the name must be a string")),
+                };
+                match s.create(&name, res.name()) {
+                    Some(id) => return Ok(id),
+                    None => Err("there are too many submixes (16 a resource, 64 in all)"),
+                }
+            }
+            "radio" => s.radio(sm, slot(&a)),
+            "param" => match param(&b) {
+                Some(p) => s.param(sm, slot(&a), p, num(&v).unwrap_or(f64::NAN) as f32),
+                None => Err("the radio effect has no such parameter"),
+            },
+            "connect" => s.connect(sm, whole(&a).unwrap_or(i32::MAX)),
+            "volumes" => {
+                let ear = |v: &Value| num(v).unwrap_or(1.0) as f32;
+                s.volumes(sm, slot(&a), [ear(&b), ear(&v)])
+            }
+            "player" | "everyone" => {
+                let known = if op == "everyone" {
+                    s.set_everyone(sm, res.name())
+                } else {
+                    // -1 is no player here: it would be the local one, whose voice this game never plays.
+                    match player_arg(&a).and_then(|p| u8::try_from(p).ok()) {
+                        Some(p) => s.set_player(p, sm, res.name()),
+                        None => return Ok(-1),
+                    }
+                };
+                match s.get(sm) {
+                    _ if !known => Err("there is no such submix"),
+                    Some(x) if x.outputs.is_empty() => Err("the submix has no output, so nobody will hear it: AddAudioSubmixOutput(submix, 0) connects it to the speakers"),
+                    _ => Ok(()),
+                }
+            }
+            _ => return Err(lua_err(format!("unknown submix call {op}"))),
+        };
+        drop(c);
+        if let Err(why) = done {
+            if said.borrow_mut().insert((native.clone(), why)) {
+                res.log(false, format!("{native}: {why} (logged once)"));
+            }
+            return Ok(-1);
+        }
+        Ok(0)
     })?)?;
     Ok(())
 }

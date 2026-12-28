@@ -23,11 +23,16 @@ pub(crate) mod anim; // SixM v0.2 (protocol 13): animations, scenarios, props an
 mod map; // SixM v0.2 (protocol 12)
 pub(crate) mod pickup; // SixM v0.2 (protocol 26): props of the server's pickups
 mod screen;
+pub(crate) mod checkpoint; // SixM v0.4: checkpoints, drawn by SixM
+pub(crate) mod gamertag; // SixM v0.4: gamer tags, drawn by SixM
+mod hud_colours;
 mod fade; // SixM v0.4
 pub(crate) use fade::Fade;
 pub(crate) mod sound; // SixM v0.2 (protocol 15): game sounds, networked ones too
 mod population; // SixM v0.2
 pub(crate) use population::take_density;
+pub use checkpoint::{MAX_CHECKPOINTS, MAX_CHECKPOINTS_PER_RESOURCE};
+pub use gamertag::{MAX_TAGS, MAX_TAGS_PER_RESOURCE};
 pub use screen::{MAX_BLIPS, MAX_DRAWS};
 
 /// Logged reasons per resource state, at most this many lines.
@@ -99,6 +104,15 @@ fn remote_info(s: &PlayerState) -> EntityInfo {
     }
 }
 
+/// An entity as this game has it now, other players' peds too.
+fn look_up(side: &ClientSide, e: Entity) -> Option<EntityInfo> {
+    match remote_player(e) {
+        Some(id) => side.remotes.borrow().get(&id).map(remote_info),
+        None if e == 0 => None,
+        None => side.host.borrow().entity(e),
+    }
+}
+
 /// What a resource's natives share: the runtime side and the lines already logged.
 struct Ctx {
     side: std::rc::Weak<ClientSide>,
@@ -139,12 +153,7 @@ impl Ctx {
 
     /// An entity as the host has it now.
     fn ent(&self, e: Entity) -> mlua::Result<Option<EntityInfo>> {
-        let side = self.get()?;
-        if let Some(id) = remote_player(e) {
-            return Ok(side.remotes.borrow().get(&id).map(remote_info));
-        }
-        let host = side.host.borrow();
-        Ok(if e == 0 { None } else { host.entity(e) })
+        Ok(look_up(&*self.get()?, e))
     }
 
     /// A model argument as the host's hash: an integer (64-bit hash, or 32-bit as `GetHashKey` gives) or a
@@ -682,6 +691,8 @@ pub(crate) fn natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Tab
     let c = cx.clone();
     n.set("notify", lua.create_function(move |_, text: String| Ok(c.host("EndTextCommandThefeedPostTicker", |h| h.notify(&text))?.is_some()))?)?;
     screen::natives(&cx, lua, n)?;
+    checkpoint::natives(&cx, lua, n)?;
+    gamertag::natives(&cx, lua, n)?;
     fade::install(lua, n, &cx)?;
     clothes::install(lua, n, &cx)?;
     sound::natives(&cx, lua, n)?;
@@ -704,6 +715,8 @@ pub(crate) struct Cleanup {
     pub blips: usize,
     /// SixM v0.2: animations, scenarios and attachments it had started on what outlived it.
     pub anims: usize,
+    /// SixM v0.4: checkpoints, gamer tags and voice submixes it had made.
+    pub drawn: [usize; 3],
 }
 
 /// After a resource stops: deletes the entities it made that still exist, drops its model requests, takes its
@@ -721,6 +734,8 @@ pub(crate) fn cleanup(side: &ClientSide, resource: &str) -> Cleanup {
     side.clothing.borrow_mut().forget(resource);
     side.clothes.borrow_mut().forget(resource);
     sound::cleanup(side, resource);
+    let submixes = side.voice.borrow().lock().submixes.forget(resource);
+    let drawn = [side.checkpoints.borrow_mut().forget(resource), side.tags.borrow_mut().forget(resource), submixes];
     let mut host = side.host.borrow_mut();
     let mut hidden = side.back_hidden.borrow_mut();
     if hidden.remove(resource) {
@@ -743,7 +758,7 @@ pub(crate) fn cleanup(side: &ClientSide, resource: &str) -> Cleanup {
     for m in &models {
         host.release_model(*m);
     }
-    Cleanup { entities: deleted, models: models.len(), blips: blips.len(), anims }
+    Cleanup { entities: deleted, models: models.len(), blips: blips.len(), anims, drawn }
 }
 
 #[cfg(test)]

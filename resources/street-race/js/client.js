@@ -78,15 +78,33 @@ function target(ahead) {
     return n > all ? null : { at: race.checkpoints[(n - 1) % race.checkpoints.length], last: n === all };
 }
 
-function dropBlip() {
-    if (race?.blip) RemoveBlip(race.blip);
-    if (race) race.blip = null;
+function dropNext() {
+    if (!race) return;
+    if (race.blip) RemoveBlip(race.blip);
+    race.blip = null;
+    race.shown.forEach((cp) => DeleteCheckpoint(cp));
+    race.shown = [];
 }
 
+function checkpoint(kind, p, to, height, rgb, alpha) {
+    const cp = CreateCheckpoint(kind, p.x, p.y, p.z - 1, to.x, to.y, to.z - 1, p.radius * 2, rgb[0], rgb[1], rgb[2], alpha, 0);
+    SetCheckpointCylinderHeight(cp, height, height, p.radius);
+    SetCheckpointIconHeight(cp, 1.5);
+    race.shown.push(cp);
+}
+
+// The next checkpoint points at the one after it, which already shows without an arrow. The finish has a flag.
 function pointToNext() {
-    dropBlip();
+    dropNext();
     const next = target(1);
     if (!next) return;
+    if (next.last) {
+        checkpoint(4, next.at, next.at, 4, GREEN, 200);
+    } else {
+        const after = target(2).at;
+        checkpoint(0, next.at, after, 4, ORANGE, 200);
+        checkpoint(47, after, after, 2, GREY, 60);
+    }
     race.blip = blipAt(next.at, 1, 5, L(next.last ? 'finishBlip' : 'checkpointBlip'));
     SetBlipFlashes(race.blip, true);
 }
@@ -98,7 +116,7 @@ async function over() {
     held = false;
     car = 0;
     lobby = false;
-    dropBlip();
+    dropNext();
     race = null;
     page = {};
     SendNUIMessage({ type: 'over' });
@@ -139,10 +157,10 @@ onNet('race:lobby', (l) => {
 });
 
 onNet('race:begin', (r) => {
-    dropBlip();
+    dropNext();
     lobby = false;
     page = {};
-    race = { checkpoints: r.checkpoints, laps: r.laps, passed: r.passed, blip: null };
+    race = { checkpoints: r.checkpoints, laps: r.laps, passed: r.passed, blip: null, shown: [] };
     autoSpawn(true);
     show('begin', { label: r.label, drivers: r.drivers, me: GetPlayerServerId(PlayerId()) });
     progress();
@@ -177,7 +195,7 @@ onNet('race:standings', (s) => { if (race) show('standings', { ms: s.ms, rows: s
 onNet('race:onFoot', (on) => { if (race && on) help(L('getIn', key('racereset')), 6000); });
 
 onNet('race:results', (r) => {
-    dropBlip();
+    dropNext();
     show('results', { label: r.label, rows: r.rows, record: r.record, ms: r.ms });
 });
 
@@ -207,22 +225,14 @@ RegisterCommand('racejoin', () => {
 
 RegisterCommand('racereset', () => { if (race) emitNet('race:reset'); }, false);
 
-function marker(p, radius, height, alpha, rgb) {
-    DrawMarker(1, p.x, p.y, p.z - 1, 0, 0, 0, 0, 0, 0, radius * 2, radius * 2, height, rgb[0], rgb[1], rgb[2], alpha,
-        false, false, 2, false, null, null, false);
-}
-
-// Markers, every frame while there is one to draw.
+// Where a race starts: a marker, every frame while the player is near.
 let helped = false;
 setTick(async () => {
-    if (race) {
-        const next = target(1), after = target(2);
-        if (next) marker(next.at, next.at.radius, 4, 200, next.last ? GREEN : ORANGE);
-        if (after) marker(after.at, after.at.radius, 2, 60, GREY);
-        return;
-    }
     const near = nearestRoute();
-    if (near) marker(near.r, 2, 1, 180, ORANGE);
+    if (near) {
+        const { x, y, z } = near.r;
+        DrawMarker(1, x, y, z - 1, 0, 0, 0, 0, 0, 0, 4, 4, 1, ...ORANGE, 180, false, false, 2, false, null, null, false);
+    }
     const close = near !== null && near.d < 5;
     if (close && !helped) help(L('joinHelp', key('racejoin'), near.r.label), 5000);
     helped = close;

@@ -320,6 +320,60 @@ fn voice_natives_drive_the_engine() {
     assert_eq!((st.target, st.output_distance, st.gain_for(2)), (1, 25.0, 0.5));
 }
 
+/// SixM v0.4: the submix example of FiveM's voice documentation, and what is left when its resource stops.
+#[test]
+fn submix_natives_set_up_the_voice_mixer() {
+    let (mut c, _) = setup(Limits::default());
+    deliver(&mut c, "radio", &[("client.lua", r#"
+        radio = CreateAudioSubmix('Radio')
+        SetAudioSubmixEffectRadioFx(radio, 0)
+        SetAudioSubmixEffectParamInt(radio, 0, `default`, 1)
+        SetAudioSubmixEffectParamFloat(radio, 0, GetHashKey('freq_low'), 389.0)
+        SetAudioSubmixEffectParamFloat(radio, 0, `freq_hi`, 3248.0)
+        MumbleSetSubmixForServerId(2, radio)
+        AddAudioSubmixOutput(radio, 0)
+        SetAudioSubmixOutputVolumes(radio, 0, 1.0, 0.25, 0.0, 0.0, 1.0, 1.0)
+        local phone = CreateAudioSubmix('Phone')
+        AddAudioSubmixOutput(phone, radio)
+        AddAudioSubmixOutput(radio, phone)
+        SixM.SetSubmixForEveryone(phone)
+        print(radio, CreateAudioSubmix('Radio') == radio, phone)
+        SetAudioSubmixEffectParamInt(radio, 0, `nonsense`, 1)
+        SetAudioSubmixEffectParamInt(radio, 0, `nonsense`, 1)
+        SetAudioSubmixEffectRadioFx(99, 0)
+        MumbleSetSubmixForServerId(3, 99)
+        MumbleSetSubmixForServerId('nobody', radio)
+    "#)]);
+    assert_eq!(c.take_log()[1..], [
+        "[radio] MumbleSetSubmixForServerId: the submix has no output, so nobody will hear it: AddAudioSubmixOutput(submix, 0) connects it to the speakers (logged once)",
+        "[radio] AddAudioSubmixOutput: that would lead the sound back into itself (logged once)",
+        "[radio] 8\ttrue\t9",
+        "[radio] SetAudioSubmixEffectParamInt: the radio effect has no such parameter (logged once)",
+        "[radio] SetAudioSubmixEffectRadioFx: there is no such submix (logged once)",
+        "[radio] MumbleSetSubmixForServerId: there is no such submix (logged once)",
+    ]);
+    let ctl = c.voice();
+    {
+        let s = &ctl.lock().submixes;
+        let radio = s.get(8).unwrap();
+        let fx = radio.effects[0].unwrap();
+        assert_eq!((fx.enabled, fx.low, fx.high), (true, 389.0, 3248.0));
+        assert_eq!((radio.outputs[0].to, radio.outputs[0].volume), (0, [1.0, 0.25]));
+        assert_eq!((s.of(2), s.of(5)), (Some(8), Some(9)));
+    }
+    deliver(&mut c, "js", &[("c.js", "const s = CreateAudioSubmix('Js'); AddAudioSubmixOutput(s, 0); MumbleSetSubmixForServerId(2, -1); MumbleSetSubmixForServerId(5, s); console.log(s);")]);
+    assert_eq!(c.take_log(), ["started js", "[js] 10"]);
+    let both = || {
+        let c = ctl.lock();
+        (c.submixes.of(2), c.submixes.of(5))
+    };
+    assert_eq!(both(), (Some(9), Some(10)));
+    c.on_link_event(&LinkEvent::Event(Event::ResourceStop { name: "radio".into() }));
+    assert_eq!(c.take_log(), ["[radio] cleanup: 0 checkpoints, 0 gamer tags and 2 voice submixes removed", "stopped radio"]);
+    assert_eq!(both(), (None, Some(10)), "the other resource keeps its own");
+    assert!(ctl.lock().submixes.get(8).is_none());
+}
+
 /// SixM v0.2 (protocol 12): IPL, interior and door system natives act on this player's game (as in FiveM), and
 /// a game without them logs once per native and returns FiveM's empty values.
 #[test]

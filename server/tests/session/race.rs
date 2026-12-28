@@ -15,7 +15,7 @@ use revived_server::scripting::Scripting;
 use serde_json::Value;
 use sixm_lua::LuaRuntime;
 use sixm_lua_client::sixm_nui::{self, Command, Snapshot};
-use sixm_lua_client::{BlipAt, ClientScripts, EntityKind, Limits, MockHost, Motion, RemoteVehicle};
+use sixm_lua_client::{BlipAt, ClientScripts, Draw, EntityKind, Limits, MockHost, Motion, RemoteVehicle};
 use sixm_resources::Manager;
 
 const CAR: u64 = 0x0000_0002_BC79_92D1;
@@ -389,7 +389,21 @@ fn a_whole_race_from_the_marker_to_the_results(l: Language) {
     let b = r.bucket(ari);
     assert!(b >= 100 && [ari, bea, cy].iter().all(|i| r.bucket(*i) == b));
 
+    // The first checkpoint in orange with an arrow to the second, which shows in grey.
+    let shown = |d: &Driver| {
+        let h = d.host.borrow();
+        let cylinders: Vec<_> = h.drawn.iter().filter_map(|x| if let Draw::Marker(m) = x { Some((m.rgba, m.pos)) } else { None }).collect();
+        (cylinders, h.drawn.iter().filter(|x| matches!(x, Draw::Path { .. })).count())
+    };
     r.until("the start", 10, |r| r.told(ari, "go") > 0);
+    let (cylinders, arrow) = shown(&r.d[ari]);
+    let at = |rgba| cylinders.iter().find(|(c, _)| *c == rgba).unwrap_or_else(|| panic!("{cylinders:?}")).1;
+    assert_eq!((cylinders.len(), arrow), (2, 3));
+    assert_ne!(at([255, 134, 88, 200]), at([189, 193, 209, 60]));
+    r.until("the last stretch", 120, |r| r.d[ari].told("progress").last().unwrap()["passed"] == 13);
+    r.run(2);
+    let (cylinders, flag) = shown(&r.d[ari]);
+    assert_eq!((cylinders.len(), cylinders[0].0, flag), (1, [111, 227, 193, 200], 17), "the finish and its flag");
     r.until("the results", 120, |r| (0..3).all(|i| r.told(i, "results") > 0));
     let rows = r.d[cy].told("results")[0]["rows"].as_array().unwrap().clone();
     let names: Vec<_> = rows.iter().map(|r| r["name"].as_str().unwrap()).collect();
@@ -399,6 +413,7 @@ fn a_whole_race_from_the_marker_to_the_results(l: Language) {
     assert!((33_000..45_000).contains(&times[0]) && times[0] < times[1] && times[1] < times[2], "{times:?}");
     for (i, n) in [(ari, 1), (bea, 2), (cy, 3)] {
         let d = &r.d[i];
+        assert_eq!(shown(d), (vec![], 0), "nothing left to drive to");
         assert_eq!(d.told("progress").last().unwrap()["passed"], 14, "every checkpoint, twice");
         assert_eq!(d.told("lap").iter().filter(|m| m["lap"].is_i64()).count(), 2);
         assert!(d.told("standings").len() > 40);

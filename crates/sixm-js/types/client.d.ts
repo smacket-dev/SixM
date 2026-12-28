@@ -244,6 +244,53 @@ declare function IsScreenFadedIn(): boolean;
 declare function IsScreenFadingIn(): boolean;
 declare function DrawRect(x: number, y: number, width: number, height: number, r: number, g: number, b: number, a: number): void;
 declare function DrawMarker(type: number, posX: number, posY: number, posZ: number, dirX: number, dirY: number, dirZ: number, rotX: number, rotY: number, rotZ: number, scaleX: number, scaleY: number, scaleZ: number, red: number, green: number, blue: number, alpha: number, bobUpAndDown: boolean, faceCamera: boolean, p19: number, rotate: boolean, textureDict: string | null, textureName: string | null, drawOnEnts: boolean): void;
+// Checkpoints and gamer tags. SixM draws them every frame until they are taken away or the resource stops.
+/** Types as in FiveM's reference. reserved is what types 44 to 46 show. 0 past the limit (128 a resource). */
+declare function CreateCheckpoint(type: number, posX1: number, posY1: number, posZ1: number, posX2: number, posY2: number, posZ2: number, diameter: number, red: number, green: number, blue: number, alpha: number, reserved: number): number;
+declare function DeleteCheckpoint(checkpoint: number): void;
+/** The cylinder's height with the player within radius of its middle, and further away. */
+declare function SetCheckpointCylinderHeight(checkpoint: number, nearHeight: number, farHeight: number, radius: number): void;
+declare function SetCheckpointRgba(checkpoint: number, red: number, green: number, blue: number, alpha: number): void;
+declare function SetCheckpointIconRgba(checkpoint: number, red: number, green: number, blue: number, alpha: number): void;
+declare function SetCheckpointRgba2(checkpoint: number, red: number, green: number, blue: number, alpha: number): void;
+/** 1.0 is about 2 metres over the checkpoint. */
+declare function SetCheckpointIconHeight(checkpoint: number, multiplier: number): void;
+declare function SetCheckpointScale(checkpoint: number, multiplier: number): void;
+declare function SetCheckpointIconScale(checkpoint: number, scale: number): void;
+/** A tag over any ped, its name showing. -1 if there is no such ped or past the limit (256 a resource). */
+declare function CreateFakeMpGamerTag(ped: number, username: string, crewIsPrivate: boolean, crewIsRockstar: boolean, crewName: string, crewRank: number): number;
+declare function CreateMpGamerTag(ped: number, username: string, crewIsPrivate: boolean, crewIsRockstar: boolean, crewName: string, crewRank: number): number;
+/** A player's tag, with nothing visible yet. Its id is the player's. */
+declare function CreateMpGamerTagWithCrewColor(player: number, username: string, crewIsPrivate: boolean, crewIsRockstar: boolean, crewName: string, crewRank: number, crewR: number, crewG: number, crewB: number): number;
+declare function CreateMpGamerTagColor(player: number, username: string, crewIsPrivate: boolean, crewIsRockstar: boolean, crewName: string, crewRank: number, crewR: number, crewG: number, crewB: number): number;
+declare function SetMpGamerTagColor(player: number, username: string, crewIsPrivate: boolean, crewIsRockstar: boolean, crewName: string, crewRank: number, crewR: number, crewG: number, crewB: number): number;
+declare function CreateMpGamerTagForNetPlayer(player: number, username: string, crewIsPrivate: boolean, crewIsRockstar: boolean, crewName: string, crewRank: number, crewR: number, crewG: number, crewB: number): number;
+declare function RemoveMpGamerTag(gamerTagId: number): void;
+declare function IsMpGamerTagActive(gamerTagId: number): boolean;
+declare function IsMpGamerTagFree(gamerTagId: number): boolean;
+/** Always true: there is nothing to load. */
+declare function IsMpGamerTagMovieActive(): boolean;
+/** Always false: names are there at once. */
+declare function IsUpdatingMpGamerTagNameAndCrewDetails(player: number): boolean;
+declare function SetMpGamerTagName(gamerTagId: number, name: string): void;
+declare function SetMpGamerTagBigText(gamerTagId: number, text: string): void;
+declare function SetMpGamerTagChatting(gamerTagId: number, text: string): void;
+/** Components: 0 name, 1 crew, 2 health and armour, 3 big text, 4 talking, 7 wanted level, 16 typing... See scripting.md. */
+declare function SetMpGamerTagColour(gamerTagId: number, component: number, hudColorIndex: number): void;
+declare function SetMpGamerTagAlpha(gamerTagId: number, component: number, alpha: number): void;
+declare function SetMpGamerTagVisibility(gamerTagId: number, component: number, toggle: boolean): void;
+declare function SetMpGamerTagVisibilityAll(gamerTagId: number, toggle: boolean): void;
+declare function SetMpGamerTagHealthBarColour(gamerTagId: number, hudColorIndex: number): void;
+declare function SetMpGamerTagHealthBarColor(gamerTagId: number, hudColorIndex: number): void;
+declare function SetMpGamerTagDisablePlayerHealthSync(gamerTagId: number, toggle: boolean): void;
+declare function SetMpGamerTagOverridePlayerHealth(gamerTagId: number, health: number, maximumHealth: number): void;
+declare function SetMpGamerTagUseVehicleHealth(gamerTagId: number, toggle: boolean): void;
+declare function SetMpGamerTagWantedLevel(gamerTagId: number, level: number): void;
+declare function SetMpGamerTagMpBagLargeCount(gamerTagId: number, count: number): void;
+/** Metres from the camera, for every tag; 100 until a script says. */
+declare function SetMpGamerTagsVisibleDistance(distance: number): void;
+/** Accepted for compatibility: no effect in SixM. */
+declare function SetMpGamerTagsUseVehicleBehavior(enabled: boolean): void;
 /** [on screen, x, y] (0..1). */
 declare function GetScreenCoordFromWorldCoord(worldX: number, worldY: number, worldZ: number): [boolean, number, number];
 declare function World3dToScreen2d(worldX: number, worldY: number, worldZ: number): [boolean, number, number];
@@ -403,6 +450,10 @@ declare function IsPedComponentVariationValid(ped: number, componentId: number, 
 declare namespace SixM {
     /** SixM: what this player's ped or a script-made ped wears, as plain data; null while it isn't known. */
     function GetPedOutfit(ped: number): SixMOutfitItem[] | null;
+    /** For everyone without a submix of their own, players who join later too; -1 ends it. */
+    function SetSubmixForEveryone(submix: number): void;
+    /** SetMpGamerTagColour with a colour of your own. */
+    function SetMpGamerTagRgb(gamerTagId: number, component: number, red: number, green: number, blue: number): void;
     /** SixM: dresses this player's ped or a script-made ped in exactly these items (at most 64). False when that can't be done; the log says why. */
     function SetPedOutfit(ped: number, outfit: SixMOutfitInput): boolean;
     /** SixM: whether a server script holds the player's outfit. Client scripts can't change it then. */
@@ -481,6 +532,18 @@ declare function NetworkClearVoiceChannel(): void;
 /** Accepted for compatibility: no effect in SixM. */
 declare function MumbleSetAudioInputIntent(intent: number): void;
 declare function MumbleSetServerAddress(address: string, port: number): void;
+/** A bus players' voices can go through, by name; -1 past the limit (16 a resource). Silent until it has an output. */
+declare function CreateAudioSubmix(name: string): number;
+/** Puts a radio effect into slot 0 to 3. It is off until its parameter "enabled" or "default" is set to 1. */
+declare function SetAudioSubmixEffectRadioFx(submixId: number, effectSlot: number): void;
+/** paramHash is GetHashKey of default, enabled, freq_low, freq_hi, fudge, rm_mod_freq, rm_mix, o_freq_lo or o_freq_hi. */
+declare function SetAudioSubmixEffectParamInt(submixId: number, effectSlot: number, paramHash: number, value: number): void;
+declare function SetAudioSubmixEffectParamFloat(submixId: number, effectSlot: number, paramHash: number, value: number): void;
+/** Output 0 is the speakers; another submix's id sends the sound on to that. */
+declare function AddAudioSubmixOutput(submixId: number, outputSubmixId: number): void;
+/** Volumes 0..1 for one output, counted from 0 in the order they were added. Only the front ones are heard. */
+declare function SetAudioSubmixOutputVolumes(submixId: number, outputSlot: number, frontLeftVolume: number, frontRightVolume: number, rearLeftVolume: number, rearRightVolume: number, channel5Volume: number, channel6Volume: number): void;
+/** Sends a player's voice through a submix; -1 ends it. */
 declare function MumbleSetSubmixForServerId(serverId: number, submix: number): void;
 /** SixM v0.6: hold an entity where it is; while held, SetEntityCoords moves it there at once. */
 declare function FreezeEntityPosition(entity: number, toggle: boolean): void;

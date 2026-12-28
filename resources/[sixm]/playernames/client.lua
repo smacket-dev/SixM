@@ -8,8 +8,10 @@
 --   exports.playernames:setColour(id, 255, 134, 88)             no colour: white again
 --   exports.playernames:setVisible(id, false)
 
-local HEAD_M = 1.15
+-- Parts of a gamer tag.
+local NAME, TALKING = 0, 4
 local own = {} -- server ID -> { template, colour, hidden }
+local tags = {} -- server ID -> { its gamer tag, the text on it }
 
 local function of(id)
     id = math.tointeger(tonumber(id))
@@ -38,38 +40,35 @@ SixM.ShowNameTags(false)
 
 CreateThread(function()
     while true do
-        local me, drawn = PlayerId(), false
-        local ped = PlayerPedId()
-        if ped ~= 0 then
-            local eye = GetEntityCoords(ped)
-            local reach = math.max(5.0, math.min(300.0, GetConvarFloat('playernames_distance', 60.0)))
-            local template = GetConvar('playernames_template', '{{name}}')
-            for _, player in ipairs(GetActivePlayers()) do
-                local id = GetPlayerServerId(player)
-                local how = own[id] or {}
-                local other = player ~= me and not how.hidden and GetPlayerPed(player) or 0
-                if other ~= 0 and DoesEntityExist(other) then
-                    local at = GetEntityCoords(other)
-                    local far = vector_length(at - eye)
-                    if far <= reach then
-                        drawn = true
-                        local c = how.colour or { 255, 255, 255 }
-                        -- Fades over the last third.
-                        local alpha = math.floor(230 * math.min(1.0, 3.0 * (1.0 - far / reach) + 0.15))
-                        SetTextFont(4)
-                        SetTextScale(0.0, math.max(0.24, 0.42 - far * 0.004))
-                        SetTextColour(c[1], c[2], c[3], alpha)
-                        SetTextOutline()
-                        SetTextCentre(true)
-                        BeginTextCommandDisplayText('STRING')
-                        AddTextComponentSubstringPlayerName(tag(id, GetPlayerName(player) or '?', how, template))
-                        SetDrawOrigin(at.x, at.y, at.z + HEAD_M, 0)
-                        EndTextCommandDisplayText(0.0, 0.0)
-                        ClearDrawOrigin()
-                    end
+        SetMpGamerTagsVisibleDistance(math.max(5.0, math.min(300.0, GetConvarFloat('playernames_distance', 60.0))))
+        local template = GetConvar('playernames_template', '{{name}}')
+        local here = {}
+        for _, player in ipairs(GetActivePlayers()) do
+            local id = GetPlayerServerId(player)
+            local how = own[id] or {}
+            local ped = player ~= PlayerId() and not how.hidden and GetPlayerPed(player) or 0
+            if ped ~= 0 and DoesEntityExist(ped) then
+                here[id] = true
+                local text = tag(id, GetPlayerName(player) or '?', how, template)
+                local t = tags[id]
+                if not t then
+                    t = { CreateFakeMpGamerTag(ped, text, false, false, '', 0), text }
+                    tags[id] = t
+                elseif t[2] ~= text then
+                    SetMpGamerTagName(t[1], text)
+                    t[2] = text
                 end
+                local c = how.colour or { 255, 255, 255 }
+                SixM.SetMpGamerTagRgb(t[1], NAME, c[1], c[2], c[3])
+                SetMpGamerTagVisibility(t[1], TALKING, NetworkIsPlayerTalking(player))
             end
         end
-        Wait(drawn and 0 or 250)
+        for id, t in pairs(tags) do
+            if not here[id] then
+                RemoveMpGamerTag(t[1])
+                tags[id] = nil
+            end
+        end
+        Wait(100)
     end
 end)
