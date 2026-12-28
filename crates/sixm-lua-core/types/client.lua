@@ -1665,6 +1665,30 @@ function GetNumberOfPedPropTextureVariations(ped, propId, drawableId) end
 ---@return boolean
 function IsPedComponentVariationValid(ped, componentId, drawableId, textureId) end
 
+---SixM (protocol 38): the parts fitted to a vehicle, as the game's hashes; null while not known.
+---@param vehicle number
+---@return number[]|nil
+function SixM.GetVehicleParts(vehicle) end
+
+---SixM (protocol 38): fits exactly these parts.
+---@param vehicle number
+---@param parts number[]
+function SixM.SetVehicleParts(vehicle, parts) end
+
+---SixM (protocol 38): a vehicle's damage, parts, plate, dents and fuel as plain data, for a garage to store.
+---@param vehicle number
+---@return SixMVehicleProperties|nil
+function SixM.GetVehicleProperties(vehicle) end
+
+---@param vehicle number
+---@param properties SixMVehicleProperties
+function SixM.SetVehicleProperties(vehicle, properties) end
+
+---SixM (protocol 38): the slots a vehicle takes parts in and the hashes of what fits each; null while the game hasn't read them.
+---@param vehicle number
+---@return { slot: number, options: number[] }[]|nil
+function SixM.GetVehicleModSlots(vehicle) end
+
 ---SixM: what this player's ped or a script-made ped wears, as plain data; null while it isn't known.
 ---@param ped number
 ---@return SixMOutfitItem[]|nil
@@ -2551,6 +2575,61 @@ function SetVehicleIndicatorLights(vehicle, turnSignal, toggle) end
 ---@param vehicle number
 ---@return number
 function GetVehicleIndicatorLights(vehicle) end
+
+---Nothing to choose: GTA VI has no mod kits.
+---@param vehicle number
+---@param modKit number
+function SetVehicleModKit(vehicle, modKit) end
+
+---@param vehicle number
+---@return number
+function GetVehicleModKit(vehicle) end
+
+---modType is one of the car's slots (`SixM.GetVehicleModSlots`); FiveM's own numbers name none.
+---@param vehicle number
+---@param modType number
+---@return number
+function GetNumVehicleMods(vehicle, modType) end
+
+----1: none.
+---@param vehicle number
+---@param modType number
+---@return number
+function GetVehicleMod(vehicle, modType) end
+
+---@param vehicle number
+---@param modType number
+---@param modIndex number
+---@param customTires boolean
+function SetVehicleMod(vehicle, modType, modIndex, customTires) end
+
+---@param vehicle number
+---@param modType number
+function RemoveVehicleMod(vehicle, modType) end
+
+---On until a script turns it off: GTA VI burns fuel by itself.
+---@param state boolean
+function SetFuelConsumptionState(state) end
+
+---@return boolean
+function GetFuelConsumptionState() end
+
+---@param multiplier number
+function SetFuelConsumptionRateMultiplier(multiplier) end
+
+---@return number
+function GetFuelConsumptionRateMultiplier() end
+
+---@param vehicle number
+---@return boolean
+function DoesVehicleUseFuel(vehicle) end
+
+---Only 'fPetrolTankVolume' (litres); 0 for every other field.
+---@param vehicle number
+---@param class_ string
+---@param fieldName string
+---@return number
+function GetVehicleHandlingFloat(vehicle, class_, fieldName) end
 
 ---Puts a vehicle back on its wheels where it is.
 ---@param vehicle number

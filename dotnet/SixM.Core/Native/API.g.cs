@@ -102,6 +102,76 @@ namespace CitizenFX.Core.Native
         public static string? GetPlayerName(object player) => Native.Invoke<string?>("GetPlayerName", new object?[] { player });
         /// <remarks>From shared.d.ts: <c>GetPlayerPed(player: number | string): number</c></remarks>
         public static int GetPlayerPed(object player) => Native.Invoke<int>("GetPlayerPed", new object?[] { player });
+        /// <summary>FiveM's door lock status: 0 none, 1 unlocked, 2 locked, and so on.</summary>
+        /// <remarks>From shared.d.ts: <c>SetVehicleDoorsLocked(vehicle: number, doorLockStatus: number): void</c></remarks>
+        public static void SetVehicleDoorsLocked(object vehicle, object doorLockStatus) => Native.InvokeVoid("SetVehicleDoorsLocked", new object?[] { vehicle, doorLockStatus });
+        /// <remarks>From shared.d.ts: <c>GetVehicleDoorLockStatus(vehicle: number): number</c></remarks>
+        public static int GetVehicleDoorLockStatus(object vehicle) => Native.Invoke<int>("GetVehicleDoorLockStatus", new object?[] { vehicle });
+        /// <remarks>From shared.d.ts: <c>SetVehicleDoorOpen(vehicle: number, doorIndex: number, loose: boolean, openInstantly: boolean): void</c></remarks>
+        public static void SetVehicleDoorOpen(object vehicle, object doorIndex, bool loose, bool openInstantly) => Native.InvokeVoid("SetVehicleDoorOpen", new object?[] { vehicle, doorIndex, loose, openInstantly });
+        /// <remarks>From shared.d.ts: <c>SetVehicleDoorShut(vehicle: number, doorIndex: number, closeInstantly: boolean): void</c></remarks>
+        public static void SetVehicleDoorShut(object vehicle, object doorIndex, bool closeInstantly) => Native.InvokeVoid("SetVehicleDoorShut", new object?[] { vehicle, doorIndex, closeInstantly });
+        /// <remarks>From shared.d.ts: <c>SetVehicleDoorBroken(vehicle: number, doorIndex: number, deleteDoor: boolean): void</c></remarks>
+        public static void SetVehicleDoorBroken(object vehicle, object doorIndex, bool deleteDoor) => Native.InvokeVoid("SetVehicleDoorBroken", new object?[] { vehicle, doorIndex, deleteDoor });
+        /// <summary>0 shut, 7 open.</summary>
+        /// <remarks>From shared.d.ts: <c>GetVehicleDoorStatus(vehicle: number, doorIndex: number): number</c></remarks>
+        public static int GetVehicleDoorStatus(object vehicle, object doorIndex) => Native.Invoke<int>("GetVehicleDoorStatus", new object?[] { vehicle, doorIndex });
+        /// <remarks>From shared.d.ts: <c>IsVehicleDoorDamaged(vehicle: number, doorIndex: number): boolean</c></remarks>
+        public static bool IsVehicleDoorDamaged(object vehicle, object doorIndex) => Native.Invoke<bool>("IsVehicleDoorDamaged", new object?[] { vehicle, doorIndex });
+        /// <remarks>From shared.d.ts: <c>RollDownWindow(vehicle: number, windowIndex: number): void</c></remarks>
+        public static void RollDownWindow(object vehicle, object windowIndex) => Native.InvokeVoid("RollDownWindow", new object?[] { vehicle, windowIndex });
+        /// <remarks>From shared.d.ts: <c>RollUpWindow(vehicle: number, windowIndex: number): void</c></remarks>
+        public static void RollUpWindow(object vehicle, object windowIndex) => Native.InvokeVoid("RollUpWindow", new object?[] { vehicle, windowIndex });
+        /// <remarks>From shared.d.ts: <c>SmashVehicleWindow(vehicle: number, windowIndex: number): void</c></remarks>
+        public static void SmashVehicleWindow(object vehicle, object windowIndex) => Native.InvokeVoid("SmashVehicleWindow", new object?[] { vehicle, windowIndex });
+        /// <remarks>From shared.d.ts: <c>RemoveVehicleWindow(vehicle: number, windowIndex: number): void</c></remarks>
+        public static void RemoveVehicleWindow(object vehicle, object windowIndex) => Native.InvokeVoid("RemoveVehicleWindow", new object?[] { vehicle, windowIndex });
+        /// <remarks>From shared.d.ts: <c>IsVehicleWindowIntact(vehicle: number, windowIndex: number): boolean</c></remarks>
+        public static bool IsVehicleWindowIntact(object vehicle, object windowIndex) => Native.Invoke<bool>("IsVehicleWindowIntact", new object?[] { vehicle, windowIndex });
+        /// <remarks>From shared.d.ts: <c>SetVehicleTyreBurst(vehicle: number, index: number, onRim: boolean, damage: number): void</c></remarks>
+        public static void SetVehicleTyreBurst(object vehicle, object index, bool onRim, object damage) => Native.InvokeVoid("SetVehicleTyreBurst", new object?[] { vehicle, index, onRim, damage });
+        /// <remarks>From shared.d.ts: <c>SetVehicleTyreFixed(vehicle: number, tyreIndex: number): void</c></remarks>
+        public static void SetVehicleTyreFixed(object vehicle, object tyreIndex) => Native.InvokeVoid("SetVehicleTyreFixed", new object?[] { vehicle, tyreIndex });
+        /// <remarks>From shared.d.ts: <c>IsVehicleTyreBurst(vehicle: number, wheelID: number, completely: boolean): boolean</c></remarks>
+        public static bool IsVehicleTyreBurst(object vehicle, object wheelID, bool completely) => Native.Invoke<bool>("IsVehicleTyreBurst", new object?[] { vehicle, wheelID, completely });
+        /// <remarks>From shared.d.ts: <c>SetVehicleTyresCanBurst(vehicle: number, toggle: boolean): void</c></remarks>
+        public static void SetVehicleTyresCanBurst(object vehicle, bool toggle) => Native.InvokeVoid("SetVehicleTyresCanBurst", new object?[] { vehicle, toggle });
+        /// <remarks>From shared.d.ts: <c>GetVehicleTyresCanBurst(vehicle: number): boolean</c></remarks>
+        public static bool GetVehicleTyresCanBurst(object vehicle) => Native.Invoke<bool>("GetVehicleTyresCanBurst", new object?[] { vehicle });
+        /// <summary>0 to 1000.</summary>
+        /// <remarks>From shared.d.ts: <c>SetVehicleBodyHealth(vehicle: number, value: number): void</c></remarks>
+        public static void SetVehicleBodyHealth(object vehicle, object value) => Native.InvokeVoid("SetVehicleBodyHealth", new object?[] { vehicle, value });
+        /// <remarks>From shared.d.ts: <c>GetVehicleBodyHealth(vehicle: number): number</c></remarks>
+        public static int GetVehicleBodyHealth(object vehicle) => Native.Invoke<int>("GetVehicleBodyHealth", new object?[] { vehicle });
+        /// <summary>0 to 1000; FiveM's values below 0 count as 0.</summary>
+        /// <remarks>From shared.d.ts: <c>SetVehicleEngineHealth(vehicle: number, health: number): void</c></remarks>
+        public static void SetVehicleEngineHealth(object vehicle, object health) => Native.InvokeVoid("SetVehicleEngineHealth", new object?[] { vehicle, health });
+        /// <remarks>From shared.d.ts: <c>GetVehicleEngineHealth(vehicle: number): number</c></remarks>
+        public static int GetVehicleEngineHealth(object vehicle) => Native.Invoke<int>("GetVehicleEngineHealth", new object?[] { vehicle });
+        /// <remarks>From shared.d.ts: <c>SetVehiclePetrolTankHealth(vehicle: number, health: number): void</c></remarks>
+        public static void SetVehiclePetrolTankHealth(object vehicle, object health) => Native.InvokeVoid("SetVehiclePetrolTankHealth", new object?[] { vehicle, health });
+        /// <remarks>From shared.d.ts: <c>GetVehiclePetrolTankHealth(vehicle: number): number</c></remarks>
+        public static int GetVehiclePetrolTankHealth(object vehicle) => Native.Invoke<int>("GetVehiclePetrolTankHealth", new object?[] { vehicle });
+        /// <summary>0 to 15.</summary>
+        /// <remarks>From shared.d.ts: <c>SetVehicleDirtLevel(vehicle: number, dirtLevel: number): void</c></remarks>
+        public static void SetVehicleDirtLevel(object vehicle, object dirtLevel) => Native.InvokeVoid("SetVehicleDirtLevel", new object?[] { vehicle, dirtLevel });
+        /// <remarks>From shared.d.ts: <c>GetVehicleDirtLevel(vehicle: number): number</c></remarks>
+        public static int GetVehicleDirtLevel(object vehicle) => Native.Invoke<int>("GetVehicleDirtLevel", new object?[] { vehicle });
+        /// <remarks>From shared.d.ts: <c>SetVehicleFixed(vehicle: number): void</c></remarks>
+        public static void SetVehicleFixed(object vehicle) => Native.InvokeVoid("SetVehicleFixed", new object?[] { vehicle });
+        /// <summary>Takes the dents out and nothing else.</summary>
+        /// <remarks>From shared.d.ts: <c>SetVehicleDeformationFixed(vehicle: number): void</c></remarks>
+        public static void SetVehicleDeformationFixed(object vehicle) => Native.InvokeVoid("SetVehicleDeformationFixed", new object?[] { vehicle });
+        /// <summary>Eight capital letters, digits or spaces.</summary>
+        /// <remarks>From shared.d.ts: <c>SetVehicleNumberPlateText(vehicle: number, plateText: string): void</c></remarks>
+        public static void SetVehicleNumberPlateText(object vehicle, string plateText) => Native.InvokeVoid("SetVehicleNumberPlateText", new object?[] { vehicle, plateText });
+        /// <remarks>From shared.d.ts: <c>GetVehicleNumberPlateText(vehicle: number): string | null</c></remarks>
+        public static string? GetVehicleNumberPlateText(object vehicle) => Native.Invoke<string?>("GetVehicleNumberPlateText", new object?[] { vehicle });
+        /// <summary>Litres.</summary>
+        /// <remarks>From shared.d.ts: <c>SetVehicleFuelLevel(vehicle: number, level: number): void</c></remarks>
+        public static void SetVehicleFuelLevel(object vehicle, object level) => Native.InvokeVoid("SetVehicleFuelLevel", new object?[] { vehicle, level });
+        /// <remarks>From shared.d.ts: <c>GetVehicleFuelLevel(vehicle: number): number</c></remarks>
+        public static int GetVehicleFuelLevel(object vehicle) => Native.Invoke<int>("GetVehicleFuelLevel", new object?[] { vehicle });
         /// <summary>As the console's `set`: only the server's scripts read it.</summary>
         /// <remarks>From server.d.ts: <c>SetConvar(name: string, value: string): void</c></remarks>
         public static void SetConvar(string name, string value) => Native.InvokeVoid("SetConvar", new object?[] { name, value });
@@ -475,6 +545,17 @@ namespace CitizenFX.Core.Native
         /// <summary>The <c>SixM.*</c> natives.</summary>
         public static partial class SixM
         {
+            /// <summary>SixM (protocol 38): the parts fitted to a vehicle, as the game's hashes; null while not known.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.GetVehicleParts(vehicle: number): number[] | null</c></remarks>
+            public static dynamic GetVehicleParts(object vehicle) => Native.Invoke<dynamic>("SixM.GetVehicleParts", new object?[] { vehicle });
+            /// <summary>SixM (protocol 38): fits exactly these parts.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.SetVehicleParts(vehicle: number, parts: number[]): void</c></remarks>
+            public static void SetVehicleParts(object vehicle, object parts) => Native.InvokeVoid("SixM.SetVehicleParts", new object?[] { vehicle, parts });
+            /// <summary>SixM (protocol 38): a vehicle's damage, parts, plate, dents and fuel as plain data, for a garage to store.</summary>
+            /// <remarks>From server.d.ts: <c>SixM.GetVehicleProperties(vehicle: number): SixMVehicleProperties | null</c></remarks>
+            public static dynamic GetVehicleProperties(object vehicle) => Native.Invoke<dynamic>("SixM.GetVehicleProperties", new object?[] { vehicle });
+            /// <remarks>From server.d.ts: <c>SixM.SetVehicleProperties(vehicle: number, properties: SixMVehicleProperties): void</c></remarks>
+            public static void SetVehicleProperties(object vehicle, object properties) => Native.InvokeVoid("SixM.SetVehicleProperties", new object?[] { vehicle, properties });
             /// <summary>SixM (protocol 35): what a player wears, null while unknown, and whether the server holds it.</summary>
             /// <remarks>From server.d.ts: <c>SixM.GetPlayerOutfit(player: number | string): [SixMOutfitItem[] | null, boolean]</c></remarks>
             public static dynamic GetPlayerOutfit(object player) => Native.Invoke<dynamic>("SixM.GetPlayerOutfit", new object?[] { player });

@@ -110,7 +110,8 @@ other players then see them. `SetRoutingBucketEntityLockdownMode(bucket, 'relaxe
 
 - A ped's walk is worked out from its place and speed. Its tasks, clothes and weapons aren't sent, nor is
   the seat of a ped in a vehicle. [Animations and attachments](animations.md) set by scripts are.
-- A vehicle's colours, tuning, plates, open doors and damage aren't sent for a network vehicle.
+- A vehicle's colours, extras and liveries aren't sent for a network vehicle. [Damage, parts, plates and
+  fuel](vehicles.md#damage-parts-plates-and-fuel) are.
 - A new entity and a teleport can arrive before their model or the ground there has loaded.
 - At most 4096 entities per bucket, and 256 made by one game's scripts including the network entities it shows.
 

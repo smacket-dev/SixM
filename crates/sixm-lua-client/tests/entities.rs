@@ -654,3 +654,6 @@ fn javascript_reads_and_writes_entity_state_too() {
     let log = g.log();
     assert!(log.contains("fuel 12 true 1") && log.contains("only a network entity") && log.contains(&format!("changed entity:{n} fuel 12")), "{log}");
 }
+
+#[path = "entities/cars.rs"]
+mod cars;

@@ -1,8 +1,8 @@
 //! SixM: entities scripts saved (`SixM.SaveEntity`), which come back after a server restart
 //! (docs/sixm/saved-entities.md).
 //!
-//! What is stored of each: its kind, model, place, heading and routing bucket, a vehicle's class, and its whole state
-//! bag. One [`KvpStore`] file holds them all, beside the resources' own stores, so backups take it along. Its name is
+//! What is stored of each: its kind, model, place, heading and routing bucket, a vehicle's class, damage, parts, plate,
+//! dents and fuel, and its whole state bag. One [`KvpStore`] file holds them all, beside the resources' own stores, so backups take it along. Its name is
 //! one no resource can have. Each entity is one record of that log, so what a crash or a full disk cuts short is that
 //! entity's newest save, and the one before it still counts.
 //!
@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 
+use revived_net::proto::car::{valid_parts, Condition, Dents, Plate, Sheet};
 use revived_net::proto::{net_kind, veh_class, BagId, NetId, Value};
 use sixm_lua::kvp::KvpStore;
 use sixm_lua::{KvpLimits, KvpValue, MAX_SAVED};
@@ -33,8 +34,10 @@ const PART_US: u64 = 250_000;
 pub const MAX_RESOURCE_BYTES: usize = 4 * 1024 * 1024;
 const LIMITS: KvpLimits =
     KvpLimits { key: 1024, value: 256 * 1024, total: 16 * 1024 * 1024, entries: 2 * MAX_SAVED, finds: 0, folder: None, wait_for_disk: true };
-/// Of a stored entity; another one is left alone.
-const VERSION: u8 = 1;
+/// Of a stored entity; a later one is left alone.
+const VERSION: u8 = 2;
+/// Without a vehicle's damage, parts, plate, dents and fuel.
+const NO_SHEET: u8 = 1;
 
 /// (resource, key)
 type Name = (String, String);
@@ -50,6 +53,8 @@ pub struct SavedEntity {
     pub bucket: u8,
     /// A vehicle's `veh_class`, once known.
     pub class: Option<u8>,
+    /// SixM v0.2 (protocol 38): a vehicle's damage, parts, plate, dents and fuel.
+    pub sheet: Sheet,
     pub state: Vec<(String, Entry)>,
 }
 
@@ -59,10 +64,10 @@ impl SavedEntity {
         let mut state: Vec<(String, Entry)> = server.bag_in(bucket, BagId::Entity(net)).map(|(k, e)| (k.to_owned(), e.clone())).collect();
         // Set again in this order, they keep telling which is newer.
         state.sort_by_key(|(_, e)| e.rev);
-        Some(Self { kind: e.kind, model: e.model, pos: e.pos, heading: e.heading_degrees(), bucket, class: e.vehicle.map(|v| v.class), state })
+        Some(Self { kind: e.kind, model: e.model, pos: e.pos, heading: e.heading_degrees(), bucket, class: e.vehicle.map(|v| v.class), sheet: e.sheet().cloned().unwrap_or_default(), state })
     }
 
-    /// Version, kind, model u32, place 3 × f64, heading f32, bucket, class (255: none), then for each state value its
+    /// Version, kind, model u32, place 3 × f64, heading f32, bucket, class (255: none), a vehicle's sheet, then for each state value its
     /// key (u16 length), flags (1 replicated, 2 a player wrote it) and value (u32 length, [`Value::to_bytes`]).
     fn encode(&self) -> Vec<u8> {
         let mut b = vec![VERSION, self.kind];
@@ -70,6 +75,7 @@ impl SavedEntity {
         self.pos.iter().for_each(|v| b.extend(v.to_le_bytes()));
         b.extend(self.heading.to_le_bytes());
         b.extend([self.bucket, self.class.unwrap_or(u8::MAX)]);
+        self.encode_sheet(&mut b);
         for (key, e) in &self.state {
             let value = e.value.to_bytes();
             b.extend((key.len() as u16).to_le_bytes());
@@ -79,6 +85,25 @@ impl SavedEntity {
             b.extend(value);
         }
         b
+    }
+
+    /// Which there are (bit n: `car::kind` n), then each: the condition, the parts' number u8 and hashes, the plate, and
+    /// the dents (u16 length).
+    fn encode_sheet(&self, b: &mut Vec<u8>) {
+        let s = &self.sheet;
+        b.push(u8::from(s.condition.is_some()) | u8::from(s.parts.is_some()) << 1 | u8::from(s.plate.is_some()) << 2 | u8::from(s.dents.is_some()) << 3);
+        if let Some(c) = &s.condition {
+            b.extend(c.to_bytes());
+        }
+        if let Some(p) = &s.parts {
+            b.push(p.len() as u8);
+            p.iter().for_each(|i| b.extend(i.to_le_bytes()));
+        }
+        b.extend(s.plate.iter().flat_map(|p| p.0));
+        if let Some(d) = &s.dents {
+            b.extend((d.len() as u16).to_le_bytes());
+            b.extend(&**d);
+        }
     }
 
     fn decode(b: &[u8]) -> Option<Self> {
@@ -102,8 +127,25 @@ impl SavedEntity {
         }
         let heading = f32::from_le_bytes(r.array()?);
         let [bucket, class] = r.array()?;
-        if version != VERSION || kind > net_kind::MAX || !heading.is_finite() || !pos.iter().all(|v| v.is_finite()) {
+        if !(NO_SHEET..=VERSION).contains(&version) || kind > net_kind::MAX || !heading.is_finite() || !pos.iter().all(|v| v.is_finite()) {
             return None;
+        }
+        let mut sheet = Sheet::default();
+        let [has] = if version == NO_SHEET { [0] } else { r.array()? };
+        if has & 1 != 0 {
+            sheet.condition = Some(Condition::from_bytes(r.take(Condition::LEN)?)?);
+        }
+        if has & 2 != 0 {
+            let [n] = r.array()?;
+            let items = (0..n).map(|_| r.array().map(u32::from_le_bytes)).collect::<Option<Vec<_>>>()?;
+            sheet.parts = Some(Some(items).filter(|i| valid_parts(i))?);
+        }
+        if has & 4 != 0 {
+            sheet.plate = Some(Some(Plate(r.array()?)).filter(Plate::is_valid)?);
+        }
+        if has & 8 != 0 {
+            let n = u16::from_le_bytes(r.array()?);
+            sheet.dents = Some(Some(r.take(usize::from(n))?).filter(|d| Dents::unpack(d).is_ok())?.into());
         }
         let mut state = Vec::new();
         while !r.0.is_empty() {
@@ -114,7 +156,7 @@ impl SavedEntity {
             let value = Value::from_bytes(r.take(n as usize)?)?;
             state.push((key, Entry { value, rev: 0, replicated: flags & 1 != 0, by_client: flags & 2 != 0 }));
         }
-        Some(Self { kind, model, pos, heading, bucket, class: Some(class).filter(|c| *c != veh_class::UNKNOWN), state })
+        Some(Self { kind, model, pos, heading, bucket, class: Some(class).filter(|c| *c != veh_class::UNKNOWN), sheet, state })
     }
 }
 
@@ -394,6 +436,12 @@ mod tests {
             heading: 90.0,
             bucket: 255,
             class: Some(veh_class::HELI),
+            sheet: Sheet {
+                condition: Some(Condition { doors_broken: 3, body: 20, ..Default::default() }),
+                parts: Some(vec![4, 5]),
+                plate: Some(Plate::new("OLD 1")),
+                dents: Some(Dents { groups: vec![1, 2], points: vec![[0.5, 1.0, -0.5]; 30] }.pack().unwrap().into()),
+            },
             state: vec![
                 ("b".into(), e(Value::Bool(true), true, false)),
                 ("s".into(), e(Value::Str("ü".into()), false, true)),
@@ -411,7 +459,17 @@ mod tests {
         // Cut anywhere but between two state values, it isn't an entity.
         let whole = (0..b.len()).filter(|n| SavedEntity::decode(&b[..*n]).is_some()).count();
         assert_eq!(whole, 4);
-        assert_eq!(SavedEntity::decode(&[&[2], &b[1..]].concat()), None, "a later version's");
+        assert_eq!(SavedEntity::decode(&[&[3], &b[1..]].concat()), None, "a later version's");
+        // Nor one with something no vehicle has.
+        assert!(SavedEntity::decode(&[&b[..36], &[1, 99], &b[38..]].concat()).is_none());
+    }
+
+    #[test]
+    fn an_entity_of_the_first_version_is_read_without_damage() {
+        let e = SavedEntity { sheet: Sheet::default(), ..some() };
+        let b = e.encode();
+        assert_eq!(b[36], 0);
+        assert_eq!(SavedEntity::decode(&[&[NO_SHEET], &b[1..36], &b[37..]].concat()), Some(e));
     }
 
     #[test]

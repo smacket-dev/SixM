@@ -120,6 +120,22 @@ fn everything_stays_in(bucket: u8, other: u8, config: &str) {
     p.stays_in("an owner's write", 1 - owner, |e| matches!(e, LinkEvent::Entities { .. }));
     p.w.server.set_vehicle_in(bucket, car, revived_server::netid::VehicleInfo { class: veh_class::HELI, ext: Default::default(), engine: NetId::NONE });
     p.stays_in("vehicle state", 1, ev!(Event::NetVehicle { .. }));
+    // SixM v0.2 (protocol 38): damage, parts, plates and dents, by scripts and by players.
+    use revived_net::proto::car::{CarRef, Change, Dents, Plate};
+    use revived_server::cars::CarEdit;
+    let bent = Dents { groups: vec![1], points: vec![[1.0; 3]] }.pack().unwrap();
+    assert!(p.w.server.edit_car(bucket, car, CarEdit::Change(Change::DoorBroken(1))));
+    p.stays_in("a car's damage", 1 - owner, ev!(Event::CarCondition { .. }));
+    assert!(p.w.server.edit_car(bucket, car, CarEdit::Change(Change::Fix)));
+    p.stays_in("what an owner is to do", owner, ev!(Event::CarSet { .. }));
+    assert!(p.w.server.edit_car(bucket, car, CarEdit::Parts(vec![4])));
+    p.stays_in("a car's parts", 1, ev!(Event::CarParts { .. }));
+    assert!(p.w.server.edit_car(bucket, car, CarEdit::Dents(bent.clone())));
+    p.stays_in("a car's dents", 1, ev!(Event::CarDents { .. }));
+    p.send(0, Event::CarPlate { car: CarRef::Player { id: 0, model: 5 }, rev: 0, plate: Plate::new("ARI") });
+    p.stays_in("a player's number plate", 1, ev!(Event::CarPlate { .. }));
+    p.send(0, Event::CarDents { car: CarRef::Player { id: 0, model: 5 }, rev: 0, part: 0, parts: 1, data: bent });
+    p.stays_in("a player's dents", 1, ev!(Event::CarDents { .. }));
     p.send(0, Event::NetCreate { req: 3, kind: net_kind::OBJECT, model: 9, pos: at });
     p.stays_in("a player's entity", 1, ev!(Event::NetSpawn { .. }));
 

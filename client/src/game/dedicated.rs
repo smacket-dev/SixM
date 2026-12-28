@@ -37,6 +37,8 @@ mod posture; // SixM v0.2 (protocol 24): cover, sitting, drive-bys and weapon at
 mod population; // SixM v0.2: density, scenarios, ClearArea and the server's ambient removals
 #[path = "vehicle_class.rs"]
 mod vehicle_class; // SixM v0.2 (protocol 11): boats, aircraft and trains; every vehicle's lights and siren
+#[path = "car_parts.rs"]
+mod car_parts; // SixM v0.2 (protocol 38): damage, parts, plates, dents and fuel of vehicles
 #[path = "back_weapons.rs"]
 mod back_weapons; // SixM v0.2 (protocol 25): long guns on the back
 use super::handoff::Clothes;
@@ -777,6 +779,7 @@ struct World {
     car_stuck: BTreeMap<usize, (f32, Instant)>,
     /// SixM v0.2 (protocol 11): boats, aircraft and trains (vehicle_class.rs).
     class: vehicle_class::ClassState,
+    car_parts: car_parts::CarParts,
     back: back_weapons::BackState,
     veh_status_sent: BTreeMap<u16, ([u8; 6], Instant)>,
     veh_status_want: BTreeMap<(u8, u16), [u8; 6]>,
@@ -1458,6 +1461,8 @@ impl World {
             self.npc_combat_host(local);
             self.npc_combat_apply(local);
             self.veh_status_tick(local);
+            // SAFETY: the game thread, inside the tick hook, with a live local ped.
+            unsafe { self.cars_step(local) };
             self.veh_preset_tick();
             // A111: is the local player thrown about? On foot, a jump of more than 1.5 m between two ticks or
             // a speed no walker has (over 9 m/s flat, over 6 m/s up) counts as a jolt, with what was nearest.
@@ -4245,7 +4250,8 @@ impl World {
         let left = self.veh_last_mine.filter(|(c, s)| {
             mine.is_none() && engine::Pool::Vehicles.slot_of(*c) == Some(*s) && unsafe { engine::position(*c).distance(engine::position(local)) } <= 30.0
         });
-        let status0 = mine.or(left.map(|(c, _)| c));
+        // SixM v0.2 (protocol 38): a network vehicle's damage and parts go their own way (`car_parts`).
+        let status0 = mine.or(left.map(|(c, _)| c)).filter(|c| !self.script.net_vehicle(*c));
         if status0 != self.veh_status0_car {
             // Another car (or none): its state starts from "nothing sent".
             self.veh_status_sent.remove(&0);
@@ -4297,9 +4303,11 @@ impl World {
         for (key, car) in read {
             let bits = unsafe { n.read(car) };
             let last = self.veh_status_sent.get(&key).copied();
+            // SixM v0.2 (protocol 38): of another car of ours we say so even when it is whole: the last one's state is kept for
+            // joiners.
             // Health wobbles by a point or two: a change of less than 8 (of 250) alone is not sent.
             let differs = |a: [u8; 6], b: [u8; 6]| a[..4] != b[..4] || a[4].abs_diff(b[4]) >= 8 || a[5].abs_diff(b[5]) >= 8;
-            let changed = last.map_or(differs(bits, VEH_PRISTINE), |(b, _)| differs(b, bits));
+            let changed = last.map_or(key == 0 && mine.is_some() || differs(bits, VEH_PRISTINE), |(b, _)| differs(b, bits));
             let resend = differs(bits, VEH_PRISTINE) && last.is_some_and(|(_, t)| t.elapsed() >= Duration::from_secs(15));
             if changed || resend {
                 self.veh_status_sent.insert(key, (bits, Instant::now()));
@@ -4331,7 +4339,7 @@ impl World {
             } else {
                 self.amb_cars.get(&key).or_else(|| self.amb_parked.get(&key)).filter(|(c, _, _)| c.live() && (c.settled.is_some() || c.adopted)).map(|(c, _, _)| c.ptr)
             };
-            let Some(car) = car else { continue };
+            let Some(car) = car.filter(|c| !self.script.net_vehicle(*c)) else { continue };
             let have = self.veh_status_have.get(&car).copied().unwrap_or(VEH_PRISTINE);
             if have != bits {
                 unsafe { n.apply(car, have, bits) };
@@ -7935,7 +7943,7 @@ impl World {
             .chain(self.amb_parked.iter())
             .filter(|(_, (c, _, _))| c.live() && c.settled_for(1500))
             .filter_map(|(k, (c, _, _))| self.veh_preset_want.get(k).map(|p| (c.ptr, *p)))
-            .chain(self.cars.iter().filter(|(_, c)| c.live() && c.settled_for(1500)).filter_map(|(id, c)| self.car_preset_want.get(id).map(|p| (c.ptr, *p))))
+            .chain(self.cars.iter().filter(|(_, c)| c.live() && c.settled_for(1500) && !self.script.net_vehicle(c.ptr)).filter_map(|(id, c)| self.car_preset_want.get(id).map(|p| (c.ptr, *p))))
             // A copy whose part list has arrived is dressed from that list alone (a preset is a named list).
             .filter(|(car, _)| !self.veh_look_tried.contains_key(car))
             .collect();
@@ -7960,7 +7968,7 @@ impl World {
                 .chain(self.amb_parked.iter())
                 .filter(|(_, (c, _, _))| c.live() && c.settled_for(1500))
                 .map(|(k, (c, _, _))| (c.ptr, (0u8, *k)))
-                .chain(self.cars.iter().filter(|(_, c)| c.live() && c.settled_for(1500)).map(|(id, c)| (c.ptr, (*id, 0u16))))
+                .chain(self.cars.iter().filter(|(_, c)| c.live() && c.settled_for(1500) && !self.script.net_vehicle(c.ptr)).map(|(id, c)| (c.ptr, (*id, 0u16))))
                 .collect();
             let mut calls = 0;
             for (car, who) in copies {

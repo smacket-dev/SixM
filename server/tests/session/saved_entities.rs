@@ -96,6 +96,18 @@ impl Run {
         }
     }
 
+    /// With players in it.
+    fn play(&mut self, steps: usize) {
+        for _ in 0..steps {
+            self.w.run(1);
+            for l in std::mem::take(&mut self.w.server.log) {
+                self.s.player_event(&mut self.console, &l);
+            }
+            self.t = self.t.max(self.w.now / 1000);
+            self.pump(1);
+        }
+    }
+
     /// Until everything as it is now was handed to the disk.
     fn autosave(&mut self) {
         self.pump((SAVE_EVERY_US / 50_000) as usize * 2);
@@ -464,4 +476,52 @@ fn an_operator_lists_and_clears_what_a_removed_resource_left() {
     r.run("saved_entities clear tools");
     r.stop();
     assert!(Run::boot(&dir.0, &["tools"]).entities().is_empty());
+}
+
+/// SixM v0.2 (protocol 38): a wreck is still one after a restart, for scripts and for whoever sees it.
+#[test]
+fn a_saved_car_keeps_its_damage_parts_plate_and_dents() {
+    use revived_net::proto::car::{CarRef, Dents, Plate};
+    const WRECK: &str = r#"
+car = SixM.GetSavedEntity('car')
+if car == 0 then
+    car = CreateVehicle(GetHashKey('adder'), 10.0, 20.0, 30.0, 90.0, true, true)
+    SixM.SaveEntity(car, 'car')
+    SetVehicleNumberPlateText(car, 'WRECK')
+    SetVehicleDoorBroken(car, 2, true)
+end
+RegisterCommand('see', function()
+    print('see', GetVehicleNumberPlateText(car), GetVehicleBodyHealth(car), IsVehicleDoorDamaged(car, 2), #(SixM.GetVehicleParts(car) or {}))
+end)
+"#;
+    let dir = Dir::new("wreck");
+    dir.resource("wreck", WRECK);
+    let mut r = Run::boot(&dir.0, &["wreck"]);
+    let a = r.w.add(cfg("Driver", ""));
+    r.play(30);
+    let of = |r: &Run, i: usize| {
+        let mut v = revived_net::netview::NetView::default();
+        r.w.clients[i].events.iter().for_each(|e| if let LinkEvent::Event(e) = e {
+            v.apply_event(e);
+        });
+        let e = v.entities().next().unwrap().clone();
+        e
+    };
+    let e = of(&r, a);
+    let mut now = e.sheet.clone();
+    now.condition.as_mut().unwrap().body = 77;
+    now.parts = Some(vec![5, 9]);
+    now.dents = Some(Dents { groups: vec![1], points: vec![[0.5, 0.0, 0.0]; 300] }.pack().unwrap().into());
+    now.events(CarRef::Net { net: e.id, epoch: e.epoch }, e.rev).into_iter().for_each(|ev| r.w.clients[a].link.send_event(ev));
+    r.play(30);
+    r.autosave();
+    drop(r);
+
+    let mut r = Run::boot(&dir.0, &["wreck"]);
+    r.run("see");
+    assert_eq!(r.log.last().unwrap(), "[wreck] see\tWRECK   \t77.0\ttrue\t2");
+    let b = r.w.add(cfg("Later", ""));
+    r.play(30);
+    assert_eq!(of(&r, b).sheet, now);
+    assert_eq!(now.plate, Some(Plate::new("WRECK")));
 }

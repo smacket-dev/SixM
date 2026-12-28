@@ -16,8 +16,9 @@ use std::sync::{Arc, Mutex};
 use revived_net::proto::outfit::Item;
 use revived_net::proto::{Event, PlayerState};
 use revived_net::LinkEvent;
+use revived_net::proto::car::{Edit, Sheet};
 use sixm_lua_client::{
-    remote_player, AnimPlay, AttachTo, ScenarioPlay,
+    remote_player, PartSlot, AnimPlay, AttachTo, ScenarioPlay,
     Blip, BlipAt, BlipInfo, ClearArea, ClientScripts, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, FxAt, GameHost, HostError, HostResult, Key, KeyMapping, LocalBody,
     Limits, Mapper, ModelInfo, Motion, Ptfx, RemoteVehicle, SoundHandle, SoundSpec, TextBoxEnd, TextBoxSpec, Vitals, Weather, LOCAL_PED,
 };
@@ -77,6 +78,9 @@ struct HostState {
     sets: VecDeque<(i64, String)>,
     /// SixM v0.2: doors scripts put in the door system: lock state and open ratio.
     doors: BTreeMap<u32, (u8, f32)>,
+    /// SixM v0.2 (protocol 38): how vehicles are, and what fits which model the game side was asked, and when.
+    cars: BTreeMap<Entity, Sheet>,
+    slots_asked: BTreeMap<u64, std::time::Instant>,
     /// Pad buttons read this tick (read at the first pad mapping, once a tick).
     pad: std::cell::Cell<Option<u32>>,
     /// SixM v0.5: the open text box.
@@ -89,6 +93,7 @@ impl HostState {
         self.pending.retain(|(n, _)| *n > s.applied);
         self.entities = s.entities.clone();
         self.motions = s.motions.clone();
+        self.cars = s.cars.clone();
         self.weapons = s.weapons.clone();
         self.clock = s.clock;
         self.weather = s.weather;
@@ -121,6 +126,11 @@ impl HostState {
                 if let Some(i) = self.entities.get_mut(e) {
                     (i.pos, i.heading) = (m.pos, m.heading());
                     self.motions.insert(*e, *m);
+                }
+            }
+            Op::Car(e, edit) => {
+                if let Some(c) = self.cars.get_mut(e) {
+                    c.edit(edit.clone());
                 }
             }
             Op::GetOut(ped, _) => {
@@ -166,6 +176,7 @@ impl HostState {
             Op::Delete(e) => {
                 self.entities.remove(e);
                 self.motions.remove(e);
+                self.cars.remove(e);
                 for i in self.entities.values_mut() {
                     if i.vehicle == *e {
                         i.vehicle = 0;
@@ -697,6 +708,49 @@ impl GameHost for TickHost {
         }
         s.send(Op::Vehicle(veh, c));
         Ok(())
+    }
+    // SixM v0.2 (protocol 38): damage, parts, plates, dents and fuel.
+    fn car(&self, veh: Entity) -> HostResult<Option<Sheet>> {
+        let s = self.0.borrow();
+        s.on(Feature::VehicleCondition)?;
+        if s.made.get(&veh) != Some(&EntityKind::Vehicle) && !s.snap.vehicles.contains_key(&veh) {
+            return Err(HostError::failed(format!("{veh} is not a vehicle a script made or this player was in")));
+        }
+        Ok(s.cars.get(&veh).cloned())
+    }
+    fn edit_car(&mut self, veh: Entity, edit: &Edit) -> HostResult<()> {
+        let mut s = self.0.borrow_mut();
+        s.on(sixm_lua_client::edit_feature(edit))?;
+        if s.made.get(&veh) != Some(&EntityKind::Vehicle) && !s.snap.vehicles.contains_key(&veh) {
+            return Err(HostError::failed(format!("{veh} is not a vehicle a script made or this player was in")));
+        }
+        s.send(Op::Car(veh, edit.clone()));
+        Ok(())
+    }
+    fn part_slots(&mut self, veh: Entity) -> HostResult<Option<Vec<PartSlot>>> {
+        let mut s = self.0.borrow_mut();
+        s.on(Feature::VehicleParts)?;
+        let model = s.entities.get(&veh).filter(|i| i.kind == EntityKind::Vehicle).map(|i| i.model).ok_or_else(|| HostError::failed(format!("{veh} is not a vehicle")))?;
+        if let Some(slots) = s.snap.part_slots.get(&model) {
+            return Ok(Some(slots.clone()));
+        }
+        let now = std::time::Instant::now();
+        if s.slots_asked.get(&model).is_none_or(|t| now.duration_since(*t) >= std::time::Duration::from_secs(1)) {
+            s.slots_asked.insert(model, now);
+            s.send(Op::PartSlots(veh));
+        }
+        Ok(None)
+    }
+    fn own_car(&self) -> Option<(u64, u32, Sheet)> {
+        bridge::OWN_CAR.lock().ok()?.clone()
+    }
+    fn player_car(&mut self, id: u8, car: Option<&revived_net::netview::PlayerCar>) {
+        if let Ok(mut all) = bridge::PLAYER_CARS.lock() {
+            match car {
+                Some(c) => all.insert(id, c.clone()),
+                None => all.remove(&id),
+            };
+        }
     }
     // SixM v0.2: network entities (`docs/sixm/entity-sync.md`). What moves every frame goes through statics of which
     // only the newest counts, not through OPS.

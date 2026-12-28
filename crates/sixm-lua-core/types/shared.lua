@@ -161,6 +161,25 @@ function vector_length(v) end
 ---@field visits integer
 ---@field actions SixMPlayerAction[]
 
+---@class SixMVehicleProperties # what SixM.GetVehicleProperties gives; SetVehicleProperties leaves alone what is missing
+---@field model? number
+---@field lockStatus? number
+---@field doorsOpen? number[]
+---@field doorsBroken? number[]
+---@field windowsBroken? number[]
+---@field windowsDown? number[]
+---@field tyresBurst? number[]
+---@field tyresCanBurst? boolean
+---@field bodyHealth? number
+---@field engineHealth? number
+---@field tankHealth? number
+---@field dirtLevel? number
+---@field fuelLevel? number # litres
+---@field fuelCapacity? number
+---@field parts? number[] # the game's hashes
+---@field plate? string
+---@field dents? string # text only SetVehicleProperties reads
+
 ---One thing a ped wears: a GTA VI item and its variant, as hashes.
 ---@class SixMOutfitItem
 ---@field item integer
@@ -524,3 +543,144 @@ function GetPlayerName(player) end
 ---@param player number|string
 ---@return number
 function GetPlayerPed(player) end
+
+---FiveM's door lock status: 0 none, 1 unlocked, 2 locked, and so on.
+---@param vehicle number
+---@param doorLockStatus number
+function SetVehicleDoorsLocked(vehicle, doorLockStatus) end
+
+---@param vehicle number
+---@return number
+function GetVehicleDoorLockStatus(vehicle) end
+
+---@param vehicle number
+---@param doorIndex number
+---@param loose boolean
+---@param openInstantly boolean
+function SetVehicleDoorOpen(vehicle, doorIndex, loose, openInstantly) end
+
+---@param vehicle number
+---@param doorIndex number
+---@param closeInstantly boolean
+function SetVehicleDoorShut(vehicle, doorIndex, closeInstantly) end
+
+---@param vehicle number
+---@param doorIndex number
+---@param deleteDoor boolean
+function SetVehicleDoorBroken(vehicle, doorIndex, deleteDoor) end
+
+---0 shut, 7 open.
+---@param vehicle number
+---@param doorIndex number
+---@return number
+function GetVehicleDoorStatus(vehicle, doorIndex) end
+
+---@param vehicle number
+---@param doorIndex number
+---@return boolean
+function IsVehicleDoorDamaged(vehicle, doorIndex) end
+
+---@param vehicle number
+---@param windowIndex number
+function RollDownWindow(vehicle, windowIndex) end
+
+---@param vehicle number
+---@param windowIndex number
+function RollUpWindow(vehicle, windowIndex) end
+
+---@param vehicle number
+---@param windowIndex number
+function SmashVehicleWindow(vehicle, windowIndex) end
+
+---@param vehicle number
+---@param windowIndex number
+function RemoveVehicleWindow(vehicle, windowIndex) end
+
+---@param vehicle number
+---@param windowIndex number
+---@return boolean
+function IsVehicleWindowIntact(vehicle, windowIndex) end
+
+---@param vehicle number
+---@param index number
+---@param onRim boolean
+---@param damage number
+function SetVehicleTyreBurst(vehicle, index, onRim, damage) end
+
+---@param vehicle number
+---@param tyreIndex number
+function SetVehicleTyreFixed(vehicle, tyreIndex) end
+
+---@param vehicle number
+---@param wheelID number
+---@param completely boolean
+---@return boolean
+function IsVehicleTyreBurst(vehicle, wheelID, completely) end
+
+---@param vehicle number
+---@param toggle boolean
+function SetVehicleTyresCanBurst(vehicle, toggle) end
+
+---@param vehicle number
+---@return boolean
+function GetVehicleTyresCanBurst(vehicle) end
+
+---0 to 1000.
+---@param vehicle number
+---@param value number
+function SetVehicleBodyHealth(vehicle, value) end
+
+---@param vehicle number
+---@return number
+function GetVehicleBodyHealth(vehicle) end
+
+---0 to 1000; FiveM's values below 0 count as 0.
+---@param vehicle number
+---@param health number
+function SetVehicleEngineHealth(vehicle, health) end
+
+---@param vehicle number
+---@return number
+function GetVehicleEngineHealth(vehicle) end
+
+---@param vehicle number
+---@param health number
+function SetVehiclePetrolTankHealth(vehicle, health) end
+
+---@param vehicle number
+---@return number
+function GetVehiclePetrolTankHealth(vehicle) end
+
+---0 to 15.
+---@param vehicle number
+---@param dirtLevel number
+function SetVehicleDirtLevel(vehicle, dirtLevel) end
+
+---@param vehicle number
+---@return number
+function GetVehicleDirtLevel(vehicle) end
+
+---@param vehicle number
+function SetVehicleFixed(vehicle) end
+
+---Takes the dents out and nothing else.
+---@param vehicle number
+function SetVehicleDeformationFixed(vehicle) end
+
+---Eight capital letters, digits or spaces.
+---@param vehicle number
+---@param plateText string
+function SetVehicleNumberPlateText(vehicle, plateText) end
+
+---@param vehicle number
+---@return string|nil
+function GetVehicleNumberPlateText(vehicle) end
+
+---Litres.
+---@param vehicle number
+---@param level number
+function SetVehicleFuelLevel(vehicle, level) end
+
+---@param vehicle number
+---@return number
+function GetVehicleFuelLevel(vehicle) end

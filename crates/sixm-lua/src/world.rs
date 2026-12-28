@@ -33,10 +33,11 @@ pub use saved::{MAX_SAVED, MAX_SAVED_KEY, MAX_SAVED_PER_RESOURCE};
 
 use sixm_lua_core::mlua::{self, IntoLuaMulti, Lua, MultiValue, Table, Value};
 
-use sixm_lua_core::ResHandle;
+use sixm_lua_core::{cars, ResHandle};
 
 use super::{lua_err, ServerSide as Shared};
 
+use revived_proto::car::{Edit, Sheet};
 use revived_proto::map::{door_state, map_name, map_state, DoorView, MapView, MAX_MAP_DOORS, MAX_MAP_ENTITY_SETS, MAX_MAP_IPLS};
 use revived_proto::Event as WireEvent;
 
@@ -92,6 +93,8 @@ pub enum WorldOp {
     /// SixM v0.2 (protocol 11): `CreateVehicleServerSetter`'s type names the class of a vehicle this script made
     /// (one of `revived_proto::veh_class`).
     VehicleClass { handle: u32, class: u8 },
+    /// SixM v0.2 (protocol 38): something done to a vehicle's damage, parts, plate or fuel.
+    Car { handle: u32, edit: Edit },
     /// SixM v0.6: the server's cheat detection lets the player move freely (speed and teleport checks) for
     /// `ms` milliseconds from now, because `resource` moves it on purpose (an admin menu's noclip or teleport).
     /// 0 ends an exemption early.
@@ -287,6 +290,8 @@ pub(crate) struct World {
     /// SixM v0.2: ambient NPCs and cars a host's game is making, by handle, while their `entityCreating` handlers
     /// run (and only then): what the host reported, and FiveM's population type for `GetEntityPopulationType`.
     creating: BTreeMap<u32, (EntityInfo, u8)>,
+    /// SixM v0.2 (protocol 38): how the vehicles among them are, as the host said and scripts changed since.
+    cars: BTreeMap<u32, Sheet>,
     /// SixM: what `SixM.SaveEntity` saved (saved.rs).
     saved: saved::Saved,
 }
@@ -390,11 +395,26 @@ impl World {
                 }
             }
             None => {
+                self.cars.remove(&handle);
                 if let Some(e) = self.entities.remove(&handle) {
                     self.saved.gone(&e.resource, handle, e.pending);
                 }
             }
         }
+    }
+
+    /// SixM v0.2 (protocol 38): how the vehicle behind `handle` is now.
+    pub(crate) fn set_car(&mut self, handle: u32, sheet: &Sheet) {
+        if self.entities.contains_key(&handle) && !self.cars.get(&handle).is_some_and(|c| c.same(sheet)) {
+            self.cars.insert(handle, sheet.clone());
+        }
+    }
+
+    /// The vehicle behind a script's value; `None` for anything else.
+    fn car(&self, e: &Value) -> Option<(u32, Sheet)> {
+        let h = int(e).and_then(|i| u32::try_from(i).ok())?;
+        self.entities.get(&h).filter(|e| e.info.kind == net_kind::VEHICLE)?;
+        Some((h, self.cars.get(&h).cloned().unwrap_or_default()))
     }
 
     /// SixM v0.2: a handle for an ambient entity being created, valid until [`World::end_creating`].
@@ -417,6 +437,7 @@ impl World {
         let mine: Vec<u32> = self.entities.iter().filter(|(_, e)| e.resource == resource).map(|(h, _)| *h).collect();
         for h in mine {
             self.entities.remove(&h);
+            self.cars.remove(&h);
             // SixM: a saved one comes back when the resource starts again.
             self.ops.push(if self.saved.gone(resource, h, true) { WorldOp::Release { handle: h } } else { WorldOp::Delete { handle: h } });
         }
@@ -671,6 +692,32 @@ pub(crate) fn install(n: &Table, lua: &Lua, sh: Weak<Shared>, handle: &ResHandle
         let Some(ent) = w.entities.get_mut(&handle).filter(|en| en.resource == res && en.info.kind == net_kind::VEHICLE) else { return Ok(()) };
         ent.info.vehicle = Some(VehicleView { class, ext: Default::default(), engine_net: 0 });
         w.ops.push(WorldOp::VehicleClass { handle, class });
+        Ok(())
+    })?)?;
+
+    // SixM v0.2 (protocol 38): what cars.lua needs. A vehicle nobody said anything about yet is whole.
+    let c = ctx.clone();
+    n.set("car", lua.create_function(move |lua, (_native, e): (Value, Value)| {
+        let Some((_, mut s)) = c()?.0.world.borrow().car(&e) else { return Ok(Value::Nil) };
+        s.condition.get_or_insert_default();
+        Ok(Value::Table(cars::table(lua, &s)?))
+    })?)?;
+    let c = ctx.clone();
+    n.set("car_dents", lua.create_function(move |_, e: Value| {
+        Ok(c()?.0.world.borrow().car(&e).and_then(|(_, s)| s.dents).map(|d| cars::to_text(&d)))
+    })?)?;
+    let c = ctx.clone();
+    n.set("car_edit", lua.create_function(move |_, (native, e, what, a, b): (String, Value, String, Value, Value)| {
+        let (sh, _) = c()?;
+        let car = sh.world.borrow().car(&e);
+        let (handle, now) = car.map_or((None, Sheet::default()), |(h, s)| (Some(h), s));
+        let edits = cars::edits(&native, &what, &a, &b, &now)?;
+        let Some(handle) = handle else { return Ok(()) };
+        let mut w = sh.world.borrow_mut();
+        for edit in edits {
+            w.cars.entry(handle).or_default().edit(edit.clone());
+            w.ops.push(WorldOp::Car { handle, edit });
+        }
         Ok(())
     })?)?;
 

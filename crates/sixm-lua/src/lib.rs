@@ -39,7 +39,7 @@ pub use sixm_http::{Incoming as HttpIncoming, Policy as HttpPolicy, Reply as Htt
 pub use world::{hash_key, AnimTarget, CombatInfo, ControlInfo, EntityInfo, Lockdown, MapChange, PickupChange, PickupReward, PickupSpec, PlayerInfo, VehicleView, WantedRules, WeaponOp, WorldOp, MAX_EXEMPT_MS, MAX_FIRE_CHILDREN, MAX_FIRE_RADIUS, MAX_SAVED, MAX_SAVED_KEY, MAX_SAVED_PER_RESOURCE};
 
 /// The server's Lua: what only server scripts have, then the entity, player and bucket natives (world.rs).
-const SERVER_PRELUDE: &str = concat!(include_str!("server.lua"), "\n", include_str!("natives.lua"));
+const SERVER_PRELUDE: &str = concat!(include_str!("server.lua"), "\n", include_str!("natives.lua"), "\n", include_str!("../../sixm-lua-core/src/cars.lua"));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientEventTarget {
@@ -1038,6 +1038,11 @@ impl LuaRuntime {
         if info.is_none() {
             self.engine.clear_bag(Bag::Entity(handle));
         }
+    }
+
+    /// SixM v0.2 (protocol 38): how the vehicle behind `handle` is now. After [`LuaRuntime::world_entity`].
+    pub fn world_car(&mut self, handle: u32, sheet: &revived_proto::car::Sheet) {
+        self.side.world.borrow_mut().set_car(handle, sheet);
     }
 
     /// SixM v0.2 (protocol 18): the fire behind `handle` is out (cleared, burnt out, refused): `RemoveScriptFire`
