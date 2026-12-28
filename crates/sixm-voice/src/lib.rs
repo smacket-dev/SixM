@@ -3,6 +3,7 @@
 //! - [`codec`]: Opus at 48 kHz mono in 20 ms frames, through `opus-rs` (pure Rust, BSD-3-Clause).
 //! - [`jitter`]: per-speaker jitter buffers that reorder frames, conceal losses and drop late ones.
 //! - [`mixer`]: mixes every speaker with its gain, local mute and distance falloff.
+//! - [`submix`]: voice effects scripts put between a voice and the speakers, such as a radio's.
 //! - [`gate`]: push-to-talk and voice activity, with a short hang so words aren't clipped.
 //! - [`control`]: what scripts and the settings page change (targets, channels, ranges, volumes, mutes), shared
 //!   with the net thread and the audio threads.
@@ -18,6 +19,7 @@ pub mod gate;
 pub mod jitter;
 pub mod mixer;
 pub mod resample;
+pub mod submix;
 #[cfg(feature = "device")]
 pub mod device;
 

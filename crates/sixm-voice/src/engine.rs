@@ -146,7 +146,9 @@ impl VoiceEngine {
             }
             LinkEvent::Event(Event::Leave { id }) => {
                 self.mixer.lock().forget(*id);
-                self.control.lock().last_heard.remove(id);
+                let mut c = self.control.lock();
+                c.last_heard.remove(id);
+                c.submixes.player_left(*id);
             }
             LinkEvent::Event(Event::VoiceMuted { id, muted }) => {
                 let mut c = self.control.lock();
@@ -263,6 +265,8 @@ mod tests {
             c.listen.insert(8);
             c.add_target_player(1, 3);
             c.set_volume(3, 0.1);
+            let radio = c.submixes.create("radio", "r").unwrap();
+            c.submixes.set_everyone(radio, "r");
             c.muted.insert(3);
         }
         e.poll(0);
@@ -271,6 +275,7 @@ mod tests {
         assert_eq!(e.poll(0).events, vec![Event::VoiceSetup { range: 15.0, channel: 0, listen: vec![] }]);
         let c = e.control.lock();
         assert_eq!((c.active, c.target, c.output_distance, c.gain_for(3)), (true, 0, 0.0, 1.5));
+        assert_eq!(c.submixes.of(3), None);
         assert_eq!((c.input_gain, c.input_mode), (0.5, InputMode::VoiceActivity));
         drop(c);
         // One who turned voice off stays off.
@@ -323,13 +328,14 @@ mod tests {
         for (_, seq, f) in frames {
             b.on_link_event(&LinkEvent::Voice { speaker: 1, mode: voice_mode::DIRECT, range_m: 0.0, seq, frame: f });
         }
-        let mut out = vec![0f32; FRAME * 15];
+        let mut out = vec![[0f32; 2]; FRAME * 15];
+        let left = |o: &[[f32; 2]]| rms(&o.iter().map(|s| s[0]).collect::<Vec<_>>());
         let mut ctl = b.control.lock().clone();
         b.mixer.lock().render(&mut ctl, &mut out);
-        assert!(rms(&out[FRAME * 5..]) > 0.1, "{}", rms(&out));
+        assert!(left(&out[FRAME * 5..]) > 0.1, "{}", left(&out));
         // A VoiceEnd for the speaker silences what is still held.
         b.on_link_event(&LinkEvent::Event(Event::VoiceEnd { id: 1, gen: 1 }));
         b.mixer.lock().render(&mut ctl, &mut out);
-        assert_eq!(rms(&out), 0.0);
+        assert_eq!(left(&out), 0.0);
     }
 }
