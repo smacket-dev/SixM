@@ -54,6 +54,7 @@
       <button data-tab="updates" data-host>Updates</button>
       <button data-tab="settings" data-host>Settings</button>
       <button data-tab="backups" data-host>Backups</button>
+      <button data-tab="history">History</button>
       <button data-tab="bans">Bans</button>
       <button data-tab="cheats">Cheats</button>
       <button data-tab="screenshots">Screenshots</button>
@@ -180,6 +181,30 @@
       <p id="updates-text"></p>
       <div class="row" id="updates-actions"></div>
       <p class="muted">Builds are checked against the signing key in this server's config. A new build that keeps crashing is replaced by the one before it.</p>
+    </div>
+
+    <div class="tab" id="tab-history">
+      <div id="history-list">
+        <div id="requests-box" hidden>
+          <h3>Asking to join</h3>
+          <table><thead><tr><th>Code</th><th>Name</th><th>Identifier</th><th>Asked</th><th></th></tr></thead><tbody id="requests"></tbody></table>
+        </div>
+        <h3>Players</h3>
+        <form id="history-form" class="row">
+          <input name="q" type="search" placeholder="A name they used, a sixm: identifier or an entry like W-7K3F9Q" aria-label="Search players" maxlength="100" autocomplete="off">
+        </form>
+        <table><thead><tr><th>Name</th><th>Last here</th><th>Played</th><th>Warnings</th><th>Kicks</th><th>Bans</th><th>Notes</th><th></th></tr></thead><tbody id="history"></tbody></table>
+        <p class="muted" id="history-text"></p>
+      </div>
+      <div id="history-one" hidden>
+        <div class="row"><button class="quiet" id="history-back">Back to the list</button></div>
+        <h2 id="history-name"></h2>
+        <p class="muted" id="history-id"></p>
+        <dl id="history-facts" class="grid"></dl>
+        <div class="row" id="history-actions"></div>
+        <table><thead><tr><th>Time</th><th>What</th><th>By</th><th>Reason</th><th>State</th><th>Entry</th><th></th></tr></thead><tbody id="history-entries"></tbody></table>
+        <p class="muted" id="history-none">No notes, warnings, kicks or bans.</p>
+      </div>
     </div>
 
     <div class="tab" id="tab-bans">

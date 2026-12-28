@@ -130,9 +130,8 @@ fn the_server_moves_freezes_heals_and_sets_the_world() {
     assert!(!host.borrow().clock_held, "back to the server's clock");
 
     server_event(&mut c, "adminmenu:announce", &[s("Ada"), s("restart soon")]);
-    server_event(&mut c, "adminmenu:warned", &[s("Mo"), s("no ramming")]);
     run(&mut c, &mut t, 100);
-    assert_eq!(host.borrow().chat, ["Announcement from Ada: restart soon", "Warning from Mo: no ramming"]);
+    assert_eq!(host.borrow().chat, ["Announcement from Ada: restart soon"]);
 
     // Stopping the menu lets the game go.
     state(&mut c, BagId::Player(ME), "adminFrozen", 4, Some(Value::Bool(true)));

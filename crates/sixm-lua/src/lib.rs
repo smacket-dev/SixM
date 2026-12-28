@@ -139,7 +139,34 @@ struct ServerSide {
     ace: RefCell<Option<Rc<dyn AceCheck>>>,
     /// SixM v0.6: `SixM.AuditLog` records since the last `take_audits`.
     audits: RefCell<Vec<ScriptAudit>>,
+    /// SixM v0.6: the host's player records, for `SixM.FindPlayers` and its kin.
+    records: RefCell<Option<Rc<dyn PlayerRecords>>>,
+    /// SixM v0.6: what scripts did to players through them since the last `take_moderation`.
+    moderation: RefCell<Vec<Moderation>>,
 }
+
+/// SixM v0.6: the host's player records, as scripts read them (docs/sixm/player-records.md).
+pub trait PlayerRecords {
+    /// The players `query` finds, as an array of tables.
+    fn find(&self, query: &str, limit: usize) -> ScriptValue;
+    /// Everything on one player, named by server ID or identifier.
+    fn get(&self, target: &str) -> Option<ScriptValue>;
+    /// Who asks for a place on the allowlist.
+    fn requests(&self) -> ScriptValue;
+}
+
+/// SixM v0.6: a warning, note, kick, ban or the like a script asked for: a console line the resource may run, checked
+/// again when it does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Moderation {
+    pub resource: String,
+    /// Who it is by, in the script's words; the host adds the resource's name.
+    pub author: Option<String>,
+    pub line: String,
+}
+
+/// Most [`Moderation`]s kept between two `take_moderation` calls.
+const MAX_PENDING_MODERATION: usize = 256;
 
 struct LatentBook(Rc<RefCell<latent::Book>>);
 
@@ -569,7 +596,7 @@ fn server_natives(side: &Rc<ServerSide>, res: &ResHandle, lua: &Lua, n: &Table) 
     })?)?;
 
     // SixM v0.6: SixM.AuditLog(player, action, outcome, detail): one line in the server's audit log.
-    let c = ctx;
+    let c = ctx.clone();
     n.set("audit", lua.create_function(move |_, (id, action, outcome, detail): (Value, String, Option<String>, Option<String>)| {
         let (side, res) = c()?;
         let player = match &id {
@@ -589,6 +616,49 @@ fn server_natives(side: &Rc<ServerSide>, res: &ResHandle, lua: &Lua, n: &Table) 
             return Ok(false);
         }
         q.push(ScriptAudit { resource: res.name().to_string(), player, action, outcome, detail: detail.unwrap_or_default() });
+        Ok(true)
+    })?)?;
+
+    // SixM v0.6: player records (server.lua SixM.FindPlayers and on). A resource needs the ACE the command has.
+    let may = |side: &ServerSide, resource: &str, object: &str| side.ace.borrow().clone().is_some_and(|a| a.resource(resource, object));
+    let c = ctx.clone();
+    n.set("records_find", lua.create_function(move |lua, (query, limit): (Option<String>, Option<i64>)| {
+        let (side, res) = c()?;
+        if !may(&side, res.name(), "command.player.find") {
+            return Ok(Value::Nil);
+        }
+        let Some(r) = side.records.borrow().clone() else { return Ok(Value::Nil) };
+        r.find(&query.unwrap_or_default(), limit.map_or(50, |l| l.clamp(1, 200) as usize)).to_lua(lua)
+    })?)?;
+    let c = ctx.clone();
+    n.set("records_get", lua.create_function(move |lua, target: String| {
+        let (side, res) = c()?;
+        if !may(&side, res.name(), "command.player.show") {
+            return Ok(Value::Nil);
+        }
+        let Some(r) = side.records.borrow().clone() else { return Ok(Value::Nil) };
+        r.get(&target).map_or(Ok(Value::Nil), |v| v.to_lua(lua))
+    })?)?;
+    let c = ctx.clone();
+    n.set("records_requests", lua.create_function(move |lua, ()| {
+        let (side, res) = c()?;
+        if !may(&side, res.name(), "command.allowlist.requests") {
+            return Ok(Value::Nil);
+        }
+        let Some(r) = side.records.borrow().clone() else { return Ok(Value::Nil) };
+        r.requests().to_lua(lua)
+    })?)?;
+    // (ACE object, author or nil, the command's words...): false when the resource may not.
+    let c = ctx.clone();
+    n.set("moderate", lua.create_function(move |_, (object, author, words): (String, Option<String>, mlua::Variadic<String>)| {
+        let (side, res) = c()?;
+        let mut q = side.moderation.borrow_mut();
+        if !may(&side, res.name(), &object) || q.len() >= MAX_PENDING_MODERATION {
+            return Ok(false);
+        }
+        let word = |w: &String| format!("\"{}\"", w.chars().map(|c| if c == '"' { '\'' } else if c.is_control() { ' ' } else { c }).take(1000).collect::<String>());
+        let line = words.iter().map(word).collect::<Vec<_>>().join(" ");
+        q.push(Moderation { resource: res.name().to_string(), author: author.filter(|a| !a.trim().is_empty()), line });
         Ok(true)
     })?)?;
     Ok(())
@@ -672,6 +742,20 @@ impl LuaRuntime {
     /// SixM v0.6: answers `IsPlayerAceAllowed` and its kin from now on (`None`: every answer is no).
     pub fn set_ace_check(&mut self, check: Option<Rc<dyn AceCheck>>) {
         *self.side.ace.borrow_mut() = check;
+    }
+
+    /// SixM v0.6: where `SixM.FindPlayers` and its kin look from now on.
+    pub fn set_player_records(&mut self, records: Rc<dyn PlayerRecords>) {
+        *self.side.records.borrow_mut() = Some(records);
+    }
+
+    pub fn has_player_records(&self) -> bool {
+        self.side.records.borrow().is_some()
+    }
+
+    /// SixM v0.6: what scripts did to players since the last call, in order, for the host's console.
+    pub fn take_moderation(&mut self) -> Vec<Moderation> {
+        std::mem::take(&mut self.side.moderation.borrow_mut())
     }
 
     /// SixM v0.6: `SixM.AuditLog` records since the last call, in order.

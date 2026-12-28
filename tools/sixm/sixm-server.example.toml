@@ -39,6 +39,10 @@ dashboard_port = 0
 backup_hours = 0
 backup_keep = 10
 backup_max_mib = 2048
+# SixM v0.6 (docs/sixm/player-records.md): remember players: visits, names used, notes, warnings, kicks and bans. A
+# record is deleted this many days after the player's last visit (0 = never).
+player_records = true
+player_records_days = 365
 # SixM v0.3 (docs/sixm/joining.md): players who may wait for a slot when full (0 = refuse them),
 # ACE principals that go first, and how long scripts' playerConnecting deferrals may take.
 queue_size = 0

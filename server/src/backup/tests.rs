@@ -15,6 +15,7 @@ const FILES: &[(&str, &str)] = &[
     ("resources/[sixm]/chat/fxmanifest.lua", "fx_version 'cerulean'\n"),
     ("resources/mine/server.lua", "print('old')\n"),
     ("sixm-bans.txt", "ip:25.1.2.3\tperm\t1\tkim\told\n"),
+    ("sixm-allowlist-requests.txt", "R7K3F9\tsixm:abababababababababababababababababababab\t1\topen\tAri\n"),
     ("sixm-server.identity", "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\n"),
     ("sixm-convars.cfg", "seta motd \"Old\"\n"),
     // Never in a backup.
@@ -40,6 +41,9 @@ fn server(tag: &str) -> Sources {
         put(&dir, f, t);
     }
     kvp(&dir, "old");
+    let (mut players, _) = crate::records::Records::open(&dir.join(KVP_DIR), Default::default());
+    players.joined(1, "Ari", &[format!("sixm:{}", "ab".repeat(20))]);
+    players.finish();
     Identity::load_or_create(&dir.join("sixm-server.key")).unwrap();
     Sources { config: dir.join("sixm-server.toml"), dir }
 }
@@ -90,6 +94,7 @@ fn a_backup_holds_the_server_and_nothing_else() {
     assert_eq!(
         names,
         [
+            "bans/sixm-allowlist-requests.txt",
             "bans/sixm-bans.txt",
             "cfg/server.cfg",
             "cfg/sixm-convars.cfg",
@@ -97,6 +102,7 @@ fn a_backup_holds_the_server_and_nothing_else() {
             "key/sixm-server.identity",
             "key/sixm-server.key",
             "kvp/mine.kvp",
+            "kvp/sixm%2Fplayers.kvp",
             "resources/[sixm]/chat/fxmanifest.lua",
             "resources/mine/server.lua"
         ]

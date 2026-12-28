@@ -18,6 +18,8 @@ use revived_net::proto::host::HostInfo;
 
 use crate::admin::{self, Shared};
 use crate::config::perms::{ace::resource_principal, Perms};
+use crate::dashboard::audit::Outcome;
+use crate::records::{self, Kind as Act, Records, Who};
 use crate::convar::{withheld, Convars, Kind, ARCHIVE_FILE};
 use revived_net::proto::info;
 
@@ -34,7 +36,7 @@ pub enum Source<'a> {
     Player(u8, &'a str),
     /// SixM v0.6: a dashboard operator's name. The dashboard checked the operator's role and ACE before
     /// passing the line on ([`crate::dashboard::run_job`]); the line then runs with the console's reach.
-    Dashboard(&'a str),
+    Dashboard(&'a str, crate::dashboard::auth::Role),
     /// SixM: a resource's `ExecuteCommand`, with its name: the console's reach, except what only the operator may set
     /// ([`operator_only`]), and only for commands the operator let that resource run: it needs `command.<name>` on
     /// its principal `resource.<name>`, also in files it runs with `exec`.
@@ -185,11 +187,27 @@ const ROLES: &[&str] = &["role", "perms"];
 const OTHER: &[&str] = &["cmdlist", "resmon", "block_net_game_event", "unblock_net_game_event"];
 /// SixM v0.5: player management (docs/sixm/admin.md). Players need `command.<name>` like any command.
 /// SixM v0.6: `screenshot` (docs/sixm/screenshots.md).
-const ADMIN: &[&str] = &["status", "clientkick", "kick", "ban", "unban", "banlist", "allowlist", "screenshot"];
+/// SixM v0.6: `player` (docs/sixm/player-records.md).
+const ADMIN: &[&str] = &["status", "clientkick", "kick", "ban", "unban", "banlist", "allowlist", "screenshot", "player"];
+/// What `player` can do. Each needs `command.player.<it>`, so `command.player` covers them all.
+const PLAYER: &[&str] = &["find", "show", "note", "warn", "undo", "export", "delete"];
+/// The ACE object for seeing addresses in the ban list.
+pub const SEE_ADDRESSES: &str = "players.ip";
 /// SixM v0.6: server lifecycle (docs/sixm/monitoring.md). Players need `command.<name>` like any command.
 const SERVER: &[&str] = &["restart_server", "update_server"];
 /// `banlist` and `allowlist list` show at most this many lines.
 const MAX_LIST: usize = 50;
+
+/// The ACE object a line of these words needs: `command.<word>`, or for a command of several parts, that part's.
+pub fn ace_object(words: &[String]) -> String {
+    let word = words.first().map(|w| w.to_ascii_lowercase()).unwrap_or_default();
+    let part = words.get(1).map(|w| w.to_ascii_lowercase()).unwrap_or_default();
+    match (word.as_str(), part.as_str()) {
+        ("player", p) if PLAYER.contains(&p) => format!("command.player.{p}"),
+        ("allowlist", "requests" | "accept" | "refuse") => "command.allowlist.requests".into(),
+        _ => format!("command.{word}"),
+    }
+}
 
 fn all_commands() -> impl Iterator<Item = &'static str> {
     RESOURCE.iter().chain(CONVAR).chain(CONSOLE_ONLY).chain(OTHER).chain(ADMIN).chain(SERVER).copied()
@@ -397,6 +415,12 @@ pub struct Console<R: Runtime> {
     pub web: Web,
     /// SixM v0.5: bans and the allowlist, shared with the server (`Server::set_access`).
     pub access: Shared,
+    /// SixM v0.6: what the server remembers of its players.
+    pub records: records::Shared,
+    /// SixM v0.6: moderation by players' commands, for the audit log: who, what became of it and the line.
+    pub audits: Vec<(String, Outcome, String)>,
+    /// Who a script acts for ([`Console::run_for`]).
+    author: Option<String>,
     /// SixM v0.5: players online, by server ID. Kept by [`Console::joined`] and [`Console::left`].
     online: BTreeMap<u8, Online>,
     /// SixM v0.5: players kicked or banned (and scripts' `DropPlayer`), drained by the caller.
@@ -424,6 +448,9 @@ impl<R: Runtime> Console<R> {
             stack: Vec::new(),
             web: Web::default(),
             access: admin::Access::default().shared(),
+            records: records::Records::default().shared(),
+            audits: Vec::new(),
+            author: None,
             online: BTreeMap::new(),
             drops: Vec::new(),
             restarts: Vec::new(),
@@ -516,6 +543,7 @@ impl<R: Runtime> Console<R> {
     pub fn joined(&mut self, id: u8, name: &str, endpoint: &str, identifiers: &[String], game_host: &HostInfo) {
         self.perms.bind(name, identifiers);
         self.perms.seat(name, id);
+        self.records().joined(id, name, identifiers);
         self.online.insert(id, Online { name: name.to_string(), endpoint: endpoint.to_string(), identifiers: identifiers.to_vec(), game_host: game_host.clone() });
     }
 
@@ -528,6 +556,39 @@ impl<R: Runtime> Console<R> {
     pub fn left(&mut self, id: u8, name: &str) {
         self.perms.leave(name);
         self.online.remove(&id);
+        self.records().left(id);
+    }
+
+    /// A poisoned lock only means that a reader stopped half-way: the records are whole.
+    fn records(&self) -> std::sync::MutexGuard<'_, Records> {
+        self.records.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// SixM v0.6: a line `resource` runs for someone it names, such as a moderator who used its menu: what the player's
+    /// record says of who did it.
+    pub fn run_for(&mut self, resource: &str, author: Option<&str>, line: &str) -> Vec<String> {
+        self.author = author.map(|a| format!("{} ({resource})", admin::clean_to(a, 64)));
+        let out = self.run(Source::Script(resource), line);
+        self.author = None;
+        out
+    }
+
+    /// SixM v0.8: the cheat checks kicked or banned a player: it goes on their record.
+    pub fn cheat_judged(&mut self, d: &crate::anticheat::Detection) {
+        let reason = format!("cheating detected ({})", d.check.name());
+        match d.action {
+            crate::anticheat::Action::Kick => {
+                self.records().kicked(d.id, "anticheat", &reason, &reason);
+            }
+            crate::anticheat::Action::Ban => {
+                let ban = self.access.lock().ok().and_then(|a| a.bans().find(|b| b.identifier == d.identifier).cloned());
+                let mut r = self.records();
+                if let (Some(ban), Some(who)) = (ban, r.who(d.id)) {
+                    r.banned(who, &ban, "", &reason);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Runs commands from the server's command line ([`split_command_line`]): those that set convars, for which `set` is
@@ -604,7 +665,7 @@ impl<R: Runtime> Console<R> {
         // `name value` sets a convar that is there, or one of FiveM's settings: what `set` needs, it needs.
         let bare = self.sets_bare(&words);
         let sets = if bare { Some(word.clone()) } else { args.first().filter(|_| CONVAR.contains(&word.as_str())).map(|n| n.to_ascii_lowercase()) };
-        let needs = if bare { "set" } else { &word };
+        let needs = if bare { "command.set".to_string() } else { ace_object(&words) };
         if let Source::Script(_) | Source::Player(..) | Source::Rcon = src {
             if let Some(why) = remote_access(sets.as_deref()) {
                 return vec![why.into()];
@@ -636,20 +697,21 @@ impl<R: Runtime> Console<R> {
             }
             // FiveM: a script command is open to everyone unless it was registered as restricted.
             let needs_ace = script != Some(false);
-            if needs_ace && !self.perms.ace_allowed(name, &format!("command.{needs}")) {
-                return vec![format!("Error: access denied for command `{word}` (needs command.{needs}).")];
+            if needs_ace && !self.perms.ace_allowed(name, &needs) {
+                self.audit(src, &word, Outcome::Denied, line);
+                return vec![format!("Error: access denied for command `{word}` (needs {needs}).")];
             }
         }
         if let Source::Script(resource) = src {
             let known = is_command(&word) || script.is_some() || bare || (args.is_empty() && self.convars.get(&word).is_some());
-            if known && script != Some(false) && !self.perms.resource_allowed(resource, &format!("command.{needs}")) {
+            if known && script != Some(false) && !self.perms.resource_allowed(resource, &needs) {
                 let who = resource_principal(resource);
-                return vec![format!("Error: {resource} may not run `{word}`. To allow it, put this in server.cfg: add_ace {who} command.{needs} allow")];
+                return vec![format!("Error: {resource} may not run `{word}`. To allow it, put this in server.cfg: add_ace {who} {needs} allow")];
             }
         }
         if script.is_some() {
             let source = match src {
-                Source::Console | Source::Dashboard(_) | Source::Script(_) | Source::Rcon => 0,
+                Source::Console | Source::Dashboard(..) | Source::Script(_) | Source::Rcon => 0,
                 Source::Player(id, _) => u32::from(id),
             };
             let m = self.resources.as_mut().expect("script commands come from resources");
@@ -757,7 +819,12 @@ impl<R: Runtime> Console<R> {
                 m.runtime_mut().profiler(args, &dir).unwrap_or_else(|e| vec![format!("Error: {e}")])
             }
             w if CONSOLE_ONLY.contains(&w) => self.perms.console(line).into_iter().collect(),
-            w if ADMIN.contains(&w) => self.admin(src, w, args),
+            w if ADMIN.contains(&w) => {
+                let out = self.admin(src, w, args);
+                let failed = out.iter().any(|l| l.starts_with("Error:"));
+                self.audit(src, w, if failed { Outcome::Failed } else { Outcome::Ok }, line);
+                out
+            }
             "restart_server" => match parse_restart(args) {
                 Ok(cmd) => {
                     self.restarts.push(cmd);
@@ -848,16 +915,31 @@ impl<R: Runtime> Console<R> {
         out
     }
 
+    /// Notes a player's moderation command for the audit log. The dashboard, the remote console and scripts keep their
+    /// own notes, and the console is the operator's.
+    fn audit(&mut self, src: Source, word: &str, outcome: Outcome, line: &str) {
+        let Source::Player(id, name) = src else { return };
+        if ADMIN.contains(&word) && word != "status" && self.audits.len() < 256 {
+            self.audits.push((format!("#{id} {name}"), outcome, line.to_string()));
+        }
+    }
+
     /// SixM v0.5: `status`, `clientkick`/`kick`, `ban`, `unban`, `banlist` and `allowlist`.
     fn admin(&mut self, src: Source, word: &str, args: &[String]) -> Vec<String> {
         let by = match src {
             Source::Console => "console".to_string(),
             Source::Rcon => "remote console".to_string(),
-            Source::Script(resource) => format!("resource {resource}"),
+            Source::Script(resource) => self.author.clone().unwrap_or_else(|| format!("resource {resource}")),
             Source::Player(_, name) => name.to_string(),
-            Source::Dashboard(op) => format!("{op} (dashboard)"),
+            Source::Dashboard(op, _) => format!("{op} (dashboard)"),
         };
+        if word == "player" {
+            return self.player_command(src, &by, args);
+        }
+        let see_addresses = self.sees_addresses(src);
+        // Locked before the records, wherever both are.
         let Ok(mut access) = self.access.lock() else { return vec!["Error: the ban list is unavailable".into()] };
+        let mut records = self.records.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let saved = |out: &mut Vec<String>, warning: Option<String>| out.extend(warning.map(|w| format!("Error: {w}")));
         match (word, args) {
             ("status", []) => {
@@ -876,6 +958,7 @@ impl<R: Runtime> Console<R> {
                     return vec![format!("Error: no player with server ID {target} (type status for the list)")];
                 };
                 let reason = admin::clean_reason(&reason.join(" "));
+                records.kicked(id, &by, &reason, &reason);
                 self.drops.push(Drop { id, reason: reason.clone(), why: if reason.is_empty() { format!("kicked by {by}") } else { format!("kicked by {by}: {reason}") } });
                 vec![format!("Kicked #{id} {name:?}.")]
             }
@@ -891,11 +974,16 @@ impl<R: Runtime> Console<R> {
                 };
                 let reason = admin::clean_reason(&reason.join(" "));
                 let mut out = Vec::new();
+                let before = access.bans().find(|b| b.identifier == identifier).cloned();
                 match access.ban(&identifier, secs, &by, &reason) {
                     Ok(w) => saved(&mut out, w),
                     Err(e) => return vec![format!("Error: {e}")],
                 }
-                let term = access.bans().find(|b| b.identifier == identifier).map(|b| b.term(access.now())).unwrap_or_default();
+                if let Some(b) = before {
+                    records.lifted(&b, "a newer ban", false);
+                }
+                let ban = access.bans().find(|b| b.identifier == identifier).cloned();
+                let term = ban.as_ref().map(|b| b.term(access.now())).unwrap_or_default();
                 let tell = if reason.is_empty() { format!("banned ({term})") } else { format!("banned: {reason} ({term})") };
                 let mut kicked = Vec::new();
                 for (id, p) in &self.online {
@@ -904,12 +992,22 @@ impl<R: Runtime> Console<R> {
                         kicked.push(format!("#{id} {:?}", p.name));
                     }
                 }
+                if let Some(ban) = &ban {
+                    // On an address, it goes on the record of whoever was there with it.
+                    let mut whom: Vec<Who> = Who::parse(&identifier).into_iter().collect();
+                    if whom.is_empty() {
+                        whom = self.online.iter().filter(|(_, p)| p.identifiers.iter().any(|i| i.eq_ignore_ascii_case(&identifier))).filter_map(|(id, _)| records.who(*id)).collect();
+                    }
+                    for who in whom {
+                        records.banned(who, ban, length, &tell);
+                    }
+                }
                 let who = if kicked.is_empty() { String::new() } else { format!(", removed {}", kicked.join(", ")) };
-                out.insert(0, format!("Banned {identifier} ({term}){who}."));
+                out.insert(0, format!("Banned {} ({term}){who}.", shown_identifier(&identifier, see_addresses)));
                 out
             }
             ("ban", _) => vec!["Error: usage: ban <server ID or identifier> <perm or length like 30m, 12h, 7d, 2w> [reason]".into()],
-            ("unban", [target]) => match access.unban(target) {
+            ("unban", [target]) => match lift(&mut access, &mut records, target, &by) {
                 Ok((true, w)) => {
                     let mut out = vec![format!("Unbanned {}.", admin::parse_identifier(target).unwrap_or_default())];
                     saved(&mut out, w);
@@ -925,7 +1023,7 @@ impl<R: Runtime> Console<R> {
                 let mut out = vec![format!("{} bans", bans.len())];
                 for b in bans.iter().rev().take(MAX_LIST) {
                     let reason = if b.reason.is_empty() { String::new() } else { format!(": {}", b.reason) };
-                    out.push(format!("{} {}, by {} {} ago{reason}", b.identifier, b.term(now), b.by, admin::span(now.saturating_sub(b.at))));
+                    out.push(format!("{} {}, by {} {} ago{reason}", shown_identifier(&b.identifier, see_addresses), b.term(now), b.by, admin::span(now.saturating_sub(b.at))));
                 }
                 if bans.len() > MAX_LIST {
                     out.push(format!("and {} older (see {})", bans.len() - MAX_LIST, admin::BANS_FILE));
@@ -959,23 +1057,184 @@ impl<R: Runtime> Console<R> {
                             (false, false) => format!("Error: {identifier} is not on the allowlist"),
                         }];
                         saved(&mut out, w);
+                        if let (true, Some(who)) = (changed, Who::parse(&identifier)) {
+                            records.allowlisted(who, add, &by);
+                        }
                         out
                     }
                     Err(e) => vec![format!("Error: {e}")],
+                }
+            }
+            // SixM v0.6: who asked for a place, and a moderator's answer.
+            ("allowlist", [sub]) if sub.eq_ignore_ascii_case("requests") => {
+                let now = access.now();
+                let mut out = vec![format!("{} requests", access.requests().count())];
+                out.extend(access.requests().take(MAX_LIST).map(|r| format!("{} {:?} {} {} ago", r.code, r.name, r.identifier, admin::span(now.saturating_sub(r.at)))));
+                out
+            }
+            ("allowlist", [sub, code]) if sub.eq_ignore_ascii_case("accept") || sub.eq_ignore_ascii_case("refuse") => {
+                let accept = sub.eq_ignore_ascii_case("accept");
+                match access.answer(code, accept) {
+                    Ok((r, w)) => {
+                        let mut out = vec![if accept { format!("{:?} ({}) is on the allowlist now and can join.", r.name, r.identifier) } else { format!("Refused the request of {:?} ({}).", r.name, r.identifier) }];
+                        saved(&mut out, w);
+                        records.request_event(if accept { "approved" } else { "denied" }, &r, Some(&by));
+                        out
+                    }
+                    Err(e) => vec![format!("Error: {e} (allowlist requests shows them)")],
                 }
             }
             ("allowlist", [sub]) if sub.eq_ignore_ascii_case("list") => {
                 let all: Vec<&str> = access.allowed().collect();
                 let state = if access.allowlist_on { "on" } else { "off (set sv_allowlist true to use it)" };
                 let mut out = vec![format!("allowlist {state}, {} entries", all.len())];
-                out.extend(all.iter().take(MAX_LIST).map(|s| s.to_string()));
+                out.extend(all.iter().take(MAX_LIST).map(|s| shown_identifier(s, see_addresses).to_string()));
                 if all.len() > MAX_LIST {
                     out.push(format!("and {} more (see {})", all.len() - MAX_LIST, admin::ALLOWLIST_FILE));
                 }
                 out
             }
-            _ => vec!["Error: usage: allowlist add|remove <server ID or identifier>, or allowlist list".into()],
+            _ => vec!["Error: usage: allowlist add|remove <server ID or identifier>, allowlist list, allowlist requests, or allowlist accept|refuse <code>".into()],
         }
+    }
+
+    /// Whether addresses in the ban list are for `src` to see.
+    fn sees_addresses(&self, src: Source) -> bool {
+        match src {
+            Source::Console => true,
+            // As with `status`: they'd cross the network unencrypted.
+            Source::Rcon => false,
+            Source::Player(_, name) => self.perms.ace_allowed(name, SEE_ADDRESSES),
+            Source::Script(resource) => self.perms.resource_allowed(resource, SEE_ADDRESSES),
+            Source::Dashboard(op, role) => crate::dashboard::authorize(self.perms.acl(), op, role, SEE_ADDRESSES).is_ok(),
+        }
+    }
+
+    /// SixM v0.6: `player ...` (docs/sixm/player-records.md).
+    fn player_command(&mut self, src: Source, by: &str, args: &[String]) -> Vec<String> {
+        const USAGE: &str = "usage: player find [name or identifier] | show <player> | note <player> <text> | warn <player> <reason> | undo <action> | export <player> | delete <player>";
+        let Some((verb, args)) = args.split_first() else { return vec![format!("Error: {USAGE}")] };
+        let verb = verb.to_ascii_lowercase();
+        let whom = |c: &Self, target: &str| -> Result<Who, String> {
+            if let Some((who, _)) = c.records().of_action(target) {
+                return Ok(who);
+            }
+            let who = Who::parse(&c.identifier(target)?).ok_or("name a player by server ID or sixm: identifier")?;
+            c.records().get(who).map(|_| who).ok_or_else(|| format!("there is no record of {who}"))
+        };
+        let result = match (verb.as_str(), args) {
+            ("find", words) => {
+                let r = self.records();
+                let (total, found) = r.find(&words.join(" "), 20);
+                let now = r.now();
+                let mut out = vec![format!("{total} players")];
+                out.extend(found.iter().map(|f| {
+                    let seen = f.online.map_or_else(|| format!("here {} ago", admin::span(now.saturating_sub(f.last))), |i| format!("here as #{i}"));
+                    let count = |n: usize, one: &str| if n == 0 { String::new() } else { format!(", {n} {one}{}", if n == 1 { "" } else { "s" }) };
+                    let [notes, warns, kicks, bans] = f.counts;
+                    format!("{:?} {} {seen}{}{}{}{}", f.name, f.who, count(warns, "warning"), count(kicks, "kick"), count(bans, "ban"), count(notes, "note"))
+                }));
+                if total > found.len() {
+                    out.push(format!("and {} more", total - found.len()));
+                }
+                Ok(out)
+            }
+            ("show", [target]) => whom(self, target).map(|who| self.show_player(who)),
+            ("note" | "warn", [target, text @ ..]) if !text.join(" ").trim().is_empty() => whom(self, target).and_then(|who| {
+                let text = text.join(" ");
+                let mut r = self.records();
+                let id = if verb == "note" { r.note(who, by, &text) } else { r.warn(who, by, &text) };
+                let id = id.ok_or("there is no record of that player")?;
+                let name = r.get(who).map_or(String::new(), |p| p.name().to_string());
+                Ok(vec![match (verb.as_str(), r.online_id(who)) {
+                    ("note", _) => format!("Noted on {name:?} ({id})."),
+                    (_, Some(_)) => format!("Warned {name:?} ({id}). They have to confirm it."),
+                    _ => format!("Warned {name:?} ({id}). They see it at their next visit."),
+                }])
+            }),
+            ("undo", [action]) => self.undo(src, by, action),
+            ("export", [target]) => whom(self, target).and_then(|who| {
+                let r = self.records();
+                let (json, now) = (r.json(who).ok_or("there is no record of that player")?, r.now());
+                drop(r);
+                let dir = self.base.join("exports");
+                let file = dir.join(format!("player-{}-{now}.json", &who.to_string()[5..17]));
+                std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, json)).map_err(|e| format!("can't write {}: {e}", file.display()))?;
+                Ok(vec![format!("Wrote exports/{}.", short(&file))])
+            }),
+            ("delete", [target]) => whom(self, target).map(|who| {
+                let id = who.to_string();
+                let banned = self.access.lock().is_ok_and(|mut a| {
+                    a.forget_request(&id);
+                    let banned = a.bans().any(|b| b.identifier == id);
+                    banned
+                });
+                self.records().delete(who);
+                let mut out = vec![format!("Deleted the record of {who}.")];
+                if banned {
+                    out.push(format!("They are still banned, with the reason in the ban list: unban {who} lifts it."));
+                }
+                out
+            }),
+            _ => Err(USAGE.into()),
+        };
+        result.unwrap_or_else(|e| vec![format!("Error: {e}")])
+    }
+
+    fn show_player(&self, who: Who) -> Vec<String> {
+        let r = self.records();
+        let Some(p) = r.get(who) else { return vec![format!("Error: there is no record of {who}")] };
+        let now = r.now();
+        let ago = |t: u64| admin::span(now.saturating_sub(t));
+        let seen = r.online_id(who).map_or_else(|| format!("here {} ago", ago(p.last)), |i| format!("here as #{i}"));
+        let mut out = vec![
+            format!("{:?} {who} {seen}", p.name()),
+            format!("first visit {} ago, {} visits, {} played", ago(p.first), p.visits, admin::span(p.played)),
+        ];
+        if p.names.len() > 1 {
+            out.push(format!("names: {}", p.names.join(", ")));
+        }
+        for a in p.actions.iter().rev().take(MAX_LIST) {
+            let state = Some(a.state(now)).filter(|s| !s.is_empty()).map_or(String::new(), |s| format!(" ({s})"));
+            let reason = if a.reason.is_empty() { String::new() } else { format!(": {}", a.reason) };
+            out.push(format!("{} {} by {} {} ago{reason}{state}", a.id, a.kind.name(), a.by, ago(a.at)));
+        }
+        if p.actions.len() > MAX_LIST {
+            out.push(format!("and {} older", p.actions.len() - MAX_LIST));
+        }
+        out
+    }
+
+    /// Takes an action back; a ban is lifted too, which needs what `unban` does.
+    fn undo(&mut self, src: Source, by: &str, action: &str) -> Result<Vec<String>, String> {
+        let (who, a) = self.records().of_action(action).map(|(w, a)| (w, a.clone())).ok_or_else(|| format!("there is no action {action}"))?;
+        let mut out = Vec::new();
+        // One that is over is no longer in the ban list, but a newer one of the same player may be.
+        if a.kind == Act::Ban && a.in_force(self.records().now()) {
+            const UNBAN: &str = "command.unban";
+            let may = match src {
+                Source::Player(_, name) => self.perms.ace_allowed(name, UNBAN),
+                Source::Script(resource) => self.perms.resource_allowed(resource, UNBAN),
+                Source::Dashboard(op, role) => crate::dashboard::authorize(self.perms.acl(), op, role, UNBAN).is_ok(),
+                Source::Console | Source::Rcon => true,
+            };
+            if !may {
+                return Err(format!("{} is a ban: lifting it needs {UNBAN}", a.id));
+            }
+            let mut access = self.access.lock().map_err(|_| "the ban list is unavailable")?;
+            let its: Vec<_> = access.bans().filter(|b| if a.address { a.is_address_ban(b) } else { b.identifier == who.to_string() }).cloned().collect();
+            if its.len() > 1 {
+                return Err(format!("{} could be any of {} address bans made at once: lift the right one with unban", a.id, its.len()));
+            }
+            if let Some(b) = its.first() {
+                out.extend(access.unban(&b.identifier)?.1.map(|w| format!("Error: {w}")));
+                out.push("The ban is lifted.".into());
+            }
+        }
+        let mut r = self.records();
+        r.undo(&a.id, by)?;
+        out.insert(0, format!("Undid {} ({} of {:?}).", a.id, a.kind.name(), r.get(who).map_or("", |p| p.name())));
+        Ok(out)
     }
 
     /// An online player by server ID.
@@ -1040,6 +1299,26 @@ impl<R: Runtime> Console<R> {
             Err(e) => vec![format!("Error: {e}")],
         }
     }
+}
+
+/// An identifier for those who may not see addresses.
+pub fn shown_identifier(identifier: &str, see_addresses: bool) -> &str {
+    if see_addresses || !identifier.starts_with("ip:") {
+        identifier
+    } else {
+        "ip:<hidden>"
+    }
+}
+
+/// Lifts the ban on `target`, on the records too.
+fn lift(access: &mut admin::Access, records: &mut Records, target: &str, by: &str) -> Result<(bool, Option<String>), String> {
+    let identifier = admin::parse_identifier(target)?;
+    let ban = access.bans().find(|b| b.identifier == identifier).cloned();
+    let done = access.unban(&identifier)?;
+    if let Some(b) = ban {
+        records.lifted(&b, by, true);
+    }
+    Ok(done)
 }
 
 fn unknown(word: &str) -> String {

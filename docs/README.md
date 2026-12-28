@@ -7,6 +7,7 @@
 - [Console, `server.cfg` and convars](sixm/console.md)
 - [The player's console, key binds and client figures](sixm/player-console.md)
 - [Permissions](sixm/permissions.md) and [kicks, bans and the allowlist](sixm/admin.md)
+- [Player records, warnings and allowlist requests](sixm/player-records.md)
 - [Web dashboard](sixm/dashboard.md) and [in-game admin menu](sixm/admin-menu.md)
 - [Resource limits and resmon](sixm/resource-limits.md)
 - [Running a dedicated server](sixm/dedicated-server.md) and [hosting behind a home router](sixm/hosting.md)

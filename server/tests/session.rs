@@ -1493,3 +1493,7 @@ mod restarts; // SixM: a resource restarted 500 times leaves nothing behind
 
 #[path = "session/resource_ace.rs"]
 mod resource_ace; // SixM: what resources may run (resource.<name>) and what scripts read of the access list
+
+// SixM v0.6 (protocol 37): player records, warnings and allowlist requests.
+#[path = "session/records.rs"]
+mod records;

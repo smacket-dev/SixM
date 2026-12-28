@@ -190,3 +190,19 @@ fn the_figures_are_drawn_over_the_game() {
     std::thread::sleep(std::time::Duration::from_millis(500));
     picture_of_the_screen("figures", &game);
 }
+
+#[test]
+#[ignore = "needs a Windows desktop; run it by name, alone"]
+fn a_warning_is_drawn_over_the_game() {
+    let game = Game::new();
+    let warning = super::super::super::warning::Panel {
+        by: "Kim".into(),
+        reason: "Ramming other players' cars at the airport. Read the rules in /help before you drive on, please.".into(),
+        held: 0.4,
+    };
+    super::super::super::win::start(Arc::new(Mutex::new(Frame { warning: Some(warning), ..Default::default() })), |_| {});
+    // SAFETY: a plain query.
+    until("the overlay is there", || !unsafe { FindWindowW(wide("ReVIvedOverlay").as_ptr(), std::ptr::null()) }.is_null());
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    picture_of_the_screen("warning", &game);
+}

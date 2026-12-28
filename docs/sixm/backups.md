@@ -13,8 +13,8 @@ and on a schedule. Nothing leaves the machine.
 | --- | --- |
 | Settings | The config (`sixm-server.toml`), the `.cfg` files in the server's folder, [archived convars](console.md#archived-convars) among them, and the one `server_cfg` names |
 | Resources | The whole resources folder |
-| Bans and allowlist | `sixm-bans.txt`, `sixm-allowlist.txt` |
-| Stored data | What resources saved with KVP, and [saved entities](saved-entities.md) (`sixm-kvp/`) |
+| Bans and allowlist | `sixm-bans.txt`, `sixm-allowlist.txt`, `sixm-allowlist-requests.txt` |
+| Stored data | What resources saved with KVP, [saved entities](saved-entities.md) and [player records](player-records.md) (`sixm-kvp/`) |
 | Server key | `sixm-server.key` and `sixm-server.identity` |
 
 Left out on purpose: dashboard accounts (an old backup must not bring back an operator you removed), logs, screenshots,

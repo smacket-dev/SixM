@@ -46,6 +46,8 @@ mod scope; // SixM: per-recipient replication
 mod snapshot;
 pub mod routing; // SixM: isolated worlds on one endpoint
 pub mod scripting; // SixM v0.4: the Lua runtime's link to the server
+mod kvp_writer; // SixM: the thread that writes saved entities and player records
+pub mod records; // SixM: what the server remembers of its players
 pub mod saved_entities; // SixM: entities scripts keep across restarts
 pub mod script_world; // SixM v0.4: scripts' entities, players and routing buckets
 pub mod statebag; // SixM v0.2: state bags (protocol 2)
@@ -1722,7 +1724,7 @@ impl Server {
         let sixm = sixm_identifier(&self.scope, &key);
         let license = sixm.replacen("sixm:", "license:", 1);
         let identifiers = vec![sixm, format!("ip:{}", from.ip()), license];
-        let verdict = self.access.lock().map(|mut a| a.check(&identifiers).map_err(|t| (RefuseReason::Identity, t)).and_then(|()| a.hosts.check(game_host).map_err(|t| (RefuseReason::WrongBuild, t)))).unwrap_or_else(|_| Err((RefuseReason::Identity, "the server's ban list is unavailable".into())));
+        let verdict = self.access.lock().map(|mut a| a.check_join(&identifiers, &name).map_err(|t| (RefuseReason::Identity, t)).and_then(|()| a.hosts.check(game_host).map_err(|t| (RefuseReason::WrongBuild, t)))).unwrap_or_else(|_| Err((RefuseReason::Identity, "the server's ban list is unavailable".into())));
         if let Err((reason, text)) = verdict {
             if let Some(&id) = self.by_addr.get(&from) {
                 self.remove(id, "refused at rejoin", now_us);

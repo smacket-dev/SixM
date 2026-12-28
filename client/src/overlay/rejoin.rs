@@ -4,7 +4,7 @@
 
 use super::Rect;
 
-/// The keys `sixm::input::stop_rejoin_down` reads.
+/// The keys `sixm::input::panel_key_down` reads.
 pub const HINT: &str = "Hold Backspace, or View on a controller, to stop";
 
 #[derive(Clone, Debug, Default, PartialEq)]

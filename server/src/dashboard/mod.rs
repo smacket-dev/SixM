@@ -40,7 +40,8 @@ use std::sync::{Arc, Mutex};
 use sixm_resources::Runtime;
 
 use crate::config::perms::ace::Acl;
-use crate::console::{Console, Source};
+use crate::console::{ace_object, shown_identifier, tokenize, Console, Source, SEE_ADDRESSES};
+use crate::records::{Kind, Who};
 use crate::health::{json_str, loopback_host, Health};
 use audit::{Audit, Outcome};
 use auth::{Operators, Pin, Role, Session, Sessions, Throttle};
@@ -63,11 +64,34 @@ pub const DEFAULT_ACES: &[&str] = &[
     // SixM v0.6: moderation screenshots (docs/sixm/screenshots.md).
     "add_ace group.dashboard_moderator command.screenshot allow",
     "add_ace group.dashboard_moderator dashboard.screenshots allow",
+    // SixM v0.6: player records (docs/sixm/player-records.md).
+    "add_ace group.dashboard_host players.ip allow",
+    "add_ace group.dashboard_moderator command.player.find allow",
+    "add_ace group.dashboard_moderator command.player.show allow",
+    "add_ace group.dashboard_moderator command.player.note allow",
+    "add_ace group.dashboard_moderator command.player.warn allow",
+    "add_ace group.dashboard_moderator command.player.undo allow",
+    "add_ace group.dashboard_moderator command.allowlist.requests allow",
 ];
 
 /// The most a moderator can ever be allowed, whatever the ACL says.
-const MODERATOR_CEILING: &[&str] =
-    &["dashboard.view", "command.clientkick", "command.ban", "command.unban", "command.banlist", "command.screenshot", "dashboard.screenshots"];
+const MODERATOR_CEILING: &[&str] = &[
+    "dashboard.view",
+    "command.clientkick",
+    "command.ban",
+    "command.unban",
+    "command.banlist",
+    "command.screenshot",
+    "dashboard.screenshots",
+    "command.player.find",
+    "command.player.show",
+    "command.player.note",
+    "command.player.warn",
+    "command.player.undo",
+    "command.allowlist.requests",
+    // Not by default.
+    SEE_ADDRESSES,
+];
 
 /// `role` may ever hold `object`. A host may hold anything; a moderator only [`MODERATOR_CEILING`].
 pub fn ceiling(role: Role, object: &str) -> bool {
@@ -105,7 +129,7 @@ pub fn run_job<R: Runtime>(console: &mut Console<R>, job: &Job) -> Result<Vec<St
     if crate::console::tokenize(&job.line).is_ok_and(|w| console.sets_bare(&w)) {
         authorize(console.perms.acl(), &job.operator, job.role, "command.set")?;
     }
-    Ok(console.run(Source::Dashboard(&job.operator), &job.line))
+    Ok(console.run(Source::Dashboard(&job.operator, job.role), &job.line))
 }
 
 /// What became of a [`Job`].
@@ -266,6 +290,12 @@ pub struct Dashboard {
     base: std::path::PathBuf,
     /// SixM v0.6: settings, setup and backups.
     manage: Option<manage::Manage>,
+    /// SixM v0.6: player records, and the allowlist's requests.
+    records: crate::records::Shared,
+    access: crate::admin::Shared,
+    /// Per session, the search and the record its page shows: the page asks again every 2 s, the audit log gets each
+    /// once.
+    looked: std::collections::BTreeMap<String, (String, Option<Who>)>,
 }
 
 impl Dashboard {
@@ -287,6 +317,9 @@ impl Dashboard {
             clock: Box::new(now_unix),
             base: dir.to_path_buf(),
             manage: None,
+            records: crate::records::Records::default().shared(),
+            access: crate::admin::Access::default().shared(),
+            looked: Default::default(),
         };
         Ok((d, pin))
     }
@@ -312,6 +345,12 @@ impl Dashboard {
     /// SixM v0.6: turns on the Setup, Settings and Backups pages.
     pub fn with_manage(mut self, manage: manage::Manage) -> Self {
         self.manage = Some(manage);
+        self
+    }
+
+    /// SixM v0.6: the server's own player records and allowlist, for the History page.
+    pub fn with_records(mut self, records: crate::records::Shared, access: crate::admin::Shared) -> Self {
+        (self.records, self.access) = (records, access);
         self
     }
 
@@ -392,6 +431,10 @@ impl Dashboard {
         let object = match path {
             "/api/players" | "/api/perf" | "/api/anticheat" => "dashboard.view",
             "/api/bans" => "command.banlist",
+            "/api/records" => "command.player.find",
+            "/api/record" => "command.player.show",
+            "/api/record/export" => "command.player.export",
+            "/api/requests" => "command.allowlist.requests",
             "/api/resources" => "dashboard.resources",
             "/api/console" => "dashboard.console",
             "/api/audit" => "dashboard.audit",
@@ -425,6 +468,9 @@ impl Dashboard {
             return r;
         }
         if let Some(r) = self.read_captures(&s, req, path) {
+            return r;
+        }
+        if let Some(r) = self.read_records(&s, req, path) {
             return r;
         }
         if path == "/api/operators" {
@@ -494,7 +540,7 @@ impl Dashboard {
                     "{{\"bans\":{}}}",
                     json_list(&v.bans, |b| format!(
                         "{{\"identifier\":{},\"term\":{},\"by\":{},\"reason\":{}}}",
-                        json_str(&b.identifier),
+                        json_str(shown_identifier(&b.identifier, authorize(&v.acl, &s.operator, s.role, SEE_ADDRESSES).is_ok())),
                         json_str(&b.term),
                         json_str(&b.by),
                         json_str(&b.reason)
@@ -526,6 +572,65 @@ impl Dashboard {
                 }
             },
         )
+    }
+
+    fn looks_at(&mut self, s: &Session) -> &mut (String, Option<Who>) {
+        if self.looked.len() > 100 {
+            self.looked.clear(); // sessions long over
+        }
+        self.looked.entry(s.id.clone()).or_default()
+    }
+
+    /// SixM v0.6: the History page: players on record and requests for the allowlist. Searches, opened records and
+    /// exports are audited.
+    fn read_records(&mut self, s: &Session, req: &Request, path: &str) -> Option<Response> {
+        let who = || Who::parse(&req.arg("id").unwrap_or_default());
+        Some(match path {
+            "/api/records" => {
+                let q = crate::admin::clean_to(&req.arg("q").unwrap_or_default(), 100);
+                if self.looks_at(s).0 != q {
+                    if !q.is_empty() {
+                        self.record(&s.operator, "player.find", Outcome::Ok, &q);
+                    }
+                    self.looks_at(s).0.clone_from(&q);
+                }
+                self.looks_at(s).1 = None;
+                let r = self.records.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let (total, found) = r.find(&q, 50);
+                let set = r.settings();
+                drop(r);
+                let rows = json_list(&found, |f| {
+                    let [notes, warnings, kicks, bans] = f.counts;
+                    format!(
+                        "{{\"identifier\":{},\"online\":{},\"name\":{},\"last\":{},\"played\":{},\"notes\":{notes},\"warnings\":{warnings},\"kicks\":{kicks},\"bans\":{bans},\"banned\":{}}}",
+                        json_str(&f.who.to_string()),
+                        f.online.map_or("null".into(), |i| i.to_string()),
+                        json_str(&f.name),
+                        f.last,
+                        f.played,
+                        f.banned
+                    )
+                });
+                Response::json(200, format!("{{\"on\":{},\"days\":{},\"total\":{total},\"players\":{rows}}}", set.on, set.days))
+            }
+            "/api/record" | "/api/record/export" => {
+                let json = who().and_then(|w| self.records.lock().unwrap_or_else(std::sync::PoisonError::into_inner).json(w).map(|j| (w, j)));
+                let Some((who, json)) = json else { return Some(Response::error(404, "there is no record of that player")) };
+                if path == "/api/record/export" {
+                    self.record(&s.operator, "player.export", Outcome::Ok, &who.to_string());
+                } else if self.looks_at(s).1 != Some(who) {
+                    self.record(&s.operator, "player.show", Outcome::Ok, &who.to_string());
+                    self.looks_at(s).1 = Some(who);
+                }
+                Response::json(200, json)
+            }
+            "/api/requests" => {
+                let Ok(a) = self.access.lock() else { return Some(Response::error(503, "the server is busy")) };
+                let rows = json_list(a.requests(), |r| format!("{{\"code\":{},\"name\":{},\"identifier\":{},\"at\":{}}}", json_str(&r.code), json_str(&r.name), json_str(&r.identifier), r.at));
+                Response::json(200, format!("{{\"on\":{},\"requests\":{rows}}}", a.allowlist_on))
+            }
+            _ => return None,
+        })
     }
 
     /// SixM v0.6: the screenshot and crash report pages. Opening one picture or report is audited.
@@ -638,6 +743,38 @@ impl Dashboard {
                 Ok(i) => self.job(&s, "unban", "command.unban", format!("unban {i}")),
                 Err(e) => Response::error(400, &e),
             },
+            // SixM v0.6: `player note`, `warn` and `delete` on one record, and `undo` on one entry of it.
+            "/api/record/note" | "/api/record/warn" | "/api/record/delete" => {
+                let verb = &path["/api/record/".len()..];
+                let Some(who) = Who::parse(&f("id")) else { return Response::error(400, "id must be a sixm: identifier") };
+                let text = crate::admin::clean_to(&f("text").replace('"', "'"), crate::records::MAX_NOTE);
+                if verb != "delete" && text.is_empty() {
+                    return Response::error(400, "write what it is about");
+                }
+                let text = if verb == "delete" { String::new() } else { format!(" \"{text}\"") };
+                self.job(&s, &format!("player.{verb}"), &format!("command.player.{verb}"), format!("player {verb} {who}{text}"))
+            }
+            "/api/record/undo" => {
+                let id = f("action");
+                let kind = self.records.lock().unwrap_or_else(std::sync::PoisonError::into_inner).of_action(&id).map(|(_, a)| (a.id.clone(), a.kind));
+                let Some((id, kind)) = kind else { return Response::error(404, "there is no such entry") };
+                // Undoing a ban lifts it, which needs both.
+                let mut object = "command.player.undo";
+                if kind == Kind::Ban {
+                    if let Err(r) = self.allow(&s, object, "player.undo") {
+                        return r;
+                    }
+                    object = "command.unban";
+                }
+                self.job(&s, "player.undo", object, format!("player undo {id}"))
+            }
+            "/api/requests/answer" => {
+                let (code, verb) = (f("code"), f("answer"));
+                if code.is_empty() || code.len() > 16 || !code.bytes().all(|b| b.is_ascii_alphanumeric()) || !["accept", "refuse"].contains(&verb.as_str()) {
+                    return Response::error(400, "answer must be accept or refuse, with a request's code");
+                }
+                self.job(&s, "allowlist", "command.allowlist.requests", format!("allowlist {verb} {code}"))
+            }
             "/api/resource" => {
                 let action = f("action").to_ascii_lowercase();
                 let name = f("name");
@@ -668,7 +805,13 @@ impl Dashboard {
                 if !word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.' || b == b':') {
                     return Response::error(400, "a console line starts with a command or convar name");
                 }
-                self.job(&s, "console", &format!("command.{word}"), line.to_string())
+                // Typing into the console is for who has it, even a command that a page would run for them.
+                if let Err(r) = self.allow(&s, "dashboard.console", "console") {
+                    return r;
+                }
+                // What a part of a command needs, too: `player delete` is more than `player show`.
+                let object = tokenize(line).map_or_else(|_| format!("command.{word}"), |w| ace_object(&w));
+                self.job(&s, "console", &object, line.to_string())
             }
             "/api/operators/put" => {
                 if let Err(r) = self.allow(&s, "dashboard.operators", "operator.put") {
