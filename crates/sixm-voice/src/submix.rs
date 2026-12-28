@@ -3,7 +3,7 @@
 //! `SetAudioSubmixEffectRadioFx`, `AddAudioSubmixOutput`, `SetAudioSubmixOutputVolumes`, `MumbleSetSubmixForServerId`).
 //!
 //! [`Submixes`] is what scripts set, part of [`crate::control::ControlState`]. [`Buses`] is the sound: the mixer's own,
-//! so a script's change never waits for audio and filters keep their state between frames.
+//! so filters keep their state between frames and run without the controls' lock.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -62,13 +62,21 @@ pub struct Output {
     pub volume: [f32; 2],
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Submix {
     pub name: String,
     /// Resources that asked for it by name; it goes with the last of them.
     owners: BTreeSet<String>,
     pub effects: [Option<RadioFx>; MAX_SLOTS],
     pub outputs: Vec<Output>,
+    /// Each output's volume, also set before the output is there: scripts do that in either order.
+    volumes: [[f32; 2]; MAX_OUTPUTS],
+}
+
+impl Default for Submix {
+    fn default() -> Self {
+        Submix { name: String::new(), owners: BTreeSet::new(), effects: Default::default(), outputs: Vec::new(), volumes: [[1.0; 2]; MAX_OUTPUTS] }
+    }
 }
 
 /// What scripts have set up.
@@ -164,7 +172,7 @@ impl Submixes {
         if s.outputs.len() >= MAX_OUTPUTS {
             return Err("a submix has at most 4 outputs");
         }
-        s.outputs.push(Output { to, volume: [1.0; 2] });
+        s.outputs.push(Output { to, volume: s.volumes[s.outputs.len()] });
         self.version += 1;
         Ok(())
     }
@@ -184,8 +192,11 @@ impl Submixes {
 
     pub fn volumes(&mut self, id: i32, output: usize, volume: [f32; 2]) -> Result<(), &'static str> {
         let s = self.list.get_mut(&id).ok_or("there is no such submix")?;
-        let o = s.outputs.get_mut(output).ok_or("there is no such output: connect it with AddAudioSubmixOutput first")?;
-        o.volume = volume.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 });
+        let volume = volume.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 });
+        *s.volumes.get_mut(output).ok_or("a submix has outputs 0 to 3")? = volume;
+        if let Some(o) = s.outputs.get_mut(output) {
+            o.volume = volume;
+        }
         self.version += 1;
         Ok(())
     }
@@ -499,7 +510,7 @@ mod tests {
         assert_eq!(s.order(), [c, b, a]);
         assert!(s.connect(a, GAME_EFFECTS).is_ok());
         assert_eq!(s.get(a).unwrap().outputs.len(), 1);
-        assert!(s.volumes(a, 1, [1.0; 2]).is_err() && s.volumes(a, 0, [f32::NAN, 7.0]).is_ok());
+        assert!(s.volumes(a, 4, [1.0; 2]).is_err() && s.volumes(a, 0, [f32::NAN, 7.0]).is_ok());
         assert_eq!(s.get(a).unwrap().outputs[0].volume, [1.0; 2]);
     }
 
@@ -543,5 +554,15 @@ mod tests {
             }
             assert_eq!(b.busy(), 0);
         }
+    }
+
+    /// Common voice scripts set the volumes first.
+    #[test]
+    fn volumes_may_come_before_the_output() {
+        let mut s = Submixes::default();
+        let id = s.create("radio", "a").unwrap();
+        s.volumes(id, 0, [1.0, 0.25]).unwrap();
+        s.connect(id, MASTER).unwrap();
+        assert_eq!(s.get(id).unwrap().outputs, [Output { to: MASTER, volume: [1.0, 0.25] }]);
     }
 }

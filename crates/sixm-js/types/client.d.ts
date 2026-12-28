@@ -450,11 +450,11 @@ declare function IsPedComponentVariationValid(ped: number, componentId: number, 
 declare namespace SixM {
     /** SixM: what this player's ped or a script-made ped wears, as plain data; null while it isn't known. */
     function GetPedOutfit(ped: number): SixMOutfitItem[] | null;
-    /** SixM: dresses this player's ped or a script-made ped in exactly these items (at most 64). False when that can't be done; the log says why. */
     /** For everyone without a submix of their own, players who join later too; -1 ends it. */
     function SetSubmixForEveryone(submix: number): void;
     /** SetMpGamerTagColour with a colour of your own. */
     function SetMpGamerTagRgb(gamerTagId: number, component: number, red: number, green: number, blue: number): void;
+    /** SixM: dresses this player's ped or a script-made ped in exactly these items (at most 64). False when that can't be done; the log says why. */
     function SetPedOutfit(ped: number, outfit: SixMOutfitInput): boolean;
     /** SixM: whether a server script holds the player's outfit. Client scripts can't change it then. */
     function IsPedOutfitHeld(ped: number): boolean;

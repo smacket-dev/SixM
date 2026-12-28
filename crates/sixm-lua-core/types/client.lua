@@ -1682,6 +1682,7 @@ function SixM.SetSubmixForEveryone(submix) end
 ---@param blue number
 function SixM.SetMpGamerTagRgb(gamerTagId, component, red, green, blue) end
 
+---SixM: dresses this player's ped or a script-made ped in exactly these items (at most 64). False when that can't be done; the log says why.
 ---@param ped number
 ---@param outfit SixMOutfitInput
 ---@return boolean

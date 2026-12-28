@@ -462,7 +462,10 @@ impl World {
         let due = self.script.sight.due(&wanted, now);
         let Some(native) = self.native(N_HAS_ENTITY_CLEAR_LOS_TO_ENTITY).filter(|_| local != 0) else { return };
         for e in due {
-            let Some((ptr, _)) = self.script_ent(local, e) else { continue };
+            let Some((ptr, _)) = self.script_ent(local, e) else {
+                self.script.sight.unknown(e, now);
+                continue;
+            };
             // SAFETY: the game thread, inside the tick hook; both are live entities of this frame. The command reads them
             // and keeps nothing.
             let seen = unsafe {

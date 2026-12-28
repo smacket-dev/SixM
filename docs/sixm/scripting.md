@@ -486,7 +486,7 @@ RemoveMpGamerTag(tag)
 | `SetMpGamerTagName`, `SetMpGamerTagBigText` (`...Chatting`) | The texts |
 | `SetMpGamerTagVisibility`, `...VisibilityAll`, `...Alpha`, `...Colour` | Of one part or all. Colours are [HUD colours](https://docs.fivem.net/docs/game-references/hud-colors/) |
 | `SixM.SetMpGamerTagRgb(tag, part, r, g, b)` | SixM's own: any colour |
-| `SetMpGamerTagHealthBarColour`, `...DisablePlayerHealthSync`, `...OverridePlayerHealth`, `...UseVehicleHealth` | The health bar: its colour, and what it shows |
+| `SetMpGamerTagHealthBarColour`, `...DisablePlayerHealthSync`, `...OverridePlayerHealth`, `...UseVehicleHealth` | The health bar: its colour, and what it shows. Another player's bar can't show their vehicle's health yet: it stays their own |
 | `SetMpGamerTagWantedLevel`, `SetMpGamerTagMpBagLargeCount` | The numbers beside the star and the bag |
 | `SetMpGamerTagsVisibleDistance(metres)` | How far from the camera tags show, for all of them. 100 until set |
 | `IsMpGamerTagMovieActive`, `IsUpdatingMpGamerTagNameAndCrewDetails`, `SetMpGamerTagsUseVehicleBehavior` | Always true, always false, no effect |
@@ -498,7 +498,7 @@ level, 8 driver, 9 co-driver, 10 tagged, 11 the name again, 12, 18 and 21 arrows
 - **SixM draws them** in its overlay, with icons of its own. An alpha below 40 hides a part, any other shows it solid.
 - **Behind walls** a tag is hidden when the player's character can't see that ped. SixM asks the game a few times a second.
   This isn't checked in game yet. Where the game has no such function, the log says so and tags show through walls.
-- **Limits:** 256 a resource, 1,024 in all. They go when the resource stops, and a player's tag also when they leave.
+- **Limits:** 256 a resource, 1,024 in all. The nearest 64 are drawn, and texts are cut at 128 characters. They go when the resource stops, and a player's tag also when they leave.
 - SixM's own name tags still show too, until a script calls `SixM.ShowNameTags(false)`.
   The stock [`playernames`](stock-resources.md#playernames) does, and is a short example of tags.
 

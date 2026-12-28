@@ -65,7 +65,7 @@ MumbleSetSubmixForServerId(player, radio) -- -1 ends it
 | `SetAudioSubmixEffectRadioFx(submix, slot)` | Puts a radio effect into slot 0 to 3, still off |
 | `SetAudioSubmixEffectParamInt`, `...ParamFloat(submix, slot, hash, value)` | Changes it, see below |
 | `AddAudioSubmixOutput(submix, output)` | Sends it to the speakers (0) or another submix. At most 4 outputs, never back into itself |
-| `SetAudioSubmixOutputVolumes(submix, slot, left, right, ...)` | An output's volume for each ear, 0 to 1. Outputs count from 0. The other four are for speakers SixM doesn't play on |
+| `SetAudioSubmixOutputVolumes(submix, slot, left, right, ...)` | An output's volume for each ear, 0 to 1, before or after it is added. Outputs count from 0 in the order they were added. The other four are for speakers SixM doesn't play on |
 | `MumbleSetSubmixForServerId(player, submix)` | That player's voice goes through it |
 | `SixM.SetSubmixForEveryone(submix)` | SixM's own: everyone's who has none of their own, players who join later too |
 

@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, VecDeque};
 use revived_net::proto::voice::voice_mode;
 
 use crate::codec::Decoder;
-use crate::control::ControlState;
+use crate::control::{Control, ControlState};
+use crate::engine::SharedMixer;
 use crate::jitter::{Jitter, Pop};
 use crate::submix::Buses;
 use crate::FRAME;
@@ -34,13 +35,15 @@ pub fn falloff(distance: f32, max: f32) -> f32 {
 pub fn channel(i: usize, channels: usize, [left, right]: [f32; 2]) -> f32 {
     let both = match channels {
         1 => true,
-        3 => i == 2,
+        3 | 5 => i == 2,
+        7 => (2..=4).contains(&i),
         6.. => i == 2 || i == 3,
         _ => false,
     };
     if both {
         (left + right) / 2.0
-    } else if i % 2 == 0 {
+    // With an odd number of speakers, those behind the middle one count from it.
+    } else if (i % 2 == 0) == (channels % 2 == 0 || i < 2) {
         left
     } else {
         right
@@ -111,6 +114,12 @@ impl Mixer {
 
     /// Mixes the next 20 ms into `out` and marks who talked in `ctl`.
     pub fn mix_frame(&mut self, ctl: &mut ControlState, out: &mut [[f32; 2]; FRAME]) {
+        self.gather(ctl, out);
+        self.finish(out);
+    }
+
+    /// The first half: decodes the voices, into `out` or their submix.
+    fn gather(&mut self, ctl: &mut ControlState, out: &mut [[f32; 2]; FRAME]) {
         out.fill([0.0; 2]);
         self.frames += 1;
         self.buses.update(&ctl.submixes);
@@ -144,6 +153,10 @@ impl Mixer {
                 *o = o.map(|o| o + b * gain);
             }
         }
+    }
+
+    /// The second: the submixes' effects, and the limiter.
+    fn finish(&mut self, out: &mut [[f32; 2]; FRAME]) {
         self.buses.run(out);
         // A gentle limiter instead of hard clipping when several talk at once.
         for o in out.iter_mut().flatten() {
@@ -162,6 +175,27 @@ impl Mixer {
                 self.pending.extend(frame.iter());
             }
             *o = self.pending.pop_front().unwrap_or_default();
+        }
+    }
+}
+
+/// [`Mixer::render`] for the sound device: scripts and the net thread get the controls back before the effects run.
+pub fn render_shared(control: &Control, mixer: &SharedMixer, out: &mut [[f32; 2]]) {
+    let mut frame = [[0f32; 2]; FRAME];
+    let mut at = 0;
+    while at < out.len() {
+        // The controls first, as in `engine.rs`.
+        let mut ctl = control.lock();
+        let mut m = mixer.lock();
+        if m.pending.is_empty() {
+            m.gather(&mut ctl, &mut frame);
+            drop(ctl);
+            m.finish(&mut frame);
+            m.pending.extend(frame.iter());
+        }
+        while let Some(v) = (at < out.len()).then(|| m.pending.pop_front()).flatten() {
+            out[at] = v;
+            at += 1;
         }
     }
 }
@@ -227,6 +261,40 @@ mod tests {
         }
         m.flush(id);
         levels[n / 2..].iter().sum::<f32>() / (n - n / 2) as f32
+    }
+
+    /// What the device plays is what `render` gives, however the frames are cut.
+    #[test]
+    fn the_device_gets_the_same_sound() {
+        let mut ctl = ControlState::default();
+        let (control, shared, mut m) = (Control::default(), SharedMixer::default(), Mixer::default());
+        for c in [&mut ctl, &mut *control.lock()] {
+            let id = c.submixes.create("radio", "a").unwrap();
+            c.submixes.radio(id, 0).unwrap();
+            c.submixes.param(id, 0, crate::submix::Param::Default, 1.0).unwrap();
+            c.submixes.connect(id, 0).unwrap();
+            assert!(c.submixes.set_player(2, id, "a"));
+        }
+        feed(&mut m, 2, DIRECT, 0.0, 8);
+        feed(&mut shared.lock(), 2, DIRECT, 0.0, 8);
+        let (mut a, mut b) = (vec![[0f32; 2]; 6000], vec![[0f32; 2]; 6000]);
+        m.render(&mut ctl, &mut a);
+        for part in b.chunks_mut(441) {
+            render_shared(&control, &shared, part);
+        }
+        assert!(a == b && a.iter().any(|s| s[0].abs() > 0.05));
+        assert!(control.lock().talking(2));
+    }
+
+    #[test]
+    fn surround_speakers_keep_their_side() {
+        let on = |n: usize| (0..n).map(|i| channel(i, n, [1.0, 0.0])).collect::<Vec<_>>();
+        assert_eq!(on(2), [1.0, 0.0]);
+        assert_eq!(on(4), [1.0, 0.0, 1.0, 0.0]);
+        assert_eq!(on(5), [1.0, 0.0, 0.5, 1.0, 0.0]);
+        assert_eq!(on(6), [1.0, 0.0, 0.5, 0.5, 1.0, 0.0]);
+        assert_eq!(on(7), [1.0, 0.0, 0.5, 0.5, 0.5, 1.0, 0.0]);
+        assert_eq!(on(8), [1.0, 0.0, 0.5, 0.5, 1.0, 0.0, 1.0, 0.0]);
     }
 
     /// Distance, direct mode, local mute, volume override and the output distance all change what is heard.

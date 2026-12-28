@@ -35,6 +35,11 @@ impl Sight {
         self.peds.insert(ped, (now, !seen));
     }
 
+    /// The game has no body for that ped now: it is in sight as far as anyone knows, and has had its turn.
+    pub fn unknown(&mut self, ped: Entity, now: Instant) {
+        self.peds.insert(ped, (now, false));
+    }
+
     /// The peds behind a wall.
     pub fn hidden(&self) -> BTreeSet<Entity> {
         self.peds.iter().filter(|(_, (_, hidden))| self.works && *hidden).map(|(e, _)| *e).collect()
@@ -64,6 +69,17 @@ mod tests {
         assert_eq!(s.due(&all, next + AGAIN * 2), [1, 2, 3, 4], "longest unasked first");
         assert!(s.due(&BTreeSet::new(), next).is_empty());
         assert!(s.hidden().is_empty(), "not wanted any more");
+    }
+
+    #[test]
+    fn peds_without_a_body_dont_hold_up_the_rest() {
+        let mut s = Sight::default();
+        let t = Instant::now();
+        let all: BTreeSet<Entity> = (1..=6).collect();
+        for e in s.due(&all, t) {
+            s.unknown(e, t);
+        }
+        assert_eq!(s.due(&all, t), [5, 6]);
     }
 
     #[test]

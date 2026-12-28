@@ -9,7 +9,7 @@ use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
 
 use crate::control::Control;
 use crate::engine::{Capture, SharedMixer};
-use crate::mixer::channel;
+use crate::mixer::{channel, render_shared};
 use crate::resample::Resampler;
 use crate::SAMPLE_RATE;
 
@@ -138,10 +138,7 @@ where
             let need = (frames as u64 * u64::from(SAMPLE_RATE) / u64::from(rate.max(1))) as usize + 2;
             while ready.len() < frames {
                 src.resize(need, [0.0; 2]);
-                {
-                    let mut ctl = control.lock();
-                    mixer.lock().render(&mut ctl, &mut src);
-                }
+                render_shared(&control, &mixer, &mut src);
                 let mut ears = [Vec::with_capacity(frames + 4), Vec::with_capacity(frames + 4)];
                 for (ear, (rs, tmp)) in rs.iter_mut().zip(&mut ears).enumerate() {
                     one.clear();

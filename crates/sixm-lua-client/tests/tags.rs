@@ -319,6 +319,28 @@ fn a_game_that_cant_tell_walls_says_so_and_shows_the_tag() {
     assert_eq!(names(&host), ["Bea", "Bea"]);
 }
 
+/// A name that is a table must not run code of the script's in the middle of a change, or bring a text of any length.
+#[test]
+fn a_name_is_only_text() {
+    let (mut c, host) = setup();
+    let mut t = 0;
+    deliver(&mut c, "sly", "c.lua", r#"
+        local tag
+        local sly = setmetatable({}, { __tostring = function()
+            SetMpGamerTagWantedLevel(tag or 0, 1); IsMpGamerTagActive(1)
+            return ('x'):rep(100000)
+        end })
+        tag = CreateFakeMpGamerTag(PlayerPedId(), sly, false, false, sly, 0)
+        SetMpGamerTagName(tag, sly); SetMpGamerTagBigText(tag, sly)
+        CreateFakeMpGamerTag(PlayerPedId(), ('y'):rep(100000), false, false, '', 0)
+        CreateFakeMpGamerTag(PlayerPedId(), 42, false, false, '', 0)
+    "#);
+    run(&mut c, &mut t, 1);
+    let mut got = names(&host);
+    got.sort();
+    assert_eq!(got, ["42".to_string(), "y".repeat(128)]);
+}
+
 #[test]
 fn tags_have_a_limit_and_go_with_their_resource() {
     let (mut c, host) = setup();
@@ -332,7 +354,7 @@ fn tags_have_a_limit_and_go_with_their_resource() {
     assert!(log[1].contains("this resource has 256 gamer tags"), "{log:?}");
     assert_eq!(log[2], format!("[greedy] {MAX_TAGS_PER_RESOURCE}"));
     run(&mut c, &mut t, 1);
-    assert_eq!(names(&host).len(), 256);
+    assert_eq!(names(&host).len(), 64, "what one frame draws is bounded");
     stop(&mut c, "greedy");
     assert_eq!(c.take_log(), ["[greedy] cleanup: 0 checkpoints, 256 gamer tags and 0 voice submixes removed", "stopped greedy"]);
     run(&mut c, &mut t, 1);

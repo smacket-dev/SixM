@@ -753,7 +753,7 @@ NetworkSetTalkerProximity = MumbleSetTalkerProximity
 NetworkGetTalkerProximity = MumbleGetTalkerProximity
 NetworkSetVoiceChannel = MumbleSetVoiceChannel
 NetworkClearVoiceChannel = MumbleClearVoiceChannel
--- Accepted for compatibility; SixM has one voice server (the game server) and no submixes yet.
+-- Accepted for compatibility; SixM has one voice server (the game server).
 function MumbleSetAudioInputIntent(_intent) end
 function MumbleSetServerAddress(_address, _port) end
 

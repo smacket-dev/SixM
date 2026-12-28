@@ -20,7 +20,9 @@ pub const MAX_TAGS: usize = 1024;
 pub const MAX_TAGS_PER_RESOURCE: usize = 256;
 /// Tags of peds that are no player's: past every player's id.
 const FIRST_FAKE: i64 = 256;
-const MAX_NAME: usize = 64;
+const MAX_NAME: usize = 128;
+/// The nearest this many are drawn.
+const MAX_SHOWN: usize = 64;
 /// How far tags show until a script says (`SetMpGamerTagsVisibleDistance`).
 const DISTANCE_M: f64 = 100.0;
 /// A tag's lower edge over the ped's position.
@@ -262,10 +264,12 @@ pub(crate) fn tick(side: &ClientSide) -> Vec<Draw> {
             let far = (0..3).map(|i| (ped.pos[i] - eye[i]).powi(2)).sum::<f64>().sqrt();
             if far <= reach && (0..COMPONENTS).any(|c| tag.shows(c).is_some()) {
                 near.push((far, tag, ped));
-                watched.insert(tag.ped);
             }
         }
-        near.sort_by(|a, b| b.0.total_cmp(&a.0));
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        near.truncate(MAX_SHOWN);
+        near.reverse(); // the near ones cover the far ones
+        watched.extend(near.iter().map(|(_, tag, _)| tag.ped));
     }
     watched.remove(&LOCAL_PED);
     if *side.watched.borrow() != watched {
@@ -294,11 +298,13 @@ fn on(v: &Value) -> bool {
     !matches!(v, Value::Nil | Value::Boolean(false) | Value::Integer(0)) && !matches!(v, Value::Number(n) if *n == 0.0)
 }
 
+/// Text on a tag. Nothing is asked of a table: its `__tostring` would run script code while the tags are borrowed.
 fn words(v: &Value, max: usize) -> String {
     match v {
-        Value::Nil => String::new(),
         Value::String(s) => clean(&s.to_string_lossy(), max).replace('\n', " "),
-        v => v.to_string().unwrap_or_default(),
+        Value::Integer(i) => i.to_string(),
+        Value::Number(n) => clean(&n.to_string(), max),
+        _ => String::new(),
     }
 }
 
