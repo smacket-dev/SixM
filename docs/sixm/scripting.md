@@ -1181,7 +1181,7 @@ SixM ships none of their code; get them from their own projects, under their lic
 | Works | Login, money, jobs, metadata, callbacks both ways, usable items, buckets, saving when a player leaves | Login, accounts, jobs, items, callbacks both ways, usable items, notifications' events, saving when a player leaves; `esx_notify`, `esx_textui`, `esx_context`, the menus and `esx_identity` start |
 | Needs from SixM | The stock resource [`oxmysql`](database.md) in place of the original, and `qbcore.sql` loaded | The same with ESX's `legacy.sql`, and the stock resource [`skinchanger`](stock-resources.md#skinchanger) in place of ESX's, without which a login waits forever for GTA V's characters. `esx_multicharacter` wasn't tried |
 | Needs GTA V content | Vehicle, weapon, gang and job lists with models and places of Los Santos | The same, and `esx_skin`, which dresses GTA V's freemode characters |
-| Missing in the game client | Vehicle colours, mods, plates, fuel and damage, street names, camera position, shape tests | The same, and radio, HUD sizes, Discord status, the pause menu and parachute state (these do nothing or say no) |
+| Missing in the game client | Vehicle colours, extras and liveries, street names, camera position, shape tests | The same, and radio, HUD sizes, Discord status, the pause menu and parachute state (these do nothing or say no) |
 
 
 ## Not supported yet

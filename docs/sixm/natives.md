@@ -333,8 +333,10 @@ A hash the running game lacks does nothing, but one that means something else ma
 | SixM's name | Hash | Databases say | File |
 | --- | --- | --- | --- |
 | `APPLY_VEHICLE_PRESET_BY_HASH` | `0x6641A3E95C5A9BCF` | `VI_APPLY_VEHICLE_SETUP` | `game/dedicated.rs` |
+| `DROP_CONDITION` | `0x18E5C2204FFA7A1F` | `VI_REMOVE_TEMPORARY_STORED_VEHICLE` | `game/car_parts.rs` |
 | `GET_VEHICLE_CUSTOMIZATION_VALUE_BY_KEY` | `0x5F92584040AFFA8B` | `VI_GET_VEHICLE_PART` | `game/grey.rs` |
 | `RESET_PED_MOVE_RATE_OVERRIDE` | `0xA61F8F084BE6748A` | `VI_CLEAR_PED_MOVE_RATE_OVERRIDE` | `game/trainer.rs` |
 | `SET_GAMEPLAY_CAM_WORLD_HEADING` | `0x224E1DBA852E7778` | `VI_SET_GAMEPLAY_CAM_HEADING` | `game/trainer.rs` |
+| `TAKE_CONDITION` | `0x22F74E670A7452D6` | `VI_STORE_VEHICLE_CONDITION` | `game/car_parts.rs` |
 | `VEHICLE_ADD_ITEM` | `0xF8D9720AB9633C40` | `VI_ADD_VEHICLE_PART` | `game/dedicated.rs` |
 | `VEHICLE_REMOVE_ITEM` | `0xBAF45734DD937C4E` | `VI_REMOVE_VEHICLE_PART` | `game/dedicated.rs` |

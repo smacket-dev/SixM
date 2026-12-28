@@ -4,7 +4,11 @@ Implemented in `crates/revived-proto` (encoding) and `crates/revived-net` (acks,
 clock sync, interpolation). Any wire change bumps `PROTO` (`revived_proto::PROTO`) in the same commit
 as this file. Client and server refuse a different `PROTO`.
 
-**SixM protocol 37 (v0.6 player records):** `PROTO` is 37. Adds three script events of SixM's own, `__sixm_internal:warning`,
+**SixM protocol 38 (v0.2 damage, parts and plates of vehicles):** `PROTO` is 38. Adds events 124 (CarCondition), 125 (CarParts),
+126 (CarPlate), 127 (CarDents) and 128 (CarSet; below, "Cars"). Older builds (protocols 0-37) are refused with WrongVersion
+in their own version.
+
+**SixM protocol 37 (v0.6 player records):** `PROTO` was 37. Adds three script events of SixM's own, `__sixm_internal:warning`,
 `__sixm_internal:warning_gone` and `__sixm_internal:warning_read` (below, "Warnings"). Older builds (protocols 0-36) are refused
 with WrongVersion in their own version.
 
@@ -309,6 +313,11 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 121 | PlayerOrderRefused | rev u16, why u8, text str ≤ 120. c→s: the game didn't carry that order out (protocol 31) |
 | 122 | Dress | rev u16, count u8 (≤ 64), then count × (item hash u32, variant u32); no item 0 or 0x52564F31. s→c to the player itself: wear exactly this until told otherwise; count 0 = what it wore before (protocol 35; below, "Outfits from scripts") |
 | 123 | Dressed | rev u16, why u8, count u8 (≤ 64), count × item hash u32, text str ≤ 120. c→s: what came of that outfit, and the items the game doesn't have (protocol 35) |
+| 124 | CarCondition | net, epoch u16, rev u16, condition (18 bytes; below, "Cars"). Both ways: a network vehicle's locks, damage and fuel (protocol 38) |
+| 125 | CarParts | net, epoch u16, rev u16, count u8, count × item hash u32 (ascending, none 0 or twice). Both ways: the parts fitted (protocol 38) |
+| 126 | CarPlate | car (below, "Cars"), rev u16, 8 bytes of `A-Z`, `0-9` and space. Both ways (protocol 38) |
+| 127 | CarDents | car, rev u16, part u8, parts u8 (≤ 15), len u16 (≤ 860), bytes. Both ways: one part of a car's dents (protocol 38) |
+| 128 | CarSet | net, epoch u16, rev u16, change (below, "Cars"). s→c to the owner: a script did this to its vehicle (protocol 38) |
 
 Ids in Chat, Outfit, Shot and Hit are the sender's: clients send 0, the server fills them in.
 
@@ -660,6 +669,22 @@ others drop), or change bucket (carried to the new bucket); and an entity's when
   (NetOwner, new epoch). The player's own `pos` must be within 25 m of `veh_pos`, and a player takes at most one over
   every 2 s. This happens once per flight, so a script's `set owner` during it stands. The aircraft stays
   with its last pilot after landing. A pilot can't `NetDelete` an aircraft the server made.
+
+## Cars (SixM v0.2, protocol 38; `revived_proto::car`, `server/src/cars.rs`, `crates/sixm-lua-client/src/cars.rs`, docs/sixm/vehicles.md)
+- **A car** in CarPlate and CarDents is u8 0, net, epoch u16 for a network vehicle, or u8 1, player id u8, model u32 for the car that
+  player drives and the server doesn't know. The other events are only about network vehicles.
+- **Condition**: lock u8 (0-15), then masks u8 (bit n = door, tyre or window n) for doors open, doors broken off, tyres burst,
+  windows gone and windows down, bits u8 (bit0 the tyres can't burst; the others must be 0), dirt u8 (0-150, 0xff unknown),
+  body, engine and tank health u16 (0-1000), fuel u16 (thousandths of the tank, 0xffff unknown), capacity u16 (decilitres, 0 unknown).
+- **Dents**, once their parts are joined: groups u16 (≤ 256), points u16 (≤ 2048), groups × u16 (ascending, < 4096), points × i16×3
+  (1/512 m from the car's middle). No bytes: no dents.
+- **Change**: what u8, index u8, value u16; what 13 (everything at once) is followed by a condition.
+- **Who may say it.** Only the owner, under the current epoch and revision. The server keeps the newest of each kind and sends it to
+  the bucket's other players who know the vehicle, and to late joiners after its NetSpawn. A script's change raises the revision,
+  so reports from before it are refused; the owner makes them again. Parts, plate and dents a script set go to the
+  owner as well, a changed condition as a CarSet. A new owner has all of it already.
+- **Limits.** The server passes a car's condition on every 250 ms and its dents every second at most, and takes 40 conditions, 5 parts
+  or plates and 6 KB of dents a second from one player, with room for bursts. A world holds 4 MiB of dents.
 
 ## Sounds (SixM v0.2, protocol 15; `revived_proto::sound`, `server/src/sound.rs`, docs/sixm/sounds.md)
 - **Anchor**: tag u8, then 1 Coord: place f32×3; 2 Player: id u8, place f32×3; 3 Entity: NetId, place f32×3. Every

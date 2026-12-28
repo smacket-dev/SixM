@@ -7,8 +7,10 @@
 - **Files.** `io` and `fs` read another resource's files only with [`add_filesystem_permission`](files.md#other-resources-files). FiveM
   allows reading without it. They work on the server's own thread, so a slow disk holds up the server.
 - **World sync.** Clients can't ask for ownership of an entity. Entities and their state bags are culled by distance only with
-  [`scoped_sync`](scoped-sync.md). [Saved entities](saved-entities.md) come back after a restart without animations,
-  attachments and vehicle details.
+  [`scoped_sync`](scoped-sync.md). [Saved entities](saved-entities.md) come back after a restart without animations
+  and attachments.
+- **Vehicle damage, parts, plates and fuel** haven't been [checked in the game](vehicles.md#in-the-game). Only the owner's game
+  decides a car's damage. FiveM's mod numbers, extras, liveries and towing are missing ([differences](vehicles.md#differences-from-fivem)).
 - **Game sessions of 2026-12-27** ([first](evidence/2026-12-27-lmb-sixm7.md), [second](evidence/2026-12-27-lmb-weapons-weather.md)).
   On one LarpMoreBetter PC giving weapons, weather, seating players and typing in chat work. Cars made by SixM didn't drive,
   taking a weapon away did nothing, and chat didn't show while playing. All three are fixed in code since; the fixes haven't

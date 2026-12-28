@@ -8,7 +8,12 @@
 - **New:** chat shows on screen while playing, at the top left, each line for 12 seconds. It only showed on the F8 menu's PvP
   page. `chat:clear` and the new `SixM.ClearChat` empty it. Not verified in game.
 - **Changed:** the street race's reset key is Home. F5 also switches a mode of LarpMoreBetter.
-- **Protocol 37.** Players, server and bots need the same version.
+- **Protocol 38.** Players, server and bots need the same version.
+- **New:** network vehicles look the same to everyone: locks, doors, windows, tyres, health, dirt, dents, parts, number plates and
+  fuel, with FiveM's functions for server and client scripts (docs/sixm/vehicles.md#damage-parts-plates-and-fuel). Players who join
+  later see them too, and saved entities keep them. `SixM.GetVehicleProperties` and `SixM.SetVehicleProperties` save and
+  restore a car for garages. Players' own cars show their plates and dents. The game side is adapted from VI:MP, VISE, ViceHook
+  and Kerosene. Not verified in game.
 - **New:** voice effects (docs/sixm/voice.md#voice-effects). Client scripts send players' voices through submixes with FiveM's radio
   effect and a volume for each ear. `resources/radio-example` is a radio and a phone. Not verified in game.
 - **New:** checkpoints and gamer tags for client scripts, with FiveM's functions (docs/sixm/scripting.md#checkpoints). SixM draws

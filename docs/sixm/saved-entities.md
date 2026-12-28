@@ -60,7 +60,8 @@ changes.
 ## What isn't saved
 
 - What an entity plays, wears or hangs on: [animations and attachments](animations.md), and links between train cars.
-- A vehicle's engine, lights, sirens and damage. Keep what matters in the state bag and apply it again.
+- A vehicle's engine, lights and sirens. Its [damage, parts, plate, dents and fuel](vehicles.md#damage-parts-plates-and-fuel) are
+  kept. Keep what matters in the state bag and apply it again.
 - State set with replication off is saved too, but only the server ever sees it.
 - Players, their peds, and entities that players' games made.
 
