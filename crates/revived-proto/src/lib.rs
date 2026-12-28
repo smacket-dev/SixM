@@ -7,6 +7,7 @@ mod ambient;
 pub mod anim; // SixM v0.2: scripted animations and attachments (protocol 13)
 mod auth;
 pub mod bulk; // SixM v0.4: the bulk lane (protocol 23)
+pub mod car; // SixM v0.2: locks, damage, parts, plates and fuel of cars (protocol 38)
 mod codec;
 pub mod convar; // SixM v0.4: replicated convars (protocol 28)
 mod delta; // SixM v0.2: snapshot deltas (protocol 20)

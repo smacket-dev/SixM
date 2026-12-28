@@ -7,7 +7,9 @@
 //! [`NetId`]s, never the receiving game's local handles: binding those is the caller's job.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use revived_proto::car::{CarRef, Change, DentParts, Plate, Sheet};
 use revived_proto::{EntityWrite, Event, NetId, VehicleExt};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -23,9 +25,22 @@ pub struct NetEntityView {
     /// SixM v0.2 (protocol 11): a vehicle's class (`revived_proto::veh_class`), boat, aircraft or train state and
     /// the engine of its train, from the server's newest `NetVehicle`.
     pub vehicle: Option<(u8, VehicleExt, NetId)>,
+    /// SixM v0.2 (protocol 38): a vehicle's locks, damage, fuel, parts, plate and dents as last heard, and the revision
+    /// its owner's reports must carry.
+    pub sheet: Sheet,
+    pub rev: u16,
     /// The newest relay heard when it spawned: an older one is about the slot's last entity, which may have had
     /// this very id in another routing bucket.
     since: u64,
+}
+
+/// SixM v0.2 (protocol 38): what is known of the car a player drives that isn't a network entity.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayerCar {
+    pub model: u32,
+    pub plate: Option<Plate>,
+    /// Packed; empty: none.
+    pub dents: Option<Arc<[u8]>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -37,9 +52,47 @@ pub struct NetView {
     pub created: BTreeMap<u16, NetId>,
     /// Writes ignored: unknown or stale id, old epoch, or older than one applied.
     pub ignored: u64,
+    /// SixM v0.2 (protocol 38): by player.
+    player_cars: BTreeMap<u8, PlayerCar>,
+    dents: DentParts,
 }
 
 impl NetView {
+    /// SixM v0.2 (protocol 38): the car player `id` was last said to drive.
+    pub fn player_car(&self, id: u8) -> Option<&PlayerCar> {
+        self.player_cars.get(&id)
+    }
+
+    fn vehicle_mut(&mut self, net: NetId) -> Option<&mut NetEntityView> {
+        self.live.get_mut(&net.index).filter(|e| e.id == net)
+    }
+
+    /// SixM v0.2 (protocol 38): notes what this receiver reported as the owner.
+    pub fn own_sheet(&mut self, net: NetId, sheet: Sheet) {
+        if let Some(e) = self.vehicle_mut(net) {
+            e.sheet = sheet;
+        }
+    }
+
+    /// What `car` names, with what was said about another car of that player forgotten.
+    fn about(&mut self, car: CarRef, rev: u16, set: impl FnOnce(&mut Option<Plate>, &mut Option<Arc<[u8]>>)) {
+        match car {
+            CarRef::Net { net, .. } => {
+                if let Some(e) = self.vehicle_mut(net) {
+                    e.rev = rev;
+                    set(&mut e.sheet.plate, &mut e.sheet.dents);
+                }
+            }
+            CarRef::Player { id, model } => {
+                let c = self.player_cars.entry(id).or_default();
+                if c.model != model {
+                    *c = PlayerCar { model, ..Default::default() };
+                }
+                set(&mut c.plate, &mut c.dents);
+            }
+        }
+    }
+
     pub fn get(&self, net: NetId) -> Option<&NetEntityView> {
         self.live.get(&net.index).filter(|e| e.id == net)
     }
@@ -61,6 +114,8 @@ impl NetView {
         self.live.clear();
         self.created.clear();
         self.newest = 0;
+        self.player_cars.clear();
+        self.dents = DentParts::default();
     }
 
     /// Applies one server event; others are ignored. Returns true if it was a network entity event.
@@ -71,7 +126,7 @@ impl NetView {
                 // delete is reliable and ordered before it, but a new session's backlog may skip it).
                 let older = self.live.get(&net.index).is_some_and(|e| e.id.gen != net.gen || e.epoch != epoch || e.owner != owner);
                 if older || !self.live.contains_key(&net.index) {
-                    self.live.insert(net.index, NetEntityView { id: net, kind, model, owner, epoch, pos: pos.map(f64::from), last: None, vehicle: None, since: self.newest });
+                    self.live.insert(net.index, NetEntityView { id: net, kind, model, owner, epoch, pos: pos.map(f64::from), last: None, vehicle: None, sheet: Sheet::default(), rev: 0, since: self.newest });
                 }
                 if req != 0 {
                     self.created.insert(req, net);
@@ -102,6 +157,44 @@ impl NetView {
                     e.vehicle = Some((class, ext, engine));
                 }
                 true
+            }
+            // SixM v0.2 (protocol 38). As above. Its owner hears of a script's change by `CarSet`.
+            Event::CarCondition { net, rev, condition, .. } => {
+                if let Some(e) = self.vehicle_mut(net) {
+                    (e.sheet.condition, e.rev) = (Some(condition), rev);
+                }
+                true
+            }
+            Event::CarSet { net, rev, change, .. } => {
+                if let Some(e) = self.vehicle_mut(net) {
+                    e.sheet.condition = Some(change.apply(&e.sheet.condition.unwrap_or_default()));
+                    if change == Change::Fix {
+                        e.sheet.dents = Some(Vec::new().into());
+                    }
+                    e.rev = rev;
+                }
+                true
+            }
+            Event::CarParts { net, rev, ref items, .. } => {
+                if let Some(e) = self.vehicle_mut(net) {
+                    (e.sheet.parts, e.rev) = (Some(items.clone()), rev);
+                }
+                true
+            }
+            Event::CarPlate { car, rev, plate } => {
+                self.about(car, rev, |p, _| *p = Some(plate));
+                true
+            }
+            Event::CarDents { car, rev, part, parts, ref data } => {
+                if let Some(whole) = self.dents.push(car, rev, part, parts, data) {
+                    self.about(car, rev, |_, d| *d = Some(whole.into()));
+                }
+                true
+            }
+            // Whoever had this number before took their car along.
+            Event::Join { id, .. } | Event::Leave { id } => {
+                self.player_cars.remove(&id);
+                false
             }
             _ => false,
         }
@@ -151,6 +244,31 @@ impl NetView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use revived_proto::car::{Condition, Dents};
+
+    #[test]
+    fn a_car_keeps_what_was_said_about_it_until_it_goes() {
+        let mut v = NetView::default();
+        v.apply_event(&spawn(A, 1, 1));
+        let hurt = Condition { doors_broken: 1, ..Default::default() };
+        v.apply_event(&Event::CarCondition { net: A, epoch: 1, rev: 3, condition: hurt });
+        let bent = Dents { groups: vec![4], points: vec![[1.0; 3]] }.pack().unwrap();
+        Dents::events(CarRef::Net { net: A, epoch: 1 }, 3, &bent).iter().for_each(|e| assert!(v.apply_event(e)));
+        let e = v.get(A).unwrap();
+        assert_eq!((e.rev, e.sheet.condition, e.sheet.dents.as_deref()), (3, Some(hurt), Some(&bent[..])));
+        v.apply_event(&Event::CarSet { net: A, epoch: 1, rev: 4, change: Change::Fix });
+        let e = v.get(A).unwrap();
+        assert_eq!((e.rev, e.sheet.condition, e.sheet.dents.as_deref()), (4, Some(Condition::default()), Some(&[][..])));
+        v.apply_event(&spawn(NetId { index: 1, gen: 2 }, 1, 1));
+        assert!(v.entities().all(|e| e.sheet.is_empty()));
+        // A player's own car, by its model.
+        let plate = |model| Event::CarPlate { car: CarRef::Player { id: 5, model }, rev: 0, plate: Plate::new("A") };
+        v.apply_event(&plate(7));
+        Dents::events(CarRef::Player { id: 5, model: 8 }, 0, &bent).iter().for_each(|e| assert!(v.apply_event(e)));
+        assert_eq!(v.player_car(5), Some(&PlayerCar { model: 8, plate: None, dents: Some(bent.into()) }));
+        v.apply_event(&Event::Leave { id: 5 });
+        assert_eq!(v.player_car(5), None);
+    }
 
     const A: NetId = NetId { index: 1, gen: 1 };
 

@@ -1454,6 +1454,8 @@ mod adminmenu;
 #[path = "session/effects.rs"]
 mod effects;
 // SixM v0.2 (protocol 11): boats, aircraft and trains.
+#[path = "session/cars.rs"]
+mod cars; // SixM v0.2: locks, damage, parts, plates and fuel (protocol 38)
 #[path = "session/vehicles.rs"]
 mod vehicles;
 

@@ -64,6 +64,8 @@ pub struct NetEntity {
     /// SixM v0.2 (protocol 11): a vehicle's class and boat, aircraft or train state, once its owner or a
     /// script said.
     pub vehicle: Option<VehicleInfo>,
+    /// SixM v0.2 (protocol 38): a vehicle's locks, damage, parts, plate, dents and fuel, once someone said (cars.rs).
+    pub(crate) car: Option<Box<crate::cars::Car>>,
     /// SixM v0.2 (protocol 25): its owner got it by flying it ([`Registry::set_pilot`]).
     pub(crate) flown: bool,
     /// SixM v0.2: `state` is the server's own ([`Registry::server_move`]): its owner hasn't written since.
@@ -143,6 +145,9 @@ pub struct NetStats {
     pub vehicle_accepted: u64,
     pub vehicle_refused: u64,
     pub train_links_dropped: u64,
+    /// SixM v0.2 (protocol 38): owners' reports of their cars.
+    pub car_accepted: u64,
+    pub car_refused: u64,
 }
 
 #[derive(Default)]
@@ -162,6 +167,8 @@ pub struct Registry {
     /// SixM v0.2 (protocol 11): vehicles whose class state changed since the last relay, and who not to send it
     /// to (its owner; 0 when a script set it, so the owner hears it too).
     vehicle_dirty: BTreeMap<NetId, u8>,
+    /// SixM v0.2 (protocol 38): what of cars wasn't told yet (cars.rs).
+    pub(crate) car_news: BTreeMap<NetId, crate::cars::News>,
     pub stats: NetStats,
 }
 
@@ -206,6 +213,12 @@ impl Registry {
 
     pub fn get(&self, net: NetId) -> Option<&NetEntity> {
         self.live.get(&net.index).filter(|e| e.id == net)
+    }
+
+    /// SixM v0.2 (protocol 38): what is held of vehicle `net`, made if there was nothing.
+    pub(crate) fn car_mut(&mut self, net: NetId) -> Option<&mut crate::cars::Car> {
+        let e = self.live.get_mut(&net.index).filter(|e| e.id == net && e.kind == net_kind::VEHICLE)?;
+        Some(e.car.get_or_insert_default())
     }
 
     pub(crate) fn inherit_identity(&mut self, net: NetId, identity: u64) {
@@ -263,7 +276,7 @@ impl Registry {
         }
         let Some(index) = self.alloc(now_us) else { return refused(self, net_refuse::WORLD_FULL) };
         let id = NetId { index, gen: self.gens[index as usize - 1] };
-        self.live.insert(index, NetEntity { id, identity, kind, model, owner, epoch: 1, orphan, state: None, pos, vehicle: None, flown: false, placed: false });
+        self.live.insert(index, NetEntity { id, identity, kind, model, owner, epoch: 1, orphan, state: None, pos, vehicle: None, car: None, flown: false, placed: false });
         self.stats.created += 1;
         Ok(id)
     }
@@ -333,6 +346,7 @@ impl Registry {
         self.moved.remove(&net);
         self.moves.remove(&net);
         self.vehicle_dirty.remove(&net);
+        self.car_news.remove(&net);
         // SixM v0.2 (protocol 11): carriages of a deleted engine are no longer part of a train.
         for e in self.live.values_mut() {
             if let Some(v) = e.vehicle.as_mut().filter(|v| v.engine == net) {
@@ -360,7 +374,9 @@ impl Registry {
             m.next_us = 0;
         }
         self.stats.migrations += 1;
-        Some(Change::Owner { net, owner, epoch: e.epoch })
+        let epoch = e.epoch;
+        self.car_new_owner(net);
+        Some(Change::Owner { net, owner, epoch })
     }
 
     /// SixM v0.2 (protocol 25): [`Registry::set_owner`] for a player who took the pilot's seat of `net`.
