@@ -15,7 +15,7 @@
 //! | anything else | not ours: the browser fetches it as usual |
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 
 use sixm_assets::{ActiveSet, AssetKind, PageSource, UiIndex};
@@ -198,26 +198,7 @@ fn ipv4(host: &str) -> Option<Ipv4Addr> {
     u32::try_from(ip).ok().map(Ipv4Addr::from)
 }
 
-/// An address that isn't on the internet: this computer, a home or office network, link-local, a provider's
-/// shared range or multicast.
-pub fn inside(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, ..] = v4.octets();
-            v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_multicast() || v4.is_broadcast() || a == 0 || (a == 100 && b & 0xC0 == 64)
-        }
-        IpAddr::V6(v6) => {
-            let s = v6.segments();
-            // IPv4 inside IPv6: mapped, compatible (`::1` and `::` too) and through NAT64.
-            let low = Ipv4Addr::from(u32::from(s[6]) << 16 | u32::from(s[7]));
-            if s[..5] == [0; 5] && (s[5] == 0 || s[5] == 0xFFFF) || s[..6] == [0x64, 0xFF9B, 0, 0, 0, 0] {
-                return inside(low.into());
-            }
-            // Unique local, link-local and the old site-local.
-            v6.is_multicast() || s[0] & 0xFE00 == 0xFC00 || s[0] & 0xFFC0 == 0xFE80 || s[0] & 0xFFC0 == 0xFEC0
-        }
-    }
-}
+pub use sixm_assets::url::inside;
 
 /// The name to look up before a page may open `url`, as only its address says whether it leads [`inside`].
 pub fn name_to_check(url: &str) -> Option<String> {

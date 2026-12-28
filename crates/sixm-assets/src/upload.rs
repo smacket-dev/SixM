@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read};
-use std::net::{IpAddr, SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -187,26 +187,9 @@ fn same_host(a: IpAddr, b: IpAddr) -> bool {
     canon(a) == canon(b)
 }
 
-/// Client side: sends `body` as `POST path` to `addr`. Returns the answer's status.
-pub fn post(addr: SocketAddr, path: &str, content_type: &str, body: &[u8], timeout: Duration) -> io::Result<u16> {
-    use std::io::Write;
-    let mut s = TcpStream::connect_timeout(&addr, timeout)?;
-    s.set_read_timeout(Some(timeout))?;
-    s.set_write_timeout(Some(timeout))?;
-    let host = match addr {
-        SocketAddr::V4(a) => format!("{}:{}", a.ip(), a.port()),
-        SocketAddr::V6(a) => format!("[{}]:{}", a.ip(), a.port()),
-    };
-    let sent = write!(s, "POST {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: SixM\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())
-        .and_then(|_| s.write_all(body));
-    // A refusal can come before the body is read: its answer still counts.
-    let head = match crate::http::read_head(&mut s) {
-        Ok(Some(h)) => h,
-        Ok(None) => return Err(sent.err().unwrap_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "no answer"))),
-        Err(e) => return Err(sent.err().unwrap_or(e)),
-    };
-    let head = crate::http::Head::parse(&head).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad response head"))?;
-    head.first.get(1).and_then(|s| s.parse().ok()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad status line"))
+/// Client side: sends `body` as `POST path` to the server at `addr`, or to its files address. Returns the answer's status.
+pub fn post(addr: SocketAddr, files: Option<&crate::url::Url>, path: &str, content_type: &str, body: &[u8], timeout: Duration) -> io::Result<u16> {
+    crate::http::post(&crate::http::Target::of(addr, files)?, path, content_type, body, timeout)
 }
 
 #[cfg(test)]
@@ -232,19 +215,19 @@ mod tests {
         let t = Duration::from_secs(5);
         let token = up.issue(ticket(1000)).unwrap();
         let path = format!("{UPLOAD_PREFIX}{token}");
-        assert_eq!(post(server.addr, &path, "image/png", b"x", t).unwrap(), 415, "wrong type uses the ticket up");
-        assert_eq!(post(server.addr, &path, "image/jpeg", b"x", t).unwrap(), 404, "one try only");
+        assert_eq!(post(server.addr, None, &path, "image/png", b"x", t).unwrap(), 415, "wrong type uses the ticket up");
+        assert_eq!(post(server.addr, None, &path, "image/jpeg", b"x", t).unwrap(), 404, "one try only");
         let refused = up.take_refused();
         assert_eq!(refused.len(), 1);
         assert!(refused[0].2.contains("image/png"), "{refused:?}");
 
         let token = up.issue(ticket(1000)).unwrap();
         let path = format!("{UPLOAD_PREFIX}{token}");
-        assert_eq!(post(server.addr, &path, "image/jpeg", &[1u8; 1001], t).unwrap(), 413);
+        assert_eq!(post(server.addr, None, &path, "image/jpeg", &[1u8; 1001], t).unwrap(), 413);
         let token = up.issue(ticket(1000)).unwrap();
         let path = format!("{UPLOAD_PREFIX}{token}");
-        assert_eq!(post(server.addr, &path, "image/jpeg; q=1", &[7u8; 1000], t).unwrap(), 200);
-        assert_eq!(post(server.addr, &path, "image/jpeg", &[7u8; 10], t).unwrap(), 404);
+        assert_eq!(post(server.addr, None, &path, "image/jpeg; q=1", &[7u8; 1000], t).unwrap(), 200);
+        assert_eq!(post(server.addr, None, &path, "image/jpeg", &[7u8; 10], t).unwrap(), 404);
         let got = up.take();
         assert_eq!(got.len(), 1);
         assert_eq!((got[0].ticket.player, got[0].body.len(), got[0].content_type.as_str()), (3, 1000, "image/jpeg"));
@@ -253,16 +236,16 @@ mod tests {
         let mut other = ticket(10);
         other.from = Some("25.1.2.3".parse().unwrap());
         let token = up.issue(other).unwrap();
-        assert_eq!(post(server.addr, &format!("{UPLOAD_PREFIX}{token}"), "image/jpeg", b"x", t).unwrap(), 404);
-        assert_eq!(post(server.addr, &format!("{UPLOAD_PREFIX}{}", "0".repeat(32)), "image/jpeg", b"x", t).unwrap(), 404);
-        assert_eq!(post(server.addr, &format!("{UPLOAD_PREFIX}../x"), "image/jpeg", b"x", t).unwrap(), 404);
+        assert_eq!(post(server.addr, None, &format!("{UPLOAD_PREFIX}{token}"), "image/jpeg", b"x", t).unwrap(), 404);
+        assert_eq!(post(server.addr, None, &format!("{UPLOAD_PREFIX}{}", "0".repeat(32)), "image/jpeg", b"x", t).unwrap(), 404);
+        assert_eq!(post(server.addr, None, &format!("{UPLOAD_PREFIX}../x"), "image/jpeg", b"x", t).unwrap(), 404);
         let mut old = ticket(10);
         old.expires = Instant::now();
         let token = up.issue(old).unwrap();
-        assert_eq!(post(server.addr, &format!("{UPLOAD_PREFIX}{token}"), "image/jpeg", b"x", t).unwrap(), 404);
+        assert_eq!(post(server.addr, None, &format!("{UPLOAD_PREFIX}{token}"), "image/jpeg", b"x", t).unwrap(), 404);
         let token = up.issue(ticket(10)).unwrap();
         assert_eq!(up.revoke_player(3).len(), 2, "the other-address ticket and this one");
-        assert_eq!(post(server.addr, &format!("{UPLOAD_PREFIX}{token}"), "image/jpeg", b"x", t).unwrap(), 404);
+        assert_eq!(post(server.addr, None, &format!("{UPLOAD_PREFIX}{token}"), "image/jpeg", b"x", t).unwrap(), 404);
         assert!(up.take().is_empty());
         // GETs of the asset server still work beside uploads.
         assert_eq!(crate::http::get(server.addr, crate::MANIFEST_PATH, 0, 1 << 20, t, &mut |_| Ok(())).unwrap().status, 200);

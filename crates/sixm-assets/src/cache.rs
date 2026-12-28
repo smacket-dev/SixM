@@ -17,14 +17,18 @@
 //! blobs. [`Cache::evict`] deletes least-recently-used blobs that no server's `current` or `previous` needs
 //! until the cache is under its size limit.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
+use crate::http::{get_observed, Ask, Response, Target};
 use crate::manifest::{AssetKind, AssetManifest, ManifestError};
+use crate::mirrors::{Mirrors, Pace, MAX_LIST, MIRRORS_PATH};
+use crate::url::Url;
 use crate::{digest, digest_file, hex, Digest, Limits, BLOB_PREFIX, MANIFEST_PATH, MAX_MANIFEST_BYTES};
 
 /// Where the bytes come from: HTTP in the game, anything in tests.
@@ -34,6 +38,10 @@ pub trait Fetch {
     /// The blob from byte `from` on, passed to `sink`; returns the byte it really started at (0 when the
     /// server ignored the range and sent it all).
     fn blob(&self, digest: &Digest, size: u64, from: u64, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> Result<u64, SyncError>;
+    /// The blob came out wrong. True: fetch it again, it won't come from where it did (a mirror).
+    fn refused(&self, _digest: &Digest) -> bool {
+        false
+    }
 }
 
 /// Fetching from a server's asset port over HTTP.
@@ -45,11 +53,15 @@ pub struct HttpFetch {
     pub busy_retries: u32,
     /// The key the manifest and the UI index must be signed with; `None`: no signature is asked for.
     pub signed_by: Option<[u8; 32]>,
+    /// Where the server's files are, when not at `addr` (its `files_address`).
+    pub files: Option<Url>,
+    /// The server's download mirrors, used only with [`HttpFetch::signed_by`]. Clones share what they learn.
+    pub mirrors: Mirrors,
 }
 
 impl HttpFetch {
     pub fn new(addr: SocketAddr) -> Self {
-        Self { addr, timeout: Duration::from_secs(10), busy_retries: 10, signed_by: None }
+        Self { addr, timeout: Duration::from_secs(10), busy_retries: 10, signed_by: None, files: None, mirrors: Mirrors::default() }
     }
 
     /// Takes only what the server with this key signed. The files are covered by their checksums in its manifest.
@@ -72,24 +84,100 @@ impl HttpFetch {
         Ok((text, key))
     }
 
-    fn get(&self, path: &str, from: u64, max: u64, nonce: Option<&[u8; 32]>, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> Result<crate::http::Response, SyncError> {
-        get_with_busy_retry(
-            path,
-            from,
-            self.busy_retries,
-            |outside_pre_response| crate::http::get_observed(self.addr, path, from, max, self.timeout, nonce, sink, outside_pre_response),
-            std::thread::sleep,
-        )
+    fn get(&self, path: &str, from: u64, max: u64, nonce: Option<&[u8; 32]>, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> Result<Response, SyncError> {
+        let to = Target::of(self.addr, self.files.as_ref()).map_err(SyncError::Network)?;
+        let ask = Ask { path, from, max_body: max, timeout: self.timeout, nonce, file: path.starts_with(BLOB_PREFIX), ..Ask::default() };
+        get_with_busy_retry(path, from, self.busy_retries, |outside_pre_response| get_observed(&to, &ask, sink, outside_pre_response), std::thread::sleep)
+    }
+
+    /// A small text of the server's, whole. A server without it answers 404: [`SyncError::NoAssets`].
+    fn text(&self, path: &str, max: u64, nonce: Option<&[u8; 32]>) -> Result<(Vec<u8>, Option<crate::Signed>), SyncError> {
+        let mut out = Vec::new();
+        let r = self.get(path, 0, max, nonce, &mut |b| {
+            out.extend_from_slice(b);
+            Ok(())
+        })?;
+        match r.status {
+            200 => Ok((out, r.signed)),
+            404 => Err(SyncError::NoAssets),
+            s => Err(SyncError::Status(s)),
+        }
+    }
+
+    /// The server's signed list of mirrors; `None` from a server without one.
+    fn mirror_list(&self) -> Result<Option<Vec<u8>>, String> {
+        match self.checked(|n| self.text(MIRRORS_PATH, MAX_LIST as u64, Some(n))) {
+            Ok((list, _)) => Ok(Some(list)),
+            Err(SyncError::NoAssets) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// The rest of a blob from byte `from` on, from the mirror at `url`. It is told only the blob's SHA-256.
+    fn from_mirror(&self, url: &Url, d: &Digest, size: u64, from: u64, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> Result<(), Missed> {
+        let odd = |what: String| io::Error::new(io::ErrorKind::InvalidData, what);
+        let to = Target::at(url, self.addr).map_err(|e| Missed::Failed(e.to_string()))?;
+        let whole = Cell::new(false);
+        let check = |r: &Response| match r.status {
+            200 if r.length == size => {
+                whole.set(true);
+                Ok(())
+            }
+            206 if r.start == from && r.length == size - from => Ok(()),
+            _ => Err(odd(format!("it has {} bytes of a file where {} were expected", r.length, size - from))),
+        };
+        let path = format!("/{}", hex(d));
+        let ask = Ask { path: &path, from, max_body: size, timeout: self.timeout.min(MIRROR_TIME), nonce: None, file: true, check: &check };
+        let (mut at, mut own, mut pace) = (0, None, Pace::new());
+        let got = get_observed(
+            &to,
+            &ask,
+            &mut |b| {
+                if !pace.add(b.len(), Instant::now()) {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "it is too slow"));
+                }
+                // One that doesn't know ranges sends the file from its start.
+                let skip = if whole.get() { from.saturating_sub(at).min(b.len() as u64) as usize } else { 0 };
+                at += b.len() as u64;
+                if skip < b.len() {
+                    self.mirrors.sends(d, url, (b.len() - skip) as u64);
+                    sink(&b[skip..]).map_err(|e| {
+                        own = Some(e);
+                        io::Error::other("the file can't be kept")
+                    })?;
+                }
+                Ok(())
+            },
+            &mut true,
+        );
+        match (own, got) {
+            (Some(e), _) => Err(Missed::Ours(e)),
+            (_, Ok(r)) if matches!(r.status, 200 | 206) => Ok(()),
+            (_, Ok(r)) if matches!(r.status, 404 | 410) => Err(Missed::Lacks),
+            (_, Ok(r)) => Err(Missed::Failed(format!("it answered HTTP {}", r.status))),
+            (_, Err(e)) => Err(Missed::Failed(e.to_string())),
+        }
     }
 }
+
+/// Why a mirror didn't send a blob.
+enum Missed {
+    Failed(String),
+    Lacks,
+    /// The player's own side stopped it.
+    Ours(io::Error),
+}
+
+/// How long a mirror may take to connect and to send the next bytes.
+const MIRROR_TIME: Duration = Duration::from_secs(5);
 
 pub(crate) fn get_with_busy_retry(
     path: &str,
     from: u64,
     retries: u32,
-    mut get: impl FnMut(&mut bool) -> io::Result<crate::http::Response>,
+    mut get: impl FnMut(&mut bool) -> io::Result<Response>,
     mut wait: impl FnMut(Duration),
-) -> Result<crate::http::Response, SyncError> {
+) -> Result<Response, SyncError> {
     let mut tries = 0;
     loop {
         let mut outside_pre_response = true;
@@ -111,40 +199,22 @@ pub(crate) fn get_with_busy_retry(
 
 impl HttpFetch {
     fn manifest_with(&self, nonce: Option<&[u8; 32]>) -> Result<(Vec<u8>, Option<crate::Signed>), SyncError> {
-        let mut out = Vec::new();
-        let r = self.get(MANIFEST_PATH, 0, MAX_MANIFEST_BYTES, nonce, &mut |b| {
-            out.extend_from_slice(b);
-            Ok(())
-        })?;
-        match r.status {
-            200 => Ok((out, r.signed)),
-            404 => Err(SyncError::NoAssets),
-            s => Err(SyncError::Status(s)),
-        }
+        self.text(MANIFEST_PATH, MAX_MANIFEST_BYTES, nonce)
     }
 
     /// SixM v0.5: the manifest, and the public key of the server that signed it for this request. An unsigned
     /// manifest or a wrong signature is refused. Whose key it is, the caller must know: compare it with the one
     /// the player accepted for this server.
     pub fn signed_manifest(&self) -> Result<(Vec<u8>, [u8; 32]), SyncError> {
-        self.checked(|nonce| self.manifest_with(Some(nonce)))
+        let (text, key) = self.checked(|nonce| self.manifest_with(Some(nonce)))?;
+        self.mirrors.manifest(&text);
+        Ok((text, key))
     }
 
     /// SixM v0.5: the server's UI index (`ui_page`s and loading screens). `Ok(None)` from a server that has
     /// none to serve (404: older than v0.5).
     pub fn ui(&self) -> Result<Option<crate::ui::UiIndex>, SyncError> {
-        let ask = |nonce: Option<&[u8; 32]>| {
-            let mut out = Vec::new();
-            let r = self.get(crate::ui::UI_PATH, 0, crate::ui::MAX_UI_BYTES as u64, nonce, &mut |b| {
-                out.extend_from_slice(b);
-                Ok(())
-            })?;
-            match r.status {
-                200 => Ok((out, r.signed)),
-                404 => Err(SyncError::NoAssets),
-                s => Err(SyncError::Status(s)),
-            }
-        };
+        let ask = |nonce: Option<&[u8; 32]>| self.text(crate::ui::UI_PATH, crate::ui::MAX_UI_BYTES as u64, nonce);
         let text = match if self.signed_by.is_some() { self.checked(|n| ask(Some(n))).map(|(t, _)| t) } else { ask(None).map(|(t, _)| t) } {
             Err(SyncError::NoAssets) => return Ok(None),
             t => t?,
@@ -159,12 +229,35 @@ impl Fetch for HttpFetch {
     }
 
     fn blob(&self, d: &Digest, size: u64, from: u64, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> Result<u64, SyncError> {
+        if from == 0 {
+            self.mirrors.afresh(d);
+        }
+        if self.signed_by.is_some() {
+            if let Some(url) = self.mirrors.candidates(d, || self.mirror_list()).first() {
+                return match self.from_mirror(url, d, size, from, sink) {
+                    Ok(()) => Ok(from),
+                    Err(Missed::Ours(e)) => Err(SyncError::Network(e)),
+                    Err(Missed::Lacks) => {
+                        self.mirrors.lacks(d, url);
+                        Err(SyncError::Mirror(url.to_string()))
+                    }
+                    Err(Missed::Failed(why)) => {
+                        self.mirrors.rest(url, &why);
+                        Err(SyncError::Mirror(url.to_string()))
+                    }
+                };
+            }
+        }
         let r = self.get(&format!("{BLOB_PREFIX}{}", hex(d)), from, size, None, sink)?;
         match r.status {
             200 => Ok(0),
             206 => Ok(r.start),
             s => Err(SyncError::Status(s)),
         }
+    }
+
+    fn refused(&self, d: &Digest) -> bool {
+        self.mirrors.refused(d)
     }
 }
 
@@ -175,6 +268,8 @@ pub enum SyncError {
     NoAssets,
     Network(io::Error),
     Status(u16),
+    /// A download mirror didn't send a file, or not all of it. Asking again goes elsewhere.
+    Mirror(String),
     Manifest(ManifestError),
     /// SixM v0.5: a signature was asked for and the server sent none, or a wrong one.
     Unsigned,
@@ -202,6 +297,7 @@ impl std::fmt::Display for SyncError {
             SyncError::NoAssets => write!(f, "the server doesn't deliver files (an older server, or assets are off)"),
             SyncError::Network(e) => write!(f, "network: {e}"),
             SyncError::Status(s) => write!(f, "the server answered HTTP {s}"),
+            SyncError::Mirror(url) => write!(f, "the mirror {url} didn't send a file"),
             SyncError::Manifest(e) => write!(f, "refused the manifest: {e}"),
             SyncError::Unsigned => write!(f, "the server doesn't sign its file list (an older SixM, or it has no key)"),
             SyncError::BadSignature => write!(f, "the signature of the server's file list is wrong"),
@@ -458,6 +554,9 @@ fn verify_cold_blobs<'a>(blobs: &Path, manifests: impl IntoIterator<Item = &'a A
     Ok(())
 }
 
+/// Times one blob is asked for elsewhere after a mirror failed.
+const MOST_MIRRORS: u32 = 64;
+
 fn promote_verified_part(part: &Path, blob: &Path) -> io::Result<()> {
     // Windows FlushFileBuffers requires GENERIC_WRITE, even when flushing existing bytes.
     // Open the verified part without creating or truncating it and close before the rename.
@@ -588,7 +687,10 @@ impl Cache {
         let part = self.part_path(d);
         let mut restarted = false;
         let mut tries = 0;
+        let mut elsewhere = 0;
+        let base = prog.done_bytes;
         loop {
+            prog.done_bytes = base;
             let mut have = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
             if have > size {
                 fs::remove_file(&part)?;
@@ -599,7 +701,6 @@ impl Cache {
                     report.resumed_bytes += have;
                 }
                 let mut f = fs::OpenOptions::new().create(true).append(true).open(&part)?;
-                let base = prog.done_bytes;
                 prog.done_bytes += have;
                 let mut written = have;
                 let mut too_long = false;
@@ -633,6 +734,10 @@ impl Cache {
                         continue;
                     }
                     Ok(_) => {}
+                    Err(SyncError::Mirror(_)) if elsewhere < MOST_MIRRORS => {
+                        elsewhere += 1;
+                        continue;
+                    }
                     Err(SyncError::Network(e)) => {
                         prog.done_bytes = base;
                         if tries < retries {
@@ -660,6 +765,9 @@ impl Cache {
             let (got, n) = digest_file(&part)?;
             if &got != d || n != size {
                 fs::remove_file(&part)?;
+                if fetch.refused(d) {
+                    continue; // a mirror's doing: what it sent isn't there any more, and the server is asked
+                }
                 if !restarted && have > 0 {
                     // The kept part may be what was wrong (from an older file); fetch it whole once.
                     restarted = true;
@@ -672,6 +780,7 @@ impl Cache {
             if let Ok(m) = fs::metadata(&blob) {
                 self.checked.lock().unwrap_or_else(|e| e.into_inner()).insert(*d, (m.len(), m.modified().ok()));
             }
+            prog.done_bytes = base + size;
             return Ok(());
         }
     }

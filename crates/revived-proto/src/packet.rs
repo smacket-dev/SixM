@@ -293,6 +293,9 @@ pub enum Message {
 /// Zero bytes after a [`Message::KeyRequest`]'s key, so a request with a forged address never draws a larger answer.
 pub const KEY_REQUEST_PAD: usize = 96;
 
+/// SixM (protocol 38): the longest address of a server's files ([`Message::ServerKey::files`]).
+pub const MAX_FILES_ADDRESS: usize = 128;
+
 /// SixM v0.3: how long an [`Message::AuthChallenge`] nonce stays good.
 pub const AUTH_CHALLENGE_TTL_US: u64 = 10_000_000;
 

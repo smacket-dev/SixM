@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::http::Head;
+use crate::proxies::Caller;
 
 /// The paths, in the order of [`Content::bodies`] and [`Content::rates`].
 pub const PATHS: [&str; 3] = ["/info.json", "/players.json", "/dynamic.json"];
@@ -33,9 +34,9 @@ pub const DEFAULT_RATE: Rate = Rate { rate: 4.0, burst: 10.0 };
 pub struct Paranoia(pub u8);
 
 impl Paranoia {
-    /// Whether a request with these headers gets its address blocked.
-    fn blocks(self, head: &Head) -> bool {
-        (self.0 >= 1 && head.header("via").is_some()) || (self.0 >= 2 && head.header("upgrade-insecure-requests").is_some())
+    /// Whether a request with these headers gets its address blocked. A trusted proxy may say that it is one.
+    fn blocks(self, head: &Head, from: Caller) -> bool {
+        (self.0 >= 1 && matches!(from, Caller::Direct(_)) && head.header("via").is_some()) || (self.0 >= 2 && head.header("upgrade-insecure-requests").is_some())
     }
 }
 
@@ -111,20 +112,21 @@ impl Pages {
     }
 
     /// The answer to a GET of `path`; `None`: this isn't about these pages.
-    pub fn answer(&self, ip: IpAddr, path: &str, head: &Head, now: Instant) -> Option<Answer> {
+    pub fn answer(&self, from: Caller, path: &str, head: &Head, now: Instant) -> Option<Answer> {
         let content = self.content.read().unwrap_or_else(|e| e.into_inner()).clone();
         let path = path.split('?').next().unwrap_or_default();
         let page = PATHS.iter().position(|p| *p == path);
         let paranoia = content.paranoia;
-        if paranoia.blocks(head) {
-            // A reverse proxy on this machine speaks for everyone behind it, so this machine is never locked out.
-            if !ip.to_canonical().is_loopback() {
+        let ip = from.ip();
+        if paranoia.blocks(head, from) {
+            // A proxy speaks for everyone behind it, so neither a trusted one nor this machine is ever locked out.
+            if !matches!(from, Caller::Proxy(_)) && !ip.to_canonical().is_loopback() {
                 self.guard.lock().unwrap_or_else(|e| e.into_inner()).block(caller(ip), now);
             }
             return Some(if paranoia.0 >= 3 { Answer::Close } else { Answer::Nope });
         }
         let (page, bodies) = (page?, content.bodies?);
-        if !self.guard.lock().unwrap_or_else(|e| e.into_inner()).take(caller(ip), page, content.rates[page], now) {
+        if !matches!(from, Caller::Proxy(_)) && !self.guard.lock().unwrap_or_else(|e| e.into_inner()).take(caller(ip), page, content.rates[page], now) {
             return Some(Answer::TooMany);
         }
         Some(if paranoia.0 >= 2 { Answer::Nope } else { Answer::Body(bodies[page].clone()) })
@@ -177,7 +179,7 @@ mod tests {
     #[test]
     fn each_address_has_a_budget_for_each_page() {
         let (p, h, t) = (pages(0), head(""), Instant::now());
-        let get = |ip: &str, path: &str, at: Instant| p.answer(ip.parse().unwrap(), path, &h, at);
+        let get = |ip: &str, path: &str, at: Instant| p.answer(Caller::Direct(ip.parse().unwrap()), path, &h, at);
         let ok = (0..1000).filter(|_| get(IP, "/info.json", t) == Some(Answer::Body("info".into()))).count();
         assert_eq!(ok, 10);
         assert_eq!(get(IP, "/info.json?now", t), Some(Answer::TooMany));
@@ -197,12 +199,12 @@ mod tests {
     fn a_flood_from_many_addresses_stays_small() {
         let (p, h, t) = (pages(0), head(""), Instant::now());
         for i in 0..20_000u32 {
-            p.answer(IpAddr::V4(i.into()), "/info.json", &h, t);
+            p.answer(Caller::Direct(IpAddr::V4(i.into())), "/info.json", &h, t);
         }
         assert_eq!(p.guard.lock().unwrap().budgets.len(), MAX_ADDRESSES);
-        assert_eq!(p.answer(IP.parse().unwrap(), "/info.json", &h, t), Some(Answer::TooMany));
+        assert_eq!(p.answer(Caller::Direct(IP.parse().unwrap()), "/info.json", &h, t), Some(Answer::TooMany));
         // Their budgets fill up, and there is room again.
-        assert_eq!(p.answer(IP.parse().unwrap(), "/info.json", &h, t + Duration::from_secs(1)), Some(Answer::Body("info".into())));
+        assert_eq!(p.answer(Caller::Direct(IP.parse().unwrap()), "/info.json", &h, t + Duration::from_secs(1)), Some(Answer::Body("info".into())));
         assert_eq!(p.guard.lock().unwrap().budgets.len(), 1);
     }
 
@@ -210,7 +212,7 @@ mod tests {
     fn paranoia_blocks_proxies_then_browsers_then_says_nothing() {
         let (ip, t): (IpAddr, _) = (IP.parse().unwrap(), Instant::now());
         let (plain, via, browser) = (head(""), head("Via: 1.1 proxy\r\n"), head("Upgrade-Insecure-Requests: 1\r\n"));
-        let ask = |p: &Pages, h: &Head| p.answer(ip, "/info.json", h, t);
+        let ask = |p: &Pages, h: &Head| p.answer(Caller::Direct(ip), "/info.json", h, t);
         let body = Some(Answer::Body("info".into()));
         let p = pages(0);
         assert!([&plain, &via, &browser].iter().all(|h| ask(&p, h) == body) && !p.blocked(ip, t));
@@ -228,12 +230,30 @@ mod tests {
         assert_eq!((ask(&p, &plain), ask(&p, &via)), (Some(Answer::Nope), Some(Answer::Close)));
         // Any request counts, and this machine is refused but never locked out.
         let here: IpAddr = "::1".parse().unwrap();
-        assert_eq!(p.answer(here, "/sixm/assets/v1/manifest", &via, t), Some(Answer::Close));
+        assert_eq!(p.answer(Caller::Direct(here), "/sixm/assets/v1/manifest", &via, t), Some(Answer::Close));
         assert!(!p.blocked(here, t));
     }
 
     #[test]
+    fn behind_a_trusted_proxy_each_caller_counts_for_itself() {
+        let (ip, t): (IpAddr, _) = (IP.parse().unwrap(), Instant::now());
+        let via = head("Via: 1.1 Caddy\r\n");
+        let p = pages(1);
+        let ok = |from: Caller| (0..100).filter(|_| matches!(p.answer(from, "/info.json", &via, t), Some(Answer::Body(_)))).count();
+        assert_eq!(ok(Caller::Behind(ip)), 10, "a trusted proxy's Via is no reason to block");
+        assert_eq!(ok(Caller::Behind("25.1.2.4".parse().unwrap())), 10);
+        assert_eq!(ok(Caller::Proxy("10.0.0.1".parse().unwrap())), 100, "the proxy's own requests have no budget");
+        assert!(!p.blocked(ip, t));
+        // Someone who gets blocked through the proxy is, and the proxy isn't.
+        let p = pages(2);
+        let browser = head("Upgrade-Insecure-Requests: 1\r\n");
+        p.answer(Caller::Behind(ip), "/info.json", &browser, t);
+        p.answer(Caller::Proxy("10.0.0.1".parse().unwrap()), "/info.json", &browser, t);
+        assert_eq!((p.blocked(ip, t), p.blocked("10.0.0.1".parse().unwrap(), t)), (true, false));
+    }
+
+    #[test]
     fn without_pages_the_paths_are_not_ours() {
-        assert_eq!(Pages::default().answer(IP.parse().unwrap(), "/info.json", &head(""), Instant::now()), None);
+        assert_eq!(Pages::default().answer(Caller::Direct(IP.parse().unwrap()), "/info.json", &head(""), Instant::now()), None);
     }
 }
