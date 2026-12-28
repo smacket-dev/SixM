@@ -92,9 +92,8 @@ RegisterNetEvent('chat:removeSuggestion', function(name)
     suggestions[name] = nil
 end)
 
--- The game's chat list can't be emptied by scripts yet; SixM logs the request instead.
 RegisterNetEvent('chat:clear', function()
-    print('chat:clear: the game chat list keeps its lines (not supported yet)')
+    SixM.ClearChat()
 end)
 
 exports('addMessage', show)

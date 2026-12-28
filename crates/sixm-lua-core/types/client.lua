@@ -1498,6 +1498,9 @@ function SixM.CancelLatentEvent(id) end
 ---@param text string
 function SixM.ChatLine(text) end
 
+---SixM v0.6: empties the chat box on this player's screen.
+function SixM.ClearChat() end
+
 ---SixM v0.6: watch another player (server ID) through the camera; null or false stops. False where the game can't.
 ---@param serverId number|false|nil
 ---@return boolean

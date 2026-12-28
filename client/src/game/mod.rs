@@ -157,6 +157,20 @@ pub static SCRIPT_MODEL_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic:
 /// A137: the newest chat lines for the F8 menu: (sender id, 0 = the server; text), oldest first, at most 8.
 pub static CHAT_LINES: std::sync::Mutex<std::collections::VecDeque<(u8, String)>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
+/// Adds a chat line for the F8 menu and the screen. `name` is the sender's, where known.
+pub fn chat_line(id: u8, name: Option<&str>, text: String) {
+    match (id, name) {
+        (0, _) => crate::overlay::chat::push(&text),
+        (_, Some(name)) => crate::overlay::chat::push(&format!("{name}: {text}")),
+        (_, None) => crate::overlay::chat::push(&format!("#{id}: {text}")),
+    }
+    if let Ok(mut q) = CHAT_LINES.lock() {
+        q.push_back((id, text));
+        while q.len() > 8 {
+            q.pop_front();
+        }
+    }
+}
 /// A137: each player's PvP state from the server (Event::PvpState): id -> (flags, team). Ours included.
 pub static PVP_IN: std::sync::Mutex<std::collections::BTreeMap<u8, (u8, u8)>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());

@@ -582,12 +582,7 @@ impl Session {
             }
             FromNet::Event(Event::Chat { id, text }) => {
                 let line = format!("chat #{id}: {text}");
-                if let Ok(mut q) = crate::game::CHAT_LINES.lock() {
-                    q.push_back((id, text.clone()));
-                    while q.len() > 8 {
-                        q.pop_front();
-                    }
-                }
+                crate::game::chat_line(id, self.names.get(&id).map(String::as_str), text.clone());
                 self.chat.push((id, text));
                 if self.chat.len() > 50 {
                     self.chat.remove(0);

@@ -298,10 +298,17 @@ fn client_natives(side: &Rc<ClientSide>, res: &ResHandle, lua: &Lua, n: &Table) 
         Ok(id.and_then(|id| side.players.borrow().get(&id).cloned()))
     })?)?;
 
-    let c = ctx;
+    let c = ctx.clone();
     n.set("chat_line", lua.create_function(move |_, text: String| {
         let (side, _) = c()?;
         side.host.borrow_mut().chat_line(&text);
+        Ok(())
+    })?)?;
+
+    let c = ctx;
+    n.set("clear_chat", lua.create_function(move |_, ()| {
+        let (side, _) = c()?;
+        side.host.borrow_mut().clear_chat();
         Ok(())
     })?)?;
     Ok(())

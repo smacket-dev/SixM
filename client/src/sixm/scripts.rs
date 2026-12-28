@@ -62,7 +62,8 @@ struct HostState {
     frozen: std::collections::BTreeSet<Entity>,
     /// SixM v0.4 (protocol 35): script-made peds whose clothes the game side reads.
     outfits_watched: std::collections::BTreeSet<Entity>,
-    chat: Vec<String>,
+    /// Lines for the chat; `None` empties it.
+    chat: Vec<Option<String>>,
     /// The game camera as the session last read it (for `GetScreenCoordFromWorldCoord`).
     camera: Option<Camera>,
     /// The overlay draws scripts' markers and text (`overlay = true`).
@@ -361,7 +362,10 @@ impl GameHost for TickHost {
         true
     }
     fn chat_line(&mut self, text: &str) {
-        self.0.borrow_mut().chat.push(text.to_string());
+        self.0.borrow_mut().chat.push(Some(text.to_string()));
+    }
+    fn clear_chat(&mut self) {
+        self.0.borrow_mut().chat.push(None);
     }
     fn send_command(&mut self, line: &str) {
         // The way the F8 menu's lines go: a few a tick, and no more than fit.
@@ -1396,13 +1400,14 @@ impl Scripts {
                 *t = Some(p);
             }
         }
-        if !chat.is_empty() {
-            if let Ok(mut q) = crate::game::CHAT_LINES.lock() {
-                for line in chat {
-                    q.push_back((0, line));
-                }
-                while q.len() > 8 {
-                    q.pop_front();
+        for line in chat {
+            match line {
+                Some(line) => crate::game::chat_line(0, None, line),
+                None => {
+                    crate::overlay::chat::clear();
+                    if let Ok(mut q) = crate::game::CHAT_LINES.lock() {
+                        q.clear();
+                    }
                 }
             }
         }

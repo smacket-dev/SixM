@@ -1,6 +1,6 @@
 # SixM known issues
 
-## Experimental 0.0.92-sixm.9
+## Unreleased
 
 - **Node.js packages.** Server JavaScript isn't Node.js: ES modules, native add-ons, WebSockets, `zlib`, ciphers and `Intl` are missing, so
   discord.js, express, luxon and better-sqlite3 don't run ([list](nodejs.md#packages-that-were-tried)).
@@ -9,9 +9,13 @@
 - **World sync.** Clients can't ask for ownership of an entity. Entities and their state bags are culled by distance only with
   [`scoped_sync`](scoped-sync.md). [Saved entities](saved-entities.md) come back after a restart without animations,
   attachments and vehicle details.
-- **First game session with 0.0.92-sixm.7** ([results](evidence/2026-12-27-lmb-sixm7.md)). On one LarpMoreBetter PC the client
-  loads and bodies, the F8 menu, health, time, freeze and noclip work. Weapons, weather and seating players from scripts
-  didn't, and closing a page with Escape opened the pause menu. All four are fixed in code since; the fixes haven't run in the game yet.
+- **Game sessions of 2026-12-27** ([first](evidence/2026-12-27-lmb-sixm7.md), [second](evidence/2026-12-27-lmb-weapons-weather.md)).
+  On one LarpMoreBetter PC giving weapons, weather, seating players and typing in chat work. Cars made by SixM didn't drive,
+  taking a weapon away did nothing, and chat didn't show while playing. All three are fixed in code since; the fixes haven't
+  run in the game yet.
+- **LarpMoreBetter's keys.** F5 switches its on-foot mode, in which cars don't take the gas, and Backspace opens its frame
+  generation menu, which takes the keyboard. Press the same key again to undo either.
+- **Street race route.** `hamlet-sprint` starts beside the road. [Record a route](race.md) of your own until it is replaced.
 - **GTA V weapon names.** GTA VI doesn't know `weapon_pistol` and the 51 others tried. Use the game's own hashes: the client log
   lists them when scripts start (`scripts: the game's weapons`).
 - **Armor.** The game's armor commands don't read armor, so `SetPedArmour` counts on the server but doesn't show in the game.

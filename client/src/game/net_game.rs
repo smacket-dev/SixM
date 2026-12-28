@@ -201,6 +201,9 @@ impl World {
         if kind != EntityKind::Object || m.vel != [0.0; 3] {
             engine::set_velocity(ptr, Vec3::new(m.vel[0], m.vel[1], m.vel[2]));
         }
+        if kind == EntityKind::Vehicle {
+            wake_physics(ptr);
+        }
     }
 
     /// What a vehicle's owner, or a script, said about it: applied once the vehicle is ready.
