@@ -47,6 +47,12 @@ pub const EXPLOSION_RATE: f64 = 10.0;
 pub const EXPLOSION_BURST: f64 = 30.0;
 /// An explosion may be this far from the player who caused it (a rocket's range).
 pub const EXPLOSION_RANGE_M: f64 = 1000.0;
+/// SixM v0.4: the game doesn't say who caused an explosion, so two games that both had the same one (a car of the traffic
+/// they share) both report it. One reported by another player this near and this soon after is the same: only the first
+/// goes on, to scripts too. As VI:MP's server has it (https://github.com/VI-MP/VI-MP, commit 20f8e41,
+/// `server/src/world.rs`, GPL-3.0-or-later, Copyright (c) the VI:MP contributors); there it holds for one player's too.
+pub const EXPLOSION_SAME_M: f64 = 4.0;
+pub const EXPLOSION_SAME_US: u64 = 1_500_000;
 /// Players farther than this from a projectile's start or an explosion don't get it.
 pub const BLAST_RELAY_M: f64 = 400.0;
 /// A projectile faster than this (m/s) is refused (rockets fly ~100 m/s).
@@ -435,6 +441,39 @@ impl GameEvent {
     }
 }
 
+/// SixM v0.4: the explosions players reported lately in one world, to tell each only once.
+#[derive(Debug, Default)]
+pub(crate) struct RecentExplosions(Vec<Told>);
+
+#[derive(Debug)]
+struct Told {
+    at_us: u64,
+    by: u8,
+    pos: [f64; 3],
+    kind: u16,
+    scale: f32,
+    flags: u8,
+}
+
+impl RecentExplosions {
+    /// Whether this explosion is new, and not one another player reported: of the same type and flags, and no weaker, so
+    /// that nobody hides another's explosion behind one that is hardly there.
+    fn take(&mut self, new: Told) -> bool {
+        self.0.retain(|r| new.at_us.saturating_sub(r.at_us) < EXPLOSION_SAME_US);
+        let same = |r: &Told| r.by != new.by && r.kind == new.kind && r.flags == new.flags && r.scale >= new.scale && dist(r.pos, new.pos) < EXPLOSION_SAME_M;
+        if self.0.iter().any(same) {
+            return false;
+        }
+        self.0.push(new);
+        true
+    }
+
+    /// An explosion that was refused after all hides no other.
+    fn forget(&mut self, by: u8, at: [f64; 3]) {
+        self.0.retain(|r| r.by != by || r.pos != at);
+    }
+}
+
 /// Counters for logs and tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WeaponStats {
@@ -456,6 +495,8 @@ pub struct WeaponStats {
     pub projectiles_dropped: u64,
     pub explosions_relayed: u64,
     pub explosions_dropped: u64,
+    /// SixM v0.4: explosions another player had reported already.
+    pub explosions_same: u64,
     /// Game events refused because too many waited for the scripts.
     pub pending_full: u64,
 }
@@ -476,6 +517,7 @@ impl WeaponStats {
         self.projectiles_dropped += o.projectiles_dropped;
         self.explosions_relayed += o.explosions_relayed;
         self.explosions_dropped += o.explosions_dropped;
+        self.explosions_same += o.explosions_same;
         self.pending_full += o.pending_full;
     }
 }
@@ -764,13 +806,14 @@ impl Server {
 
     /// A projectile from player `id` (handle_local): checked like a shot, then gated.
     pub(crate) fn projectile(&mut self, id: u8, ev: GameEvent, now_us: u64) {
-        let GameEvent::Projectile { origin, vel, .. } = &ev else { return };
+        let GameEvent::Projectile { origin, vel, model, .. } = &ev else { return };
         let near = self.pos(id).is_none_or(|p| dist(p, *origin) <= crate::combat::SHOT_ORIGIN_SLACK_M);
         let speed = vel.iter().map(|v| v * v).sum::<f32>().sqrt();
         let ok = origin.iter().all(|c| c.is_finite())
             && speed.is_finite()
             && speed <= MAX_PROJECTILE_SPEED
             && near
+            && !(self.cfg.anticheat.on && self.cfg.anticheat.blocked_models.contains(model))
             && self.players.get_mut(&id).is_some_and(|p| p.fighter.alive() && p.projectiles.take(now_us, PROJECTILE_RATE, PROJECTILE_BURST));
         if !ok {
             self.weapons.projectiles_dropped += 1;
@@ -781,12 +824,12 @@ impl Server {
 
     /// An explosion from player `id` (handle_local): checked, then gated.
     pub(crate) fn explosion(&mut self, id: u8, ev: GameEvent, now_us: u64) {
-        let GameEvent::Explosion { kind, pos, scale, shake, .. } = &ev else { return };
+        let GameEvent::Explosion { kind, pos, scale, shake, flags, .. } = &ev else { return };
         let near = self.pos(id).is_none_or(|p| dist(p, *pos) <= EXPLOSION_RANGE_M);
         let sane = pos.iter().all(|c| c.is_finite()) && scale.is_finite() && shake.is_finite();
         // SixM v0.2 (protocol 18): explosion types the server refuses from players (`ac_blocked_explosions`).
         let blocked = self.cfg.anticheat.on && self.cfg.anticheat.blocked_explosions.contains(kind);
-        let kind = *kind;
+        let (kind, pos, scale, flags) = (*kind, *pos, *scale, *flags);
         let ok = sane && near && !blocked && self.players.get_mut(&id).is_some_and(|p| p.explosions.take(now_us, EXPLOSION_RATE, EXPLOSION_BURST));
         if !ok {
             self.weapons.explosions_dropped += 1;
@@ -805,7 +848,13 @@ impl Server {
             }
             return;
         }
-        self.gate(ev, now_us);
+        if !self.recent_explosions.take(Told { at_us: now_us, by: id, pos, kind, scale, flags }) {
+            self.weapons.explosions_same += 1;
+            return;
+        }
+        if !self.gate(ev, now_us) {
+            self.recent_explosions.forget(id, pos);
+        }
     }
 
     /// A checked game event: to the scripts first while they run, else applied now.
@@ -906,6 +955,7 @@ impl Server {
             GameEvent::Fire { sender, handle, .. } => self.fire_refused(sender, handle),
             GameEvent::Ptfx { .. } => self.effects.stats.ptfx_dropped += 1,
             GameEvent::Pickup { sender, pickup, .. } => self.pickup_refused(sender, pickup, now_us),
+            GameEvent::Explosion { sender, pos, .. } => self.recent_explosions.forget(sender, pos),
             _ => {}
         }
     }
@@ -1150,5 +1200,27 @@ mod tests {
         c.remove_all();
         assert_eq!(c.loadout, Some(Loadout::default()));
         assert_eq!(c.loadout_rev, 5);
+    }
+
+    #[test]
+    fn one_explosion_two_games_had_is_told_once() {
+        let boom = |by, x, at_us| Told { at_us, by, pos: [x, 0.0, 5.0], kind: 7, scale: 1.0, flags: 1 };
+        let mut r = RecentExplosions::default();
+        assert!(r.take(boom(1, 10.0, S)));
+        assert!(!r.take(boom(2, 12.0, S + 200_000)), "the other game had it too");
+        assert!(r.take(boom(1, 12.0, S + 200_000)), "a player's own next one is another");
+        assert!(r.take(boom(2, 20.0, S + 200_000)), "elsewhere");
+        assert!(r.take(boom(2, 10.0, 3 * S)), "later");
+    }
+
+    #[test]
+    fn nobody_hides_anothers_explosion_behind_a_lesser_one() {
+        let boom = |by, kind, scale, flags| Told { at_us: S, by, pos: [1.0, 2.0, 3.0], kind, scale, flags };
+        let mut r = RecentExplosions::default();
+        assert!(r.take(boom(1, 7, 0.0, 1)) && r.take(boom(1, 7, 1.0, 2)) && r.take(boom(1, 8, 1.0, 1)));
+        assert!(r.take(boom(2, 7, 1.0, 1)), "weaker, invisible or another type: not the same");
+        assert!(!r.take(boom(3, 7, 1.0, 1)));
+        r.forget(2, [1.0, 2.0, 3.0]);
+        assert!(r.take(boom(3, 7, 1.0, 1)), "the one before was cancelled");
     }
 }

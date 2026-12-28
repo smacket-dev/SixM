@@ -24,7 +24,7 @@
 //! Every command logs `cmd: <line> -> <what happened>` to `<command file>.log`, written at once.
 use super::*;
 
-const N_CLEAR_PED_TASKS_IMMEDIATELY: u64 = 0x8A09_47B3_918C_D635;
+const N_CLEAR_PED_TASKS_IMMEDIATELY: u64 = 0x834C_DF67_555C_B075;
 const N_TASK_LEAVE_VEHICLE: u64 = 0x5B6F_41FD_2C24_319E;
 const N_SET_PED_INTO_VEHICLE: u64 = 0x61E3_F9C2_08A4_F29D;
 const N_SET_PLAYER_SIMULATE_AIMING: u64 = 0x7E33_202D_1FBB_8210;
@@ -239,7 +239,7 @@ impl World {
                         }
                         None => match self.native(N_CLEAR_PED_TASKS_IMMEDIATELY) {
                             Some(n) => {
-                                cmd::invoke(n, Args::new().handle(me), 0);
+                                cmd::invoke(n, Args::new().handle(me).bool(false).bool(false), 0);
                                 "CLEAR_PED_TASKS_IMMEDIATELY".into()
                             }
                             None => "native missing".into(),

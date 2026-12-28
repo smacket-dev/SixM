@@ -29,6 +29,8 @@ mod clothes; // SixM v0.4 (protocol 35): outfits from scripts
 mod net_game; // SixM v0.2: network entities
 #[path = "map_fx.rs"]
 mod map_fx; // SixM v0.2: IPLs, entity sets, doors, script fires and particle effects
+#[path = "boom_game.rs"]
+mod boom_game; // SixM v0.4: the game's own explosions, and projectiles in flight
 #[path = "posture.rs"]
 mod posture; // SixM v0.2 (protocol 24): cover, sitting, drive-bys and weapon attachments
 #[path = "population.rs"]
@@ -678,6 +680,8 @@ struct World {
     script: script_game::ScriptGame,
     /// SixM v0.2: the map state, script fires and effects the game was given (map_fx.rs).
     mapfx: map_fx::MapFx,
+    /// SixM v0.4: explosions and projectiles between games (boom_game.rs).
+    boom: boom_game::Booms,
     /// SixM v0.2: population control (population.rs).
     population: population::Population,
     stance: posture::LocalStance,
@@ -1402,6 +1406,9 @@ impl World {
     }
 
     fn tick(&mut self, peers: &mut [Peer]) {
+        // SixM v0.4: whoever was explosion proof for a shown explosion is so no longer, whatever else goes on.
+        // SAFETY: the game thread, inside the tick hook.
+        unsafe { self.boom_unshield() };
         // Death announcer (other players): "<name> died", or "You killed <name>" when our hit landed in the
         // last 3 s (shooter decides, A79). Edges only; a player first seen dead isn't announced.
         if death_alerts() {
@@ -1913,6 +1920,7 @@ impl World {
             }
         }
         let shots: Vec<(u8, [f64; 3], [f32; 3], u32)> = super::REMOTE_SHOTS.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
+        let shots = self.boom_shots(shots); // SixM v0.4: a throw is no shot
         for (id, origin, dir, weapon) in shots {
             let Some(actor) = self.actors.get_mut(&id).filter(|a| a.live() && a.dressed) else { continue };
             if weapon != 0 && actor.weapon_shown == 0 {
@@ -2619,6 +2627,10 @@ impl World {
             self.trainer_tick(local, peers);
             // SixM v0.2: the server's map state, with or without client scripts.
             self.map_fx_tick(local);
+            // SixM v0.4: our explosions and projectiles to the others, and theirs here. Before the scripts' tick makes new
+            // explosions, so that each is known before the game is asked about it.
+            // SAFETY: the game thread, inside the tick hook, with the live local ped (`local_ok`).
+            unsafe { self.boom_tick(local) };
             // SixM v0.4: client scripts' game control natives.
             self.script_tick(local);
             self.script.log.truncate(32);
@@ -3246,7 +3258,7 @@ impl World {
                     || cmd::invoke(n_melee, Args::new().handle(h), 1).bool()
                     || cmd::invoke(n_shoot, Args::new().handle(h), 1).bool();
                 if rogue {
-                    cmd::invoke(n_clear, Args::new().handle(h), 0);
+                    cmd::invoke(n_clear, Args::new().handle(h).bool(false).bool(false), 0);
                     ROGUE_COPIES.fetch_add(1, Relaxed);
                 }
             }

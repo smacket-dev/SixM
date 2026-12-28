@@ -6,7 +6,7 @@ later. Behaviour follows FiveM's public docs for the natives named below, not it
 [protocol.md](../protocol.md) ("Animations and attachments").
 
 **Not verified in game.** Everything here is covered by unit and session tests and the Windows client builds, but
-no one has watched it in GTA VI yet (no test PC was available). See [What to check in game](#what-to-check-in-game).
+no one has watched it in GTA VI with SixM yet. ViceHook's author saw clips play with the game call SixM now uses. See [What to check in game](#what-to-check-in-game).
 
 ## Natives
 
@@ -16,7 +16,7 @@ no one has watched it in GTA VI yet (no test PC was available). See [What to che
 | Server Lua/JS | `TaskPlayAnim`, `StopAnimTask`, `ClearPedTasks`, `ClearPedTasksImmediately`, `ClearPedSecondaryTask`, `TaskStartScenarioInPlace`, `TaskStartScenarioAtPosition`, `AttachEntityToEntity`, `DetachEntity` on players' peds (`GetPlayerPed`) and network entities |
 
 FiveM's argument order is kept. Animation flags 1 (loop), 2 (hold the last frame), 16 (upper body) and 32 (player
-control) are understood by the server for replay; other bits pass through to the game.
+control) are understood by the server for replay; other bits do nothing.
 
 ## What syncs
 
@@ -46,22 +46,40 @@ control) are understood by the server for replay; other bits pass through to the
 
 - Natives are looked up from the SHVI table at start-up; groups whose natives are missing are turned off
   (Animations, ScenarioTasks, Attachments, Objects) and their script calls fail cleanly with "unsupported".
-- `TASK_PLAY_ANIM` is not in the SHVI table yet, so animations are off unless `SIXM_NATIVE_TASK_PLAY_ANIM` holds
-  its hash in hex. Dictionaries, scenarios and attachments work without it.
-- Argument layouts are GTA V's (not checked on GTA VI). The object entity type (1) is a guess. A scenario at a
+- GTA VI has no native like GTA V's `TASK_PLAY_ANIM`. `TaskPlayAnim` uses `PLAY_ENTITY_SCRIPTED_ANIM` with a block of
+  settings, as [ViceHook](https://github.com/0x000NULL/vicehook) does (MIT). The upper-body filter comes from
+  [VI:MP](https://github.com/VI-MP/VI-MP) and [vimp](https://github.com/Geckomacabre/vimp) (GPL-3.0-or-later). The code is in
+  `client/src/sixm/anim_clip.rs`.
+- **Names are GTA VI's.** GTA V's dictionaries, clips and scenarios are mostly not in this game. A dictionary the game
+  lacks is never requested; the client log says so once, and `HasAnimDictLoaded` stays false.
+- Blend speeds become seconds (8.0 is an eighth of a second). A duration of 0 plays the whole clip. A playback rate of 0 is
+  normal speed.
+- A clip on the whole body ends what the ped was doing. One with flag 16 plays over it.
+- Names go to the game as hashes and angles in radians, as ViceHook's native list has them. The object entity type (1) is a guess. A scenario at a
   position places the ped there, then starts it in place.
 
 ## Known gaps
 
+- Flags 2 (hold the last frame) and 32 (player control) do nothing in the game itself: how GTA VI spells them isn't known. A
+  clip that should hold its last frame ends instead. `TaskPlayAnim`'s start time and axis locks aren't passed on either.
+- The server still replays a clip with flag 2 to late joiners, who see it once.
+- A clip from a dictionary the game lacks counts as playing for `IsEntityPlayingAnim`, and `DoesAnimDictExist` always says yes.
+- A whole-body clip may also end an upper-body clip in the game, while SixM and late joiners still count that one. Not known yet.
+- `AttachEntityToEntity`'s `fixedRot` does nothing, because GTA VI's native has no such argument.
 - A remote player's ped copy made again (after a stream-out and in) doesn't get its clips again until the next
   report. Facial animations and synced scenes are not done.
 
 ## What to check in game
 
-1. With `SIXM_NATIVE_TASK_PLAY_ANIM` set, `TaskPlayAnim(PlayerPedId(), "missfam5_yoga", "a2_pose", 8.0, -8.0, -1, 1, 0, false, false, false)`
+1. Request `gameplay@ai_getup@player@enter@to_skydive`, then `TaskPlayAnim(PlayerPedId(), "gameplay@ai_getup@player@enter@to_skydive", "From_Back_01", 8.0, -8.0, -1, 1, 0, false, false, false)`
    on one game and watch from a bot view or second game: the pose shows and loops; `ClearPedTasks` ends it.
 2. `TaskStartScenarioInPlace(PlayerPedId(), "WORLD_HUMAN_SMOKING", 0, true)`: the other view sees it.
 3. Create a phone or bottle prop and `AttachEntityToEntity` it to the right hand bone: the copy sits in the hand
    on the other view; `DetachEntity` drops it; leaving removes it.
 4. Join late while 1-3 run: the joiner sees them.
 5. Die while holding a pose: it ends everywhere.
+6. The same clip with flag 49 while walking: only the upper body plays it.
+7. `RequestAnimDict("missfam5_yoga")`, a GTA V name: one log line, and nothing else happens.
+8. Attach a prop with a rotation of 90 degrees: it is turned a quarter, on both views.
+9. A server-made vehicle on a slope or on its roof has the same tilt in every game.
+10. `SetEntityHeading(PlayerPedId(), 90.0)` while standing: the player stays turned that way.
