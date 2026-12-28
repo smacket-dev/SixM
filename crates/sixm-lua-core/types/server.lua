@@ -95,6 +95,30 @@ function TriggerClientEventInternal(eventName, target, data, length) end
 ---@return integer
 function TriggerLatentClientEventInternal(eventName, target, data, length, bps) end
 
+-- Files (docs/sixm/files.md). `io` and `os` are Lua's own, for this resource's folder and `@resource/path`; these are FiveM's additions.
+
+---The names in a folder: `for name in io.readdir('@' .. GetCurrentResourceName() .. '/data'):lines() do`. Close it when done.
+---@param path string
+---@return file*?
+---@return string? error
+---@return integer? code
+function io.readdir(path) end
+---Nanoseconds since the resource started, to measure time with.
+---@return integer
+function os.nanotime() end
+---Microseconds since 1970.
+---@return integer
+function os.microtime() end
+---Nanoseconds since the last call.
+---@return integer
+function os.deltatime() end
+---The processor's time-stamp counter.
+---@return integer
+function os.rdtsc() end
+---@return integer counter
+---@return integer processor Always 0.
+function os.rdtscp() end
+
 ---@param eventName string
 ---@param target number|string
 ---@param ... any
@@ -138,6 +162,11 @@ function StartResource(resourceName) end
 ---@param resourceName string
 ---@return boolean
 function StopResource(resourceName) end
+
+---The full path of a resource's folder, for `io` and `fs` (docs/sixm/files.md). Null if there is no such resource.
+---@param resourceName string
+---@return string|nil
+function GetResourcePath(resourceName) end
 
 ---@return string[]
 function GetPlayers() end
@@ -690,6 +719,63 @@ function SixM.DatabaseState() end
 ---@param detail? string
 ---@return boolean
 function SixM.AuditLog(player, action, outcome, detail) end
+
+---SixM v0.6: players on record by a part of a name they used, the start of their identifier or an action's id; without a query, the last to have been here. Times are Unix seconds, play time is in seconds. Null without the ACE command.player.find.
+---@param query? string
+---@param limit? number
+---@return SixMFoundPlayer[]|nil
+function SixM.FindPlayers(query, limit) end
+
+---SixM v0.6: everything on record of a player, by server ID or identifier. Null when there is nothing, or without the ACE command.player.show.
+---@param player number|string
+---@return SixMPlayerRecord|nil
+function SixM.GetPlayerRecord(player) end
+
+---SixM v0.6: who asks for a place on the allowlist. Null without the ACE command.allowlist.requests.
+---@return { code: string, name: string, identifier: string, timestamp: number }[]|nil
+function SixM.GetAllowlistRequests() end
+
+---SixM v0.6: a note for moderators; the player doesn't see it. False without the ACE command.player.note.
+---@param player number|string
+---@param text string
+---@param author? string
+---@return boolean
+function SixM.AddPlayerNote(player, text, author) end
+
+---SixM v0.6: a warning the player has to confirm, now or at their next visit. False without the ACE command.player.warn.
+---@param player number|string
+---@param reason string
+---@param author? string
+---@return boolean
+function SixM.WarnPlayer(player, reason, author) end
+
+---SixM v0.6: DropPlayer that goes on the player's record. False without the ACE command.clientkick.
+---@param player number|string
+---@param reason? string
+---@param author? string
+---@return boolean
+function SixM.KickPlayer(player, reason, author) end
+
+---SixM v0.6: a ban by the server's own ban list; length is perm, or 30m, 12h, 7d or 2w. False without the ACE command.ban.
+---@param player number|string
+---@param length string
+---@param reason? string
+---@param author? string
+---@return boolean
+function SixM.BanPlayer(player, length, reason, author) end
+
+---SixM v0.6: takes back a note, warning, kick or ban by its id. A ban is lifted, which needs command.unban too. False without the ACE command.player.undo.
+---@param actionId string
+---@param author? string
+---@return boolean
+function SixM.UndoPlayerAction(actionId, author) end
+
+---SixM v0.6: puts who asked with this code on the allowlist, or refuses them. False without the ACE command.allowlist.requests.
+---@param code string
+---@param accept boolean
+---@param author? string
+---@return boolean
+function SixM.AnswerAllowlistRequest(code, accept, author) end
 
 ---SixM v0.6: brings a dead player back where they are, at full health.
 ---@param player number|string

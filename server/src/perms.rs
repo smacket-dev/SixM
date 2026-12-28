@@ -84,6 +84,8 @@ pub const NODES: &[&str] = &[
     "players.mute",
     "players.role",
     "server.config",
+    // SixM v0.6: addresses in the ban list (docs/sixm/player-records.md)
+    "players.ip",
     // SixM v0.6: the stock in-game admin menu (resources/[sixm]/adminmenu, docs/sixm/admin-menu.md)
     "adminmenu.open",
     "adminmenu.spectate",
@@ -93,6 +95,10 @@ pub const NODES: &[&str] = &[
     "adminmenu.revive",
     "adminmenu.freeze",
     "adminmenu.noclip",
+    "adminmenu.records", // SixM v0.6: docs/sixm/player-records.md, as the next three
+    "adminmenu.note",
+    "adminmenu.undo",
+    "adminmenu.allowlist",
     "adminmenu.warn",
     "adminmenu.kick",
     "adminmenu.ban",
@@ -107,6 +113,14 @@ pub const NODES: &[&str] = &[
 /// (`remove_ace`).
 pub const STOCK_ACES: &[&str] = &[
     "add_ace resource.adminmenu command.ban allow",
+    "add_ace resource.adminmenu command.unban allow",
+    "add_ace resource.adminmenu command.clientkick allow",
+    "add_ace resource.adminmenu command.player.find allow",
+    "add_ace resource.adminmenu command.player.show allow",
+    "add_ace resource.adminmenu command.player.note allow",
+    "add_ace resource.adminmenu command.player.warn allow",
+    "add_ace resource.adminmenu command.player.undo allow",
+    "add_ace resource.adminmenu command.allowlist.requests allow",
     "add_ace resource.adminmenu command.screenshot allow",
     "add_ace resource.mapmanager command.restart allow",
 ];
@@ -195,6 +209,10 @@ pub fn default_nodes(role: Role) -> Vec<String> {
             "adminmenu.spectate",
             "adminmenu.goto",
             "adminmenu.freeze",
+            "adminmenu.records",
+            "adminmenu.note",
+            "adminmenu.undo",
+            "adminmenu.allowlist",
             "adminmenu.warn",
             "adminmenu.kick",
             "adminmenu.ban",

@@ -82,7 +82,7 @@ the server log as `[hello] ...`.
 | Commands | `RegisterCommand(name, fn(source, args, rawCommand), restricted)` (returns an ID), `UnregisterCommand(id)`, `ExecuteCommand(line)` |
 | Convars | `GetConvar(name, default)`, `GetConvarInt`, `GetConvarFloat`, `GetConvarBool`, `AddConvarChangeListener(filter, fn(name, reserved))`, `RemoveConvarChangeListener(cookie)`, and on the server `SetConvar(name, value)`, `SetConvarReplicated`, `SetConvarServerInfo` |
 | State bags | `GlobalState.key`, `GlobalState:set(key, value, replicated)`, `Player(id).state` and server `Entity(handle).state` (same), client `Entity(handle).state` for [network entities](entity-sync.md#client-functions), `AddStateBagChangeHandler(key, bagName, fn(bagName, key, value, reserved, replicated))`, `RemoveStateBagChangeHandler` |
-| Players and resources | `GetPlayers` (IDs as strings), `GetPlayerName`, `GetPlayerTimeOnline`, `GetPlayerIdentifiers`, `GetNumPlayerIdentifiers`, `GetPlayerIdentifier`, `GetPlayerIdentifierByType`, `DropPlayer(source, reason)` ([admin.md](admin.md)), `IsPlayerAceAllowed(source, object)`, `IsPrincipalAceAllowed(principal, object)`, `IsAceAllowed(object)` ([permissions.md](permissions.md#from-scripts)), `SixM.AuditLog`, `GetCurrentResourceName`, `GetInvokingResource`, `GetResourceState` (`missing` for one the server doesn't have), `GetNumResources`, `GetResourceByFindIndex` (the running resources only), `IsDuplicityVersion`, `GetGameName`; on the server `StartResource`, `StopResource`, `SetGameType`, `SetMapName` |
+| Players and resources | `GetPlayers` (IDs as strings), `GetPlayerName`, `GetPlayerTimeOnline`, `GetPlayerIdentifiers`, `GetNumPlayerIdentifiers`, `GetPlayerIdentifier`, `GetPlayerIdentifierByType`, `DropPlayer(source, reason)` ([admin.md](admin.md)), `IsPlayerAceAllowed(source, object)`, `IsPrincipalAceAllowed(principal, object)`, `IsAceAllowed(object)` ([permissions.md](permissions.md#from-scripts)), `SixM.AuditLog`, `SixM.FindPlayers`, `SixM.GetPlayerRecord`, `SixM.WarnPlayer` and the rest of the [player records](player-records.md#scripts), `GetCurrentResourceName`, `GetInvokingResource`, `GetResourceState` (`missing` for one the server doesn't have), `GetNumResources`, `GetResourceByFindIndex` (the running resources only), `IsDuplicityVersion`, `GetGameName`; on the server `StartResource`, `StopResource`, `SetGameType`, `SetMapName` |
 | [Players' peds](player-control.md) | `SetEntityCoords`, `SetEntityHeading`, `FreezeEntityPosition`, `IsEntityPositionFrozen`, `SetEntityVelocity`, `SetPlayerModel`, `SetPlayerControl`, `TaskWarpPedIntoVehicle`, `SetPedIntoVehicle`, `TaskLeaveVehicle`, `GetVehiclePedIsIn` |
 | [Clothing](clothing.md) | `SixM.SetPlayerOutfit`, `SixM.GetPlayerOutfit`, `SixM.ResetPlayerOutfit`, `SixM.RegisterClothing`, `SetPedComponentVariation`, `SetPedPropIndex`, `ClearPedProp`, `SetPedDefaultComponentVariation` |
 | Entities | `CreateVehicle`, `CreateVehicleServerSetter`, `CreatePed`, `CreateObject`/`CreateObjectNoOffset`, `GetAllVehicles`, `GetAllPeds`, `GetAllObjects`, `DeleteEntity`, `DoesEntityExist`, `GetEntityCoords`, `SetEntityCoords`, `GetEntityHeading`, `SetEntityHeading`, `GetEntityModel`, `GetEntityType`, `GetPlayerPed`, `NetworkGetNetworkIdFromEntity`, `NetworkGetEntityFromNetworkId`, `NetworkGetEntityOwner`, `GetHashKey`, `vector3` |
@@ -499,7 +499,16 @@ RegisterKeyMapping('+handsup', 'Hands up', 'pad_digitalbuttonany', 'RUP_INDEX')
 - **Text** shows a mapped command's key with FiveM's code: `~INPUT_` followed by the hex of
   `GetHashKey(command) | 0x80000000` and `~`. For `+handsup` that is `~INPUT_F53DC64D~`; a sign-extended
   16-digit hex from Lua's `%X` works too.
+- **Players' own binds** (`bind` in the [player's console](player-console.md#key-binds)) work beside these. Scripts can't make or read them.
 - A stopped resource's mappings go; a mapped command that no client script registered logs once.
+
+## Finding slow scripts
+
+`resmon` shows time per tick and memory of each resource: in the server's console for [server scripts](resource-limits.md#seeing-usage),
+in the [player's console](player-console.md#client-figures) (Shift+F8) for client scripts. The [profiler](profiler.md) records which
+event handlers, threads, commands and exports the time goes to. Name your own parts with `ProfilerEnterScope(name)` and
+`ProfilerExitScope()`; `ProfilerIsRecording()` says whether anyone records. Client scripts' prints and errors are in the player's
+console too.
 
 ## Controls by number
 
@@ -794,9 +803,10 @@ nothing). `WasEventCanceled()` still reports the event that is running.
 ## Sandbox and budgets
 
 - **Libraries.** `coroutine`, `table`, `string`, `utf8`, `math` and part of `os` (`time`,
-  `clock`, `date`, `difftime`). `debug` has `getinfo` (without functions) and `traceback`. There is no `io`,
+  `clock`, `date`, `difftime`). Server scripts also have `io` and more of `os`, for
+  [files in their resource's folder](files.md). `debug` has `getinfo` (without functions) and `traceback`. There is no
   `package`/`require`, `dofile`,
-  `loadfile`, `collectgarbage`, `string.dump`, `os.execute`, `os.getenv` or file functions.
+  `loadfile`, `collectgarbage` or `string.dump`, and no way to run programs.
   `load` only takes text, never precompiled bytecode.
 - **Memory.** Each resource may hold 64 MiB. Past that, allocation fails with a Lua memory
   error in that resource only (it can catch it with `pcall`).
@@ -917,8 +927,11 @@ keys), 32 levels and 65,536 entries at most. Functions cross in exports and `emi
 [references](#values-between-resources). Promises, symbols and BigInts can't cross.
 An export may return a promise: the caller in Lua waits for it, and one in JavaScript or C# awaits it.
 
-**Sandbox and budgets.** Each resource gets its own QuickJS runtime: no `require`, `import`,
-`process`, files, network or timers outside the API. Its JavaScript heap may hold 64 MiB (counted
+**Modules and packages.** Server scripts have `require`, for the resource's own files, JSON, packages in its `node_modules`, and
+SixM's versions of Node.js's `fs`, `path`, `events`, `crypto`, `http` and others: see [nodejs.md](nodejs.md).
+
+**Sandbox and budgets.** Each resource gets its own QuickJS runtime. A client script has no `require`, files, network or
+timers outside the API. A server script has files and HTTP only as [nodejs.md](nodejs.md) says, and no programs, sockets or native add-ons. Its JavaScript heap may hold 64 MiB (counted
 apart from its Lua side); past that the running code fails with `out of memory` in the log. Each
 entry (a file, a timer, a tick, a handler, an export call, and the promise reactions it queues) may
 run 250 ms (a file 2 s). Past that QuickJS stops the code with an error `try`/`catch` can't catch,
@@ -926,8 +939,7 @@ the log says `script ran past its time budget`, and the resource keeps running. 
 most, 512 KiB of stack, calls between resources 32 deep. Stopping the resource frees its runtime and
 everything in it.
 
-**Not yet.** Node's built-ins, `require` and `node_modules` (FiveM's server Node and `yarn`
-resource), raw event listeners (`addRawEventListener` throws), `Citizen.invokeNative` and natives that only exist in FiveM's JavaScript
+**Not yet.** ES modules, the Node.js modules [nodejs.md](nodejs.md#built-in-modules) names as missing, FiveM's `yarn` resource, raw event listeners (`addRawEventListener` throws), `Citizen.invokeNative` and natives that only exist in FiveM's JavaScript
 runtime. Not verified in game yet.
 
 ## C#
@@ -1107,7 +1119,6 @@ SixM ships none of their code; get them from their own projects, under their lic
   GPS routes to blips and large message screens.
 - Server game natives beyond the entity, player and routing functions above (time, weather), and `GetPlayerPing`.
 - `Citizen.InvokeNative`, and natives SixM has no function for.
-- A profiler (per-resource time and memory are in [resource-limits.md](resource-limits.md)).
 
 ## Testing
 
@@ -1134,7 +1145,8 @@ folder, a 300 KiB file and refused wants too. `cargo test -p revived --lib` chec
 link to the runtime. `cargo test -p sixm-lua --test js` runs JavaScript resources beside Lua ones:
 Lua-to-JavaScript and back exports and events, mixed resources, error isolation, runaway code (also
 inside `try`/`catch` and regular expressions), memory, restarts, the sandbox, natives and the
-typings; `cargo test -p sixm-lua-client` and the session test
+typings. `cargo test -p sixm-lua --test node` covers `require`, packages, the Node.js modules and ways out of the folder, and
+`--test files` the same for Lua. `cargo test -p sixm-lua-client` and the session test
 `javascript_client_and_server_scripts_talk_over_the_wire` do the same for client scripts. These are
 bot-free unit and session tests on one machine, not verified play.
 

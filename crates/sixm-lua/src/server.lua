@@ -5,6 +5,9 @@ local tostring, tonumber, type = tostring, tonumber, H.type
 
 RegisterServerEvent = RegisterNetEvent
 
+-- The full path of a resource's folder, with `/`; nil if there is no such resource. `io` is in luaio.rs.
+function GetResourcePath(resource) return N.resource_path(tostring(resource)) end
+
 -- Network events to players: one player's server ID, or -1 for everyone (protocol 5).
 function TriggerClientEvent(name, target, ...)
     N.trigger_client(tostring(name), target, ...)
@@ -82,6 +85,32 @@ SixM.CancelLatentEvent = N.latent_cancel
 -- SixM v0.6: SixM.AuditLog(player, action, outcome ('ok', 'denied' or 'failed'), detail): one record in the
 -- server's audit log (sixm-audit.log, the dashboard's Audit page), under this resource's name.
 SixM.AuditLog = N.audit
+
+-- SixM v0.6: player records (docs/sixm/player-records.md). `player` is a server ID or a sixm: (license:) identifier.
+-- Each needs the ACE of the console command it is like; without it the readers give nil and the others false. What
+-- changes something happens once the script yields.
+SixM.FindPlayers = N.records_find
+function SixM.GetPlayerRecord(player) return N.records_get(tostring(player)) end
+SixM.GetAllowlistRequests = N.records_requests
+function SixM.AddPlayerNote(player, text, author)
+    return N.moderate('command.player.note', author, 'player', 'note', tostring(player), tostring(text))
+end
+function SixM.WarnPlayer(player, reason, author)
+    return N.moderate('command.player.warn', author, 'player', 'warn', tostring(player), tostring(reason))
+end
+function SixM.KickPlayer(player, reason, author)
+    return N.moderate('command.clientkick', author, 'clientkick', tostring(player), tostring(reason or ''))
+end
+function SixM.BanPlayer(player, length, reason, author)
+    return N.moderate('command.ban', author, 'ban', tostring(player), tostring(length), tostring(reason or ''))
+end
+function SixM.UndoPlayerAction(actionId, author)
+    return N.moderate('command.player.undo', author, 'player', 'undo', tostring(actionId))
+end
+function SixM.AnswerAllowlistRequest(code, accept, author)
+    return N.moderate('command.allowlist.requests', author, 'allowlist', accept and 'accept' or 'refuse', tostring(code))
+end
+
 SixM.HttpRequest = N.http_request
 SixM.HttpHandler = N.http_handler
 SixM.HttpRespond = N.http_respond

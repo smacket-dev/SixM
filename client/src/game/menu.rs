@@ -216,7 +216,7 @@ impl Menu {
     /// are stepped by the caller ([`Menu::travel_step`]), so test commands can use them too.
     pub fn poll(&mut self, players: &[Player], local: usize, stats: &str, view: &View) {
         // SixM v0.5: keys typed into a browser UI page with focus or into the text box are theirs, not the menu's.
-        if crate::overlay::text_box::open() || crate::sixm::nui::BLOCKS_INPUT.load(std::sync::atomic::Ordering::Relaxed) {
+        if crate::overlay::typing() || crate::sixm::nui::BLOCKS_INPUT.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         if classic_menu() {
@@ -579,6 +579,8 @@ enum Op {
     VoiceMute(u8),
     VoiceGain(u8),
     Log,
+    /// SixM v0.4: the player's console (overlay/console.rs).
+    Console,
     SavePos,
     ReturnPos,
 }
@@ -839,7 +841,7 @@ impl Menu {
         let fg = !foreground.is_null() && pid == unsafe { GetCurrentProcessId() };
         FG.store(fg, std::sync::atomic::Ordering::Relaxed);
         let f8 = key(0x77);
-        let toggle = f8 && !self.pressed[0];
+        let toggle = f8 && !self.pressed[0] && !key(0x10); // SixM v0.4: Shift+F8 is the console
         self.pressed[0] = f8;
         if toggle {
             self.open = !self.open;
@@ -1159,6 +1161,10 @@ impl Menu {
                 self.ui.query.clear();
                 None
             }
+            Op::Console => {
+                self.open = false;
+                crate::overlay::console::show(crate::sixm::console::screen()).err().map(|why| format!("Console: {why}"))
+            }
             Op::God => {
                 self.actions.push(Action::God(!view.god));
                 Some(format!("God mode {}", if view.god { "off" } else { "on" }))
@@ -1413,6 +1419,7 @@ impl Menu {
                     row("PvP", Kind::Sub, "", "Passive mode, teams and what this server allows.", Op::Go(Page::Pvp)),
                     Row { new: true, ..row("HUD and camera", Kind::Sub, "", "Name tags now; hiding the HUD and a free camera later.", Op::Go(Page::Hud)) },
                     row("Settings", Kind::Sub, "", "Theme, keys and hotkeys, where the menu sits.", Op::Go(Page::Settings)),
+                    Row { new: true, ..row("Console", Kind::Act, "Shift+F8", "Type commands, bind keys, and see what scripts print.", Op::Console) }, // SixM v0.4
                     row("Diagnostics", Kind::Sub, "", "Session stats and position for bug reports.", Op::Go(Page::Diag)),
                 ],
             ),

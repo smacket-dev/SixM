@@ -127,6 +127,32 @@ impl sixm_lua::AceCheck for AceView {
     }
 }
 
+/// SixM v0.6: what `SixM.FindPlayers` and its kin read.
+struct ScriptRecords {
+    records: crate::records::Shared,
+    access: crate::admin::Shared,
+}
+
+impl sixm_lua::PlayerRecords for ScriptRecords {
+    fn find(&self, query: &str, limit: usize) -> ScriptValue {
+        let r = self.records.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::records::list(r.find(query, limit).1.iter().map(|f| r.found_value(f)))
+    }
+
+    fn get(&self, target: &str) -> Option<ScriptValue> {
+        let r = self.records.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let who = target.parse::<u8>().ok().and_then(|id| r.who(id)).or_else(|| crate::records::Who::parse(target))?;
+        r.script_value(who)
+    }
+
+    fn requests(&self) -> ScriptValue {
+        use crate::records::{list, table, text};
+        let Ok(a) = self.access.lock() else { return list([]) };
+        let all: Vec<_> = a.requests().map(|r| table(vec![("code", text(&r.code)), ("name", text(&r.name)), ("identifier", text(&r.identifier)), ("timestamp", ScriptValue::Int(r.at as i64))])).collect();
+        list(all)
+    }
+}
+
 /// Player scope changes, for server scripts (player_scope.rs): entered, left.
 const SCOPE_EVENTS: [&str; 2] = ["playerEnteredScope", "playerLeftScope"];
 
@@ -218,13 +244,69 @@ impl Scripting {
 
     /// SixM v0.8: `sixm:cheatDetected(check, detail, action)` for server scripts, with `source` the player.
     pub fn cheat_event(&self, console: &mut Console<LuaRuntime>, d: &crate::anticheat::Detection) {
+        console.cheat_judged(d); // SixM v0.6: on the player's record
         let Some(m) = &mut console.resources else { return };
         let args = vec![ScriptValue::str(d.check.name()), ScriptValue::str(&d.detail), ScriptValue::str(d.action.name())];
         m.runtime_mut().trigger_player_event(d.id, "sixm:cheatDetected", args);
     }
 
-    /// One main-loop pass. `now_ms` (the server clock) runs due threads when given. Returns lines
-    /// for the server log.
+    /// SixM v0.6: player records (docs/sixm/player-records.md): warnings to players' games and their confirmations
+    /// (`read`), new allowlist requests, and what scripts' handlers hear of it all.
+    fn records_pump(&mut self, console: &mut Console<LuaRuntime>, server: &mut Server, read: Vec<crate::netevent::ScriptEventIn>, out: &mut Vec<String>) {
+        use crate::records::Tell;
+        use revived_net::proto::netevent::{pack, unpack, Arg, WARNING_EVENT, WARNING_GONE_EVENT};
+        if let Some(m) = &mut console.resources {
+            if !m.runtime().has_player_records() {
+                m.runtime_mut().set_player_records(std::rc::Rc::new(ScriptRecords { records: console.records.clone(), access: console.access.clone() }));
+            }
+        }
+        for (who, outcome, line) in std::mem::take(&mut console.audits) {
+            if let Some(Ok(mut a)) = self.audit.as_ref().map(|a| a.lock()) {
+                out.extend(a.record(unix_now(), &who, "command", outcome, &line));
+            }
+        }
+        let asked = console.access.lock().map(|mut a| a.take_new_requests()).unwrap_or_default();
+        let mut records = console.records.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for r in asked {
+            out.push(format!("allowlist: {:?} ({}) asks for a place: `allowlist accept {}` or `allowlist refuse {}`", r.name, r.identifier, r.code, r.code));
+            records.request_event("requested", &r, None);
+        }
+        for e in read {
+            let action = match unpack(&e.payload).as_deref() {
+                Ok([Arg::Str(id)]) => String::from_utf8_lossy(id).chars().filter(|c| !c.is_control()).take(16).collect(),
+                _ => String::new(),
+            };
+            match records.confirm(e.source, &action) {
+                Ok(()) => {
+                    let who = records.who(e.source).map(|w| w.to_string()).unwrap_or_default();
+                    out.push(format!("player records: #{} confirmed warning {action}", e.source));
+                    if let Some(Ok(mut a)) = self.audit.as_ref().map(|a| a.lock()) {
+                        out.extend(a.record(unix_now(), "server", "warning confirmed", crate::dashboard::audit::Outcome::Ok, &format!("{action} by {who}")));
+                    }
+                }
+                // Also what is left of one undone a moment ago, so it is no sign of cheating.
+                Err(why) => out.push(format!("player records: #{} can't confirm warning {action:?}: {why}", e.source)),
+            }
+        }
+        for t in records.tick() {
+            let str = |s: String| Arg::Str(s.into_bytes());
+            let (id, name, args) = match t {
+                Tell::Warning { id, action, by, reason } => (id, WARNING_EVENT, vec![str(action), str(by), str(reason)]),
+                Tell::Gone { id, action } => (id, WARNING_GONE_EVENT, vec![str(action)]),
+            };
+            // One who has too much waiting gets it with the next reminder.
+            let _ = server.trigger_client_event(EventTarget::Player(id), name, &pack(&args));
+        }
+        out.extend(records.take_log());
+        let events = records.take_events();
+        drop(records); // handlers may read them
+        if let Some(m) = &mut console.resources {
+            for (name, data) in events {
+                m.runtime_mut().trigger_event(name, vec![data]);
+            }
+        }
+    }
+
     /// SixM v0.6: screenshot requests from the console, players' answers and uploads (`crate::captures`). Each
     /// outcome is a log line and an audit record.
     fn captures_pump(&mut self, console: &mut Console<LuaRuntime>, server: &mut Server, internal: Vec<crate::netevent::ScriptEventIn>, out: &mut Vec<String>) {
@@ -259,6 +341,8 @@ impl Scripting {
         }
     }
 
+    /// One main-loop pass. `now_ms` (the server clock) runs due threads when given. Returns lines
+    /// for the server log.
     pub fn pump(&mut self, console: &mut Console<LuaRuntime>, server: &mut Server, now_ms: Option<u64>) -> Vec<String> {
         let mut out = Vec::new();
         self.sync_convars(console, server);
@@ -304,6 +388,8 @@ impl Scripting {
         // SixM v0.6: the runtime's own events (screenshots, crash reports) never reach scripts.
         let (internal, incoming): (Vec<_>, Vec<_>) = incoming.into_iter()
             .partition(|e| e.name.starts_with(sixm_lua::INTERNAL_EVENT_PREFIX) && !FUNCTION_EVENTS.contains(&e.name.as_str()));
+        let (read, internal): (Vec<_>, Vec<_>) = internal.into_iter().partition(|e| e.name == revived_net::proto::netevent::WARNING_READ_EVENT);
+        self.records_pump(console, server, read, &mut out);
         self.captures_pump(console, server, internal, &mut out);
         // SixM v0.4: HTTP requests for resources' handlers (a server without resources has none).
         if let Some(rx) = &self.http {
@@ -588,6 +674,12 @@ impl Scripting {
                     }
                 }
             }
+            // SixM v0.6: SixM.WarnPlayer and its kin, by whom the script says.
+            let done = console.resources.as_mut().map(|m| m.runtime_mut().take_moderation()).unwrap_or_default();
+            busy |= !done.is_empty();
+            for d in done {
+                out.extend(console.run_for(&d.resource, d.author.as_deref(), &d.line).iter().map(|l| format!("[{}] {l}", d.resource)));
+            }
             if !busy {
                 break;
             }
@@ -662,6 +754,7 @@ impl Scripting {
     pub fn finish(&mut self, console: &mut Console<LuaRuntime>, server: &mut Server) -> Vec<String> {
         let mut out = self.pump(console, server, None);
         out.extend(self.world.saved.finish());
+        out.extend(console.records.lock().unwrap_or_else(std::sync::PoisonError::into_inner).finish());
         out
     }
 

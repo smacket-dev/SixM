@@ -117,6 +117,7 @@ function openTab(name) {
   for (const t of document.querySelectorAll(".tab")) t.classList.toggle("active", t.id === "tab-" + name);
   flash("");
   if (name === "console") { consoleSeq = 0; $("console-out").textContent = ""; }
+  if (name === "history") { historyKey = null; historyShows(); }
   if (name === "screenshots") shotsKey = null;
   if (name === "crashes") crashesKey = null;
   if (name === "backups") { backupsKey = null; $("restore-form").hidden = true; }
@@ -364,6 +365,7 @@ const views = {
     body.replaceChildren(...players.map((p) => row([
       String(p.id), p.name, el("td", p.sixm || "?", "mono"), p.host,
       actions(
+        ...(p.sixm ? [button("History", "", () => openHistory(p.sixm))] : []),
         button("Kick", "", () => {
           const reason = prompt(`Kick #${p.id} ${p.name}? Reason (optional):`, "");
           if (reason !== null) act("/api/kick", { id: p.id, reason });
@@ -482,6 +484,34 @@ const views = {
     ].filter(Boolean));
   },
 
+  async history() {
+    if (historyOpen) return historyOne(historyOpen);
+    const [asking, found] = await Promise.all([get("/api/requests").catch(() => ({ requests: [] })), get("/api/records?q=" + encodeURIComponent($("history-form").q.value.trim()))]);
+    if (historyOpen) return; // opened while this was loading
+    const key = JSON.stringify([asking, found]);
+    if (key === historyKey) return; // unchanged: keep the rows and the keyboard focus
+    historyKey = key;
+    $("requests-box").hidden = !asking.requests.length;
+    $("requests").replaceChildren(...asking.requests.map((r) => row([
+      el("td", r.code, "mono"), r.name, el("td", r.identifier, "mono"), time(r.at),
+      actions(
+        button("Accept", "", () => act("/api/requests/answer", { code: r.code, answer: "accept" })),
+        button("Refuse", "danger", () => act("/api/requests/answer", { code: r.code, answer: "refuse" })),
+      ),
+    ])));
+    $("history").replaceChildren(...found.players.map((p) => {
+      const who = el("td", p.name);
+      if (p.online !== null) who.append(" ", el("span", `here, #${p.online}`, "badge"));
+      if (p.banned) who.append(" ", el("span", "banned", "badge bad"));
+      who.appendChild(el("div", p.identifier, "mono muted"));
+      return row([who, p.online !== null ? "now" : time(p.last), played(p.played), String(p.warnings), String(p.kicks), String(p.bans), String(p.notes),
+        actions(button("Open", "", () => openHistory(p.identifier)))]);
+    }));
+    $("history-text").textContent = !found.on ? "Player records are off (player_records in the server config)."
+      : (found.total === 0 ? "Nobody found. " : found.total > found.players.length ? `The first ${found.players.length} of ${found.total}. ` : "")
+        + (found.days ? `A record is deleted ${found.days} days after the player's last visit, unless a ban still holds.` : "Records are kept until someone deletes them.");
+  },
+
   async bans() {
     const { bans } = await get("/api/bans");
     $("bans").replaceChildren(...bans.map((b) => row([
@@ -554,6 +584,93 @@ const views = {
   },
 };
 
+let historyOpen = null; // the identifier of the player on the page, or null for the list
+let historyKey = null;  // what the page shows, so an unchanged answer keeps its rows
+
+function openHistory(id) {
+  historyOpen = id;
+  historyKey = null;
+  openTab("history");
+}
+
+function played(seconds) {
+  const m = Math.floor(seconds / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+// Asks for a reason that has to be there; null when cancelled.
+function askFor(question) {
+  const text = prompt(question, "");
+  if (text === null) return null;
+  if (text.trim()) return text.trim();
+  flash("Write what it is about.", true);
+  return null;
+}
+
+async function historyOne(id) {
+  const p = await get("/api/record?id=" + encodeURIComponent(id)).catch((e) => { historyOpen = historyKey = null; historyShows(); throw e; });
+  if (historyOpen !== id) return;
+  historyShows();
+  // Time played moves while they are here: it must not rebuild the buttons.
+  $("history-facts").replaceChildren(...[
+    ["Names used", p.names.join(", ")], ["First here", time(p.first_visit)],
+    ["Last here", p.online !== null ? `now, as #${p.online}` : time(p.last_visit)], ["Visits", p.visits], ["Played", played(p.played_seconds)],
+  ].map(([k, v]) => { const d = el("div"); d.append(el("dt", k), el("dd", v)); return d; }));
+  const key = JSON.stringify([p.identifier, p.name, p.online, p.history]);
+  if (key === historyKey) return;
+  historyKey = key;
+  $("history-name").textContent = p.name;
+  $("history-id").textContent = p.identifier;
+  const record = (verb, text) => act("/api/record/" + verb, { id, text });
+  $("history-actions").replaceChildren(...[
+    button("Add a note", "quiet", () => { const t = askFor("Note for moderators (the player doesn't see it):"); if (t) record("note", t); }),
+    button("Warn", "quiet", () => {
+      const t = askFor(`Warn ${p.name}? They must confirm it${p.online !== null ? "" : " when they next join"}. Reason:`);
+      if (t) record("warn", t);
+    }),
+    p.online !== null && button("Kick", "quiet", () => {
+      const reason = prompt(`Kick ${p.name}? Reason (optional):`, "");
+      if (reason !== null) act("/api/kick", { id: p.online, reason });
+    }),
+    button("Ban", "danger", () => {
+      const length = prompt(`Ban ${p.name} for how long? (perm, 30m, 12h, 7d, 2w)`, "perm");
+      if (length === null) return;
+      const reason = prompt("Reason (optional):", "");
+      if (reason !== null) act("/api/ban", { target: id, length, reason });
+    }),
+    me.role === "host" && button("Export", "quiet", () => exportRecord(id)),
+    me.role === "host" && button("Delete the record", "danger", () => {
+      if (confirm(`Delete everything on record about ${p.name}? This can't be undone. A ban stays in the ban list.`)) act("/api/record/delete", { id });
+    }),
+  ].filter(Boolean));
+  const what = { note: "Note", warn: "Warning", kick: "Kick", ban: "Ban" };
+  $("history-entries").replaceChildren(...[...p.history].reverse().map((a) => row([
+    time(a.at), el("td", what[a.type] || a.type, a.undone ? "muted" : "kind-" + a.type), a.by, a.reason, a.state, el("td", a.id, "mono"),
+    actions(...(a.undone ? [] : [button(a.type === "ban" && a.state !== "over" ? "Lift" : "Undo", "", () => {
+      if (confirm(`Undo ${a.id}? The entry stays, marked with your name.`)) act("/api/record/undo", { action: a.id });
+    })])),
+  ])));
+  $("history-none").hidden = p.history.length > 0;
+}
+
+function historyShows() {
+  $("history-list").hidden = !!historyOpen;
+  $("history-one").hidden = !historyOpen;
+}
+
+// A file of everything on record, for a player who asks what the server knows about them.
+async function exportRecord(id) {
+  try {
+    const data = await get("/api/record/export?id=" + encodeURIComponent(id));
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" }));
+    const a = el("a");
+    a.href = url;
+    a.download = `player-${id.replace(/^sixm:/, "").slice(0, 12)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } catch (e) { flash(e.message, true); }
+}
+
 let shotsKey = null;
 let crashesKey = null;
 let shotUrl = null;
@@ -617,7 +734,14 @@ document.addEventListener("DOMContentLoaded", () => {
     try { await post("/api/logout", {}); } catch (e) { /* signed out either way */ }
     signedOut();
   });
-  for (const b of document.querySelectorAll("#tabs button")) b.addEventListener("click", () => openTab(b.dataset.tab));
+  for (const b of document.querySelectorAll("#tabs button")) b.addEventListener("click", () => {
+    historyOpen = null; // the tab opens the list
+    openTab(b.dataset.tab);
+  });
+  $("history-form").addEventListener("submit", (ev) => { ev.preventDefault(); refresh(); });
+  let typing = 0; // each search is an audit record: not one per letter
+  $("history-form").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(refresh, 400); });
+  $("history-back").addEventListener("click", () => { historyOpen = null; openTab("history"); });
   $("console-form").addEventListener("submit", (ev) => {
     ev.preventDefault();
     const line = ev.target.line.value.trim();

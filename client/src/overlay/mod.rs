@@ -10,6 +10,9 @@
 //!
 //! This file is the layout: plain math on [`Frame`], tested on any OS.
 
+pub mod console; // SixM v0.4: the player's console window
+pub mod figures; // SixM: resmon, netgraph and the frame time
+pub mod warning; // SixM v0.6: a moderator's warning, until the player confirms it
 pub mod rejoin; // SixM: the panel while the player is taken back to a lost server
 pub mod text_box; // SixM v0.5: the on-screen text box
 #[cfg(windows)]
@@ -17,6 +20,12 @@ pub mod win;
 
 use crate::core::session::GhostView;
 use sixm_nui::raster::Vertex;
+
+/// Whether the player types into a window of SixM's: the text box or the console. The menu, key mappings and
+/// push-to-talk leave the keys alone.
+pub fn typing() -> bool {
+    text_box::open() || console::open()
+}
 
 /// What the tick hands the overlay each frame.
 #[derive(Clone, Debug, Default)]
@@ -29,12 +38,16 @@ pub struct Frame {
     pub camera: Option<crate::game::Camera>,
     /// SixM: shown over everything, in the world or not.
     pub rejoin: Option<rejoin::Panel>,
+    /// SixM v0.6: a moderator's warning, over everything too.
+    pub warning: Option<warning::Panel>,
+    /// SixM: the player's figures, in the world or not.
+    pub figures: Option<figures::Figures>,
 }
 
 impl Frame {
     /// Nothing to draw: the window hides.
     pub fn is_blank(&self) -> bool {
-        !self.in_world && self.hud.is_empty() && self.rejoin.is_none()
+        !self.in_world && self.hud.is_empty() && self.rejoin.is_none() && self.warning.is_none() && self.figures.is_none()
     }
 }
 
@@ -317,6 +330,8 @@ mod tests {
             hud: String::new(),
             camera: None,
             rejoin: None,
+            warning: None,
+            figures: None,
             ghosts: vec![
                 ghost("on", Some([0.8, 0.54]), 0.8, 9.3),
                 ghost("left", Some([-0.5, 0.5]), 0.0, 17.0),
@@ -385,7 +400,7 @@ mod tests {
 
     #[test]
     fn nothing_outside_the_world() {
-        let frame = Frame { in_world: false, hud: "x".into(), ghosts: vec![ghost("a", Some([0.5, 0.5]), 0.5, 1.0)], camera: None, rejoin: None };
+        let frame = Frame { in_world: false, hud: "x".into(), ghosts: vec![ghost("a", Some([0.5, 0.5]), 0.5, 1.0)], camera: None, rejoin: None, warning: None, figures: None };
         assert!(layout(&frame, 1920.0, 1080.0).is_empty());
         assert_eq!(dist_text(1234.0), "1.2 km");
     }

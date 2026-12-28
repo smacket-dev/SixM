@@ -33,8 +33,12 @@ pub mod json; // SixM v0.5: shared by server and client scripts
 pub mod kvp;
 pub mod latent; // SixM v0.4: latent events' ids, progress and cancelling
 mod debuglib;
+pub mod files; // SixM: server scripts' files
+pub mod folder; // SixM: files inside one folder and nowhere else
+mod luaio; // SixM: Lua's io and os on them
 pub mod dialect;
 mod netref; // SixM v0.4 (protocol 33): functions sent to the other side
+mod profiler; // SixM v0.4: records what scripts do
 mod refs; // SixM: functions passed between resources
 mod value;
 
@@ -548,6 +552,7 @@ struct Shared {
     log: RefCell<Vec<LogLine>>,
     capture: RefCell<Option<Capture>>,
     stopwatch: budget::Stopwatch,
+    profiler: profiler::Profiler,
     budgets: RefCell<budget::Budgets>,
     /// How long each resource has been over its budget, by name; kept while it restarts.
     limit_records: RefCell<BTreeMap<String, Rc<budget::Record>>>,
@@ -567,6 +572,8 @@ struct Shared {
     kvp_closed_bytes: Cell<u64>,
     /// SixM v0.4: where each resource's files are, for `LoadResourceFile` and `SaveResourceFile`.
     files: RefCell<BTreeMap<String, FileSource>>,
+    /// SixM: the server scripts' files (files.rs).
+    disk: files::Files,
     /// The runtimes for script files that aren't Lua (JavaScript, C#), by slot.
     foreign: RefCell<Vec<Rc<dyn Foreign>>>,
     /// SixM: this runtime, for function references made inside it.
@@ -645,6 +652,7 @@ impl Drop for Entered<'_> {
     fn drop(&mut self) {
         self.sh.stack.borrow_mut().pop();
         self.sh.stopwatch.leave();
+        self.sh.profiler.leave();
         if self.set_deadline {
             self.res.deadline.set(None);
             if let Some(at) = self.measured_at {
@@ -725,7 +733,16 @@ impl Shared {
         };
         self.stack.borrow_mut().push(res.name.clone());
         self.stopwatch.enter(&res.meter, now);
+        self.profiler.enter(&res.name, "script");
         Ok(Entered { sh: self, res: res.clone(), set_deadline, measured_at })
+    }
+
+    /// Runs `call`, which enters a resource, under a name for the profiler.
+    fn named<R>(&self, name: &str, call: impl FnOnce() -> R) -> R {
+        self.profiler.label(|| name.into());
+        let out = call();
+        self.profiler.unlabel();
+        out
     }
 
     /// Has `thread` run in `wait_ms`. Returns what [`Self::wake`] and `ClearTimeout` find it by.
@@ -746,7 +763,15 @@ impl Shared {
             Some(r) => r.answer(Err(e)),
             None => self.say(&res.name, true, format!("{what}: {e}")),
         };
-        let entered = match self.enter(res, budget) {
+        self.profiler.label(|| match what {
+            "thread" => profiler::thread_name(&thread),
+            // The other side's name isn't for the file, and would make one entry per player.
+            w if w.starts_with("function called by ") => "function called over the network".into(),
+            w => w.into(),
+        });
+        let entered = self.enter(res, budget);
+        self.profiler.unlabel();
+        let entered = match entered {
             Ok(e) => e,
             Err(e) => return failed(waited_for, describe(&e)),
         };
@@ -857,7 +882,8 @@ impl Shared {
                 Callee::Lua(f) => f,
                 Callee::Foreign(rt) => {
                     if self.is_live(&res) {
-                        rt.call(&res.name, id, copied.clone(), from.source(), &format!("event {event}"));
+                        let what = format!("event {event}");
+                        self.named(&what, || rt.call(&res.name, id, copied.clone(), from.source(), &what));
                     }
                     continue;
                 }
@@ -1081,14 +1107,14 @@ impl Shared {
             Callee::Foreign(rt) if wait == Wait::Answer => {
                 Ok(self.answered(&res, &format!("function of {owner}"), |reply| rt.call_waiting(owner, r.id(), copied, false, reply))?)
             }
-            Callee::Foreign(rt) => rt.call_ref(owner, r.id(), copied).map(Called::Done).map_err(|e| format!("function of {owner} failed: {e}")),
+            Callee::Foreign(rt) => self.named(&format!("function of {owner}"), || rt.call_ref(owner, r.id(), copied)).map(Called::Done).map_err(|e| format!("function of {owner} failed: {e}")),
         }
     }
 
     /// Makes a call of a [`Foreign`] runtime's function that may answer at once or later.
     fn answered(&self, res: &Rc<Res>, label: &str, call: impl FnOnce(Reply)) -> Result<Called, String> {
         let (reply, waiting) = self.local_reply(res, label);
-        call(reply);
+        self.named(label, || call(reply));
         waiting.stands()
     }
 
@@ -1100,7 +1126,10 @@ impl Shared {
     /// Runs `f` of `res` as a thread with copied arguments and copies its results out. `wait` says what happens if it
     /// waits.
     fn run_copied(&self, res: &Rc<Res>, f: Function, label: &str, copied: Vec<ScriptValue>, wait: Wait) -> Result<Called, String> {
-        let _entered = self.enter(res, self.limits.call).map_err(|e| describe(&e))?;
+        self.profiler.label(|| label.into());
+        let entered = self.enter(res, self.limits.call);
+        self.profiler.unlabel();
+        let _entered = entered.map_err(|e| describe(&e))?;
         let vals = copied.iter().map(|v| self.to_lua_with_refs(res, v)).collect::<mlua::Result<Vec<_>>>().map_err(|e| describe(&e))?;
         // A thread, so the time budget can end it even inside pcall.
         let thread = res.lua.create_thread(f).map_err(|e| describe(&e))?;
@@ -1143,7 +1172,7 @@ impl Shared {
                 return self.answered(&res, &format!("export {target}.{name}"), |reply| rt.call_waiting(&res.name, id, copied, true, reply));
             }
             Callee::Foreign(rt) => {
-                return rt.call_export(&res.name, id, copied).map(Called::Done).map_err(|e| format!("export {target}.{name} failed: {e}"));
+                return self.named(&format!("export {target}.{name}"), || rt.call_export(&res.name, id, copied)).map(Called::Done).map_err(|e| format!("export {target}.{name} failed: {e}"));
             }
         };
         self.run_copied(&res, f, &format!("export {target}.{name}"), copied, wait)
@@ -1436,6 +1465,25 @@ fn natives(sh: &Rc<Shared>, lua: &Lua, me: &str) -> mlua::Result<Table> {
     })?)?;
 
     let c = ctx.clone();
+    n.set("profiler_enter", lua.create_function({
+        let c = ctx.clone();
+        move |_, name: mlua::LuaString| {
+            let (sh, res) = c()?;
+            sh.profiler.enter_scope(&res.name, &name.to_string_lossy());
+            Ok(())
+        }
+    })?)?;
+    n.set("profiler_exit", lua.create_function({
+        let c = ctx.clone();
+        move |_, ()| {
+            c()?.0.profiler.exit_scope();
+            Ok(())
+        }
+    })?)?;
+    n.set("profiler_on", lua.create_function({
+        let c = ctx.clone();
+        move |_, ()| Ok(c()?.0.profiler.is_recording())
+    })?)?;
     n.set("now", lua.create_function(move |_, ()| Ok(c()?.0.now() as i64))?)?;
 
     let c = ctx.clone();
@@ -1653,27 +1701,21 @@ fn natives(sh: &Rc<Shared>, lua: &Lua, me: &str) -> mlua::Result<Table> {
         Ok(id)
     })?)?;
 
+    // SixM: io, os and GetResourcePath: servers only.
+    if sh.side == Side::Server {
+        let (_, res) = ctx()?;
+        luaio::install(lua, sh, &res)?;
+        let c = ctx.clone();
+        n.set("resource_path", lua.create_function(move |_, name: String| Ok(c()?.0.disk.shown(&name)))?)?;
+    }
+
     // SixM v0.4: LoadResourceFile and SaveResourceFile, inside the named resource's files only.
     let c = ctx.clone();
     n.set("load_file", lua.create_function(move |lua, (resource, path): (String, String)| {
         let (sh, res) = c()?;
         let limit = MAX_RESOURCE_FILE.min((sh.limits.memory / 2) as u64);
         let source = sh.files.borrow().get(&resource).cloned();
-        let read = match source {
-            None => Ok(None),
-            Some(FileSource::Folder(dir)) => sixm_resources::files::read_file(&dir, &path, limit).map_err(|e| e.to_string()),
-            Some(FileSource::Files(map)) => match sixm_resources::files::clean_path(&path) {
-                Err(e) => Err(e.to_string()),
-                Ok(p) => match map.get(&p) {
-                    None => Ok(None),
-                    Some(at) => match std::fs::metadata(at) {
-                        Ok(m) if m.len() > limit => Err(format!("the file takes {} bytes; at most {limit} are allowed", m.len())),
-                        Ok(_) => std::fs::read(at).map(Some).map_err(|e| e.to_string()),
-                        Err(_) => Ok(None),
-                    },
-                },
-            },
-        };
+        let read = files::load(&sh, source, &resource, &path, limit);
         match read {
             Ok(Some(bytes)) => Ok(Value::String(lua.create_string(&bytes)?)),
             Ok(None) => Ok(Value::Nil),
@@ -1694,19 +1736,29 @@ fn natives(sh: &Rc<Shared>, lua: &Lua, me: &str) -> mlua::Result<Table> {
         if sh.side == Side::Client {
             return refuse("files can only be saved by server scripts".into());
         }
-        if resource != res.name {
-            return refuse(format!("a resource may only save into its own folder ({})", res.name));
-        }
-        let Some(FileSource::Folder(dir)) = sh.files.borrow().get(&resource).cloned() else {
+        if sh.disk.shown(&resource).is_none() {
             return refuse("this resource has no folder".into());
-        };
+        }
+        if resource != res.name && !sh.disk.may_write(&res.name, &resource) {
+            return refuse(format!(
+                "a resource may only save into its own folder ({0}), unless the owner allows it: add_filesystem_permission {0} write {resource}",
+                res.name
+            ));
+        }
         let bytes = data.as_bytes();
         let n = match len {
             None | Some(-1) => bytes.len(),
             Some(l) if l >= 0 => (l as usize).min(bytes.len()),
             Some(_) => return refuse("the length must be -1 or at least 0".into()),
         };
-        match sixm_resources::files::write_file(&dir, &path, &bytes[..n], MAX_RESOURCE_FILE) {
+        if n as u64 > MAX_RESOURCE_FILE {
+            return refuse(format!("the file takes {n} bytes; at most {MAX_RESOURCE_FILE} are allowed"));
+        }
+        let rel = match sixm_resources::files::clean_path(&path) {
+            Ok(rel) => rel,
+            Err(e) => return refuse(e.to_string()),
+        };
+        match files::Disk::new(&sh, &res).patient().save(&format!("@{resource}/{rel}"), &bytes[..n]) {
             Ok(()) => Ok(true),
             Err(e) => refuse(e.to_string()),
         }
@@ -2111,6 +2163,7 @@ impl Drop for HostEntered {
     fn drop(&mut self) {
         self.sh.stack.borrow_mut().pop();
         self.sh.stopwatch.leave();
+        self.sh.profiler.leave();
         if self.set_deadline {
             self.res.deadline.set(None);
             if let Some(at) = self.measured_at {
@@ -2160,6 +2213,8 @@ impl Host {
         };
         sh.stack.borrow_mut().push(r.name.clone());
         sh.stopwatch.enter(&r.meter, now);
+        // What the engine calls has a label; what a runtime does by itself is its timers.
+        sh.profiler.enter(&r.name, "timers");
         Ok(HostEntered { sh, res: r, set_deadline, measured_at })
     }
 
@@ -2590,6 +2645,7 @@ impl Engine {
                     default: budget::Budget::new(limits.memory, if side == Side::Server { budget::Action::Stop } else { budget::Action::Off }),
                     named: BTreeMap::new(),
                 }),
+                profiler: Default::default(),
                 limit_notices: RefCell::default(),
                 limit_records: RefCell::default(),
                 convars: RefCell::default(),
@@ -2599,6 +2655,7 @@ impl Engine {
                 resource_incarnation: Cell::new(0),
                 commands_out: RefCell::default(),
                 kvp_dir: RefCell::default(),
+                disk: files::Files::default(),
                 kvp: RefCell::default(),
                 last_kvp_flush: Cell::new(0),
                 kvp_closed_bytes: Cell::new(0),
@@ -2681,6 +2738,9 @@ impl Engine {
     /// `GetGameTimer` returns). Threads that become due while this runs wait for the next call.
     pub fn tick(&mut self, now_ms: u64) {
         self.sh.clock.set(now_ms.max(self.sh.clock.get()));
+        if let Some(done) = self.sh.profiler.frame() {
+            self.sh.say(profiler::LOG_NAME, false, done);
+        }
         self.sh.free_released();
         self.sh.net_tick();
         let now = self.sh.now();
@@ -2724,6 +2784,17 @@ impl Engine {
         }
     }
 
+    /// SixM v0.4: the `profiler` console command, for the operator or the player at this side's own console: never let
+    /// a script or the other side reach it. Files go into `dir`.
+    pub fn profiler_command(&mut self, args: &[String], dir: &Path) -> Result<Vec<String>, String> {
+        self.sh.profiler.command(args, dir, self.sh.side.name())
+    }
+
+    /// Whether the profiler records.
+    pub fn is_profiling(&self) -> bool {
+        self.sh.profiler.is_recording()
+    }
+
     /// SixM: ends `res`'s tick on its meter and, once a second, compares its usage with its budget.
     fn judge(&self, res: &Rc<Res>, now: u64) {
         let Some(window) = res.meter.roll(now) else { return };
@@ -2735,14 +2806,14 @@ impl Engine {
     /// Frees what `res`'s scripts no longer use, on the resource's own time.
     /// Without `start`, returns whether every runtime has finished.
     fn collect(&self, res: &Rc<Res>, start: bool) -> bool {
-        let Ok(_entered) = self.sh.enter(res, self.sh.limits.call) else { return true };
+        let Ok(_entered) = self.sh.named("memory collection", || self.sh.enter(res, self.sh.limits.call)) else { return true };
         if start {
             let _ = res.lua.gc_collect();
         }
         let mut done = true;
         for slot in res.foreign_slots.borrow().iter() {
             if let Some(rt) = self.sh.foreign(*slot) {
-                done &= rt.collect(&res.name, start);
+                done &= self.sh.named("memory collection", || rt.collect(&res.name, start));
             }
         }
         done
@@ -2911,7 +2982,7 @@ impl Engine {
                         Ok(())
                     });
                     let scope = ConnectingScope { action: action.clone(), revoked: Rc::new(Cell::new(false)) };
-                    if let Err(e) = rt.call_connecting(&res.name, id, temp, name, scope.clone()) {
+                    if let Err(e) = sh.named("event playerConnecting", || rt.call_connecting(&res.name, id, temp, name, scope.clone())) {
                         scope.revoke();
                         sh.say(&res.name, true, format!("event playerConnecting: {e}"));
                         let _ = action(ConnectingAction::CallbackFailed);
@@ -2983,7 +3054,8 @@ impl Engine {
                         ScriptValue::Int(0),
                         ScriptValue::Bool(replicated),
                     ];
-                    rt.call(&rname, id, args, Source::None, "state bag change handler");
+                    let what = "state bag change handler";
+                    self.sh.named(what, || rt.call(&rname, id, args, Source::None, what));
                     continue;
                 }
                 None => continue,
@@ -3208,7 +3280,7 @@ impl Engine {
         for slot in used_slots {
             let rt = &foreign[slot];
             res.foreign_slots.borrow_mut().push(slot);
-            if let Err(e) = rt.create(self.host_for(slot), name) {
+            if let Err(e) = self.sh.named("start", || rt.create(self.host_for(slot), name)) {
                 self.sh.remove(name);
                 return Err(format!("couldn't set up the {}: {e}", rt.context_name()));
             }
@@ -3218,7 +3290,7 @@ impl Engine {
             if !is_lua(&file) {
                 if self.sh.is_live(&res) {
                     if let Some(slot) = slot_of(&file) {
-                        foreign[slot].run_file(name, &file, &text);
+                        self.sh.named(&file, || foreign[slot].run_file(name, &file, &text));
                     }
                 }
                 continue;
@@ -3337,7 +3409,9 @@ impl Engine {
         if self.sh.side == Side::Server && self.sh.trigger("onResourceStarting", Args::Copied(vec![ScriptValue::str(&r.name)]), From::Server, false).unwrap_or(false) {
             return Err("a script canceled its start (onResourceStarting)".into());
         }
-        let folder = FileSource::Folder(self.sh.root.join(&r.path));
+        let dir = self.sh.root.join(&r.path);
+        self.sh.disk.mount(&r.name, &dir);
+        let folder = FileSource::Folder(dir);
         let before = self.sh.files.borrow_mut().insert(r.name.clone(), folder);
         let started = self.start_with_metadata(&r.name, sources, metadata, &exports);
         if started.is_err() {
@@ -3388,7 +3462,8 @@ impl Runtime for Engine {
             Callee::Foreign(rt) => {
                 let list = args.iter().enumerate().map(|(i, a)| (ScriptValue::Int(i as i64 + 1), ScriptValue::str(a))).collect();
                 let a = vec![ScriptValue::Int(i64::from(source)), ScriptValue::Table(list), ScriptValue::str(raw)];
-                rt.call(&rname, id, a, Source::None, &format!("command /{key}"));
+                let what = format!("command /{key}");
+                self.sh.named(&what, || rt.call(&rname, id, a, Source::None, &what));
                 return Ok(());
             }
         };

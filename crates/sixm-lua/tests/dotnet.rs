@@ -470,3 +470,26 @@ fn csharp_keeps_vectors_and_passes_functions_both_ways() {
     let l = run(&mut m, "kept");
     assert!(l.len() == 1 && l[0].contains("that resource has stopped or restarted since"), "{l:?}");
 }
+
+/// SixM: the profiler tells C# entries apart, and what C# calls in Lua lies within them.
+#[test]
+fn the_profiler_records_csharp() {
+    let Some((_, fixture)) = built() else { return };
+    let dir = folder(fixture, &[("race", "", &[("Fixture.net.dll", "@fixture")]), ("user_lua", "dependency 'race'", &[("main.lua", USER_LUA)])]);
+    let mut m = manager(&dir, limits());
+    m.runtime_mut().tick(1000);
+    ensure(&mut m, "user_lua");
+    let args = |line: &str| line.split(' ').map(String::from).collect::<Vec<_>>();
+    m.runtime_mut().profiler(&args("record 3"), &dir).unwrap();
+    for t in 1001..1004 {
+        m.runtime_mut().tick(t);
+        m.runtime_mut().trigger_event("cs:call_lua", vec![]);
+    }
+    m.runtime_mut().run_command(0, "laps", &["3".into()], "laps 3").unwrap();
+    m.runtime_mut().tick(1004);
+    let view = m.runtime_mut().profiler(&args("view"), &dir).unwrap();
+    for (what, calls) in [("[race] event cs:call_lua", 3), ("[race] command /laps", 1), ("[race] timers", 3), ("[user_lua] export user_lua.lua_mul", 3)] {
+        let row = view.iter().find(|l| l.ends_with(what)).unwrap_or_else(|| panic!("{what}: {view:#?}"));
+        assert_eq!(row.split_whitespace().nth(3), Some(calls.to_string().as_str()), "{row}");
+    }
+}

@@ -29,7 +29,7 @@ use windows_sys::Win32::System::Threading::{CreateThread, GetCurrentProcess};
 
 use super::tick::Ticker;
 use super::config::Config;
-use super::session::{Phase, Session};
+use super::session::Session;
 use crate::game::mem;
 use crate::game::real::RealGame;
 
@@ -282,7 +282,7 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
     };
     let link_cfg = revived_net::ClientConfig {
         name: cfg.name.clone(),
-        password: cfg.password.clone(),
+        password: String::new(), // each server gets its own
         version: version(),
         exe_sha256: exe_hash.unwrap_or([0; 32]),
         identity,
@@ -299,10 +299,19 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
     // SixM: the server's files and pages (TCP, same port number) and uploads to it, once it proved its key: a server the
     // player didn't accept must not get to show pages in the game.
     let (alog, astop, adir) = (log.clone(), stop.clone(), dir.clone());
-    let mut assets_started = false;
-    let proven = move |key: [u8; 32]| {
+    let mut on_server = None;
+    let at = move |to: Option<(std::net::SocketAddr, [u8; 32])>| {
+        // SixM v0.4: the player left with the console's `disconnect`, `connect` or `quit`.
+        let Some((server, key)) = to else {
+            on_server = None;
+            crate::sixm::assets::stop();
+            if let Ok(mut s) = crate::sixm::uploads::SERVER.lock() {
+                *s = None;
+            }
+            return;
+        };
         // Back on the same server (the net thread takes no other key): the download thread still runs.
-        if std::mem::replace(&mut assets_started, true) {
+        if on_server.replace((server, key)) == Some((server, key)) {
             crate::sixm::assets::check_again();
             return;
         }
@@ -324,11 +333,12 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
             alog.line("assets off (SIXM_ASSETS=0)");
         }
     };
+    let first = super::net::Target { server, relay, trust, password: cfg.password.clone() };
     let nlog = log.clone();
     let nstop = stop.clone();
     if let Err(e) = std::thread::Builder::new()
         .name("revived-net".into())
-        .spawn(move || super::net::run(server, relay, trust, link_cfg, epoch, to_tick, from_tick, nstop, true, proven, move |l| nlog.line(&l)))
+        .spawn(move || super::net::serve(first, link_cfg, epoch, to_tick, from_tick, nstop, true, at, crate::sixm::exit::quit, move |l| nlog.line(&l)))
     {
         log.line(&format!("off: can't start the net thread: {e}"));
         return 0;
@@ -345,6 +355,11 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
     let mut overlay_started = cfg.overlay;
 
     let mut session = Session::new();
+    // SixM v0.4: the player's console: where `connect` looks up servers' keys, and the profiler's files go.
+    let known = crate::sixm::names::known_servers_file(&dir);
+    session.console = crate::sixm::console::Console::new(crate::sixm::console::screen());
+    session.console.resolve = Some(Arc::new(move |name, password| crate::sixm::console::resolve(&known, name, password)));
+    session.console.profiles = Some(crate::sixm::names::appdata_dir().unwrap_or_else(|| dir.clone()).join("profiles"));
     let game = RealGame::with_puppets(cfg.puppets && !dedicated);
     // B99: ambient sync (A80 does the game side through GameApi::ambient_*).
     session.ambient.on = cfg.ambient;
@@ -407,7 +422,6 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
         let mut out_log = Lines::default();
         let mut status_json = None;
         let mut rec_line = None;
-        let ended;
         {
             let mut guard = ticker.lock().unwrap_or_else(|e| e.into_inner());
             if super::tick::main_should_tick(frame_mode, now_us) {
@@ -436,13 +450,16 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
             }
             // SixM: the way back to a lost server shows with the overlay off too; its window starts when first needed.
             let panel = session.rejoin_panel();
-            if panel.is_some() && !std::mem::replace(&mut overlay_started, true) {
+            let warning = session.warning_panel(); // SixM v0.6
+            if (panel.is_some() || warning.is_some() || session.figures.is_some()) && !std::mem::replace(&mut overlay_started, true) {
                 let olog = log.clone();
                 crate::overlay::win::start(frame.clone(), move |l| olog.line(&l));
             }
             if overlay_started {
                 if let Ok(mut f) = frame.lock() {
                     f.rejoin = panel;
+                    f.warning = warning;
+                    f.figures.clone_from(&session.figures); // SixM v0.4
                 }
             }
             if record.is_some() && Instant::now() >= next_record {
@@ -521,7 +538,6 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
                     status_json = Some((path.clone(), session.status_json(VERSION, last_report.as_ref())));
                 }
             }
-            ended = matches!(session.phase, Phase::Refused | Phase::Closed);
         }
         for l in &out_log.0 {
             log.line(l);
@@ -531,10 +547,6 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
         }
         if let Some((path, json)) = status_json {
             write_status(&path, &json);
-        }
-        if ended {
-            // The net thread has ended; keep the status file current but tick slowly.
-            std::thread::sleep(Duration::from_millis(200));
         }
         next += period;
         let now = Instant::now();

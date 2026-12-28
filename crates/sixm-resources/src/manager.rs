@@ -145,6 +145,9 @@ pub trait Runtime {
     /// The names of every resource the latest scan found, running or not. Default: ignored.
     fn found(&mut self, _names: Vec<String>) {}
 
+    /// The folder of each of them. Default: ignored.
+    fn folders(&mut self, _folders: Vec<(String, PathBuf)>) {}
+
     /// The resource that stands in for each name no resource has (`provide`), after each scan. Default: ignored.
     fn stand_ins(&mut self, _provided: BTreeMap<String, String>) {}
 
@@ -154,6 +157,9 @@ pub trait Runtime {
 
     /// `add_convar_permission`: from the first one on, only resources permitted this way read convar `name`.
     fn permit_convar(&mut self, _resource: &str, _name: &str) {}
+
+    /// `add_filesystem_permission`: `resource` may read the files of `target`, or with `write` change them too.
+    fn permit_files(&mut self, _resource: &str, _write: bool, _target: &str) {}
 
     /// Whether convar `name` is kept to some resources that way.
     fn convar_is_kept(&self, _name: &str) -> bool {
@@ -186,6 +192,11 @@ pub trait Runtime {
     /// The `resource_limit` command: shows or changes what resources may use. Default: unsupported.
     fn resource_limit(&mut self, _args: &[String]) -> Result<Vec<String>, String> {
         Err("this runtime has no resource limits".into())
+    }
+
+    /// The `profiler` command: records what scripts do; files go into `dir`. Default: unsupported.
+    fn profiler(&mut self, _args: &[String], _dir: &std::path::Path) -> Result<Vec<String>, String> {
+        Err("this runtime has no profiler".into())
     }
 }
 
@@ -404,6 +415,7 @@ impl<R: Runtime> Manager<R> {
 
     fn tell_found(&mut self) {
         self.runtime.found(self.scan.resources.iter().map(|r| r.name.clone()).collect());
+        self.runtime.folders(self.scan.resources.iter().map(|r| (r.name.clone(), self.root.join(&r.path))).collect());
         self.runtime.stand_ins(self.scan.provided().clone());
     }
 

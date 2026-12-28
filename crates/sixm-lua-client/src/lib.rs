@@ -26,7 +26,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 
 use revived_net::latent::{LatentReceiver, LatentSender};
-use revived_net::proto::netevent::{pack, split, unpack, Arg, Reassembly, AMBIENT_REMOVE_EVENT, FUNC_CALL_EVENT, FUNC_DROP_EVENT, FUNC_REPLY_EVENT, HANDOVER_EVENT, MAX_EVENT_PAYLOAD, MAX_HANDOVER_JSON};
+use revived_net::proto::netevent::{pack, split, unpack, Arg, Reassembly, AMBIENT_REMOVE_EVENT, FUNC_CALL_EVENT, FUNC_DROP_EVENT, FUNC_REPLY_EVENT, HANDOVER_EVENT, MAX_EVENT_PAYLOAD, MAX_HANDOVER_JSON, WARNING_EVENT, WARNING_GONE_EVENT};
 use revived_net::proto::convar::ConvarView;
 use revived_net::proto::{BagId, EntityWrite, Event, NetId, PlayerState};
 use revived_net::resources::{ClientResources, ResourceAction};
@@ -35,13 +35,14 @@ use revived_net::LinkEvent;
 use sixm_lua_core::mlua::{self, Lua, MultiValue, Table, Value};
 use sixm_lua_core::{latent, script_error as lua_err, Bag, ConsoleCall, Engine, Extension, NetOut, ResHandle, ScriptValue, Side, SERVER_SOURCE};
 
-pub use sixm_lua_core::{FileSource, Limits, LogLine, ResourceStats};
+pub use sixm_lua_core::{FileSource, Limits, LogLine, ResourceStats, RuntimeUsage};
 
 /// The server, among the peers whose functions scripts here may hold ([`Engine::net_args`]).
 const SERVER_PEER: u8 = 0;
 
 const CLIENT_PRELUDE: &str = include_str!("client.lua");
 
+pub mod warning; // SixM v0.6: moderators' warnings
 pub mod captures; // SixM v0.6: screenshots and crash reports
 mod voice; // SixM v0.3: voice natives (protocol 9)
 mod outfit; // SixM v0.4: what peds are to wear (protocol 35)
@@ -69,7 +70,7 @@ pub use host::{
     Align, Anchor, Blip, BlipAt, BlipInfo, BlockedControls, ClearArea, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, Frame, FxAt, GameHost, HostError, HostResult, Key, LocalBody, Mapper, Marker,
     MockArms, MockHost, ModelInfo, Motion, Ptfx, SoundHandle, SoundSource, SoundSpec, TextBoxEnd, TextBoxSpec, TextStyle, VehicleControl, Weather, FIRST_BLIP, LOCAL_PED,
 };
-pub use keys::{Device, KeyMapping, Rebind};
+pub use keys::{Bind, Device, KeyMapping, Rebind};
 pub use map::MapSync;
 
 fn bag_id(b: Bag) -> Option<BagId> {
@@ -359,9 +360,13 @@ pub struct ClientScripts {
     pub stats: ClientScriptStats,
     /// SixM v0.6: screenshots and crash reports for the game client to send.
     uploads: Vec<captures::Upload>,
+    /// SixM v0.6: the moderator's warning on the screen.
+    warnings: warning::Warnings,
     crash: Option<CrashState>,
     /// Where resources' key-value stores go, a folder for each server, and the key this server proved.
     kvp: Option<PathBuf>,
+    /// Lines of the player's console binds to run ([`Self::take_bound`]).
+    bound: Vec<String>,
     server: Option<[u8; 32]>,
     /// The handover data as it comes, and the part expected next.
     handover: (String, i64),
@@ -451,8 +456,10 @@ impl ClientScripts {
             log: Vec::new(),
             stats: Default::default(),
             uploads: Vec::new(),
+            warnings: Default::default(),
             crash: None,
             kvp: None,
+            bound: Vec::new(),
             server: None,
             handover: Default::default(),
         }
@@ -467,6 +474,23 @@ impl ClientScripts {
     /// SixM v0.6: screenshots and crash reports to send to the server's asset port, in order.
     pub fn take_uploads(&mut self) -> Vec<captures::Upload> {
         std::mem::take(&mut self.uploads)
+    }
+
+    /// SixM v0.6: the moderator's warning to show, and how far the key that confirms it has been held, 0..1.
+    pub fn warning(&self) -> Option<(&warning::Warning, f32)> {
+        self.warnings.shown()
+    }
+
+    /// SixM v0.6: once a frame while [`ClientScripts::warning`] shows one: whether the key that confirms it is down.
+    pub fn hold_warning(&mut self, down: bool, now_us: u64) {
+        if let Some(id) = self.warnings.hold(down, now_us) {
+            self.log.push(format!("you confirmed warning {id}"));
+            self.warning_read(id);
+        }
+    }
+
+    fn warning_read(&mut self, id: String) {
+        self.internal_to_server(warning::WARNING_READ_EVENT, &[Arg::Str(id.into_bytes())]);
     }
 
     /// A runtime-owned event to the server.
@@ -742,12 +766,14 @@ impl ClientScripts {
                 textbox::reset(&self.side);
                 effects::reset(&self.side); // SixM v0.2 (protocol 18)
                 self.crash_on_join();
+                self.warnings.reset();
                 game::anim::reset(&self.side);
                 game::pickup::reset(&self.side);
                 game::sound::reset_remote(&self.side);
                 self.side.wanted_reset();
             }
             LinkEvent::Closed(_) => {
+                self.warnings.reset();
                 self.latent_reset();
                 self.functions_reset();
                 entities::reset(&self.side);
@@ -932,6 +958,11 @@ impl ClientScripts {
                 captures::SCREENSHOT_EVENT => self.screenshot(&args),
                 captures::CRASH_TICKETS_EVENT => self.crash_tickets(&args),
                 HANDOVER_EVENT => self.handover_part(&args),
+                WARNING_EVENT | WARNING_GONE_EVENT => match self.warnings.on_event(name, &args) {
+                    Ok(Some(again)) => self.warning_read(again),
+                    Ok(None) => {}
+                    Err(()) => self.stats.malformed_events += 1,
+                },
                 _ => self.stats.unregistered_events += 1,
             }
             self.flush();
@@ -1117,6 +1148,13 @@ impl ClientScripts {
             self.side.controls.borrow_mut().poll(|k| !typing && host.key_down(k).unwrap_or(false));
             self.side.keys.borrow_mut().poll(|k| if typing { Ok(false) } else { host.key_down(k).map_err(|e| e.to_string()) }, &mut said)
         };
+        {
+            let host = self.side.host.borrow();
+            let typing = self.side.boxes.borrow().is_open();
+            let running = self.engine.resources();
+            let lines = self.side.keys.borrow_mut().poll_binds(|k| !typing && host.key_down(k).unwrap_or(false), |r| running.iter().any(|n| n == r));
+            self.bound.extend(lines);
+        }
         self.drain_log();
         self.log.append(&mut self.side.keys.borrow_mut().log);
         for (res, cmd) in run {
@@ -1130,6 +1168,32 @@ impl ClientScripts {
             }
             self.run_command(&cmd);
         }
+    }
+
+    /// Command lines of the player's own console binds whose keys went down (or up) since the last call. They are the
+    /// player's words, for the console to run; nothing a script does gets here.
+    pub fn take_bound(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.bound)
+    }
+
+    /// Commands client scripts registered.
+    pub fn commands(&self) -> Vec<String> {
+        sixm_resources::Runtime::commands(&self.engine)
+    }
+
+    /// The player's console binds (`bind`, `rbind`).
+    pub fn binds(&self) -> Vec<Bind> {
+        self.side.keys.borrow().binds().to_vec()
+    }
+
+    /// The player's `bind` or `rbind`; saved at once.
+    pub fn bind(&mut self, b: Bind) -> Result<(), String> {
+        self.side.keys.borrow_mut().bind(b)
+    }
+
+    /// The player's `unbind`: how many binds of the key went.
+    pub fn unbind(&mut self, key: &Key) -> usize {
+        self.side.keys.borrow_mut().unbind(key)
     }
 
     /// Every key mapping of running resources, for a settings list.

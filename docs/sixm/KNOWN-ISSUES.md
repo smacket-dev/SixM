@@ -2,6 +2,10 @@
 
 ## Experimental 0.0.92-sixm.9
 
+- **Node.js packages.** Server JavaScript isn't Node.js: ES modules, native add-ons, WebSockets, `zlib`, ciphers and `Intl` are missing, so
+  discord.js, express, luxon and better-sqlite3 don't run ([list](nodejs.md#packages-that-were-tried)).
+- **Files.** `io` and `fs` read another resource's files only with [`add_filesystem_permission`](files.md#other-resources-files). FiveM
+  allows reading without it. They work on the server's own thread, so a slow disk holds up the server.
 - **World sync.** Clients can't ask for ownership of an entity. Entities and their state bags are culled by distance only with
   [`scoped_sync`](scoped-sync.md). [Saved entities](saved-entities.md) come back after a restart without animations,
   attachments and vehicle details.
@@ -17,6 +21,11 @@
   the game. SixM opens the page once the player is admitted, and it takes keys only in the world.
 - **Owner settings.** `sv_filterRequestControl`, `sv_authMinTrust` and rate limits for things SixM doesn't have say so when they are set and
   change nothing ([settings](console.md)).
+- **Player console, client figures and profiler** haven't been [checked in the game](player-console.md#to-check-in-game). `connect` takes
+  addresses, not invite codes, and can't load another server's add-ons without a restart of the game. Packet loss is measured only on
+  the way to the player.
+- **Player records.** The warning window hasn't been [checked in the game](player-records.md#to-check-in-game). A game that crashes and is
+  back before the server noticed shows a waiting warning up to 30 seconds late. Deleting a record doesn't change logs and backups.
 - **Clothing from scripts** hasn't been [checked in the game](clothing.md#to-check-in-game). FiveM's clothing numbers do nothing until
   the server's owner fills in a [table](clothing.md#fivems-numbers), and hair and faces can't be changed.
 

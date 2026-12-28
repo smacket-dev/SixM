@@ -2,7 +2,35 @@
 
 ## 0.0.92-sixm.9 (test build) · Launcher 3.0.9
 
-- **Protocol 35.** Players, server and bots need the same version.
+- **Protocol 37.** Players, server and bots need the same version.
+- **New:** the server keeps player records (docs/sixm/player-records.md): first and last visit, time played, names used, and a history
+  of notes, warnings, kicks and bans with who did it and why. Search them, add notes, warn, ban and undo in the dashboard's
+  new History page, the admin menu's Records page, the console and scripts. They hold no IP addresses, are deleted a year after the
+  player's last visit (`player_records_days`), and can be exported, deleted or turned off (`player_records = false`). Not verified in game.
+- **New:** a warned player sees the warning in SixM's own window until they hold a key to confirm it, at their next visit if they
+  were away. The admin menu used to show its own, which a restart of the resource took away. Not verified in game.
+- **New:** a player who isn't on the allowlist gets a code, and a moderator accepts or refuses it.
+- **New:** scripts get txAdmin's documented events (`txAdmin:events:playerWarned` and five more) and `SixM.WarnPlayer`, `KickPlayer`,
+  `BanPlayer`, `UndoPlayerAction` and more.
+- **Changed:** the ban list hides the address of `ip:` bans from dashboard moderators and players' chat commands. Allow
+  `players.ip` to show it.
+- **Changed:** warning counts the admin menu kept before this aren't carried over to the records.
+- Server scripts have files and Node.js modules. No protocol change. Not verified in game.
+  - Lua's `io` and the rest of `os` in the resource's own folder, with FiveM's `io.readdir` and clocks, and `GetResourcePath`
+    (docs/sixm/files.md). `add_filesystem_permission` opens one resource's folder to another. Everything else stays closed.
+  - Server JavaScript has `require`, for its own files, JSON and packages in `node_modules`, and SixM's versions of `fs`, `path`, `events`,
+    `crypto`, `http` and others (docs/sixm/nodejs.md). axios, node-fetch, lodash, winston and 37 more npm packages ran.
+    Programs, sockets, native add-ons and ES modules don't work and say so.
+  - **Changed:** `LoadResourceFile` and `SaveResourceFile` share the new limits on speed and growth, and scripts can't save `.dll` files.
+  - **Changed:** a Buffer or `Uint8Array` passed from JavaScript to another resource arrives as a string of bytes, not as a table.
+  - **Fixed:** the log no longer calls a promise's failure unhandled when the script handles it in the same step.
+- **New:** players have a console (Shift+F8, or F8 > Console): `connect`, `disconnect`, `quit`, `bind`, `rbind`, `unbind` and the server's
+  commands, with history, search and copy, and what scripts print (docs/sixm/player-console.md). Servers and scripts can't run
+  its own commands or read it. Not verified in game.
+- **New:** `resmon`, `cl_drawfps`, `cl_drawperf` and `netgraph` in that console show client scripts' time and memory, the frame rate, ping,
+  packet loss and traffic. Off until switched on. Not verified in game.
+- **New:** a profiler for server and client scripts in Lua, JavaScript and C# (docs/sixm/profiler.md). `profiler record`, `view` and `save`
+  write files that chrome://tracing and Perfetto open, and scripts can name parts of their own with `ProfilerEnterScope`. Not verified in game.
 - Scripts can dress players (docs/sixm/clothing.md). `SixM.SetPlayerOutfit` on the server puts GTA VI clothing items on a player:
   everyone sees them, late joiners too, and they come back after a respawn or a model change. Client scripts read, change and undo
   what the player's ped and script-made peds wear. Not verified in game.

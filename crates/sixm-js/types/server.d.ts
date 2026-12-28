@@ -33,6 +33,8 @@ declare function SetMapName(mapName: string): void;
 /** As the console's `start` and `stop`. False if there is no such resource. */
 declare function StartResource(resourceName: string): boolean;
 declare function StopResource(resourceName: string): boolean;
+/** The full path of a resource's folder, for `io` and `fs` (docs/sixm/files.md). Null if there is no such resource. */
+declare function GetResourcePath(resourceName: string): string | null;
 
 // Players.
 /** Connected players' server IDs, as strings. */
@@ -220,6 +222,11 @@ interface SixMOutfitItem { item: number; variant: number }
 type SixMOutfitInput = Array<{ item: number | string; variant?: number | string }>;
 /** What one of FiveM's clothing numbers stands for (docs/sixm/clothing.md). Leave texture or model out for any; no items means nothing is worn there. */
 interface SixMClothingEntry { component?: number; prop?: number; drawable: number; texture?: number; model?: number | string; items: SixMOutfitInput }
+/** SixM v0.6: a player on record (docs/sixm/player-records.md). `source` is the server ID of one who is here. */
+interface SixMFoundPlayer { identifier: string; name: string; source?: number; lastVisit: number; playTime: number; notes: number; warnings: number; kicks: number; bans: number; banned: boolean }
+/** SixM v0.6: a note, warning, kick or ban. `expiration` is a ban's end, or false. */
+interface SixMPlayerAction { id: string; type: 'note' | 'warn' | 'kick' | 'ban'; timestamp: number; author: string; reason: string; expiration?: number | false; confirmed?: boolean; revoked: boolean; revokedBy?: string; state: string }
+interface SixMPlayerRecord extends SixMFoundPlayer { names: string[]; firstVisit: number; visits: number; actions: SixMPlayerAction[] }
 declare namespace SixM {
     /** SixM (protocol 35): what a player wears, null while unknown, and whether the server holds it. */
     function GetPlayerOutfit(player: number | string): [SixMOutfitItem[] | null, boolean];
@@ -249,6 +256,24 @@ declare namespace SixM {
     function DatabaseState(): 'ready' | 'connecting' | 'off';
     /** SixM v0.6: one record in the server's audit log under this resource's name. False when too many are pending. */
     function AuditLog(player: number | string, action: string, outcome?: 'ok' | 'denied' | 'failed', detail?: string): boolean;
+    /** SixM v0.6: players on record by a part of a name they used, the start of their identifier or an action's id; without a query, the last to have been here. Times are Unix seconds, play time is in seconds. Null without the ACE command.player.find. */
+    function FindPlayers(query?: string, limit?: number): SixMFoundPlayer[] | null;
+    /** SixM v0.6: everything on record of a player, by server ID or identifier. Null when there is nothing, or without the ACE command.player.show. */
+    function GetPlayerRecord(player: number | string): SixMPlayerRecord | null;
+    /** SixM v0.6: who asks for a place on the allowlist. Null without the ACE command.allowlist.requests. */
+    function GetAllowlistRequests(): { code: string; name: string; identifier: string; timestamp: number }[] | null;
+    /** SixM v0.6: a note for moderators; the player doesn't see it. False without the ACE command.player.note. */
+    function AddPlayerNote(player: number | string, text: string, author?: string): boolean;
+    /** SixM v0.6: a warning the player has to confirm, now or at their next visit. False without the ACE command.player.warn. */
+    function WarnPlayer(player: number | string, reason: string, author?: string): boolean;
+    /** SixM v0.6: DropPlayer that goes on the player's record. False without the ACE command.clientkick. */
+    function KickPlayer(player: number | string, reason?: string, author?: string): boolean;
+    /** SixM v0.6: a ban by the server's own ban list; length is perm, or 30m, 12h, 7d or 2w. False without the ACE command.ban. */
+    function BanPlayer(player: number | string, length: string, reason?: string, author?: string): boolean;
+    /** SixM v0.6: takes back a note, warning, kick or ban by its id. A ban is lifted, which needs command.unban too. False without the ACE command.player.undo. */
+    function UndoPlayerAction(actionId: string, author?: string): boolean;
+    /** SixM v0.6: puts who asked with this code on the allowlist, or refuses them. False without the ACE command.allowlist.requests. */
+    function AnswerAllowlistRequest(code: string, accept: boolean, author?: string): boolean;
     /** SixM v0.6: brings a dead player back where they are, at full health. */
     function RevivePlayer(player: number | string): void;
     /** SixM v0.6: the cheat checks ignore the player's speed and teleports for up to 60 s (0 ends it). */

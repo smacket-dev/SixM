@@ -924,6 +924,7 @@ fn main() -> ExitCode {
     let mut link = new_link();
     // SixM: direct, hole punched or relayed (docs/sixm/hosting.md).
     let route = std::cell::RefCell::new(revived_net::route::Route::new(args.server, args.relay));
+    let mut warned: Option<String> = None; // SixM v0.6: the warning last logged
     let mut path_logged = None;
     let send = |sock: &Socket, p: &revived_net::proto::Packet| {
         let to = route.borrow_mut().target(now_us());
@@ -1220,6 +1221,15 @@ fn main() -> ExitCode {
             }
             for l in cs.take_log() {
                 log(format!("script: {l}"));
+            }
+            // SixM v0.6: a bot confirms a moderator's warning as a player would: it lets go of the key and holds it.
+            if let Some((w, held)) = cs.warning() {
+                if warned.as_ref() != Some(&w.id) {
+                    log(format!("warning {} from {:?}: {}", w.id, w.by, w.reason));
+                }
+                let press = warned.as_ref() == Some(&w.id) || held > 0.0;
+                warned = Some(w.id.clone());
+                cs.hold_warning(press, now_us());
             }
             // SixM v0.6: a screenshot the server asked for (the mock game's picture), sent off the bot's loop.
             for u in cs.take_uploads() {

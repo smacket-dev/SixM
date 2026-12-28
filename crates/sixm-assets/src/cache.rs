@@ -37,6 +37,7 @@ pub trait Fetch {
 }
 
 /// Fetching from a server's asset port over HTTP.
+#[derive(Clone)]
 pub struct HttpFetch {
     pub addr: SocketAddr,
     pub timeout: Duration,

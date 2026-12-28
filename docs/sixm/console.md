@@ -8,6 +8,8 @@ the server console (standard input), lines in `server.cfg` and the files it runs
 [convars](https://docs.fivem.net/docs/scripting-reference/convars/) pages. Convars live in
 [`server/src/convar.rs`](../../server/src/convar.rs).
 
+Players' own console in the game is in [player-console.md](player-console.md).
+
 This is roadmap v0.4 item 4 (commands and convars). Replicated convars reach clients since protocol 28.
 
 ## Commands
@@ -27,6 +29,7 @@ This is roadmap v0.4 item 4 (commands and convars). Replicated convars reach cli
 | `status`, `clientkick`/`kick`, `ban`, `unban`, `banlist`, `allowlist` | Player management. See [admin.md](admin.md). |
 | `resmon [resource]` | Lists running resources with their time per tick and memory, the busiest first. See [resource-limits.md](resource-limits.md). |
 | `resource_limit [<resource or *> [default \| tick=<ms> memory=<MiB> action=<off\|warn\|stop> after=<seconds>]]` | Shows or changes what resources may use before they are warned about and stopped. Server console, `server.cfg` and the dashboard's Console, never players or scripts. See [resource-limits.md](resource-limits.md). |
+| `profiler record <frames or 10s>`, `stop`, `status`, `view`, `save <name>` | Records what server scripts spend their time on. Operator only: the console and the dashboard's Console. See [profiler.md](profiler.md). |
 | `restart_server [<minutes> [reason] \| cancel]` | Plans or cancels a restart with in-game warnings. See [monitoring.md](monitoring.md#scheduled-restarts). |
 | `update_server [check \| now \| cancel \| rollback]` | Shows, installs or undoes signed server updates. See [updates.md](updates.md). |
 | `dashboard_revoke [operator]`, `dashboard_pin` | Ends dashboard sessions (all, or one operator's), or prints a new setup PIN. Server console only. See [dashboard.md](dashboard.md). |
@@ -127,7 +130,8 @@ the console says the same:
 | `sv_clientConnectingTimeoutMilliseconds` | `deferral_timeout` in `sixm-server.toml` |
 | `sv_pingIntervalMilliseconds`, `sv_resourceFileDownloadTimeout` | Nothing to set |
 | `sv_lan`, `sv_enforceSteamAuth`, `sv_endpointPrivacy`, `voice_internal` | Nothing to set |
-| `add_filesystem_permission`, `banner_connecting`, `load_server_icon` and some others | Nothing yet |
+| `add_unsafe_child_process_permission`, `add_unsafe_worker_permission` | Nothing: scripts can't start programs or workers |
+| `banner_connecting`, `load_server_icon` and some others | Nothing yet |
 
 A resource can't register a command named like one of these settings, a secret or a `sixm_` setting: the operator's line always
 reaches the server and never the script.
@@ -148,6 +152,17 @@ add_convar_permission shop read shop_api_key
 From the first permission on, only resources permitted this way read that convar. Others get the default they pass to `GetConvar`, hear of
 no changes, and the log says so once. Each further line adds a resource. Only the operator can run the command, and it holds until the server
 stops. No resource can take the convar's name for a command. It is about server scripts: a convar set with `setr` or `sets` is public, and the command warns about one.
+
+### Who may use a resource's files
+
+Server scripts read and write files in their own resource's folder only. To open another's to one:
+
+```cfg
+add_filesystem_permission shop read garage
+add_filesystem_permission shop write garage
+```
+
+`write` includes reading. Only the operator can run the command, and it holds until the server stops. See [files.md](files.md).
 
 ### Limits
 

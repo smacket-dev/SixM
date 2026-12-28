@@ -3,7 +3,7 @@
 SixM sends each running resource's declared `files` and its `stream/` folder to players, the way
 FiveM's public [resource manifest](https://docs.fivem.net/docs/scripting-reference/resource-manifest/resource-manifest/)
 and streaming documentation describe it. Scripts read and write resource files with
-`LoadResourceFile` and `SaveResourceFile`. Written from FiveM's public documentation only. What
+`LoadResourceFile` and `SaveResourceFile`, and on the server with [`io` and `fs`](files.md) too. Written from FiveM's public documentation only. What
 may be delivered at all is in the [add-on policy](assets-policy.md).
 
 Code: [`crates/sixm-assets`](../../crates/sixm-assets) (manifest, server, client cache),
@@ -15,7 +15,7 @@ and [`crates/sixm-resources/src/files.rs`](../../crates/sixm-resources/src/files
 | Function | Where | Behavior |
 | --- | --- | --- |
 | `LoadResourceFile(resource, file)` | Server and client | The file's contents as a string, or `nil` if there is no such file. On the server it reads any started resource's folder. On the client it reads the files that resource delivered (its `files` and `stream/` entries). |
-| `SaveResourceFile(resource, file, data, length)` | Server | Writes `data` (its first `length` bytes; `-1` means all) and returns `true`. The file is replaced atomically (a temporary file, then a rename), and missing folders are made. |
+| `SaveResourceFile(resource, file, data, length)` | Server | Writes `data` (its first `length` bytes; `-1` means all) and returns `true`. The file is replaced atomically (a temporary file, then a rename), and missing folders are made. The [limits for files](files.md#limits) hold for both. |
 
 Paths are relative to the resource folder; `\` counts as `/`. Both functions refuse, log the
 reason as a script error line and return `nil` or `false` for:
@@ -25,8 +25,8 @@ reason as a script error line and return `nil` or `false` for:
 - a path that leads out of the resource folder through a link (links that stay inside work);
 - files over 16 MiB (or half the resource's Lua memory limit, if lower).
 
-**Differences from FiveM, on purpose:** a resource can only save into its own folder (FiveM lets
-any resource write into any other), and a refused path is logged instead of failing silently.
+**Differences from FiveM, on purpose:** a resource saves only into its own folder, and into another one's once the owner allows it with
+[`add_filesystem_permission`](files.md#other-resources-files). It can't save `.dll` files, and a refused path is logged instead of failing silently.
 Client scripts can't save files.
 
 A client's scripts start once all the files their resource delivers are there, so a script can read them as it loads. If the

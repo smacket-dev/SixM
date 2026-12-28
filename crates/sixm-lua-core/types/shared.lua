@@ -128,6 +128,39 @@ function norm(v) end
 ---@return number
 function vector_length(v) end
 
+---A player on record (docs/sixm/player-records.md). `source` is the server ID of one who is here. Times are Unix
+---seconds, `playTime` is in seconds.
+---@class SixMFoundPlayer
+---@field identifier string
+---@field name string
+---@field source integer?
+---@field lastVisit integer
+---@field playTime integer
+---@field notes integer
+---@field warnings integer
+---@field kicks integer
+---@field bans integer
+---@field banned boolean
+
+---A note, warning, kick or ban. `expiration` is a ban's end, or false.
+---@class SixMPlayerAction
+---@field id string
+---@field type 'note'|'warn'|'kick'|'ban'
+---@field timestamp integer
+---@field author string
+---@field reason string
+---@field expiration integer|false?
+---@field confirmed boolean?
+---@field revoked boolean
+---@field revokedBy string?
+---@field state string
+
+---@class SixMPlayerRecord: SixMFoundPlayer
+---@field names string[]
+---@field firstVisit integer
+---@field visits integer
+---@field actions SixMPlayerAction[]
+
 ---One thing a ped wears: a GTA VI item and its variant, as hashes.
 ---@class SixMOutfitItem
 ---@field item integer
@@ -388,6 +421,15 @@ function GetResourceByFindIndex(index) end
 
 ---@return number
 function GetGameTimer() end
+
+---Starts an entry of its own in a `profiler` recording. It ends with ProfilerExitScope, or with the call it began in.
+---@param scopeName string
+function ProfilerEnterScope(scopeName) end
+
+function ProfilerExitScope() end
+
+---@return boolean
+function ProfilerIsRecording() end
 
 ---@param cookie number
 function RemoveStateBagChangeHandler(cookie) end

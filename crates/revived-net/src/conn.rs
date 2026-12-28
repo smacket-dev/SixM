@@ -234,6 +234,11 @@ impl Connection {
         self.bulk.tx.set_rate(bytes_per_s);
     }
 
+    /// SixM v0.4: packets the peer sent up to the newest that came, counted from the first that came.
+    pub fn due(&self) -> u64 {
+        self.remote_index
+    }
+
     pub fn bulk_stats(&self) -> crate::bulk::BulkStats {
         self.bulk.stats()
     }

@@ -15,7 +15,7 @@ use windows_sys::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POIN
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateFontW, GdiFlush, CreateSolidBrush, DeleteDC, DeleteObject,
     DrawTextW, FillRect, GetDC, GetStockObject, Polygon, ReleaseDC, SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLACK_BRUSH, DIB_RGB_COLORS, DEFAULT_CHARSET, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOCLIP, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_TOP, DT_VCENTER, DT_WORDBREAK, FW_BOLD, FW_NORMAL, HBITMAP,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLACK_BRUSH, DIB_RGB_COLORS, DEFAULT_CHARSET, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT, DT_NOCLIP, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_TOP, DT_VCENTER, DT_WORDBREAK, FW_BOLD, FW_NORMAL, HBITMAP,
     HDC, HFONT, NULL_PEN, OUT_DEFAULT_PRECIS, PS_SOLID, SRCCOPY, TRANSPARENT, CreatePen, Polyline,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -29,7 +29,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::text_box::MARK;
-use super::{layout, rejoin, script_items, Edge, Frame, Item, ScriptItem};
+use super::{figures, layout, rejoin, warning, script_items, Edge, Frame, Item, ScriptItem};
 use sixm_lua_client::Align;
 use sixm_nui::raster::{Painter as Raster, Target, Vertex};
 
@@ -298,8 +298,14 @@ impl Painter {
                 }
             }
         }
+        if let Some(f) = &frame.figures {
+            self.figures(f, pic);
+        }
         if let Some(panel) = &frame.rejoin {
             self.rejoin(panel, pic);
+        }
+        if let Some(panel) = &frame.warning {
+            self.warning(panel, pic);
         }
     }
 
@@ -309,8 +315,29 @@ impl Painter {
         for (part, c) in [(l.panel, SLATE), (l.edge, HIGHLIGHT), (l.track, CARD), (l.filled(panel.held), HIGHLIGHT)] {
             self.fill(part, c);
         }
+        self.mark(l.mark);
+        self.line(&panel.title, l.title, l.title_px, true, NAME, false);
+        self.line(&panel.line, l.line, l.line_px, false, HIGHLIGHT, false);
+        self.line(rejoin::HINT, l.hint, l.hint_px, false, SECOND, false);
+    }
+
+    /// SixM v0.6: a moderator's warning.
+    fn warning(&self, panel: &warning::Panel, pic: super::Rect) {
+        let l = warning::layout(pic);
+        for (part, c) in [(l.panel, SLATE), (l.edge, HIGHLIGHT), (l.reason_card, CARD), (l.track, CARD), (l.filled(panel.held), HIGHLIGHT)] {
+            self.fill(part, c);
+        }
+        self.mark(l.mark);
+        self.line(warning::TITLE, l.title, l.title_px, true, NAME, false);
+        self.line(&panel.from(), l.by, l.by_px, false, SECOND, false);
+        self.line(&panel.reason, l.reason, l.reason_px, false, NAME, true);
+        self.line(warning::HINT, l.hint, l.hint_px, false, HIGHLIGHT, false);
+    }
+
+    /// SixM's split six.
+    fn mark(&self, at: super::Rect) {
         for (points, c) in MARK.iter().zip([NAME, NAME, SLATE]) {
-            let p: Vec<POINT> = points.iter().map(|(x, y)| POINT { x: (l.mark.x + x * l.mark.w / 100.0) as i32, y: (l.mark.y + y * l.mark.h / 100.0) as i32 }).collect();
+            let p: Vec<POINT> = points.iter().map(|(x, y)| POINT { x: (at.x + x * at.w / 100.0) as i32, y: (at.y + y * at.h / 100.0) as i32 }).collect();
             // SAFETY: our memory DC; the brush is made and deleted here; `p` outlives the call.
             unsafe {
                 let b = CreateSolidBrush(c);
@@ -322,21 +349,48 @@ impl Painter {
                 DeleteObject(b);
             }
         }
-        for (text, at, px, bold, c) in [
-            (panel.title.as_str(), l.title, l.title_px, true, NAME),
-            (panel.line.as_str(), l.line, l.line_px, false, HIGHLIGHT),
-            (rejoin::HINT, l.hint, l.hint_px, false, SECOND),
-        ] {
-            let w: Vec<u16> = text.encode_utf16().collect();
-            let mut rc = RECT { left: at.x as i32, top: at.y as i32, right: (at.x + at.w) as i32, bottom: (at.y + at.h) as i32 };
+    }
+
+    /// Text in `at`, cut with an ellipsis where it doesn't fit: one line, or as many as there is room for.
+    fn line(&self, text: &str, at: super::Rect, px: f32, bold: bool, c: COLORREF, wrap: bool) {
+        // Wine reads an empty text's pointer.
+        if text.is_empty() {
+            return;
+        }
+        let w: Vec<u16> = text.encode_utf16().collect();
+        let mut rc = RECT { left: at.x as i32, top: at.y as i32, right: (at.x + at.w) as i32, bottom: (at.y + at.h) as i32 };
+        let how = if wrap { DT_WORDBREAK | DT_EDITCONTROL } else { DT_SINGLELINE | DT_VCENTER };
+        // SAFETY: our memory DC and a font made and deleted here; DrawTextW reads `w` for its length.
+        unsafe {
+            let f = font(px as i32, if bold { FW_BOLD } else { FW_NORMAL } as i32);
+            let old = SelectObject(self.dc, f);
+            SetTextColor(self.dc, c);
+            DrawTextW(self.dc, w.as_ptr(), w.len() as i32, &mut rc, DT_LEFT | how | DT_END_ELLIPSIS | DT_NOPREFIX);
+            SelectObject(self.dc, old);
+            DeleteObject(f);
+        }
+    }
+
+    /// SixM: `resmon`, `netgraph` and the frame time.
+    fn figures(&self, f: &figures::Figures, pic: super::Rect) {
+        let l = figures::layout(pic, f.rows.len());
+        self.fill(l.panel, SLATE);
+        self.fill(l.edge, HIGHLIGHT);
+        for bold in [false, true] {
             // SAFETY: our memory DC and a font made and deleted here; DrawTextW reads `w` for its length.
             unsafe {
-                let f = font(px as i32, if bold { FW_BOLD } else { FW_NORMAL } as i32);
-                let old = SelectObject(self.dc, f);
-                SetTextColor(self.dc, c);
-                DrawTextW(self.dc, w.as_ptr(), w.len() as i32, &mut rc, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+                let font = font(l.px as i32, if bold { FW_BOLD } else { FW_NORMAL } as i32);
+                let old = SelectObject(self.dc, font);
+                for (row, cells) in f.rows.iter().zip(&l.rows).filter(|(r, _)| r.head == bold) {
+                    SetTextColor(self.dc, if row.head { SECOND } else if row.hot { HIGHLIGHT } else { NAME });
+                    for (i, (text, at)) in row.cells.iter().zip(cells).enumerate().filter(|(_, (t, _))| !t.is_empty()) {
+                        let w: Vec<u16> = text.encode_utf16().collect();
+                        let mut rc = RECT { left: at.x as i32, top: at.y as i32, right: (at.x + at.w) as i32, bottom: (at.y + at.h) as i32 };
+                        DrawTextW(self.dc, w.as_ptr(), w.len() as i32, &mut rc, if i == 0 { DT_LEFT } else { DT_RIGHT } | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+                    }
+                }
                 SelectObject(self.dc, old);
-                DeleteObject(f);
+                DeleteObject(font);
             }
         }
     }

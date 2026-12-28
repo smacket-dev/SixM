@@ -55,6 +55,8 @@ local paths. Keep this archive private. Neither option uploads anything.
 - **Frame rate:** one local test found no measurable difference. Results can vary with workload and hardware.
 - **Quitting:** close the game normally. A lost departure packet may leave a player visible until timeout.
 - **Standing still is fine:** the game's idle camera no longer makes you vanish for the others (fixed in SixM).
+- **Console:** Shift+F8 (or F8 > Console) opens a console: `connect`, `disconnect`, `quit`, key binds, frame and network
+  figures, and what scripts print. `help` lists the commands (`docs/sixm/player-console.md`).
 - **F8 menu keys:** if you use the MFG-Unlocker add-on, Backspace also opens its overlay. Use **F7** to go
   back in the SixM menu instead (or change MFG-Unlocker's key). In a car, F8 also switches VODKA's camera
   auto-centre mode.

@@ -51,6 +51,47 @@ pub enum FromNet {
     Closed(Option<revived_net::CloseReason>),
     /// SixM: coming back to a server that restarted or went silent.
     Rejoin(RejoinNews),
+    /// SixM v0.4: the player left (the console's `disconnect` or `connect`); `next` is the server being joined now.
+    Left { next: Option<String> },
+}
+
+/// SixM v0.4: a server to join, from the console's `connect`.
+#[derive(Clone)]
+pub struct Join {
+    /// `host:port` as typed.
+    pub name: String,
+    pub server: std::net::SocketAddr,
+    /// Which key it must prove.
+    pub trust: revived_net::known::Trust,
+    pub password: String,
+}
+
+/// Without the password: this ends up in logs and test output.
+impl std::fmt::Debug for Join {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Join({})", self.name)
+    }
+}
+
+/// SixM v0.4: how the player leaves the server they are on.
+#[derive(Clone, Debug)]
+pub enum Leave {
+    Disconnect,
+    Connect(Box<Join>),
+    /// Ends the game too, telling the server why.
+    Quit(String),
+}
+
+/// By what they do; keys and passwords aren't compared.
+impl PartialEq for Leave {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Disconnect, Self::Disconnect) => true,
+            (Self::Connect(a), Self::Connect(b)) => a.name == b.name && a.server == b.server,
+            (Self::Quit(a), Self::Quit(b)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 /// SixM: what the net thread does about a lost session (`revived_net::rejoin`).
@@ -74,6 +115,9 @@ pub struct Rejoining {
     /// It has been up since the panel came, so a key held from before doesn't count.
     key_was_up: bool,
 }
+
+/// SixM v0.4: how scripts see a session the player ended.
+pub(super) const LEFT: revived_net::CloseReason = revived_net::CloseReason::Ended { reason: revived_net::proto::bye::LEAVING };
 
 /// SixM: how long the stop key must be held, so a stray press doesn't end it.
 pub const STOP_HOLD_US: u64 = 1_000_000;
@@ -122,6 +166,8 @@ pub enum ToNet {
     Raw(Event),
     /// SixM: the player doesn't want to go back to the server.
     StopRejoin,
+    /// SixM v0.4: the player leaves, from the console.
+    Leave(Leave),
 }
 
 /// B99: how often the host reports its ambient entities, and the most per report.
@@ -267,6 +313,12 @@ pub struct Session {
     /// Shown in the status file and handed to the game side (`sixm::map_rules::MAP`), which applies it.
     pub map: revived_net::proto::map::MapView,
     map_noted: bool,
+    /// SixM v0.4: the player's console, and the figures it turns on (`resmon`, `netgraph`...).
+    pub console: crate::sixm::console::Console,
+    /// Its key was down at the last tick.
+    console_key: bool,
+    meter: crate::sixm::perf::Meter,
+    pub figures: Option<crate::overlay::figures::Figures>,
 }
 
 impl Default for Session {
@@ -318,11 +370,16 @@ impl Session {
             scripts: None,
             map: Default::default(),
             map_noted: false,
+            console: Default::default(),
+            console_key: false,
+            meter: Default::default(),
+            figures: None,
         }
     }
 
     /// Takes in one message from the net thread. Returns a line for the log, if it's worth one.
     pub fn on_net(&mut self, m: FromNet) -> Option<String> {
+        self.tell_console(&m);
         // SixM v0.4: client scripts see the session as the link does.
         if let Some(s) = &mut self.scripts {
             let ev = match &m {
@@ -331,10 +388,14 @@ impl Session {
                 FromNet::Entities { server_time_us, writes } => Some(revived_net::LinkEvent::Entities { server_time_us: *server_time_us, writes: writes.clone() }),
                 FromNet::Closed(Some(why)) => Some(revived_net::LinkEvent::Closed(*why)),
                 FromNet::Closed(None) => Some(revived_net::LinkEvent::Closed(revived_net::CloseReason::Silent)),
+                FromNet::Left { .. } => Some(revived_net::LinkEvent::Closed(LEFT)),
                 _ => None,
             };
             if let Some(ev) = ev {
                 s.on_link_event(&ev);
+            }
+            if matches!(m, FromNet::Left { .. }) {
+                s.forget_server();
             }
         }
         match m {
@@ -661,24 +722,16 @@ impl Session {
             }
             FromNet::Closed(why) => {
                 let why = why.map_or_else(|| "no network socket".to_string(), |w| w.to_string());
-                self.phase = Phase::Closed;
-                self.connecting = None;
-                self.refused = None;
-                self.closed = Some(why.clone());
-                self.body_scope.clear(); // SixM
-                // SixM v0.2 (protocol 12): the server's map state goes with its session.
-                self.map = Default::default();
-                map_rules::map(|m| m.clear());
-                crate::game::LOCAL_ID.store(0, std::sync::atomic::Ordering::Relaxed);
-                crate::game::reset_wanted(); // SixM v0.2 (protocol 17)
-                self.set_ambient_host(0);
+                self.over(why)
+            }
+            FromNet::Left { next } => {
+                self.rejoin = None;
+                let line = self.over("you disconnected".into());
+                let Some(next) = next else { return line };
+                self.phase = Phase::Connecting;
+                self.closed = None;
                 self.join_alerts.clear();
-                // SixM: the in-game alert names why the session ended (shutdown, kick, lost server).
-                self.join_alerts.push(format!("Disconnected  |  {why}"));
-                self.buffers.clear();
-                self.views.clear();
-                forget_server();
-                Some(format!("session closed: {why}"))
+                Some(format!("left; joining {next}"))
             }
             FromNet::Rejoin(RejoinNews::Waiting { attempt, at_us }) => {
                 self.phase = Phase::Rejoining;
@@ -709,6 +762,72 @@ impl Session {
         }
     }
 
+    /// The session is over: everything about its players and its world goes.
+    fn over(&mut self, why: String) -> Option<String> {
+        self.phase = Phase::Closed;
+        self.connecting = None;
+        self.refused = None;
+        self.closed = Some(why.clone());
+        self.body_scope.clear(); // SixM
+        // SixM v0.2 (protocol 12): the server's map state goes with its session.
+        self.map = Default::default();
+        map_rules::map(|m| m.clear());
+        crate::game::LOCAL_ID.store(0, std::sync::atomic::Ordering::Relaxed);
+        crate::game::reset_wanted(); // SixM v0.2 (protocol 17)
+        self.set_ambient_host(0);
+        self.join_alerts.clear();
+        // SixM: the in-game alert names why the session ended (shutdown, kick, lost server).
+        self.join_alerts.push(format!("Disconnected  |  {why}"));
+        self.buffers.clear();
+        self.views.clear();
+        forget_server();
+        Some(format!("session closed: {why}"))
+    }
+
+    /// SixM v0.4: what the player's console says about the session, and the server's own words.
+    fn tell_console(&self, m: &FromNet) {
+        use crate::sixm::console::Kind;
+        let now_us = self.last_tick_us.unwrap_or(0);
+        let from = |kind, text: &str| self.console.screen.print_from([(kind, text)], now_us);
+        match m {
+            FromNet::Event(Event::Chat { id: 0, text }) => from(Kind::Server, text),
+            FromNet::Joined { player_id, players } => self.console.screen.print(Kind::Text, &format!("Joined as player {player_id}, with {} others", players.len())),
+            FromNet::Refused { text, .. } if self.phase == Phase::Connecting => from(Kind::Error, &format!("Not joined: {text}")),
+            FromNet::Closed(why) => from(Kind::Error, &format!("Disconnected: {}", why.map_or_else(|| "no network socket".to_string(), |w| w.to_string()))),
+            FromNet::Rejoin(RejoinNews::Waiting { attempt: 1, .. }) => from(Kind::Text, "Rejoining when the server is back"),
+            FromNet::Rejoin(RejoinNews::Over(why)) => from(Kind::Error, &format!("Not rejoining: {why}")),
+            FromNet::Left { next: None } => from(Kind::Text, "Disconnected"),
+            _ => {}
+        }
+    }
+
+    /// SixM v0.4: runs what the player typed into the console or bound to keys, in the world or not.
+    fn console_step(&mut self, now_us: u64, out: &mut Vec<ToNet>) {
+        let key = crate::sixm::input::console_down();
+        if key && !std::mem::replace(&mut self.console_key, key) {
+            if let Err(why) = crate::overlay::console::show(self.console.screen.clone()) {
+                self.console.screen.print(crate::sixm::console::Kind::Error, &format!("The console didn't open: {why}"));
+            }
+        }
+        self.console_key = key;
+        let asked = self.console.step(crate::sixm::console::Env {
+            scripts: self.scripts.as_mut(),
+            joined: self.phase == Phase::Joined,
+            busy: matches!(self.phase, Phase::Joined | Phase::Connecting | Phase::Rejoining),
+            now_us,
+        });
+        for m in asked {
+            // Scripts hear of the end first, so what they keep on this PC is written before the game goes.
+            if let (ToNet::Leave(Leave::Quit(_)), Some(s)) = (&m, &mut self.scripts) {
+                s.on_link_event(&revived_net::LinkEvent::Closed(LEFT));
+            }
+            out.push(m);
+        }
+        if let Some(f) = self.meter.poll(now_us, || self.scripts.as_mut().map(|s| s.usage()).unwrap_or_default()) {
+            self.figures = f;
+        }
+    }
+
     /// Whole seconds until the next try, as of the last tick.
     fn rejoin_in_s(&self) -> Option<u64> {
         let at = self.rejoin.as_ref()?.at_us?;
@@ -729,6 +848,11 @@ impl Session {
         };
         let held = r.held_since.map_or(0, |t| self.last_tick_us.unwrap_or(t).saturating_sub(t));
         Some(crate::overlay::rejoin::Panel { title, line, held: (held as f32 / STOP_HOLD_US as f32).min(1.0) })
+    }
+
+    /// SixM v0.6: the moderator's warning the player has to confirm.
+    pub fn warning_panel(&self) -> Option<crate::overlay::warning::Panel> {
+        self.scripts.as_ref()?.warning()
     }
 
     fn stop_step(&mut self, down: bool, now_us: u64) -> Option<ToNet> {
@@ -886,8 +1010,9 @@ impl Session {
         self.last_tick_us = Some(now_us);
         // SixM: the player may stop being taken back.
         if self.rejoin.is_some() {
-            out.extend(self.stop_step(crate::sixm::input::stop_rejoin_down(), now_us));
+            out.extend(self.stop_step(crate::sixm::input::panel_key_down(), now_us));
         }
+        self.console_step(now_us, &mut out); // SixM v0.4
         // Players who left (or a closed session): hand their peds back.
         let gone: Vec<u8> = self.puppets.keys().filter(|id| !self.buffers.contains_key(id)).copied().collect();
         for id in gone {
@@ -906,6 +1031,10 @@ impl Session {
         // SixM v0.4: client scripts run every tick, in the world or not (out of it, PlayerPedId() is 0).
         let mut from_scripts = Vec::new();
         if let Some(s) = &mut self.scripts {
+            // SixM v0.6: a moderator's warning is confirmed by holding a key, in the world or not.
+            if s.warning().is_some() {
+                s.hold_warning(crate::sixm::input::panel_key_down(), now_us);
+            }
             let in_world = self.in_world.then_some(local).flatten();
             // The camera is last tick's (read below); scripts project world points with it.
             let camera = if self.in_world { self.camera } else { None };

@@ -492,7 +492,7 @@ impl Builder {
             "escrow_ignore" => self.custom(d),
             "node_version" | "clr_disable_task_scheduler" | "resource_manifest_version" => {
                 self.diags.push(Diagnostic::warning(format!("`{}` has no effect in SixM: {}", d.name, match key {
-                    "node_version" => "scripts run in SixM's own JavaScript engine, which has no Node.js modules",
+                    "node_version" => "scripts run in SixM's own JavaScript engine, with its own versions of Node.js's modules",
                     "resource_manifest_version" => "fx_version decides",
                     _ => "C# code after an await always goes on in the resource's own thread",
                 })).at_line(d.line));

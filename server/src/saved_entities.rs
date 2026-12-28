@@ -6,18 +6,17 @@
 //! one no resource can have. Each entity is one record of that log, so what a crash or a full disk cuts short is that
 //! entity's newest save, and the one before it still counts.
 //!
-//! The main loop only encodes what changed: a few entities at a time, all of them within [`SAVE_EVERY_US`]. A thread of
-//! its own writes, so a slow disk never holds up the server. What couldn't be written is tried again.
+//! The main loop only encodes what changed: a few entities at a time, all of them within [`SAVE_EVERY_US`]. [`Writer`]'s
+//! thread writes, so a slow disk never holds up the server. What couldn't be written is tried again.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::path::Path;
 
 use revived_net::proto::{net_kind, veh_class, BagId, NetId, Value};
 use sixm_lua::kvp::KvpStore;
 use sixm_lua::{KvpLimits, KvpValue, MAX_SAVED};
 
+use crate::kvp_writer::Writer;
 use crate::statebag::Entry;
 use crate::Server;
 
@@ -32,8 +31,6 @@ const ROUND_US: u64 = SAVE_EVERY_US / 2;
 const PART_US: u64 = 250_000;
 /// Most bytes stored for one resource's entities.
 pub const MAX_RESOURCE_BYTES: usize = 4 * 1024 * 1024;
-/// How long after a failed write the next try is.
-const RETRY: Duration = Duration::from_secs(10);
 const LIMITS: KvpLimits =
     KvpLimits { key: 1024, value: 256 * 1024, total: 16 * 1024 * 1024, entries: 2 * MAX_SAVED, finds: 0, folder: None, wait_for_disk: true };
 /// Of a stored entity; another one is left alone.
@@ -188,7 +185,7 @@ impl SavedEntities {
         if !me.foreign.is_empty() {
             log.push(format!("saved entities: {} can't be read by this version of the server; they stay in the file", me.foreign.len()));
         }
-        me.writer = Some(Writer::start(dir.to_owned(), store));
+        me.writer = Some(Writer::start(dir, STORE, LIMITS, "saved entities", store));
         (me, log)
     }
 
@@ -329,7 +326,7 @@ impl SavedEntities {
     pub(crate) fn take_log(&mut self) -> Vec<String> {
         let mut out = std::mem::take(&mut self.log);
         if let Some(w) = &self.writer {
-            out.append(&mut w.lock().log);
+            out.append(&mut w.take_log());
         }
         out
     }
@@ -354,17 +351,14 @@ impl SavedEntities {
 
     fn put_key(&self, key: Vec<u8>, bytes: Option<Vec<u8>>) {
         if let Some(w) = &self.writer {
-            w.lock().waiting.insert(key, bytes);
-            w.shared.1.notify_all();
+            w.put(key, bytes);
         }
     }
 
     /// Waits until everything noted so far is on the disk (or a write failed).
     pub fn wait_written(&self) {
-        let Some(w) = &self.writer else { return };
-        let mut s = w.lock();
-        while !s.failing && (s.busy || !s.waiting.is_empty()) {
-            s = w.shared.1.wait(s).unwrap_or_else(PoisonError::into_inner);
+        if let Some(w) = &self.writer {
+            w.wait_written();
         }
     }
 
@@ -381,111 +375,8 @@ impl SavedEntities {
     /// Stops without writing what is left, as a crash does.
     pub fn abandon(mut self) {
         if let Some(w) = &mut self.writer {
-            w.lock().waiting.clear();
-            w.stop();
+            w.abandon();
         }
-    }
-}
-
-#[derive(Default)]
-struct Shared {
-    /// The newest bytes of each entity not on the disk yet (`None`: remove it).
-    waiting: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
-    /// The thread is writing some it took out.
-    busy: bool,
-    failing: bool,
-    stop: bool,
-    log: Vec<String>,
-}
-
-/// The thread that writes the file.
-struct Writer {
-    shared: Arc<(Mutex<Shared>, Condvar)>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Writer {
-    fn start(dir: PathBuf, store: KvpStore) -> Self {
-        let shared: Arc<(Mutex<Shared>, Condvar)> = Arc::default();
-        let its = shared.clone();
-        let thread = std::thread::spawn(move || write(&dir, store, &its));
-        Self { shared, thread: Some(thread) }
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Shared> {
-        self.shared.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn stop(&mut self) {
-        self.lock().stop = true;
-        self.shared.1.notify_all();
-        if self.thread.take().is_some_and(|t| t.join().is_err()) {
-            self.lock().log.push("saved entities: WARNING: the thread that writes them failed; the newest changes are lost".into());
-        }
-    }
-}
-
-impl Drop for Writer {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-fn write(dir: &Path, store: KvpStore, shared: &(Mutex<Shared>, Condvar)) {
-    let lock = || shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut store = Some(store);
-    loop {
-        let mut s = lock();
-        while s.waiting.is_empty() && !s.stop {
-            s = shared.1.wait(s).unwrap_or_else(PoisonError::into_inner);
-        }
-        if s.waiting.is_empty() {
-            return;
-        }
-        let batch = std::mem::take(&mut s.waiting);
-        s.busy = true;
-        drop(s);
-        // A store that failed may hold what the disk doesn't: it is read again.
-        let done = store.take().map_or_else(|| KvpStore::open_salvaged(dir, STORE, LIMITS).map_err(|e| e.to_string()).map(|(s, damage)| {
-                    lock().log.extend(damage.map(|d| format!("saved entities: {d}")));
-                    s
-                }), Ok).and_then(|mut st| {
-            // Removals first: they make room.
-            for remove in [true, false] {
-                for (key, bytes) in batch.iter().filter(|(_, b)| b.is_none() == remove) {
-                    st.write(key, bytes.clone().map(KvpValue::Str), false)?;
-                }
-            }
-            st.flush()?;
-            Ok(st)
-        });
-        let mut s = lock();
-        s.busy = false;
-        match done {
-            Ok(st) => {
-                store = Some(st);
-                if std::mem::take(&mut s.failing) {
-                    s.log.push("saved entities: they can be written again".into());
-                }
-            }
-            Err(e) => {
-                let stop = s.stop;
-                if !std::mem::replace(&mut s.failing, true) || stop {
-                    let then = if stop { "the newest changes are lost" } else { "trying again" };
-                    s.log.push(format!("saved entities: WARNING: {e}; {then}"));
-                }
-                if stop {
-                    return;
-                }
-                for (key, bytes) in batch {
-                    s.waiting.entry(key).or_insert(bytes); // what came meanwhile is newer
-                }
-                shared.1.notify_all();
-                let _ = shared.1.wait_timeout_while(s, RETRY, |s| !s.stop);
-                continue;
-            }
-        }
-        shared.1.notify_all();
     }
 }
 

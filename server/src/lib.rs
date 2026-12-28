@@ -46,6 +46,8 @@ mod scope; // SixM: per-recipient replication
 mod snapshot;
 pub mod routing; // SixM: isolated worlds on one endpoint
 pub mod scripting; // SixM v0.4: the Lua runtime's link to the server
+mod kvp_writer; // SixM: the thread that writes saved entities and player records
+pub mod records; // SixM: what the server remembers of its players
 pub mod saved_entities; // SixM: entities scripts keep across restarts
 pub mod script_world; // SixM v0.4: scripts' entities, players and routing buckets
 pub mod statebag; // SixM v0.2: state bags (protocol 2)
@@ -159,6 +161,8 @@ struct Player {
     entities: Option<entity_scope::EntityScope>,
     /// SixM: console and script commands it may still send.
     command_budget: combat::Bucket,
+    /// SixM v0.4 (protocol 36): why it leaves, said just before its Bye.
+    quit_reason: Option<String>,
     /// SixM: the players in its scope, as scripts were told (player_scope.rs).
     around: player_scope::IdSet,
     /// SixM v0.2: the slot its entity refresh goes on after, and rounds so far.
@@ -970,7 +974,9 @@ impl Server {
                 out.push((pong, from));
             }
             Message::Bye { .. } => {
-                if self.remove(id, "bye", now_us) {
+                // SixM v0.4 (protocol 36): in the player's own words, if they gave any.
+                let why = self.players.get(&id).and_then(|p| p.quit_reason.clone()).map_or_else(|| "bye".to_string(), |r| format!("quit: {r}"));
+                if self.remove(id, &why, now_us) {
                     self.departures.0 = self.departures.0.saturating_add(1);
                 }
                 return out;
@@ -1017,12 +1023,7 @@ impl Server {
                             continue;
                         }
                         if let Some(r) = self.pvp.command(&name, &text, now_us) {
-                            if let Some(p) = self.players.get_mut(&id) {
-                                p.conn.send_event(Event::Chat { id: 0, text: r.to_sender });
-                            }
-                            if let Some(o) = r.to_others {
-                                self.broadcast(Event::Chat { id: 0, text: o }, Some(id));
-                            }
+                            self.pvp_answer(id, r);
                             continue;
                         }
                     }
@@ -1723,7 +1724,7 @@ impl Server {
         let sixm = sixm_identifier(&self.scope, &key);
         let license = sixm.replacen("sixm:", "license:", 1);
         let identifiers = vec![sixm, format!("ip:{}", from.ip()), license];
-        let verdict = self.access.lock().map(|mut a| a.check(&identifiers).map_err(|t| (RefuseReason::Identity, t)).and_then(|()| a.hosts.check(game_host).map_err(|t| (RefuseReason::WrongBuild, t)))).unwrap_or_else(|_| Err((RefuseReason::Identity, "the server's ban list is unavailable".into())));
+        let verdict = self.access.lock().map(|mut a| a.check_join(&identifiers, &name).map_err(|t| (RefuseReason::Identity, t)).and_then(|()| a.hosts.check(game_host).map_err(|t| (RefuseReason::WrongBuild, t)))).unwrap_or_else(|_| Err((RefuseReason::Identity, "the server's ban list is unavailable".into())));
         if let Err((reason, text)) = verdict {
             if let Some(&id) = self.by_addr.get(&from) {
                 self.remove(id, "refused at rejoin", now_us);
@@ -1899,7 +1900,7 @@ impl Server {
         backlog.extend(self.pickup_backlog()); // SixM v0.2 (protocol 26)
         self.broadcast(Event::Join { id, name: name.clone() }, None);
         self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), movement: Default::default(), ambient_budget: Default::default(), entities: self.cfg.scoped_sync.then(Default::default), around: Default::default(), refresh: (0, 0), // SixM: fresh scope
-            id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, settling: Settling::Sending(backlog.len()), backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, game_host: game_host.clone(), pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), state_write_bytes: combat::Bucket::new(statebag::WRITE_BYTE_BURST), command_budget: combat::Bucket::new(limiters::COMMAND_BURST), script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), latent_turn: false, bulk_broken: 0,
+            id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, settling: Settling::Sending(backlog.len()), backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, game_host: game_host.clone(), pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), state_write_bytes: combat::Bucket::new(statebag::WRITE_BYTE_BURST), command_budget: combat::Bucket::new(limiters::COMMAND_BURST), quit_reason: None, script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), latent_turn: false, bulk_broken: 0,
             key, auth_nonce, identifiers: identifiers.clone(), placed: false, chat_muted: false,
             fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), stance: Default::default(), sounds: combat::Bucket::new(sound::SOUND_BURST), carried: Vec::new(), confiscated: Vec::new(), back: Vec::new(), loadout_reported: false, backs: combat::Bucket::new(carry::BACK_BURST), flying: None, controls: None, took_off_us: None, orders: Default::default(), dress: Default::default() });
         self.by_addr.insert(from, id);
@@ -2106,6 +2107,16 @@ impl Server {
                     p.conn.send_event(Event::PvpState { id, flags: st.0, team: st.1 });
                 }
             }
+        }
+    }
+
+    /// What a PvP command of player `id` says to them and to the others.
+    fn pvp_answer(&mut self, id: u8, r: pvp::Reply) {
+        if let Some(p) = self.players.get_mut(&id) {
+            p.conn.send_event(Event::Chat { id: 0, text: r.to_sender });
+        }
+        if let Some(o) = r.to_others {
+            self.broadcast(Event::Chat { id: 0, text: o }, Some(id));
         }
     }
 

@@ -26,7 +26,11 @@ request again with `IsPlayerAceAllowed(player, 'adminmenu.<action>')` against th
 | `adminmenu.spectate` | Watch a player | yes | yes |
 | `adminmenu.goto` | Go to a player (into their routing bucket) | yes | yes |
 | `adminmenu.freeze` | Freeze or unfreeze a player | yes | yes |
-| `adminmenu.warn` | Warn a player (they must acknowledge it; counted per identity) | yes | yes |
+| `adminmenu.records` | Search [player records](player-records.md), also of players who are away, and open one | yes | yes |
+| `adminmenu.note` | Add a note to a record | yes | yes |
+| `adminmenu.undo` | Take back a note, warning, kick or ban (a ban also needs `adminmenu.ban`) | yes | yes |
+| `adminmenu.allowlist` | Accept or refuse [who asks for the allowlist](player-records.md#allowlist-requests) | yes | yes |
+| `adminmenu.warn` | Warn a player ([they must confirm it](player-records.md#warnings), at their next visit if they are away) | yes | yes |
 | `adminmenu.kick` | Kick a player with a reason | yes | yes |
 | `adminmenu.ban` | Ban a player (30 m to permanent) on the server's [ban list](admin.md) | yes | yes |
 | `adminmenu.screenshot` | Take a screenshot of a player's screen (they see a notice; it appears on the dashboard, [screenshots.md](screenshots.md)) | yes | yes |
@@ -39,8 +43,8 @@ request again with `IsPlayerAceAllowed(player, 'adminmenu.<action>')` against th
 | `adminmenu.time` | Set everyone's time of day (or back to normal) | | yes |
 
 The roles grant these by default (`nodes.moderator`, `nodes.admin`; the host has everything). The moderator's
-set mirrors the [dashboard](dashboard.md)'s moderator ceiling: look, warn, kick, ban and take screenshots, nothing that changes the
-world or heals. Players have none. Change it with ACE lines as usual; deny wins:
+set mirrors the [dashboard](dashboard.md)'s moderator ceiling: look, use the records, warn, kick, ban and take screenshots, nothing
+that changes the world or heals. Players have none. Change it with ACE lines as usual; deny wins:
 
 ```
 add_ace group.moderator adminmenu.ban deny          # moderators may not ban from the menu
@@ -50,6 +54,10 @@ add_principal identifier.sixm:0123456789abcdef0123456789abcdef01234567 group.adm
 
 Grant roles to `sixm:` identifiers, not names (see [permissions.md](permissions.md#identity)). An admin whose
 right is taken away while flying loses noclip within 4 seconds.
+
+The menu itself needs `command.ban`, `command.unban`, `command.clientkick`, `command.player.find`, `show`, `note`, `warn` and `undo`,
+`command.allowlist.requests` and `command.screenshot`, which `resource.adminmenu` has by default. Take one away with
+`remove_ace resource.adminmenu command.ban allow`, and the menu says that the server doesn't let it.
 
 ## Audit
 
@@ -76,10 +84,11 @@ holds players' health, so they never look like a cheat. `anticheat.bypass` is se
 ## What players see
 
 - **Frozen**: their character is held in place until unfrozen (state bag `adminFrozen`).
-- **Warned**: a warning over the game with the moderator's name and reason that needs "I understand", plus a chat
-  line. Warnings are counted per `sixm:` identity in the resource's KVP (`warns:<identifier>`), shown in the list.
-- **Kicked or banned**: the server's usual removal and refusal messages ([admin.md](admin.md)); the reason names
-  who did it.
+- **Warned**: SixM's own [warning window](player-records.md#warnings) with the moderator's name and reason, until the player holds
+  the key that confirms it. The list shows how many warnings each player has on record. Counts from before player records
+  (`warns:<identifier>` in the resource's KVP) aren't carried over.
+- **Kicked or banned**: the server's usual removal and refusal messages with the reason ([admin.md](admin.md)). Who did it is on
+  the player's record and in the logs.
 - **Announcements**: a banner at the top of the screen for 10 seconds and a chat line.
 - **Weather and time**: held on every client until an admin sets them back to normal (`GlobalState.adminWeather`,
   `GlobalState.adminTime`).
@@ -123,12 +132,13 @@ JavaScript scripts get them too (typings in `crates/sixm-js/types`).
   can't open the menu or act, a moderator is refused heal, bring, noclip, weather, time and announcements and may
   freeze, warn and kick; every request is one audit record; an admin heals, revives the dead, bans (on the ban list,
   player removed), sets weather and time and announces; a teleport and 20 s of noclip through the menu find
-  nothing, the same moves without it are found.
+  nothing, the same moves without it are found. A moderator finds a player who left, adds a note, warns, bans, and answers an
+  allowlist request; one without `adminmenu.ban` can't lift the ban, and a player sees no records.
 - [Mock-game tests](../../crates/sixm-lua-client/tests/adminmenu.rs) for the client script: noclip holds and flies
-  with its keys, teleports, freeze from the state bag, heal, weather and time, announcements and warnings,
+  with its keys, teleports, freeze from the state bag, heal, weather and time, announcements,
   spectating and its fallback, and everything let go when the resource stops.
 - `cargo test -p sixm-lua --test runtime ace_checks` for `IsPlayerAceAllowed` and `SixM.AuditLog`.
 
 **Not verified in game yet.** To check on a VODKA PC: F2 opens the menu and Esc closes it; the player list
-updates; go to and bring land on the ground; freeze holds a player; noclip flies and stops cleanly; the warning
-needs its button; weather and time change and return.
+updates; go to and bring land on the ground; freeze holds a player; noclip flies and stops cleanly; the Records
+page searches and opens a player; weather and time change and return.

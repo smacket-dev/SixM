@@ -83,9 +83,23 @@ RegisterNUICallback('action', function(data, cb)
     cb({})
 end)
 
-RegisterNUICallback('ackWarning', function(_, cb)
-    if not open then SetNuiFocus(false, false) end
+-- The Records page: a search, and one player's record.
+RegisterNUICallback('find', function(data, cb)
+    TriggerServerEvent('adminmenu:find', type(data) == 'table' and tostring(data.query or '') or '')
     cb({})
+end)
+
+RegisterNUICallback('show', function(data, cb)
+    if type(data) == 'table' and data.player then TriggerServerEvent('adminmenu:show', data.player) end
+    cb({})
+end)
+
+RegisterNetEvent('adminmenu:records', function(found)
+    if open then SendNUIMessage({ type = 'records', query = found.query, players = found.players, requests = found.requests }) end
+end)
+
+RegisterNetEvent('adminmenu:record', function(record)
+    if open then SendNUIMessage({ type = 'record', record = record }) end
 end)
 
 -- What the server tells this game to do.
@@ -120,12 +134,6 @@ end)
 
 RegisterNetEvent('adminmenu:notice', function(text)
     notify(text)
-end)
-
-RegisterNetEvent('adminmenu:warned', function(by, reason)
-    SendNUIMessage({ type = 'warning', by = by, reason = reason })
-    SetNuiFocus(true, true)
-    SixM.ChatLine(('Warning from %s: %s'):format(by, reason))
 end)
 
 RegisterNetEvent('adminmenu:announce', function(by, text)
