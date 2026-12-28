@@ -1146,6 +1146,27 @@ impl Foreign for JsRuntime {
                 deferrals.set("done", done).map_err(|e| r.describe(ctx, e))?;
                 let apply = act.clone();
                 let me = r.clone();
+                let present = Function::new(ctx.clone(), move |card: Value, cb: Opt<Value>| {
+                    let ctx = card.ctx().clone();
+                    let bad = |e: String| err_js(&ctx, format!("deferrals.presentCard: {e}"));
+                    // As JSON.stringify writes it, so empty arrays stay arrays.
+                    let card = match card.as_string() {
+                        Some(s) => s.to_string()?,
+                        None => match ctx.json_stringify(card.clone())? {
+                            Some(s) => s.to_string()?,
+                            None => return Err(bad("it needs an Adaptive Card".into())),
+                        },
+                    };
+                    let cb = match cb.0.map(|cb| me.copy_out(&cb, true)).transpose().map_err(bad)? {
+                        None | Some(ScriptValue::Nil) => None,
+                        Some(ScriptValue::Func(f)) => Some(f),
+                        Some(_) => return Err(bad("the callback isn't a function".into())),
+                    };
+                    apply(&ctx, ConnectingAction::PresentCard { card: ScriptValue::str(&card), cb })
+                }).map_err(|e| r.describe(ctx, e))?;
+                deferrals.set("presentCard", present).map_err(|e| r.describe(ctx, e))?;
+                let apply = act.clone();
+                let me = r.clone();
                 let handover = Function::new(ctx.clone(), move |ctx: Ctx, data: Value| {
                     let copied = me.copy_out(&data, false).map_err(|e| err_js(&ctx, format!("deferrals.handover: {e}")))?;
                     let ScriptValue::Table(pairs) = copied else {

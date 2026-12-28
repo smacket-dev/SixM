@@ -36,7 +36,7 @@ pub use cache::{ActiveSet, Cache, EvictReport, Fetch, HttpFetch, Progress, SyncE
 pub use manifest::{AssetFile, AssetKind, AssetManifest, ManifestError};
 pub use mirrors::Mirrors;
 pub use proxies::IpRanges;
-pub use serve::{serve, AssetServer, ServeConfig, ServeStats};
+pub use serve::{serve, Access, AssetServer, ServeConfig, ServeStats};
 pub use ui::{PageSource, UiEntry, UiIndex};
 pub use upload::{post, Received, Ticket, Uploads, UPLOAD_PREFIX};
 pub use url::Url;

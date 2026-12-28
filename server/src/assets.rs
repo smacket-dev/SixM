@@ -73,6 +73,20 @@ impl Assets {
         self.server.addr
     }
 
+    /// SixM: download mirrors and trusted proxies (`crate::proxies`).
+    pub fn set_mirrors(&self, rules: Vec<sixm_assets::mirrors::Rule>) {
+        self.server.set_mirrors(rules);
+    }
+
+    pub fn set_access(&self, access: sixm_assets::Access) {
+        self.server.set_access(access);
+    }
+
+    /// See [`AssetServer::take_proxy_trouble`].
+    pub fn take_proxy_trouble(&self) -> Option<String> {
+        self.server.take_proxy_trouble()
+    }
+
     /// SixM v0.6: players' upload tickets and bodies (`crate::captures`).
     pub fn uploads(&self) -> std::sync::Arc<sixm_assets::Uploads> {
         self.server.uploads.clone()

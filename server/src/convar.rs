@@ -117,6 +117,8 @@ const STARTUP_ONLY: &[(&str, Check)] = &[("sv_maxclients", |v| match v.parse::<u
 
 /// Convars whose value is checked whenever they are set.
 const CHECKED: &[(&str, Check)] = &[
+    (crate::proxies::RANGES, crate::proxies::check_ranges),
+    (crate::proxies::PROXY_ONLY, crate::proxies::check_proxy_only),
     (crate::hosts::CONVAR, |v| crate::hosts::Allowed::parse(v).map(drop)),
     (crate::rcon::PASSWORD, crate::rcon::check_password),
     (crate::rcon::ALLOWED, |v| crate::rcon::Allowed::parse(v).map(drop)),

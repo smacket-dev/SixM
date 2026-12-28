@@ -38,6 +38,7 @@ pub mod info_pages; // SixM: /info.json, /players.json and /dynamic.json
 pub mod limiters; // SixM: rateLimiter_* and the other limits convars set
 pub mod pvp;
 pub mod record;
+pub mod proxies;
 pub mod rcon; // SixM: the remote console, off by default
 pub mod restart; // SixM v0.6: scheduled restarts with warnings
 mod player_scope; // SixM: playerEnteredScope and playerLeftScope
@@ -373,7 +374,7 @@ pub enum LogLine {
     ConnectEnded { temp: u32, why: String },
     /// SixM (protocol 38): join `temp`'s player answered the card a script showed. For scripts, not for the server's log:
     /// it may hold a password or a code.
-    CardAnswer { temp: u32, data: String },
+    CardAnswer { temp: u32, card: u32, data: String },
     /// Something the server's owner may want to know about join `temp`, which goes on.
     ConnectNote { temp: u32, text: String },
     /// SixM v0.5 (protocol 19): the mods a joining player's game reported, each with the policy's verdict.

@@ -13,6 +13,8 @@ interface SixMConnectingDeferrals {
     defer(): void;
     update(text: string): void;
     done(reason?: string): void;
+    /** Shows an Adaptive Card (an object or its JSON). `callback` gets each answer, and the JSON it came as. */
+    presentCard(card: object | string, callback?: (data: Record<string, any>, rawData: string) => void): void;
     handover(data: Record<string, SixMValue> | SixMValue[]): void;
 }
 type SixMConnectingHandler = (name: string, setKickReason: (reason: string) => void, deferrals: SixMConnectingDeferrals) => void;

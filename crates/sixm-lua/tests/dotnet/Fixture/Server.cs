@@ -91,6 +91,21 @@ namespace Fixture
             deferrals.defer();
             await Delay(50);
             deferrals.update("checking " + name);
+            if (name.StartsWith("Card"))
+            {
+                var card = new { type = "AdaptiveCard", body = new object[] { new { type = "Input.Text", id = "code", label = "Code" } } };
+                var asked = 0;
+                Action<dynamic, string> answered = null;
+                answered = (data, raw) =>
+                {
+                    Debug.WriteLine($"card {data.code} {raw}");
+                    if (data.code == "boom") throw new Exception("card broke");
+                    if (data.code != "42" && ++asked < 3) deferrals.presentCard("{\"type\":\"AdaptiveCard\",\"title\":\"Again\"}", answered);
+                    else deferrals.done();
+                };
+                deferrals.presentCard(card, answered);
+                return;
+            }
             if (name == "Bad") { deferrals.done("not on the list"); return; }
             deferrals.handover(new { rank = "gold" });
             deferrals.done();

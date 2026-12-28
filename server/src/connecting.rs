@@ -376,7 +376,7 @@ impl Server {
                 let temp = p.temp;
                 match whole.map(String::from_utf8) {
                     None => {}
-                    Some(Ok(data)) if afford(&mut p.card.answered, 1.0, ANSWER_RATE, ANSWER_BURST, now_us) => self.log.push(LogLine::CardAnswer { temp, data }),
+                    Some(Ok(data)) if afford(&mut p.card.answered, 1.0, ANSWER_RATE, ANSWER_BURST, now_us) => self.log.push(LogLine::CardAnswer { temp, card, data }),
                     Some(_) => self.log.push(LogLine::ConnectNote { temp, text: "an answer to a card was ignored: it isn't text, or there were too many".into() }),
                 }
             }

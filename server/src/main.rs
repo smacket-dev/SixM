@@ -482,7 +482,8 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    sock.serve(server_id.clone(), "");
+    sock.serve(server_id.clone(), &cfg.files_address);
+    let files_address = cfg.files_address.clone();
     // SixM v0.6: cfg goes to the server below; the schedule and endpoint settings stay here.
     let (health_port, http_handlers, mut restarts) =
         (cfg.health_port, cfg.http_handlers, revived_server::restart::Restarts::new(cfg.restart_times.clone(), &cfg.restart_warnings));
@@ -714,6 +715,10 @@ fn main() -> ExitCode {
                 // SixM v0.5: players' launchers remember this key, so nobody else can swap add-ons (docs/sixm/addons.md).
                 // Without resources too: the game refuses an unsigned list even when it is empty.
                 log(format!("assets: signed; server key {}", a.sign_with(server_id.clone())));
+                scripting.files_elsewhere = !files_address.is_empty();
+                if scripting.files_elsewhere {
+                    log(format!("assets: players get files from {files_address} (files_address)"));
+                }
                 scripting.assets = Some(a);
             }
             Err(e) => log(format!("assets: can't listen on tcp {at}: {e}; players won't get resources' files or streamed assets")),
@@ -742,6 +747,8 @@ fn main() -> ExitCode {
     let mut next_status = 60_000_000;
     let mut rcon = revived_server::rcon::Rcon::default();
     let (mut next_archive, mut rcon_rev) = (0u64, None);
+    // SixM: mirrors and trusted proxies (docs/sixm/proxies.md).
+    let (mut mirrors_rev, mut trusted, mut next_trouble) = (0u64, None, 0u64);
     let (mut query_window, mut query_seen): ((u64, u32), Vec<SocketAddr>) = ((0, 0), Vec::new());
     let mut drain_quit_armed = false;
     let mut drain_completed = false;
@@ -786,7 +793,31 @@ fn main() -> ExitCode {
             use revived_server::rcon::{Allowed, ALLOWED, PASSWORD};
             rcon_rev = Some(console.convars.revision());
             let allowed = Allowed::parse(console.convars.value(ALLOWED).unwrap_or_default()).unwrap_or_default();
+            let access = revived_server::proxies::access(&console.convars);
+            if trusted.as_ref() != Some(&access) {
+                let ranges = access.proxies.clone();
+                scripting.proxies = ranges.clone();
+                sock.proxies = Some(Box::new(move |proxy, player| revived_server::proxies::may_speak(&ranges, proxy, player)));
+                if let Some(a) = &scripting.assets {
+                    a.set_access(access.clone());
+                }
+                trusted = Some(access);
+            }
             sock.rcon_from = console.convars.value(PASSWORD).filter(|v| !v.is_empty()).map(|_| Box::new(move |ip| allowed.has(ip)) as _);
+        }
+        if let Some(a) = &scripting.assets {
+            if mirrors_rev != console.file_servers.revision() {
+                mirrors_rev = console.file_servers.revision();
+                a.set_mirrors(console.file_servers.rules());
+                console.file_servers.list().into_iter().for_each(|l| log(format!("assets: mirror {l}")));
+            }
+            if now_us() >= next_trouble {
+                next_trouble = now_us() + 1_000_000;
+                if let Some(why) = a.take_proxy_trouble() {
+                    next_trouble += 60_000_000;
+                    log(format!("assets: a request from a proxy in sv_proxyIPRanges was refused: {why} (docs/sixm/proxies.md)"));
+                }
+            }
         }
         for (datagram, from) in std::mem::take(&mut sock.rcon) {
             use revived_server::dashboard::audit::Outcome;

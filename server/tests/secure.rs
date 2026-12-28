@@ -268,7 +268,7 @@ fn passing_a_session_on_gives_nothing_to_read_replay_or_take_over() {
             host.step(now);
             matches!(m.to_server.recv_from(b), Ok((n, _)) if Packet::decode(&b[..n]).is_ok())
         });
-        let (_, theirs) = (0..b.len()).find_map(|n| Packet::decode(&b[..n]).ok()).and_then(|a| offer.accept(&a)).unwrap();
+        let (_, theirs, _) = (0..b.len()).find_map(|n| Packet::decode(&b[..n]).ok()).and_then(|a| offer.accept(&a)).unwrap();
         for msg in [Message::Bye { reason: 0 }, Message::Ping { t0: 1 }] {
             m.to_server.send_to(&theirs.seal(&raw(msg), false).unwrap(), host.addr()).unwrap();
         }
