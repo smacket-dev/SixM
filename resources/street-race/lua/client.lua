@@ -2,7 +2,7 @@
 -- counts for it.
 
 local routes, routeBlips = {}, {}
-local race = nil      -- { checkpoints, laps, passed, blip }
+local race = nil      -- { checkpoints, laps, passed, blip, shown }
 local lobby = false
 local car, held = 0, false     -- the network ID of the driver's car; whether it stands on the grid
 local frozen = 0               -- the vehicle FreezeEntityPosition holds here
@@ -81,9 +81,32 @@ local function target(ahead)
     return race.checkpoints[(n - 1) % #race.checkpoints + 1], n == #race.checkpoints * race.laps
 end
 
-local function pointToNext()
+local function dropNext()
+    if not race then return end
     if race.blip then RemoveBlip(race.blip) race.blip = nil end
+    for _, checkpoint in ipairs(race.shown or {}) do DeleteCheckpoint(checkpoint) end
+    race.shown = nil
+end
+
+local function checkpoint(kind, p, to, height, r, g, b, alpha)
+    local cp = CreateCheckpoint(kind, p.x, p.y, p.z - 1.0, to.x, to.y, to.z - 1.0, p.radius * 2.0, r, g, b, alpha, 0)
+    SetCheckpointCylinderHeight(cp, height, height, p.radius)
+    SetCheckpointIconHeight(cp, 1.5)
+    race.shown[#race.shown + 1] = cp
+end
+
+-- The next checkpoint points at the one after it, which already shows without an arrow. The finish has a flag.
+local function pointToNext()
+    dropNext()
     local at, last = target(1)
+    race.shown = {}
+    if at and last then
+        checkpoint(4, at, at, 4.0, 111, 227, 193, 200)
+    elseif at then
+        local after = target(2)
+        checkpoint(0, at, after, 4.0, 255, 134, 88, 200)
+        checkpoint(47, after, after, 2.0, 189, 193, 209, 60)
+    end
     if at then
         race.blip = blipAt(at, 1, 5, L(last and 'finishBlip' or 'checkpointBlip'))
         SetBlipFlashes(race.blip, true)
@@ -97,7 +120,7 @@ end
 local function over()
     letGo()
     held, car, lobby = false, 0, false
-    if race and race.blip then RemoveBlip(race.blip) end
+    dropNext()
     race = nil
     page = {}
     -- spawnmanager forgets a death only while its auto-spawn is off and the player is up again. On sooner, it would
@@ -141,7 +164,7 @@ RegisterNetEvent('race:lobby', function(l)
 end)
 
 RegisterNetEvent('race:begin', function(r)
-    if race and race.blip then RemoveBlip(race.blip) end
+    dropNext()
     lobby, page = false, {}
     race = { checkpoints = r.checkpoints, laps = r.laps, passed = r.passed }
     autoSpawn(true)
@@ -181,7 +204,7 @@ RegisterNetEvent('race:onFoot', function(on)
 end)
 
 RegisterNetEvent('race:results', function(r)
-    if race and race.blip then RemoveBlip(race.blip) race.blip = nil end
+    dropNext()
     show('results', { label = r.label, rows = r.rows, record = r.record, ms = r.ms })
 end)
 
@@ -215,34 +238,22 @@ RegisterCommand('racereset', function()
     if race then TriggerServerEvent('race:reset') end
 end, false)
 
-local function marker(p, radius, height, alpha, r, g, b)
-    DrawMarker(1, p.x, p.y, p.z - 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, radius * 2.0, radius * 2.0, height,
-        r, g, b, alpha, false, false, 2, false, nil, nil, false)
-end
-
--- Markers, every frame while there is one to draw.
+-- Where a race starts: a marker, every frame while the player is near.
 CreateThread(function()
     local helped = false
     while true do
-        if race then
-            local at, last = target(1)
-            if at then
-                if last then marker(at, at.radius, 4.0, 200, 111, 227, 193) else marker(at, at.radius, 4.0, 200, 255, 134, 88) end
-                local after = target(2)
-                if after then marker(after, after.radius, 2.0, 60, 189, 193, 209) end
-            end
-            Wait(0)
-        else
-            local r, d = nearestRoute()
-            if r then marker(r, 2.0, 1.0, 180, 255, 134, 88) end
-            if r and d < 5.0 then
-                if not helped then help(L('joinHelp', key('racejoin'), r.label), 5000) end
-                helped = true
-            else
-                helped = false
-            end
-            Wait(r and 0 or 500)
+        local r, d = nearestRoute()
+        if r then
+            DrawMarker(1, r.x, r.y, r.z - 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0, 4.0, 1.0,
+                255, 134, 88, 180, false, false, 2, false, nil, nil, false)
         end
+        if r and d < 5.0 then
+            if not helped then help(L('joinHelp', key('racejoin'), r.label), 5000) end
+            helped = true
+        else
+            helped = false
+        end
+        Wait(r and 0 or 500)
     end
 end)
 
