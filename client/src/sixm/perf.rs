@@ -59,11 +59,24 @@ pub enum Source {
     Home = 2,
 }
 
-/// Frames since the last reading, their longest gap in microseconds, and when the last one was (µs since `BEGAN`).
-static SOURCE: AtomicU8 = AtomicU8::new(0);
-static FRAMES: AtomicU32 = AtomicU32::new(0);
-static WORST_US: AtomicU32 = AtomicU32::new(0);
-static LAST_US: AtomicU64 = AtomicU64::new(0);
+/// The frames counted since the last reading.
+struct Counts {
+    /// The [`Source`] that counts, 0 for none yet.
+    source: AtomicU8,
+    frames: AtomicU32,
+    /// The longest gap between two frames in microseconds.
+    worst_us: AtomicU32,
+    /// When the last one was (µs since `BEGAN`).
+    last_us: AtomicU64,
+}
+
+impl Counts {
+    const fn new() -> Counts {
+        Counts { source: AtomicU8::new(0), frames: AtomicU32::new(0), worst_us: AtomicU32::new(0), last_us: AtomicU64::new(0) }
+    }
+}
+
+static COUNTS: Counts = Counts::new();
 
 fn clock_us() -> u64 {
     static BEGAN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -74,26 +87,28 @@ fn clock_us() -> u64 {
 #[inline]
 pub fn frame(from: Source) {
     if on(&[Panel::Fps, Panel::Perf]) {
-        count(from, clock_us());
+        COUNTS.count(from, clock_us());
     }
 }
 
-fn count(from: Source, now_us: u64) {
-    if let Err(first) = SOURCE.compare_exchange(0, from as u8, Relaxed, Relaxed) {
-        if first != from as u8 {
+impl Counts {
+    fn count(&self, from: Source, now_us: u64) {
+        if let Err(first) = self.source.compare_exchange(0, from as u8, Relaxed, Relaxed) {
+            if first != from as u8 {
+                return;
+            }
+        }
+        let last = self.last_us.load(Relaxed);
+        let gap = now_us.saturating_sub(last);
+        // Several workers may call within one frame; no game runs at 2,000 frames a second.
+        if last != 0 && gap < 500 {
             return;
         }
-    }
-    let last = LAST_US.load(Relaxed);
-    let gap = now_us.saturating_sub(last);
-    // Several workers may call within one frame; no game runs at 2,000 frames a second.
-    if last != 0 && gap < 500 {
-        return;
-    }
-    LAST_US.store(now_us, Relaxed);
-    if last != 0 {
-        FRAMES.fetch_add(1, Relaxed);
-        WORST_US.fetch_max(gap.min(u64::from(u32::MAX)) as u32, Relaxed);
+        self.last_us.store(now_us, Relaxed);
+        if last != 0 {
+            self.frames.fetch_add(1, Relaxed);
+            self.worst_us.fetch_max(gap.min(u64::from(u32::MAX)) as u32, Relaxed);
+        }
     }
 }
 
@@ -183,20 +198,24 @@ pub struct Meter {
 impl Meter {
     /// The new panel when one is due. `Some(None)`: nothing is shown any more.
     pub fn poll(&mut self, now_us: u64, usage: impl FnOnce() -> Vec<(String, RuntimeUsage)>) -> Option<Option<Figures>> {
+        self.read(&COUNTS, now_us, usage)
+    }
+
+    fn read(&mut self, counts: &Counts, now_us: u64, usage: impl FnOnce() -> Vec<(String, RuntimeUsage)>) -> Option<Option<Figures>> {
         if ON.load(Relaxed) == 0 {
-            SOURCE.store(0, Relaxed);
-            LAST_US.store(0, Relaxed);
+            counts.source.store(0, Relaxed);
+            counts.last_us.store(0, Relaxed);
             self.frames = None;
             return self.last_us.take().map(|_| None);
         }
         if !on(&[Panel::Fps, Panel::Perf]) {
-            LAST_US.store(0, Relaxed); // nobody counts now: the gap until the next frame counted is no frame's
+            counts.last_us.store(0, Relaxed); // nobody counts now: the gap until the next frame counted is no frame's
         }
         if self.last_us.is_some_and(|t| now_us.saturating_sub(t) < EVERY_US) {
             return None;
         }
         let s = self.last_us.replace(now_us).map(|t| now_us.saturating_sub(t) as f32 / 1e6);
-        let (n, worst) = (FRAMES.swap(0, Relaxed), WORST_US.swap(0, Relaxed));
+        let (n, worst) = (counts.frames.swap(0, Relaxed), counts.worst_us.swap(0, Relaxed));
         self.frames = s.filter(|_| n > 0).map(|s| (n as f32 / s, s * 1000.0 / n as f32, worst as f32 / 1000.0));
         let net = *NET.lock().unwrap_or_else(|e| e.into_inner());
         let usage = if on(&[Panel::Resources]) { usage() } else { Vec::new() };
@@ -259,31 +278,33 @@ mod tests {
     fn figures_are_off_until_asked_for_and_show_what_was_asked() {
         let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         ON.store(0, Relaxed);
+        // Its own: sessions that other tests run read the process's.
+        let counts = Counts::new();
         let mut m = Meter::default();
         let mut n = NetMeter::default();
         frame(Source::Look);
-        assert_eq!((FRAMES.load(Relaxed), LAST_US.load(Relaxed)), (0, 0), "nothing is counted while off");
+        assert_eq!((COUNTS.frames.load(Relaxed), COUNTS.last_us.load(Relaxed)), (0, 0), "nothing is counted while off");
         n.poll(0, || panic!("read while off"));
-        assert_eq!(m.poll(0, || panic!("read while off")), None);
+        assert_eq!(m.read(&counts, 0, || panic!("read while off")), None);
 
         assert!(set(Panel::Perf, None));
         assert!(set(Panel::Net, Some(true)) && set(Panel::Net, Some(true)));
-        m.poll(1_000_000, Vec::new);
+        m.read(&counts, 1_000_000, Vec::new);
         // Another function of the game that also runs each frame doesn't count, nor a second call in one frame.
         for i in 0..=30 {
             let t = 5_000_000 + i * 16_000;
-            count(Source::Look, t);
-            count(Source::Look, t + 100);
-            count(Source::Home, t + 5_000);
+            counts.count(Source::Look, t);
+            counts.count(Source::Look, t + 100);
+            counts.count(Source::Home, t + 5_000);
         }
-        count(Source::Look, 5_000_000 + 30 * 16_000 + 40_000);
+        counts.count(Source::Look, 5_000_000 + 30 * 16_000 + 40_000);
         let traffic = |n: u64| revived_net::Traffic { datagrams_out: n, bytes_out: n * 100, datagrams_in: n * 2, bytes_in: n * 2048 };
         n.poll(0, || (traffic(0), (0, 0), None));
         n.poll(500_000, || panic!("once a second"));
         n.poll(1_000_000, || (traffic(20), (50, 48), Some(42_400)));
         let rows = |f: Option<Option<Figures>>| f.unwrap().unwrap().rows.into_iter().map(|r| r.cells.join("|")).collect::<Vec<_>>();
         assert_eq!(
-            rows(m.poll(1_500_000, || panic!("resmon is off"))),
+            rows(m.read(&counts, 1_500_000, || panic!("resmon is off"))),
             ["Frames|62 fps|", "Frame time|16.1 ms|max 40.0", "Ping|42 ms|", "Packet loss|4.0 %|", "In|40/s|40.0 KiB/s", "Out|20/s|2.0 KiB/s"]
         );
         assert!(!set(Panel::Perf, None) && !set(Panel::Net, Some(false)));
@@ -293,14 +314,14 @@ mod tests {
         let u = |tick_us, mib: usize, over| RuntimeUsage { tick_us, memory_bytes: mib << 20, over, pending: 0, budget_overruns: 0, tick_max_us: 0, total_us: 0, budget };
         let mut all: Vec<_> = (0..11).map(|i| (format!("r{i:02}"), u(10, 1, false))).collect();
         all.push(("busy".into(), u(3200, 40, true)));
-        let f = m.poll(2_000_000, || all).unwrap().unwrap();
+        let f = m.read(&counts, 2_000_000, || all).unwrap().unwrap();
         assert!(f.rows[0].head && f.rows[1].hot);
         assert_eq!(f.rows[1].cells, ["busy", "3.20", "40.0 MiB"]);
         assert_eq!(f.rows[11].cells, ["2 more", "0.02", "2.0 MiB"]);
         assert_eq!(f.rows[12].cells, ["Total", "3.31", "51.0 MiB"]);
         set(Panel::Resources, Some(false));
-        assert_eq!(m.poll(2_100_000, Vec::new), Some(None), "the panel goes at once");
-        assert_eq!(m.poll(2_200_000, Vec::new), None);
+        assert_eq!(m.read(&counts, 2_100_000, Vec::new), Some(None), "the panel goes at once");
+        assert_eq!(m.read(&counts, 2_200_000, Vec::new), None);
         n.poll(9_000_000, || panic!("off again"));
     }
 

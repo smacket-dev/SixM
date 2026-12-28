@@ -559,7 +559,7 @@ fn a_dead_or_wrecked_driver_goes_on_from_the_last_checkpoint(l: Language) {
         h.player.as_mut().unwrap().pos = [50.0, 50.0, 5.0];
     }
     r.run(40);
-    assert!(r.d[0].host.borrow().help.iter().any(|h| h.0.contains("[HOME]")), "{:?}", r.d[0].host.borrow().help);
+    assert!(r.d[0].host.borrow().help.iter().any(|h| h.0.contains("[Home]")), "{:?}", r.d[0].host.borrow().help);
     assert!(r.d[0].c.run_command("racereset"));
     r.until("back after the key", 30, |r| near(r) && car(r) != old && car(r) != 0);
     r.run(20);
