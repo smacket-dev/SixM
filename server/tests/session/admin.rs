@@ -263,7 +263,8 @@ fn the_allowlist_lets_only_listed_players_in() {
     let mut h = Host::boot(&dir, &clock, &["set sv_allowlist true"]);
     let a = h.w.add(cfg("Ari", ""));
     h.run(10);
-    assert_eq!(h.refusal(a), Some((RefuseReason::Identity, "this server is allowlisted and you are not on its list".into())));
+    let (why, text) = h.refusal(a).unwrap();
+    assert!(why == RefuseReason::Identity && text.starts_with("this server is allowlisted and you are not on its list. Give a moderator this code"), "{text}");
     assert_eq!(h.console(&format!("allowlist add {}", sixm("Ari"))), [format!("Added {} to the allowlist.", sixm("Ari"))]);
     h.rejoin(a, "Ari");
     assert!(h.w.clients[a].link.player_id().is_some());

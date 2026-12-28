@@ -75,6 +75,12 @@ Setup and Settings change the files. The running server uses them **after a rest
 The **Backups** page makes, checks, restores and deletes backups: [backups.md](backups.md). They hold the server key and
 passwords.
 
+## History
+
+The **History** page searches the [player records](player-records.md) by name, identifier or entry code. Open a player to see their visits,
+time played and every note, warning, kick and ban, and to add a note, warn, kick, ban or undo an entry. Hosts can also export
+or delete a record. Players who [ask for the allowlist](player-records.md#allowlist-requests) are at the top, to accept or refuse.
+
 ## Roles
 
 There are two roles, and they never mix.
@@ -83,6 +89,9 @@ There are two roles, and they never mix.
 | --- | --- | --- |
 | Players: list, kick, ban | yes | yes |
 | Bans: list, ban, unban | yes | yes |
+| History: search, notes, warnings, undo, allowlist requests ([player-records.md](player-records.md)) | yes | yes |
+| History: export and delete a record | yes | no |
+| Addresses in the ban list (`players.ip`) | yes | only if you allow it |
 | Performance | yes | yes |
 | Cheats: the anticheat's evidence ([anticheat.md](anticheat.md)) | yes | yes |
 | Screenshots: take one of a player's screen, view them ([screenshots.md](screenshots.md)) | yes | yes |
@@ -115,6 +124,13 @@ add_ace group.dashboard_moderator command.unban allow
 add_ace group.dashboard_moderator command.banlist allow
 add_ace group.dashboard_moderator command.screenshot allow
 add_ace group.dashboard_moderator dashboard.screenshots allow
+add_ace group.dashboard_host players.ip allow
+add_ace group.dashboard_moderator command.player.find allow
+add_ace group.dashboard_moderator command.player.show allow
+add_ace group.dashboard_moderator command.player.note allow
+add_ace group.dashboard_moderator command.player.warn allow
+add_ace group.dashboard_moderator command.player.undo allow
+add_ace group.dashboard_moderator command.allowlist.requests allow
 ```
 
 | Object | Used for |
@@ -128,6 +144,9 @@ add_ace group.dashboard_moderator dashboard.screenshots allow
 | `dashboard.settings` | Setup and Settings, reading and changing |
 | `dashboard.backups` | Backups, reading and changing |
 | `command.clientkick`, `command.ban`, `command.unban`, `command.banlist` | Kicks and bans |
+| `command.player.<find, show, note, warn, undo, export, delete>` | The History page |
+| `command.allowlist.requests` | Allowlist requests |
+| `players.ip` | Seeing the address of an `ip:` ban, otherwise `ip:<hidden>` |
 | `command.start`, `stop`, `restart`, `ensure` | Resource buttons |
 | `command.update_server` | Update buttons |
 | `command.restart_server` | **Restart now** |
@@ -176,7 +195,7 @@ are recorded as made by `<name> (dashboard)`.
   and it shows everything from the server as text, never as HTML.
 - Requests are limited to 8 KiB of headers and 16 KiB of body (256 KiB for a settings file), with 3-second timeouts, on the
   dashboard's own thread, so a slow browser can't delay a server tick.
-- The player list never shows addresses.
+- The player list and the player records never show addresses. The ban list shows them only with `players.ip`.
 
 To manage a server from another machine, tunnel to it (for example `ssh -L 40120:127.0.0.1:40120`).
 Cookies are shared between ports of the same host, so don't run untrusted web apps on `localhost`
@@ -196,6 +215,7 @@ Every sign-in (right or wrong), sign-out, revocation, refused request and change
 Columns: Unix time, operator, action, `ok`/`denied`/`failed`, detail. IP addresses are written as
 `<ip>`, and `set`, `setr` and `sets` lines keep only the convar's name (`sets sv_licenseKey
 <value hidden>`). Passwords, PINs and tokens never reach it.
+A search and an opened player record are one line each, however long the page stays open.
 Saved settings are listed by name only (`settings.save ok config: password, max_players`).
 
 The [anticheat](anticheat.md) writes its judgements here too, as operator `anticheat` (`anticheat detect`,

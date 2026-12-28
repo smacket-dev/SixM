@@ -858,6 +858,11 @@ impl Session {
         Some(crate::overlay::rejoin::Panel { title, line, held: (held as f32 / STOP_HOLD_US as f32).min(1.0) })
     }
 
+    /// SixM v0.6: the moderator's warning the player has to confirm.
+    pub fn warning_panel(&self) -> Option<crate::overlay::warning::Panel> {
+        self.scripts.as_ref()?.warning()
+    }
+
     fn stop_step(&mut self, down: bool, now_us: u64) -> Option<ToNet> {
         self.hold_stop(down, now_us).then_some(ToNet::StopRejoin)
     }
@@ -1013,7 +1018,7 @@ impl Session {
         self.last_tick_us = Some(now_us);
         // SixM: the player may stop being taken back.
         if self.rejoin.is_some() {
-            out.extend(self.stop_step(crate::sixm::input::stop_rejoin_down(), now_us));
+            out.extend(self.stop_step(crate::sixm::input::panel_key_down(), now_us));
         }
         self.console_step(now_us, &mut out); // SixM v0.4
         // Players who left (or a closed session): hand their peds back.
@@ -1034,6 +1039,10 @@ impl Session {
         // SixM v0.4: client scripts run every tick, in the world or not (out of it, PlayerPedId() is 0).
         let mut from_scripts = Vec::new();
         if let Some(s) = &mut self.scripts {
+            // SixM v0.6: a moderator's warning is confirmed by holding a key, in the world or not.
+            if s.warning().is_some() {
+                s.hold_warning(crate::sixm::input::panel_key_down(), now_us);
+            }
             let in_world = self.in_world.then_some(local).flatten();
             // The camera is last tick's (read below); scripts project world points with it.
             let camera = if self.in_world { self.camera } else { None };

@@ -2,7 +2,19 @@
 
 ## Unreleased
 
-- **Protocol 36.** Players, server and bots need the same version.
+- **Protocol 37.** Players, server and bots need the same version.
+- **New:** the server keeps player records (docs/sixm/player-records.md): first and last visit, time played, names used, and a history
+  of notes, warnings, kicks and bans with who did it and why. Search them, add notes, warn, ban and undo in the dashboard's
+  new History page, the admin menu's Records page, the console and scripts. They hold no IP addresses, are deleted a year after the
+  player's last visit (`player_records_days`), and can be exported, deleted or turned off (`player_records = false`). Not verified in game.
+- **New:** a warned player sees the warning in SixM's own window until they hold a key to confirm it, at their next visit if they
+  were away. The admin menu used to show its own, which a restart of the resource took away. Not verified in game.
+- **New:** a player who isn't on the allowlist gets a code, and a moderator accepts or refuses it.
+- **New:** scripts get txAdmin's documented events (`txAdmin:events:playerWarned` and five more) and `SixM.WarnPlayer`, `KickPlayer`,
+  `BanPlayer`, `UndoPlayerAction` and more.
+- **Changed:** the ban list hides the address of `ip:` bans from dashboard moderators and players' chat commands. Allow
+  `players.ip` to show it.
+- **Changed:** warning counts the admin menu kept before this aren't carried over to the records.
 - Server scripts have files and Node.js modules. No protocol change. Not verified in game.
   - Lua's `io` and the rest of `os` in the resource's own folder, with FiveM's `io.readdir` and clocks, and `GetResourcePath`
     (docs/sixm/files.md). `add_filesystem_permission` opens one resource's folder to another. Everything else stays closed.

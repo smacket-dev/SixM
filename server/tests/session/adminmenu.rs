@@ -11,6 +11,7 @@ use revived_net::proto::{flags, BagId};
 use revived_server::config::perms::{Perms, Role, RolesConfig};
 use revived_server::console::{Console, Source};
 use revived_server::dashboard::audit::{Audit, Outcome, SharedAudit};
+use revived_server::records::{Records, Settings, Who};
 use revived_server::scripting::Scripting;
 use revived_server::LogLine;
 use sixm_lua::{Limits, LuaRuntime};
@@ -68,6 +69,8 @@ impl Host {
         roles.named.insert("mo".into(), Role::Moderator);
         roles.named.insert("ada".into(), Role::Admin);
         let mut console = Console::new(Perms::new(roles), Some(m), &dir.0);
+        let (records, _) = Records::open(&dir.0.join("sixm-kvp"), Settings { on: true, days: 0 });
+        console.records = records.shared();
         for line in revived_server::config::perms::STOCK_ACES {
             console.run(Source::Console, line);
         }
@@ -245,7 +248,10 @@ fn a_player_and_a_moderator_are_refused_what_their_roles_lack_and_every_request_
     assert_eq!(h.w.server.state(0, BagId::Player(pat), "adminFrozen").map(|e| e.value.clone()), Some(revived_net::proto::Value::Bool(true)));
     h.ask(MO, "warn", Some(PAT), &[("reason", s("no ramming"))]);
     assert_eq!(h.last_result(MO), (true, "Warned Pat (1 warnings).".into()));
-    assert_eq!(events(&h.w.clients[PAT], "adminmenu:warned"), [vec![s("Mo"), s("no ramming")]]);
+    // The server itself shows it, over anything a resource draws.
+    let warned = events(&h.w.clients[PAT], "__sixm_internal:warning");
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert_eq!(warned[0][1..], [s("Mo"), s("no ramming")]);
     h.ask(MO, "warn", Some(PAT), &[("reason", s("   "))]);
     assert_eq!(h.last_result(MO), (false, "Give a reason for the warning.".into()));
     h.ask(MO, "ban", Some(PAT), &[("length", s("forever")), ("reason", s("x"))]);
@@ -253,7 +259,7 @@ fn a_player_and_a_moderator_are_refused_what_their_roles_lack_and_every_request_
     h.ask(MO, "kick", Some(PAT), &[("reason", s("spam \"quoted\"\nline"))]);
     assert_eq!(h.last_result(MO), (true, "Kicked Pat.".into()));
     h.run(4);
-    assert!(h.log.iter().any(|l| l == &format!("left #{pat} Pat: dropped by a script: Kicked by Mo: spam quoted line")), "{:?}", h.log);
+    assert!(h.log.iter().any(|l| l == &format!("left #{pat} Pat: kicked by Mo (adminmenu): spam quoted line")), "{:?}", h.log);
     h.ask_id(MO, "goto", pat, &[]);
     assert_eq!(h.last_result(MO), (false, "That player has left.".into()));
 
@@ -319,7 +325,8 @@ fn an_admin_heals_revives_bans_and_changes_the_world() {
     assert_eq!(h.last_result(ADA), (true, "Banned Pat (7d).".into()));
     h.run(4);
     let bans: Vec<_> = h.console.access.lock().unwrap().bans().map(|b| b.reason.clone()).collect();
-    assert_eq!(bans, ["griefing (by Ada)"]);
+    assert_eq!(bans, ["griefing"]);
+    assert_eq!(h.console.access.lock().unwrap().bans().next().unwrap().by, "Ada (adminmenu)");
     assert!(!h.w.server.player_names().iter().any(|(id, _)| *id == pat));
 
     let audits = h.audits();
@@ -367,4 +374,92 @@ fn moves_through_the_menu_are_exempt_from_the_cheat_checks_and_others_are_not() 
         h.run(1);
     }
     assert!(h.w.server.take_cheats().iter().any(|f| f.id == ada), "flying without noclip is found");
+}
+
+/// The Records page: a search and a record for who may, warnings, notes and bans on someone who is away, undoing them,
+/// and requests for the allowlist, each audited and under the moderator's name.
+#[test]
+fn moderators_work_with_records_and_players_do_not() {
+    let mut h = Host::boot("records");
+    let pat = h.id(PAT);
+    let key = h.console.records.lock().unwrap().who(pat).unwrap().to_string();
+    let field = |a: &Arg, k: &str| {
+        let Arg::Map(m) = a else { panic!("{a:?}") };
+        m.iter().find(|(key, _)| *key == s(k)).map(|(_, v)| v.clone())
+    };
+    let len = |a: Option<Arg>| if let Some(Arg::Array(v)) = a { v.len() } else { 0 };
+    let ask = |h: &mut Host, c: usize, name: &str, arg: &str| {
+        h.w.clients[c].link.trigger_server_event(name, &[s(arg)]).unwrap();
+        h.run(6);
+    };
+    for (event, arg) in [("adminmenu:find", "mo"), ("adminmenu:show", key.as_str())] {
+        ask(&mut h, PAT, event, arg);
+        assert_eq!(h.last_result(PAT), (false, "You may not see player records.".into()));
+    }
+    assert!(events(&h.w.clients[PAT], "adminmenu:records").is_empty() && events(&h.w.clients[PAT], "adminmenu:record").is_empty());
+
+    // Pat leaves, and is still found by name.
+    h.w.server.drop_player(pat, "bye", "left", h.w.now);
+    h.run(6);
+    ask(&mut h, MO, "adminmenu:find", "PA");
+    let found = events(&h.w.clients[MO], "adminmenu:records").pop().unwrap();
+    let Some(Arg::Array(list)) = field(&found[0], "players") else { panic!("{found:?}") };
+    assert_eq!((list.len(), field(&list[0], "identifier"), field(&list[0], "source")), (1, Some(s(&key)), None));
+
+    let act = |h: &mut Host, c: usize, action: &str, target: &str, args: &[(&str, Arg)]| {
+        let mut args: Vec<(Arg, Arg)> = args.iter().map(|(k, v)| (s(k), v.clone())).collect();
+        args.push((s("page"), s(&key)));
+        h.w.clients[c].link.trigger_server_event("adminmenu:action", &[s(action), s(target), Arg::Map(args)]).unwrap();
+        h.run(8);
+        h.last_result(c)
+    };
+    assert_eq!(act(&mut h, MO, "note", &key, &[("reason", s("is new here"))]), (true, "Noted on Pat.".into()));
+    assert_eq!(act(&mut h, MO, "warn", &key, &[("reason", s("no ramming"))]), (true, "Warned Pat (1 warnings). They see it when they next join.".into()));
+    assert_eq!(act(&mut h, MO, "ban", &key, &[("length", s("1d")), ("reason", s("ramming"))]), (true, "Banned Pat (1d).".into()));
+    assert_eq!(act(&mut h, MO, "kick", &key, &[]), (false, "That player has left.".into()));
+    // The page gets the record as it is after each.
+    let record = events(&h.w.clients[MO], "adminmenu:record").pop().unwrap();
+    let Some(Arg::Array(actions)) = field(&record[0], "actions") else { panic!("{record:?}") };
+    let of = |k: &str| actions.iter().map(|a| field(a, k).unwrap()).collect::<Vec<_>>();
+    assert_eq!(of("type"), [s("note"), s("warn"), s("ban")]);
+    assert_eq!(of("author"), vec![s("Mo (adminmenu)"); 3]);
+    let Arg::Str(ban) = of("id").pop().unwrap() else { panic!() };
+    let ban = String::from_utf8(ban).unwrap();
+
+    // A long history is more than one ordinary event carries.
+    for n in 0..100 {
+        h.console.records.lock().unwrap().note(Who::parse(&key).unwrap(), "Mo", &format!("{n} {}", "x".repeat(490))).unwrap();
+    }
+    h.w.clients[MO].link.trigger_server_event("adminmenu:show", &[s(&key)]).unwrap();
+    h.run(100);
+    let record = events(&h.w.clients[MO], "adminmenu:record").pop().unwrap();
+    assert_eq!(len(field(&record[0], "actions")), 103);
+
+    // Who may undo but not ban can't lift one.
+    h.console.run(Source::Console, "add_ace group.moderator adminmenu.ban deny");
+    h.run(2);
+    assert_eq!(act(&mut h, MO, "undo", "0", &[("id", s(&ban))]), (false, "You may not lift bans.".into()));
+    assert_eq!(act(&mut h, ADA, "undo", "0", &[("id", s(&ban))]), (true, "Lifted the ban on Pat.".into()));
+    assert_eq!(h.console.access.lock().unwrap().bans().count(), 0);
+    assert_eq!(act(&mut h, ADA, "undo", "0", &[("id", s(&ban))]), (false, format!("{ban} is undone already.")));
+    assert!(!act(&mut h, ADA, "undo", "0", &[("id", s("no\" quit"))]).0);
+
+    // Someone who isn't on the allowlist.
+    let code = {
+        let mut a = h.console.access.lock().unwrap();
+        a.allowlist_on = true;
+        a.check_join(&[format!("sixm:{}", "ab".repeat(20))], "Bea").unwrap_err();
+        let code = a.requests().next().unwrap().code.clone();
+        code
+    };
+    ask(&mut h, MO, "adminmenu:find", "");
+    assert_eq!(len(field(&events(&h.w.clients[MO], "adminmenu:records").pop().unwrap()[0], "requests")), 1);
+    assert_eq!(act(&mut h, MO, "allowlist", "0", &[("code", s(&code)), ("accept", Arg::Bool(true))]), (true, "Bea is on the allowlist now.".into()));
+    assert_eq!(h.console.access.lock().unwrap().requests().count(), 0);
+    assert_eq!(act(&mut h, MO, "allowlist", "0", &[("code", s(&code)), ("accept", Arg::Bool(true))]), (false, "That request is gone.".into()));
+
+    let audits = h.audits();
+    for (who, action, outcome) in [("Pat", "find", Outcome::Denied), ("Pat", "show", Outcome::Denied), ("Mo", "find", Outcome::Ok), ("Mo", "note", Outcome::Ok), ("Mo", "warn", Outcome::Ok), ("Mo", "ban", Outcome::Ok), ("Mo", "undo", Outcome::Failed), ("Ada", "undo", Outcome::Ok), ("Mo", "allowlist", Outcome::Ok)] {
+        assert!(audits.iter().any(|(n, a, o, _)| n == who && a == &format!("adminmenu {action}") && *o == outcome), "{who} {action}: {audits:?}");
+    }
 }

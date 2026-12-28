@@ -26,7 +26,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 
 use revived_net::latent::{LatentReceiver, LatentSender};
-use revived_net::proto::netevent::{pack, split, unpack, Arg, Reassembly, AMBIENT_REMOVE_EVENT, FUNC_CALL_EVENT, FUNC_DROP_EVENT, FUNC_REPLY_EVENT, HANDOVER_EVENT, MAX_EVENT_PAYLOAD, MAX_HANDOVER_JSON};
+use revived_net::proto::netevent::{pack, split, unpack, Arg, Reassembly, AMBIENT_REMOVE_EVENT, FUNC_CALL_EVENT, FUNC_DROP_EVENT, FUNC_REPLY_EVENT, HANDOVER_EVENT, MAX_EVENT_PAYLOAD, MAX_HANDOVER_JSON, WARNING_EVENT, WARNING_GONE_EVENT};
 use revived_net::proto::convar::ConvarView;
 use revived_net::proto::{BagId, EntityWrite, Event, NetId, PlayerState};
 use revived_net::resources::{ClientResources, ResourceAction};
@@ -42,6 +42,7 @@ const SERVER_PEER: u8 = 0;
 
 const CLIENT_PRELUDE: &str = include_str!("client.lua");
 
+pub mod warning; // SixM v0.6: moderators' warnings
 pub mod captures; // SixM v0.6: screenshots and crash reports
 mod voice; // SixM v0.3: voice natives (protocol 9)
 mod outfit; // SixM v0.4: what peds are to wear (protocol 35)
@@ -359,6 +360,8 @@ pub struct ClientScripts {
     pub stats: ClientScriptStats,
     /// SixM v0.6: screenshots and crash reports for the game client to send.
     uploads: Vec<captures::Upload>,
+    /// SixM v0.6: the moderator's warning on the screen.
+    warnings: warning::Warnings,
     crash: Option<CrashState>,
     /// Where resources' key-value stores go, a folder for each server, and the key this server proved.
     kvp: Option<PathBuf>,
@@ -453,6 +456,7 @@ impl ClientScripts {
             log: Vec::new(),
             stats: Default::default(),
             uploads: Vec::new(),
+            warnings: Default::default(),
             crash: None,
             kvp: None,
             bound: Vec::new(),
@@ -470,6 +474,23 @@ impl ClientScripts {
     /// SixM v0.6: screenshots and crash reports to send to the server's asset port, in order.
     pub fn take_uploads(&mut self) -> Vec<captures::Upload> {
         std::mem::take(&mut self.uploads)
+    }
+
+    /// SixM v0.6: the moderator's warning to show, and how far the key that confirms it has been held, 0..1.
+    pub fn warning(&self) -> Option<(&warning::Warning, f32)> {
+        self.warnings.shown()
+    }
+
+    /// SixM v0.6: once a frame while [`ClientScripts::warning`] shows one: whether the key that confirms it is down.
+    pub fn hold_warning(&mut self, down: bool, now_us: u64) {
+        if let Some(id) = self.warnings.hold(down, now_us) {
+            self.log.push(format!("you confirmed warning {id}"));
+            self.warning_read(id);
+        }
+    }
+
+    fn warning_read(&mut self, id: String) {
+        self.internal_to_server(warning::WARNING_READ_EVENT, &[Arg::Str(id.into_bytes())]);
     }
 
     /// A runtime-owned event to the server.
@@ -745,12 +766,14 @@ impl ClientScripts {
                 textbox::reset(&self.side);
                 effects::reset(&self.side); // SixM v0.2 (protocol 18)
                 self.crash_on_join();
+                self.warnings.reset();
                 game::anim::reset(&self.side);
                 game::pickup::reset(&self.side);
                 game::sound::reset_remote(&self.side);
                 self.side.wanted_reset();
             }
             LinkEvent::Closed(_) => {
+                self.warnings.reset();
                 self.latent_reset();
                 self.functions_reset();
                 entities::reset(&self.side);
@@ -935,6 +958,11 @@ impl ClientScripts {
                 captures::SCREENSHOT_EVENT => self.screenshot(&args),
                 captures::CRASH_TICKETS_EVENT => self.crash_tickets(&args),
                 HANDOVER_EVENT => self.handover_part(&args),
+                WARNING_EVENT | WARNING_GONE_EVENT => match self.warnings.on_event(name, &args) {
+                    Ok(Some(again)) => self.warning_read(again),
+                    Ok(None) => {}
+                    Err(()) => self.stats.malformed_events += 1,
+                },
                 _ => self.stats.unregistered_events += 1,
             }
             self.flush();

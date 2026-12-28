@@ -4,18 +4,20 @@
 -- the server's access list (IsPlayerAceAllowed, `adminmenu.<action>`), checked again for its target and
 -- arguments, and written to the audit log (SixM.AuditLog, the dashboard's Audit page), allowed or not.
 -- The roles grant these objects by default (docs/sixm/admin-menu.md): moderators look, move, freeze, warn,
--- kick, ban and take screenshots; admins and the host do everything. Only moves made here are exempt from the cheat checks
+-- kick, ban, take screenshots, use the players' records and answer who asks for the allowlist; admins and the host
+-- do everything. Notes, warnings, kicks and bans go on the server's player records (docs/sixm/player-records.md),
+-- under the name of the moderator. Only moves made here are exempt from the cheat checks
 -- (SixM.ExemptPlayerMovement), and only for as long as they take.
 
 local RES = GetCurrentResourceName()
 
--- Every action, and whether it acts on another player.
+-- Every action, and whom it acts on: 'here' is a player on the server, 'record' anyone the server has a record of.
 local ACTIONS = {
-    spectate = true, ['goto'] = true, bring = true, heal = true, revive = true, freeze = true,
-    warn = true, kick = true, ban = true, screenshot = true,
-    noclip = false, announce = false, weather = false, time = false,
+    spectate = 'here', ['goto'] = 'here', bring = 'here', heal = 'here', revive = 'here', freeze = 'here',
+    kick = 'here', screenshot = 'here', warn = 'record', ban = 'record', note = 'record',
+    noclip = false, announce = false, weather = false, time = false, undo = false, allowlist = false,
 }
-local ORDER = { 'spectate', 'goto', 'bring', 'heal', 'revive', 'freeze', 'noclip', 'warn', 'kick', 'ban', 'screenshot', 'announce', 'weather', 'time' }
+local ORDER = { 'records', 'note', 'undo', 'allowlist', 'spectate', 'goto', 'bring', 'heal', 'revive', 'freeze', 'noclip', 'warn', 'kick', 'ban', 'screenshot', 'announce', 'weather', 'time' }
 
 -- Weather names the menu offers (GTA VI names; the game ignores ones it doesn't have and says so).
 local WEATHER = { 'CLEAR', 'EXTRASUNNY', 'CLOUDS', 'OVERCAST', 'RAIN', 'THUNDER', 'FOGGY', 'SMOG', 'CLEARING' }
@@ -23,6 +25,7 @@ local WEATHER_OK = {}
 for _, w in ipairs(WEATHER) do WEATHER_OK[w] = true end
 
 local MAX_TEXT = 200          -- reasons and announcements, in bytes
+local MAX_NOTE = 500          -- notes, in bytes
 local TELEPORT_GRACE = 10     -- seconds the cheat checks leave a teleported player alone
 local NOCLIP_GRACE = 10       -- seconds per noclip renewal (renewed every NOCLIP_RENEW_MS)
 local NOCLIP_RENEW_MS = 4000
@@ -44,11 +47,16 @@ local function allowed(src, what)
     return IsPlayerAceAllowed(src, 'adminmenu.' .. what)
 end
 
--- Plain one-line text: no control characters or quotes (it may end up in a console line), at most MAX_TEXT.
-local function clean(text)
+-- Plain one-line text: no control characters or quotes (it may end up in a console line), at most `max` bytes, cut
+-- between characters.
+local function clean(text, max)
+    max = max or MAX_TEXT
     text = tostring(text or ''):gsub('[%c"]', ' '):gsub('%s+', ' ')
     text = text:match('^%s*(.-)%s*$')
-    if #text > MAX_TEXT then text = text:sub(1, MAX_TEXT) end
+    if #text > max then
+        while max > 0 and (text:byte(max + 1) or 0) & 0xC0 == 0x80 do max = max - 1 end
+        text = text:sub(1, max)
+    end
     return text
 end
 
@@ -72,15 +80,31 @@ local function sixmId(id)
     return GetPlayerIdentifierByType(id, 'sixm')
 end
 
-local function warnings(id)
-    local key = sixmId(id)
-    return key and GetResourceKvpInt('warns:' .. key) or 0
+-- Whom a request names: a server ID, or the identifier of someone who may be away. `id` is nil for one who is.
+local function person(target)
+    local id = math.tointeger(tonumber(target))
+    if id then
+        return exists(id) and { id = id, key = sixmId(id) or '', name = name(id) } or nil
+    end
+    if type(target) ~= 'string' or not target:match('^sixm:%x+$') or #target ~= 45 then return nil end
+    local r = SixM.GetPlayerRecord(target)
+    return r and { id = r.source, key = r.identifier, name = r.name, warnings = r.warnings } or nil
 end
+
+-- What the server says when this resource lost the access it needs (docs/sixm/admin-menu.md).
+local REFUSED = 'The server doesn\'t let the admin menu do that. Its owner can: see resource.adminmenu in the admin menu guide.'
+
+local NO_KEY = 'That player has no proven identifier, so nothing can be kept about them.'
 
 -- What the player list shows. Addresses never leave the server.
 local function players()
     local out = {}
-    for _, s in ipairs(GetPlayers()) do
+    local here = GetPlayers()
+    local warned = {}
+    for _, r in ipairs(SixM.FindPlayers('', math.max(#here, 1)) or {}) do
+        if r.source then warned[r.source] = r.warnings end
+    end
+    for _, s in ipairs(here) do
         local id = tonumber(s)
         local ped = GetPlayerPed(id)
         local p = GetEntityCoords(ped)
@@ -89,7 +113,7 @@ local function players()
         out[#out + 1] = {
             id = id, name = name(id), health = health, armour = GetPedArmour(ped), dead = health <= 0,
             bucket = GetPlayerRoutingBucket(id), x = p.x, y = p.y, z = p.z,
-            identifier = key, warnings = warnings(id), frozen = frozen[id] == true, noclip = noclip[id] == true,
+            identifier = key, warnings = warned[id] or 0, frozen = frozen[id] == true, noclip = noclip[id] == true,
         }
     end
     table.sort(out, function(a, b) return a.id < b.id end)
@@ -135,7 +159,10 @@ local function teleport(who, to)
     return p
 end
 
--- action -> function(src, target, args): ok, message, detail for the audit log.
+-- What a refusal calls an action, where its name isn't the words for it.
+local MAY_NOT = { ['goto'] = 'go to players', note = 'add notes', undo = 'undo entries', allowlist = 'answer allowlist requests' }
+
+-- action -> function(src, target, args, who): ok, message, detail for the audit log.
 local run = {}
 
 function run.spectate(src, target)
@@ -187,39 +214,74 @@ function run.noclip(src, _, args)
     return true, on and 'Noclip on. W/S move, A/D turn, Space/Ctrl up and down, Shift faster.' or 'Noclip off.', on and 'on' or 'off'
 end
 
-function run.warn(src, target, args)
+-- `who` is what person() found.
+function run.warn(src, _, args, who)
     local reason = clean(args.reason)
     if reason == '' then return false, 'Give a reason for the warning.' end
-    local key = sixmId(target)
-    local count = 0
-    if key then
-        count = GetResourceKvpInt('warns:' .. key) + 1
-        SetResourceKvpInt('warns:' .. key, count)
-        SetResourceKvp(('warn:%s:%d'):format(key, count), ('%d\t%s\t%s'):format(os.time(), name(src), reason))
-    end
-    TriggerClientEvent('adminmenu:warned', target, name(src), reason)
-    return true, ('Warned %s (%d warnings).'):format(name(target), count), ('#%d %q %s: %s (warning %d)'):format(target, name(target), key or '', reason, count)
+    if who.key == '' then return false, NO_KEY end
+    local r = SixM.GetPlayerRecord(who.key)
+    local count = (r and r.warnings or 0) + 1
+    if not SixM.WarnPlayer(who.id or who.key, reason, name(src)) then return false, REFUSED end
+    -- The server shows it in the player's game until they confirm it, now or at their next visit.
+    return true, ('Warned %s (%d warnings).%s'):format(who.name, count, who.id and '' or ' They see it when they next join.'),
+        ('%q %s: %s (warning %d)'):format(who.name, who.key, reason, count)
 end
 
-function run.kick(src, target, args)
+function run.kick(src, target, args, who)
     local reason = clean(args.reason)
-    local tell = reason ~= '' and ('Kicked by %s: %s'):format(name(src), reason) or ('Kicked by %s'):format(name(src))
-    local who = name(target)
-    DropPlayer(target, tell)
-    return true, ('Kicked %s.'):format(who), ('#%d %q %s: %s'):format(target, who, sixmId(target) or '', reason)
+    if not SixM.KickPlayer(target, reason, name(src)) then return false, REFUSED end
+    return true, ('Kicked %s.'):format(who.name), ('#%d %q %s: %s'):format(target, who.name, who.key, reason)
 end
 
-function run.ban(src, target, args)
+function run.ban(src, _, args, who)
     local length = tostring(args.length or ''):lower()
     if not (length == 'perm' or length:match('^%d+[mhdw]$')) then
         return false, 'The length is perm or a number with m, h, d or w (30m, 12h, 7d, 2w).'
     end
     local reason = clean(args.reason)
     if reason == '' then return false, 'Give a reason for the ban.' end
-    local who, key = name(target), sixmId(target) or ''
     -- The server's own ban list (docs/sixm/admin.md): by the player's sixm: identifier, enforced at admission.
-    ExecuteCommand(('ban %d %s "%s (by %s)"'):format(target, length, reason, clean(name(src))))
-    return true, ('Banned %s (%s).'):format(who, length), ('#%d %q %s %s: %s'):format(target, who, key, length, reason)
+    if not SixM.BanPlayer(who.id or who.key, length, reason, name(src)) then return false, REFUSED end
+    return true, ('Banned %s (%s).'):format(who.name, length), ('%q %s %s: %s'):format(who.name, who.key, length, reason)
+end
+
+function run.note(src, _, args, who)
+    local text = clean(args.reason, MAX_NOTE)
+    if text == '' then return false, 'The note is empty.' end
+    if who.key == '' then return false, NO_KEY end
+    if not SixM.AddPlayerNote(who.key, text, name(src)) then return false, REFUSED end
+    return true, ('Noted on %s.'):format(who.name), ('%q %s: %s'):format(who.name, who.key, text)
+end
+
+-- Takes back an entry of a record by its ID. Undoing a ban lifts it.
+function run.undo(src, _, args)
+    local id = clean(args.id):upper()
+    if not id:match('^[NWKB]%-%w+$') then return false, 'There is no such entry.' end
+    local found = SixM.FindPlayers(id, 1)
+    local r = found and found[1] and SixM.GetPlayerRecord(found[1].identifier)
+    local entry
+    for _, a in ipairs(r and r.actions or {}) do
+        if a.id == id then entry = a end
+    end
+    if not entry then return false, 'There is no such entry.' end
+    if entry.revoked then return false, ('%s is undone already.'):format(id) end
+    -- Taking away a ban is for who may ban.
+    if entry.type == 'ban' and not allowed(src, 'ban') then return false, 'You may not lift bans.' end
+    if not SixM.UndoPlayerAction(id, name(src)) then return false, REFUSED end
+    return true, (entry.type == 'ban' and 'Lifted the ban on %s.' or 'Undone for %s.'):format(r.name), ('%s of %q %s'):format(id, r.name, r.identifier)
+end
+
+function run.allowlist(src, _, args)
+    local code = clean(args.code):upper()
+    local asked
+    for _, r in ipairs(SixM.GetAllowlistRequests() or {}) do
+        if r.code == code then asked = r end
+    end
+    if not asked then return false, 'That request is gone.' end
+    local accept = args.accept == true
+    if not SixM.AnswerAllowlistRequest(code, accept, name(src)) then return false, REFUSED end
+    return true, (accept and '%s is on the allowlist now.' or 'Refused %s.'):format(asked.name),
+        ('%s %q %s'):format(accept and 'accepted' or 'refused', asked.name, asked.identifier)
 end
 
 -- SixM v0.6: the server's own screenshot command (docs/sixm/screenshots.md): the player's game shows a notice,
@@ -279,6 +341,50 @@ RegisterNetEvent('adminmenu:players', function()
     TriggerClientEvent('adminmenu:players', src, players())
 end)
 
+-- What the Records page asks for can be larger than an ordinary event may be.
+local FULL_SPEED = 1000000 -- bytes per second
+
+-- What the Records page shows: who a search finds and, for those who may answer them, who asks for the allowlist (the 50
+-- who asked first).
+local function records(src, query)
+    local requests = {}
+    for i, r in ipairs(allowed(src, 'allowlist') and SixM.GetAllowlistRequests() or {}) do
+        if i > 50 then break end
+        requests[i] = r
+    end
+    TriggerLatentClientEvent('adminmenu:records', src, FULL_SPEED, { query = query, players = SixM.FindPlayers(query, 50), requests = requests })
+end
+
+local function record(src, key)
+    TriggerLatentClientEvent('adminmenu:record', src, FULL_SPEED, SixM.GetPlayerRecord(key) or { identifier = key, gone = true })
+end
+
+local function mayRead(src, action, detail)
+    if not rate(src) then
+        reply(src, false, 'Too many requests: wait a few seconds.')
+        return false
+    end
+    if not allowed(src, 'open') or not allowed(src, 'records') then
+        audit(src, action, 'denied', 'needs adminmenu.records')
+        reply(src, false, 'You may not see player records.')
+        return false
+    end
+    audit(src, action, 'ok', detail)
+    return true
+end
+
+RegisterNetEvent('adminmenu:find', function(query)
+    local src = source
+    query = clean(type(query) == 'string' and query or '')
+    if mayRead(src, 'find', query) then records(src, query) end
+end)
+
+RegisterNetEvent('adminmenu:show', function(key)
+    local src = source
+    local who = person(key)
+    if mayRead(src, 'show', who and ('%q %s'):format(who.name, who.key) or 'nobody') and who then record(src, who.key) end
+end)
+
 RegisterNetEvent('adminmenu:action', function(action, target, args)
     local src = source
     action = type(action) == 'string' and action or ''
@@ -291,21 +397,27 @@ RegisterNetEvent('adminmenu:action', function(action, target, args)
         return
     end
     if type(args) ~= 'table' then args = {} end
-    local tid = math.tointeger(tonumber(target))
-    local what = ACTIONS[action] and ('#%s %q'):format(tostring(tid), tid and name(tid) or '?') or ''
+    local who = ACTIONS[action] and person(target)
+    local tid = who and who.id
+    local what = ACTIONS[action] and (who and ('%s %q'):format(tid and '#' .. tid or who.key, who.name) or ('#%s'):format(clean(target))) or ''
     if not allowed(src, 'open') or not allowed(src, action) then
         audit(src, action, 'denied', ('needs adminmenu.%s %s'):format(action, what))
-        reply(src, false, ('You may not %s.'):format(action == 'goto' and 'go to players' or action))
+        reply(src, false, ('You may not %s.'):format(MAY_NOT[action] or action))
         return
     end
-    if ACTIONS[action] and not exists(tid) then
-        audit(src, action, 'failed', ('no player %s'):format(tostring(target)))
+    if ACTIONS[action] and not who or ACTIONS[action] == 'here' and not tid then
+        audit(src, action, 'failed', ('no player %s'):format(clean(target)))
         reply(src, false, 'That player has left.')
         return
     end
-    local ok, message, detail = run[action](src, tid, args)
+    local ok, message, detail = run[action](src, tid, args, who)
     audit(src, action, ok and 'ok' or 'failed', detail or (ok and '' or message))
     reply(src, ok, message, { action = action, players = players(), world = world() })
+    -- The server does what goes on a record after this event: then the page that asked shows it.
+    if ok and allowed(src, 'records') and type(args.page) == 'string' then
+        Wait(0)
+        if args.page:match('^sixm:%x+$') then record(src, args.page) else records(src, clean(args.query)) end
+    end
 end)
 
 -- A player whose client script (re)started hears its frozen state and noclip again.

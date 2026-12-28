@@ -1211,6 +1211,16 @@ impl Scripts {
         }
     }
 
+    /// SixM v0.6: the moderator's warning to show (`overlay::warning`).
+    pub fn warning(&self) -> Option<crate::overlay::warning::Panel> {
+        self.rt.warning().map(|(w, held)| crate::overlay::warning::Panel { by: w.by.clone(), reason: w.reason.clone(), held })
+    }
+
+    /// SixM v0.6: whether the key that confirms it is held this frame.
+    pub fn hold_warning(&mut self, down: bool, now_us: u64) {
+        self.rt.hold_warning(down, now_us);
+    }
+
     /// Whether SixM's overlay window runs (it draws scripts' markers and text).
     pub fn with_overlay(self, on: bool) -> Self {
         self.host.0.borrow_mut().overlay = on;

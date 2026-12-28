@@ -181,7 +181,7 @@ fn the_main_loop_checks_again_with_the_live_acl() {
     let job = |op: &str, role, object: &str, line: &str| Job { operator: op.into(), role, object: object.into(), line: line.into() };
     // A moderator's ban runs, named after the operator.
     let out = run_job(&mut console, &job("kim", Role::Moderator, "command.ban", "ban ip:25.1.2.3 1d griefing")).unwrap();
-    assert!(out[0].starts_with("Banned ip:25.1.2.3"), "{out:?}");
+    assert!(out[0].starts_with("Banned ip:<hidden>"), "{out:?}");
     assert!(console.access.lock().unwrap().bans().any(|b| b.by == "kim (dashboard)"));
     // The ACL changed after the dashboard last saw it: the main loop refuses.
     console.run(Source::Console, "add_ace operator.kim command.unban deny");
@@ -788,4 +788,91 @@ fn backups_only_name_files_in_their_folder() {
         assert_eq!(r.d.handle(local(), &post("/api/restart", Some(&t), Some(&c), &format!("delay={delay}"))).unwrap().status, 400);
     }
     std::fs::remove_dir_all(&r.dir).unwrap();
+}
+
+/// SixM v0.6: the History page: who may see and do what, each audited once however often the page asks again.
+#[test]
+fn moderators_work_with_player_records_and_only_hosts_export_and_delete() {
+    use crate::admin::Access;
+    use crate::records::Records;
+    let id = |n: u8| format!("sixm:{}", format!("{n:02x}").repeat(20));
+    let mut records = Records::default();
+    records.joined(4, "Ari <b>", &[id(1), "ip:25.1.2.3".into()]);
+    records.joined(5, "Bea", &[id(2)]);
+    let warning = records.warn(Who::parse(&id(1)).unwrap(), "Mo", "no \"ramming\"").unwrap();
+    let mut access = Access::default();
+    access.allowlist_on = true;
+    access.check_join(&[id(3)], "Cam").unwrap_err();
+    let code = access.requests().next().unwrap().code.clone();
+    let mut r = rig("records", &[]);
+    r.view.lock().unwrap().bans.push(BanRow { identifier: "ip:25.1.2.3".into(), term: "permanent".into(), by: "console".into(), reason: String::new() });
+    r.d = r.d.with_records(records.shared(), access.shared());
+    let (t, c) = login(&mut r.d, "kim", MOD_PW);
+    let ask = |r: &mut Rig, path: &str| r.d.handle(local(), &get(path, Some(&t))).unwrap();
+    for _ in 0..3 {
+        let a = ask(&mut r, "/api/records?q=ari");
+        assert_eq!(a.status, 200, "{}", a.text());
+        assert!(a.text().contains("\"total\":1") && a.text().contains("\"warnings\":1") && !a.text().contains("25.1.2.3"), "{}", a.text());
+        let _ = ask(&mut r, "/api/records?q=");
+        let a = ask(&mut r, &format!("/api/record?id={}", id(1)));
+        assert!(a.text().contains("no \\\"ramming\\\"") && a.text().contains("\"name\":\"Ari <b>\""), "{}", a.text());
+        let _ = ask(&mut r, &format!("/api/record?id={}", id(1)));
+    }
+    assert_eq!(ask(&mut r, "/api/record?id=sixm:12").status, 404);
+    assert!(ask(&mut r, "/api/requests").text().contains(&code));
+    let audits = |r: &Rig, what: &str| audit_lines(&r.d).iter().filter(|l| l.contains(what)).count();
+    assert_eq!((audits(&r, "player.find"), audits(&r, "player.show")), (3, 3));
+    // An address is for those who may see it.
+    assert!(ask(&mut r, "/api/bans").text().contains("ip:<hidden>"));
+
+    // What becomes a console line, and what doesn't.
+    let one = id(1);
+    let send = |r: &mut Rig, path: &str, body: &str| r.d.handle(local(), &post(path, Some(&t), Some(&c), body)).unwrap().status;
+    assert_eq!(send(&mut r, "/api/record/note", &format!("id={one}&text=says+%22hi%22%0Aquit")), 200);
+    assert_eq!(send(&mut r, "/api/record/warn", &format!("id={one}&text=calm+down")), 200);
+    assert_eq!(send(&mut r, "/api/record/undo", &format!("action={warning}")), 200);
+    assert_eq!(send(&mut r, "/api/requests/answer", &format!("code={code}&answer=accept")), 200);
+    for (path, body, status) in [
+        ("/api/record/warn", format!("id={one}&text=+"), 400),
+        ("/api/record/warn", "id=4&text=x".to_string(), 400),
+        ("/api/record/undo", "action=W-AAAAAA".into(), 404),
+        ("/api/requests/answer", "code=a+b&answer=accept".into(), 400),
+        ("/api/requests/answer", format!("code={code}&answer=list"), 400),
+        ("/api/record/delete", format!("id={one}"), 403),
+    ] {
+        assert_eq!(send(&mut r, path, &body), status, "{path} {body}");
+    }
+    assert_eq!(ask(&mut r, &format!("/api/record/export?id={one}")).status, 403);
+    // The console is no way around the pages, and a line that got there anyway shows no address and lifts no ban.
+    assert_eq!(send(&mut r, "/api/console", "line=banlist"), 403);
+    let mut console = Console::new(Perms::new(RolesConfig::default()), None::<Manager<NoRuntime>>, &r.dir);
+    for l in DEFAULT_ACES.iter().chain(&["add_ace group.dashboard_moderator command.unban deny"]) {
+        console.run(Source::Console, l);
+    }
+    console.run(Source::Console, "ban ip:25.1.2.3 perm");
+    console.records.lock().unwrap().joined(4, "Ari", &[id(1)]);
+    console.run(Source::Console, &format!("ban {} perm", id(1)));
+    let ban = console.records.lock().unwrap().get(Who::parse(&id(1)).unwrap()).unwrap().actions[0].id.clone();
+    let mut run = |role, line: String| console.run(Source::Dashboard("kim", role), &line).join("\n");
+    assert!(!run(Role::Moderator, "banlist".into()).contains("25.1.2.3"));
+    assert!(run(Role::Moderator, format!("player undo {ban}")).contains("needs command.unban"));
+    assert!(run(Role::Host, "banlist".into()).contains("25.1.2.3"));
+    assert!(run(Role::Host, format!("player undo {ban}")).contains("The ban is lifted"));
+    let lines: Vec<(String, String)> = r.jobs.lock().unwrap().iter().map(|j| (j.object.clone(), j.line.clone())).collect();
+    let want = [
+        ("command.player.note", format!("player note {one} \"says 'hi' quit\"")),
+        ("command.player.warn", format!("player warn {one} \"calm down\"")),
+        ("command.player.undo", format!("player undo {warning}")),
+        ("command.allowlist.requests", format!("allowlist accept {code}")),
+    ];
+    assert_eq!(lines, want.map(|(o, l)| (o.to_string(), l)));
+
+    // A host sees addresses, exports (audited) and deletes.
+    let (t, c) = login(&mut r.d, "alex", HOST_PW);
+    let get = |r: &mut Rig, path: &str| r.d.handle(local(), &get(path, Some(&t))).unwrap();
+    assert!(get(&mut r, "/api/bans").text().contains("25.1.2.3"));
+    assert_eq!(get(&mut r, &format!("/api/record/export?id={one}")).status, 200);
+    assert_eq!(audits(&r, "player.export"), 2, "one refused, one done");
+    assert_eq!(r.d.handle(local(), &post("/api/record/delete", Some(&t), Some(&c), &format!("id={one}"))).unwrap().status, 200);
+    assert_eq!(r.jobs.lock().unwrap().last().unwrap().line, format!("player delete {one}"));
 }
