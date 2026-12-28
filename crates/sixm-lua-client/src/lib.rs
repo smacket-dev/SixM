@@ -61,14 +61,14 @@ pub mod keys;
 pub use entities::{RemoteVehicle, KEEP_M as NET_ENTITY_KEEP_M, MAKES_PER_FRAME, MAX_SHOWN as MAX_NET_ENTITIES_SHOWN, REMOVES_PER_FRAME, SHOW_M as NET_ENTITY_SHOW_M};
 pub use effects::{DEFAULT_PTFX_ASSET, MAX_TRACKED as MAX_TRACKED_EFFECTS};
 pub use fighter::Vitals;
-pub use game::{hash_key, MAX_BLIPS, MAX_DRAWS};
+pub use game::{hash_key, MAX_BLIPS, MAX_CHECKPOINTS, MAX_CHECKPOINTS_PER_RESOURCE, MAX_DRAWS, MAX_TAGS, MAX_TAGS_PER_RESOURCE};
 pub use textbox::language_number;
 pub use nui::{CALLBACK_EVENT_PREFIX, NUI_JSON};
 pub use sixm_nui;
 pub use host::{
     remote_ped, remote_player, AnimPlay, AttachTo, ScenarioPlay, BONE_TAG, REMOTE_PED_BASE,
     Align, Anchor, Blip, BlipAt, BlipInfo, BlockedControls, ClearArea, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, Frame, FxAt, GameHost, HostError, HostResult, Key, LocalBody, Mapper, Marker,
-    MockArms, MockHost, ModelInfo, Motion, Ptfx, SoundHandle, SoundSource, SoundSpec, TextBoxEnd, TextBoxSpec, TextStyle, VehicleControl, Weather, FIRST_BLIP, LOCAL_PED,
+    MockArms, MockHost, ModelInfo, Motion, Ptfx, SoundHandle, SoundSource, SoundSpec, Stroke, TextBoxEnd, TextBoxSpec, TextStyle, VehicleControl, Weather, FIRST_BLIP, LOCAL_PED,
 };
 pub use keys::{Bind, Device, KeyMapping, Rebind};
 pub use map::MapSync;
@@ -108,6 +108,11 @@ pub(crate) struct ClientSide {
     next_blip: Cell<Blip>,
     /// What scripts drew this tick.
     draws: RefCell<Vec<Draw>>,
+    /// SixM v0.4: checkpoints and gamer tags, drawn every frame until they are taken away, and the peds of the tags the
+    /// host was last told to watch.
+    checkpoints: RefCell<game::checkpoint::Checkpoints>,
+    tags: RefCell<game::gamertag::Tags>,
+    watched: RefCell<BTreeSet<Entity>>,
     /// Key mappings and the player's bindings.
     keys: RefCell<keys::Keys>,
     /// `IsControlJustPressed` and the like.
@@ -416,6 +421,9 @@ impl ClientScripts {
             fighter: RefCell::default(),
             orders: RefCell::default(),
             clothes: RefCell::default(),
+            checkpoints: RefCell::default(),
+            tags: RefCell::default(),
+            watched: RefCell::default(),
             clothing: RefCell::default(),
             wanted_seen: RefCell::new(BTreeMap::new()),
             wanted_server: Cell::new((revived_net::proto::MAX_WANTED_LEVEL, 0)),
@@ -800,6 +808,7 @@ impl ClientScripts {
                 if self.side.me.get() != Some(*id) {
                     self.side.players.borrow_mut().remove(id);
                     game::anim::player_left(&self.side, *id);
+                    self.side.tags.borrow_mut().player_left(*id);
                 }
                 self.side.wanted_seen.borrow_mut().remove(id);
                 game::sound::on_event(&self.side, ev);
@@ -915,6 +924,10 @@ impl ClientScripts {
                         }
                         if c.anims > 0 {
                             self.log.push(format!("[{name}] cleanup: {} animations, scenarios and attachments ended", c.anims));
+                        }
+                        if c.drawn.iter().any(|n| *n > 0) {
+                            let [checkpoints, tags, submixes] = c.drawn;
+                            self.log.push(format!("[{name}] cleanup: {checkpoints} checkpoints, {tags} gamer tags and {submixes} voice submixes removed"));
                         }
                         self.log.push(format!("stopped {name}"));
                     }
@@ -1070,7 +1083,10 @@ impl ClientScripts {
         if let Some(d) = game::take_density(&self.side) {
             let _ = self.side.host.borrow_mut().set_density(d);
         }
-        let mut draws = std::mem::take(&mut *self.side.draws.borrow_mut());
+        // Checkpoints and tags lie under what scripts draw themselves.
+        let mut draws = game::checkpoint::tick(&self.side);
+        draws.extend(game::gamertag::tick(&self.side));
+        draws.append(&mut self.side.draws.borrow_mut());
         draws.extend(self.side.fade.borrow().draw());
         self.side.host.borrow_mut().draw(&draws);
         let blocked = self.side.blocked.borrow_mut().take();

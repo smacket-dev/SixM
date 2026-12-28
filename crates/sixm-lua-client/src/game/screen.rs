@@ -18,16 +18,16 @@ pub const MAX_BLIPS: usize = 1024;
 /// Longest text one draw, subtitle or blip name takes (characters).
 const MAX_TEXT: usize = 400;
 
-fn clean(text: &str, max: usize) -> String {
+pub(super) fn clean(text: &str, max: usize) -> String {
     text.chars().filter(|c| !c.is_control() || *c == '\n').take(max).collect()
 }
 
 /// A colour channel: 0..255, anything else clamped; nil is 255.
-fn channel(v: &Value) -> u8 {
+pub(super) fn channel(v: &Value) -> u8 {
     num(v, 255.0).filter(|x| x.is_finite()).unwrap_or(255.0).clamp(0.0, 255.0) as u8
 }
 
-fn f(v: &Value, default: f64) -> f32 {
+pub(super) fn f(v: &Value, default: f64) -> f32 {
     num(v, default).filter(|x| x.is_finite()).unwrap_or(default) as f32
 }
 
@@ -36,7 +36,7 @@ fn truthy(v: &Value) -> bool {
 }
 
 /// A world point from three finite numbers, or an error naming the native.
-fn point(native: &str, x: &Value, y: &Value, z: &Value) -> mlua::Result<[f64; 3]> {
+pub(super) fn point(native: &str, x: &Value, y: &Value, z: &Value) -> mlua::Result<[f64; 3]> {
     match (num(x, f64::NAN), num(y, f64::NAN), num(z, f64::NAN)) {
         (Some(x), Some(y), Some(z)) if x.is_finite() && y.is_finite() && z.is_finite() => Ok([x, y, z]),
         _ => Err(lua_err(format!("{native}: coordinates must be finite numbers"))),

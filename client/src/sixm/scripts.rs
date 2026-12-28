@@ -1021,6 +1021,17 @@ impl GameHost for TickHost {
             *b = on.then(|| (blocked.clone(), std::time::Instant::now()));
         }
     }
+    fn camera_pos(&self) -> Option<[f64; 3]> {
+        self.0.borrow().camera.map(|c| c.pos)
+    }
+    fn watch(&mut self, peds: &std::collections::BTreeSet<Entity>) {
+        if let Ok(mut s) = bridge::SIGHT.lock() {
+            s.clone_from(peds);
+        }
+    }
+    fn behind_wall(&self, ped: Entity) -> bool {
+        self.0.borrow().snap.hidden.contains(&ped)
+    }
     fn world_to_screen(&self, pos: [f64; 3]) -> Option<[f32; 2]> {
         let s = self.0.borrow();
         let p = s.camera?.project(pos)?;

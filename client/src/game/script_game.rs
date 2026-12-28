@@ -126,6 +126,10 @@ const N_DISABLE_CONTROL_ACTION: u64 = 0xF863_0943_0166_4992;
 const N_ENABLE_CONTROL_ACTION: u64 = 0xA29B_3EAA_CAED_DFDA;
 const N_DISABLE_ALL_CONTROL_ACTIONS: u64 = 0xEF83_5089_D654_67A5;
 
+/// `HAS_ENTITY_CLEAR_LOS_TO_ENTITY(entity, entity, bool, bool) -> bool`, as both native databases have it. What the two
+/// flags mean isn't known: false. NOT verified in game: see [`crate::sixm::sight::Sight`] for what is not believed.
+const N_HAS_ENTITY_CLEAR_LOS_TO_ENTITY: u64 = 0xD2DC_5E53_0320_0848;
+
 /// Groups turned off at install, with the reason.
 static OFF: OnceLock<BTreeMap<Feature, String>> = OnceLock::new();
 /// The game's subtitle line matched at install (else subtitles show in SixM's text box).
@@ -264,6 +268,8 @@ pub(super) struct ScriptGame {
     pub(super) playing: BTreeMap<Entity, Vec<AnimPlay>>,
     /// SixM v0.4 (protocol 35): outfits on their way, and what the player and script-made peds wear.
     pub(super) clothes: super::clothes::Clothes,
+    /// SixM v0.4: whom a wall hides from the player.
+    sight: crate::sixm::sight::Sight,
     pub(super) log: Vec<String>,
 }
 
@@ -323,6 +329,9 @@ impl World {
         }
         if self.native(N_SET_ENTITY_VELOCITY).is_none() {
             off.insert(Feature::Velocity, "SET_ENTITY_VELOCITY isn't in this game".into());
+        }
+        if self.native(N_HAS_ENTITY_CLEAR_LOS_TO_ENTITY).is_none() {
+            off.insert(Feature::Sight, "HAS_ENTITY_CLEAR_LOS_TO_ENTITY isn't in this game".into());
         }
         // SixM v0.2 (protocol 18).
         if self.native(N_ADD_EXPLOSION).is_none() {
@@ -439,9 +448,28 @@ impl World {
         self.script_controls_step(&off);
         self.script_blips_step(local);
         self.map_fx_look(local);
+        self.script_sight_step(local);
         let snap = self.script_snapshot(local, off);
         if let Ok(mut s) = bridge::SNAPSHOT.lock() {
             *s = Some(Arc::new(snap));
+        }
+    }
+
+    /// SixM v0.4: asks the game whether the player's ped sees the peds gamer tags are over.
+    fn script_sight_step(&mut self, local: usize) {
+        let wanted = bridge::SIGHT.lock().map(|s| s.clone()).unwrap_or_default();
+        let now = Instant::now();
+        let due = self.script.sight.due(&wanted, now);
+        let Some(native) = self.native(N_HAS_ENTITY_CLEAR_LOS_TO_ENTITY).filter(|_| local != 0) else { return };
+        for e in due {
+            let Some((ptr, _)) = self.script_ent(local, e) else { continue };
+            // SAFETY: the game thread, inside the tick hook; both are live entities of this frame. The command reads them
+            // and keeps nothing.
+            let seen = unsafe {
+                let (me, it) = (Handle(engine::script_handle(local)), Handle(engine::script_handle(ptr)));
+                cmd::invoke(native, Args::new().handle(me).handle(it).bool(false).bool(false), 1).bool()
+            };
+            self.script.sight.answer(e, seen, now);
         }
     }
 
@@ -545,6 +573,9 @@ impl World {
         }
         if let Ok(mut d) = bridge::DRAWS.lock() {
             d.clear();
+        }
+        if let Ok(mut s) = bridge::SIGHT.lock() {
+            s.clear();
         }
         if let Ok(mut b) = bridge::BLOCKED.lock() {
             *b = None;
@@ -1486,6 +1517,7 @@ impl World {
             language,
             vehicles,
             motions,
+            hidden: self.script.sight.hidden(),
             ..Snapshot::default()
         };
         self.map_fx_snapshot(&mut snap);

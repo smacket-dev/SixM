@@ -184,6 +184,8 @@ pub struct Snapshot {
     pub outfits: BTreeMap<Entity, Vec<revived_proto::outfit::Item>>,
     pub dress_ends: BTreeMap<u64, Result<Vec<u32>, String>>,
     pub body_id: u64,
+    /// SixM v0.4: those of [`SIGHT`] behind a wall.
+    pub hidden: BTreeSet<Entity>,
 }
 
 /// SixM v0.5: the game's pause menu is open (`game/real.rs`): the scripts' text box closes.
@@ -236,6 +238,8 @@ pub fn population(f: impl FnOnce(&mut PopulationIn)) {
 
 /// What client scripts drew in their last tick, for the overlay (FiveM's per-frame draws).
 pub static DRAWS: Mutex<Vec<Draw>> = Mutex::new(Vec::new());
+/// SixM v0.4: the peds gamer tags need to know about: does a wall hide them from the player?
+pub static SIGHT: Mutex<BTreeSet<Entity>> = Mutex::new(BTreeSet::new());
 /// SixM v0.4: the controls client scripts turned off in their last tick, and when that was. The game thread turns them
 /// off on each of its frames until the next tick says otherwise, or none comes for [`BLOCK_LASTS`].
 pub static BLOCKED: Mutex<Option<(BlockedControls, Instant)>> = Mutex::new(None);

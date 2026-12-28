@@ -917,6 +917,224 @@ function DrawRect(x, y, width, height, r, g, b, a) end
 ---@param drawOnEnts boolean
 function DrawMarker(type, posX, posY, posZ, dirX, dirY, dirZ, rotX, rotY, rotZ, scaleX, scaleY, scaleZ, red, green, blue, alpha, bobUpAndDown, faceCamera, p19, rotate, textureDict, textureName, drawOnEnts) end
 
+---Types as in FiveM's reference. reserved is what types 44 to 46 show. 0 past the limit (128 a resource).
+---@param type number
+---@param posX1 number
+---@param posY1 number
+---@param posZ1 number
+---@param posX2 number
+---@param posY2 number
+---@param posZ2 number
+---@param diameter number
+---@param red number
+---@param green number
+---@param blue number
+---@param alpha number
+---@param reserved number
+---@return number
+function CreateCheckpoint(type, posX1, posY1, posZ1, posX2, posY2, posZ2, diameter, red, green, blue, alpha, reserved) end
+
+---@param checkpoint number
+function DeleteCheckpoint(checkpoint) end
+
+---The cylinder's height with the player within radius of its middle, and further away.
+---@param checkpoint number
+---@param nearHeight number
+---@param farHeight number
+---@param radius number
+function SetCheckpointCylinderHeight(checkpoint, nearHeight, farHeight, radius) end
+
+---@param checkpoint number
+---@param red number
+---@param green number
+---@param blue number
+---@param alpha number
+function SetCheckpointRgba(checkpoint, red, green, blue, alpha) end
+
+---@param checkpoint number
+---@param red number
+---@param green number
+---@param blue number
+---@param alpha number
+function SetCheckpointIconRgba(checkpoint, red, green, blue, alpha) end
+
+---@param checkpoint number
+---@param red number
+---@param green number
+---@param blue number
+---@param alpha number
+function SetCheckpointRgba2(checkpoint, red, green, blue, alpha) end
+
+---1.0 is about 2 metres over the checkpoint.
+---@param checkpoint number
+---@param multiplier number
+function SetCheckpointIconHeight(checkpoint, multiplier) end
+
+---@param checkpoint number
+---@param multiplier number
+function SetCheckpointScale(checkpoint, multiplier) end
+
+---@param checkpoint number
+---@param scale number
+function SetCheckpointIconScale(checkpoint, scale) end
+
+---A tag over any ped, its name showing. -1 if there is no such ped or past the limit (256 a resource).
+---@param ped number
+---@param username string
+---@param crewIsPrivate boolean
+---@param crewIsRockstar boolean
+---@param crewName string
+---@param crewRank number
+---@return number
+function CreateFakeMpGamerTag(ped, username, crewIsPrivate, crewIsRockstar, crewName, crewRank) end
+
+---@param ped number
+---@param username string
+---@param crewIsPrivate boolean
+---@param crewIsRockstar boolean
+---@param crewName string
+---@param crewRank number
+---@return number
+function CreateMpGamerTag(ped, username, crewIsPrivate, crewIsRockstar, crewName, crewRank) end
+
+---A player's tag, with nothing visible yet. Its id is the player's.
+---@param player number
+---@param username string
+---@param crewIsPrivate boolean
+---@param crewIsRockstar boolean
+---@param crewName string
+---@param crewRank number
+---@param crewR number
+---@param crewG number
+---@param crewB number
+---@return number
+function CreateMpGamerTagWithCrewColor(player, username, crewIsPrivate, crewIsRockstar, crewName, crewRank, crewR, crewG, crewB) end
+
+---@param player number
+---@param username string
+---@param crewIsPrivate boolean
+---@param crewIsRockstar boolean
+---@param crewName string
+---@param crewRank number
+---@param crewR number
+---@param crewG number
+---@param crewB number
+---@return number
+function CreateMpGamerTagColor(player, username, crewIsPrivate, crewIsRockstar, crewName, crewRank, crewR, crewG, crewB) end
+
+---@param player number
+---@param username string
+---@param crewIsPrivate boolean
+---@param crewIsRockstar boolean
+---@param crewName string
+---@param crewRank number
+---@param crewR number
+---@param crewG number
+---@param crewB number
+---@return number
+function SetMpGamerTagColor(player, username, crewIsPrivate, crewIsRockstar, crewName, crewRank, crewR, crewG, crewB) end
+
+---@param player number
+---@param username string
+---@param crewIsPrivate boolean
+---@param crewIsRockstar boolean
+---@param crewName string
+---@param crewRank number
+---@param crewR number
+---@param crewG number
+---@param crewB number
+---@return number
+function CreateMpGamerTagForNetPlayer(player, username, crewIsPrivate, crewIsRockstar, crewName, crewRank, crewR, crewG, crewB) end
+
+---@param gamerTagId number
+function RemoveMpGamerTag(gamerTagId) end
+
+---@param gamerTagId number
+---@return boolean
+function IsMpGamerTagActive(gamerTagId) end
+
+---@param gamerTagId number
+---@return boolean
+function IsMpGamerTagFree(gamerTagId) end
+
+---Always true: there is nothing to load.
+---@return boolean
+function IsMpGamerTagMovieActive() end
+
+---Always false: names are there at once.
+---@param player number
+---@return boolean
+function IsUpdatingMpGamerTagNameAndCrewDetails(player) end
+
+---@param gamerTagId number
+---@param name string
+function SetMpGamerTagName(gamerTagId, name) end
+
+---@param gamerTagId number
+---@param text string
+function SetMpGamerTagBigText(gamerTagId, text) end
+
+---@param gamerTagId number
+---@param text string
+function SetMpGamerTagChatting(gamerTagId, text) end
+
+---Components: 0 name, 1 crew, 2 health and armour, 3 big text, 4 talking, 7 wanted level, 16 typing... See scripting.md.
+---@param gamerTagId number
+---@param component number
+---@param hudColorIndex number
+function SetMpGamerTagColour(gamerTagId, component, hudColorIndex) end
+
+---@param gamerTagId number
+---@param component number
+---@param alpha number
+function SetMpGamerTagAlpha(gamerTagId, component, alpha) end
+
+---@param gamerTagId number
+---@param component number
+---@param toggle boolean
+function SetMpGamerTagVisibility(gamerTagId, component, toggle) end
+
+---@param gamerTagId number
+---@param toggle boolean
+function SetMpGamerTagVisibilityAll(gamerTagId, toggle) end
+
+---@param gamerTagId number
+---@param hudColorIndex number
+function SetMpGamerTagHealthBarColour(gamerTagId, hudColorIndex) end
+
+---@param gamerTagId number
+---@param hudColorIndex number
+function SetMpGamerTagHealthBarColor(gamerTagId, hudColorIndex) end
+
+---@param gamerTagId number
+---@param toggle boolean
+function SetMpGamerTagDisablePlayerHealthSync(gamerTagId, toggle) end
+
+---@param gamerTagId number
+---@param health number
+---@param maximumHealth number
+function SetMpGamerTagOverridePlayerHealth(gamerTagId, health, maximumHealth) end
+
+---@param gamerTagId number
+---@param toggle boolean
+function SetMpGamerTagUseVehicleHealth(gamerTagId, toggle) end
+
+---@param gamerTagId number
+---@param level number
+function SetMpGamerTagWantedLevel(gamerTagId, level) end
+
+---@param gamerTagId number
+---@param count number
+function SetMpGamerTagMpBagLargeCount(gamerTagId, count) end
+
+---Metres from the camera, for every tag; 100 until a script says.
+---@param distance number
+function SetMpGamerTagsVisibleDistance(distance) end
+
+---Accepted for compatibility: no effect in SixM.
+---@param enabled boolean
+function SetMpGamerTagsUseVehicleBehavior(enabled) end
+
 ---[on screen, x, y] (0..1).
 ---@param worldX number
 ---@param worldY number
@@ -1452,7 +1670,18 @@ function IsPedComponentVariationValid(ped, componentId, drawableId, textureId) e
 ---@return SixMOutfitItem[]|nil
 function SixM.GetPedOutfit(ped) end
 
----SixM: dresses this player's ped or a script-made ped in exactly these items (at most 64). False when that can't be done; the log says why.
+---For everyone without a submix of their own, players who join later too; -1 ends it.
+---@param submix number
+function SixM.SetSubmixForEveryone(submix) end
+
+---SetMpGamerTagColour with a colour of your own.
+---@param gamerTagId number
+---@param component number
+---@param red number
+---@param green number
+---@param blue number
+function SixM.SetMpGamerTagRgb(gamerTagId, component, red, green, blue) end
+
 ---@param ped number
 ---@param outfit SixMOutfitInput
 ---@return boolean
@@ -1652,6 +1881,46 @@ function MumbleSetAudioInputIntent(intent) end
 ---@param port number
 function MumbleSetServerAddress(address, port) end
 
+---A bus players' voices can go through, by name; -1 past the limit (16 a resource). Silent until it has an output.
+---@param name string
+---@return number
+function CreateAudioSubmix(name) end
+
+---Puts a radio effect into slot 0 to 3. It is off until its parameter "enabled" or "default" is set to 1.
+---@param submixId number
+---@param effectSlot number
+function SetAudioSubmixEffectRadioFx(submixId, effectSlot) end
+
+---paramHash is GetHashKey of default, enabled, freq_low, freq_hi, fudge, rm_mod_freq, rm_mix, o_freq_lo or o_freq_hi.
+---@param submixId number
+---@param effectSlot number
+---@param paramHash number
+---@param value number
+function SetAudioSubmixEffectParamInt(submixId, effectSlot, paramHash, value) end
+
+---@param submixId number
+---@param effectSlot number
+---@param paramHash number
+---@param value number
+function SetAudioSubmixEffectParamFloat(submixId, effectSlot, paramHash, value) end
+
+---Output 0 is the speakers; another submix's id sends the sound on to that.
+---@param submixId number
+---@param outputSubmixId number
+function AddAudioSubmixOutput(submixId, outputSubmixId) end
+
+---Volumes 0..1 for one output, counted from 0 in the order they were added. Only the front ones are heard.
+---@param submixId number
+---@param outputSlot number
+---@param frontLeftVolume number
+---@param frontRightVolume number
+---@param rearLeftVolume number
+---@param rearRightVolume number
+---@param channel5Volume number
+---@param channel6Volume number
+function SetAudioSubmixOutputVolumes(submixId, outputSlot, frontLeftVolume, frontRightVolume, rearLeftVolume, rearRightVolume, channel5Volume, channel6Volume) end
+
+---Sends a player's voice through a submix; -1 ends it.
 ---@param serverId number
 ---@param submix number
 function MumbleSetSubmixForServerId(serverId, submix) end
