@@ -10,10 +10,12 @@
 //! that player said last, for who joins later.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
+use revived_net::proto::car::kind::{self, CONDITION, DENTS, PARTS, PLATE};
 use revived_net::proto::car::{valid_parts, CarRef, Change, Condition, DentParts, Dents, Plate, Sheet, DENT_CHUNK};
 use revived_net::proto::{net_kind, Event, NetId};
+
+pub use revived_net::proto::car::Edit as CarEdit;
 
 use crate::combat::Bucket;
 use crate::netid::{NetEntity, Registry, WriteReject};
@@ -39,16 +41,6 @@ pub struct Car {
     next_us: [u64; 2],
 }
 
-/// What a script does to a car.
-#[derive(Clone, Debug, PartialEq)]
-pub enum CarEdit {
-    Change(Change),
-    Parts(Vec<u32>),
-    Plate(Plate),
-    /// Packed ([`Dents::pack`]).
-    Dents(Vec<u8>),
-}
-
 /// What an owner says of its car.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CarReport {
@@ -58,21 +50,15 @@ pub enum CarReport {
     Dents(Vec<u8>),
 }
 
-/// The kinds of news of a car, by index.
-const CONDITION: usize = 0;
-const PARTS: usize = 1;
-const PLATE: usize = 2;
-const DENTS: usize = 3;
-
 /// What of a car is still to be told.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct News {
     /// Who not to tell, by kind: who said it. 0 tells everyone.
-    skip: [Option<u8>; 4],
+    skip: [Option<u8>; kind::ALL],
     /// Changes for its owner to carry out.
     sets: Vec<(u16, Change)>,
     /// A script's change waits for nothing.
-    now: [bool; 4],
+    now: [bool; kind::ALL],
 }
 
 impl NetEntity {
@@ -83,7 +69,7 @@ impl NetEntity {
 
     /// The events that tell a game all of it.
     pub(crate) fn car_events(&self) -> Vec<Event> {
-        self.car.as_ref().map(|c| c.sheet.events(self.id, self.epoch, c.rev)).unwrap_or_default()
+        self.car.as_ref().map(|c| c.sheet.events(CarRef::Net { net: self.id, epoch: self.epoch }, c.rev)).unwrap_or_default()
     }
 }
 
@@ -117,7 +103,7 @@ impl Registry {
                 (PARTS, same)
             }
             CarReport::Dents(d) => {
-                let same = sheet.dents.as_deref().unwrap_or(&[]) == &d[..];
+                let same = sheet.bent() == &d[..];
                 sheet.dents = Some(d.into());
                 (DENTS, same)
             }
@@ -166,42 +152,21 @@ impl Registry {
     pub fn edit_car(&mut self, net: NetId, edit: CarEdit) -> bool {
         let Ok(e) = self.vehicle(net) else { return false };
         let owner = e.owner;
-        let ok = match &edit {
-            CarEdit::Change(c) => c.is_valid(),
-            CarEdit::Parts(items) => valid_parts(items),
-            CarEdit::Plate(p) => p.is_valid(),
-            CarEdit::Dents(d) => self.dents_fit(e, d),
-        };
-        if !ok {
+        if !edit.is_valid() || matches!(&edit, CarEdit::Dents(d) if !self.dents_fit(e, d)) {
             return false;
         }
+        // Its owner is told what to do to it, or, of what is set as a whole, what everyone is told.
+        let (kinds, change): (&[(usize, u8)], _) = match &edit {
+            CarEdit::Change(Change::Fix) => (&[(CONDITION, owner), (DENTS, owner)], Some(Change::Fix)),
+            CarEdit::Change(c) => (&[(CONDITION, owner)], Some(*c)),
+            CarEdit::Parts(_) => (&[(PARTS, 0)], None),
+            CarEdit::Plate(_) => (&[(PLATE, 0)], None),
+            CarEdit::Dents(_) => (&[(DENTS, 0)], None),
+        };
         let car = self.car_mut(net).expect("checked");
         car.rev = car.rev.wrapping_add(1);
-        let (rev, sheet) = (car.rev, &mut car.sheet);
-        // Its owner is told what to do to it, or, of what is set as a whole, what everyone is told.
-        let (kinds, change): (&[(usize, u8)], _) = match edit {
-            CarEdit::Change(c) => {
-                sheet.condition = Some(c.apply(&sheet.condition.unwrap_or_default()));
-                if c == Change::Fix {
-                    sheet.dents = Some(Arc::from([]));
-                    (&[(CONDITION, owner), (DENTS, owner)], Some(c))
-                } else {
-                    (&[(CONDITION, owner)], Some(c))
-                }
-            }
-            CarEdit::Parts(items) => {
-                sheet.parts = Some(items);
-                (&[(PARTS, 0)], None)
-            }
-            CarEdit::Plate(p) => {
-                sheet.plate = Some(p);
-                (&[(PLATE, 0)], None)
-            }
-            CarEdit::Dents(d) => {
-                sheet.dents = Some(d.into());
-                (&[(DENTS, 0)], None)
-            }
-        };
+        let rev = car.rev;
+        car.sheet.edit(edit);
         let news = self.car_news.entry(net).or_default();
         for &(kind, skip) in kinds {
             news.skip[kind] = Some(if news.skip[kind].is_none_or(|s| s == skip) { skip } else { 0 });
@@ -241,15 +206,7 @@ impl Registry {
                     car.next_us[w] = now_us + every;
                 }
                 news.skip[kind] = None;
-                let s = &car.sheet;
-                let of = CarRef::Net { net, epoch };
-                let evs = match kind {
-                    CONDITION => s.condition.map(|condition| Event::CarCondition { net, epoch, rev: car.rev, condition }).into_iter().collect(),
-                    PARTS => s.parts.clone().map(|items| Event::CarParts { net, epoch, rev: car.rev, items }).into_iter().collect(),
-                    PLATE => s.plate.map(|plate| Event::CarPlate { car: of, rev: car.rev, plate }).into_iter().collect(),
-                    _ => Dents::events(of, car.rev, s.dents.as_deref().unwrap_or(&[])),
-                };
-                told.push((skip, evs));
+                told.push((skip, car.sheet.tell(kind, CarRef::Net { net, epoch }, car.rev)));
             }
             if news.skip.iter().any(Option::is_some) {
                 later.insert(net, News { now: [false; 4], ..news });
@@ -289,8 +246,7 @@ struct OwnCar {
     status: Option<(u32, Event)>,
     look: Option<(u32, Event)>,
     model: u32,
-    plate: Option<Plate>,
-    dents: Option<Arc<[u8]>>,
+    sheet: Sheet,
 }
 
 impl Default for Reporting {
@@ -321,9 +277,7 @@ impl Player {
         let own = &self.cars.own;
         let mut out: Vec<Event> = [&own.status, &own.look].into_iter().flatten().filter(|(m, _)| *m == model).map(|(_, ev)| ev.clone()).collect();
         if own.model == model {
-            let car = CarRef::Player { id: self.id, model };
-            out.extend(own.plate.map(|plate| Event::CarPlate { car, rev: 0, plate }));
-            out.extend(own.dents.iter().filter(|d| !d.is_empty()).flat_map(|d| Dents::events(car, 0, d)));
+            out.extend(own.sheet.events(CarRef::Player { id: self.id, model }, 0));
         }
         out
     }
@@ -384,21 +338,20 @@ impl Server {
             CarRef::Player { model, .. } => {
                 let own = &mut r.own;
                 if own.model != model {
-                    (own.model, own.plate, own.dents) = (model, None, None);
+                    (own.model, own.sheet) = (model, Sheet::default());
                 }
-                let car = CarRef::Player { id, model };
-                let evs = match what {
-                    CarReport::Plate(plate) => {
-                        own.plate = Some(plate);
-                        vec![Event::CarPlate { car, rev: 0, plate }]
+                let of = match what {
+                    CarReport::Plate(p) => {
+                        own.sheet.plate = Some(p);
+                        PLATE
                     }
                     CarReport::Dents(d) => {
-                        let evs = Dents::events(car, 0, &d);
-                        own.dents = Some(d.into());
-                        evs
+                        own.sheet.dents = Some(d.into());
+                        DENTS
                     }
                     _ => return,
                 };
+                let evs = own.sheet.tell(of, CarRef::Player { id, model }, 0);
                 self.players.values_mut().filter(|p| p.id != id).for_each(|p| p.tell_car(&evs));
             }
         }

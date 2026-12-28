@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use revived_proto::car::{CarRef, Change, DentParts, Plate, Sheet};
+use revived_proto::car::{CarRef, Edit, DentParts, Plate, Sheet};
 use revived_proto::{EntityWrite, Event, NetId, VehicleExt};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -167,10 +167,7 @@ impl NetView {
             }
             Event::CarSet { net, rev, change, .. } => {
                 if let Some(e) = self.vehicle_mut(net) {
-                    e.sheet.condition = Some(change.apply(&e.sheet.condition.unwrap_or_default()));
-                    if change == Change::Fix {
-                        e.sheet.dents = Some(Vec::new().into());
-                    }
+                    e.sheet.edit(Edit::Change(change));
                     e.rev = rev;
                 }
                 true
@@ -244,7 +241,7 @@ impl NetView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use revived_proto::car::{Condition, Dents};
+    use revived_proto::car::{Change, Condition, Dents};
 
     #[test]
     fn a_car_keeps_what_was_said_about_it_until_it_goes() {

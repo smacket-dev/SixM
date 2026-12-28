@@ -120,6 +120,44 @@ impl Condition {
         (had.doors_broken & !self.doors_broken) | (had.windows_gone & !self.windows_gone) != 0
     }
 
+    /// What has to be done to a car that is as `had` says to make it this.
+    pub fn changes_from(&self, had: &Self) -> Vec<Change> {
+        let mut out = Vec::new();
+        let mut had = *had;
+        // Broken parts only come back with a repair, and a car with no damage left has no scratches either.
+        if self.heals(&had) || *self == self.fixed() && had != had.fixed() {
+            out.push(Change::Fix);
+            had = had.fixed();
+        }
+        if self.lock != had.lock {
+            out.push(Change::Lock(self.lock));
+        }
+        if self.bits != had.bits {
+            out.push(Change::TyresProof(self.bits & car_bits::TYRES_PROOF != 0));
+        }
+        for i in 0..PARTS {
+            let news = |now: u8, before: u8| ((now ^ before) >> i & 1 != 0).then_some(now >> i & 1 != 0);
+            if news(self.doors_broken, had.doors_broken).is_some() {
+                out.push(Change::DoorBroken(i));
+            } else if let Some(on) = news(self.doors_open, had.doors_open).filter(|_| self.doors_broken >> i & 1 == 0) {
+                out.push(Change::DoorOpen(i, on));
+            }
+            if news(self.windows_gone, had.windows_gone).is_some() {
+                out.push(Change::WindowGone(i));
+            } else if let Some(on) = news(self.windows_down, had.windows_down).filter(|_| self.windows_gone >> i & 1 == 0) {
+                out.push(Change::WindowDown(i, on));
+            }
+            out.extend(news(self.tyres, had.tyres).map(|on| Change::Tyre(i, on)));
+        }
+        // Last: breaking parts may cost health.
+        out.extend((self.body != had.body).then_some(Change::Body(self.body)));
+        out.extend((self.engine != had.engine).then_some(Change::Engine(self.engine)));
+        out.extend((self.tank != had.tank).then_some(Change::Tank(self.tank)));
+        out.extend((self.dirt != had.dirt && self.dirt != DIRT_UNKNOWN).then_some(Change::Dirt(self.dirt)));
+        out.extend((self.fuel != had.fuel && self.fuel != FUEL_UNKNOWN).then_some(Change::Fuel(self.fuel)));
+        out
+    }
+
     /// Whether the difference from `said` is worth telling: a game's healths wobble, and dirt and fuel change all the
     /// time.
     pub fn differs(&self, said: &Self) -> bool {
@@ -260,6 +298,28 @@ impl Change {
     }
 }
 
+/// One thing done to a car.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    Change(Change),
+    /// The parts it is to have, in place of all others.
+    Parts(Vec<u32>),
+    Plate(Plate),
+    /// Packed ([`Dents::pack`]).
+    Dents(Vec<u8>),
+}
+
+impl Edit {
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Edit::Change(c) => c.is_valid(),
+            Edit::Parts(items) => valid_parts(items),
+            Edit::Plate(p) => p.is_valid(),
+            Edit::Dents(d) => Dents::unpack(d).is_ok(),
+        }
+    }
+}
+
 /// A number plate's eight characters: capital letters, digits and spaces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Plate(pub [u8; 8]);
@@ -387,6 +447,16 @@ impl Dents {
         Ok(Dents { groups, points })
     }
 
+    /// Whether two cars' dents (packed) look different.
+    pub fn differ(a: &[u8], b: &[u8]) -> bool {
+        const SEEN_M: f32 = 0.02;
+        if a == b {
+            return false;
+        }
+        let (Ok(a), Ok(b)) = (Self::unpack(a), Self::unpack(b)) else { return true };
+        a.groups != b.groups || a.points.len() != b.points.len() || a.points.iter().flatten().zip(b.points.iter().flatten()).any(|(x, y)| (x - y).abs() > SEEN_M)
+    }
+
     fn shape(groups: &[u16], points: usize) -> bool {
         !groups.is_empty() && groups.len() <= MAX_DENT_GROUPS && (1..=MAX_DENT_POINTS).contains(&points) && groups.windows(2).all(|g| g[0] < g[1]) && groups[groups.len() - 1] < MAX_DENT_GROUP
     }
@@ -434,6 +504,15 @@ impl DentParts {
     }
 }
 
+/// What is told of a car on its own, by index.
+pub mod kind {
+    pub const CONDITION: usize = 0;
+    pub const PARTS: usize = 1;
+    pub const PLATE: usize = 2;
+    pub const DENTS: usize = 3;
+    pub const ALL: usize = 4;
+}
+
 /// All of what is known of a car, as a receiver or the server keeps it. `None`: nobody said.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sheet {
@@ -446,19 +525,46 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    /// What a receiver needs to hear about `net` to know all of this.
-    pub fn events(&self, net: NetId, epoch: u16, rev: u16) -> Vec<crate::Event> {
-        let car = CarRef::Net { net, epoch };
-        let mut out = Vec::new();
-        out.extend(self.condition.map(|condition| crate::Event::CarCondition { net, epoch, rev, condition }));
-        out.extend(self.parts.clone().map(|items| crate::Event::CarParts { net, epoch, rev, items }));
-        out.extend(self.plate.map(|plate| crate::Event::CarPlate { car, rev, plate }));
-        out.extend(self.dents.as_ref().filter(|d| !d.is_empty()).into_iter().flat_map(|d| Dents::events(car, rev, d)));
-        out
+    /// The events that tell one kind of it ([`kind`]). A player's own car has only a plate and dents.
+    pub fn tell(&self, of: usize, car: CarRef, rev: u16) -> Vec<crate::Event> {
+        use crate::Event;
+        let one = |ev: Option<Event>| ev.into_iter().collect();
+        match (of, car) {
+            (kind::CONDITION, CarRef::Net { net, epoch }) => one(self.condition.map(|condition| Event::CarCondition { net, epoch, rev, condition })),
+            (kind::PARTS, CarRef::Net { net, epoch }) => one(self.parts.clone().map(|items| Event::CarParts { net, epoch, rev, items })),
+            (kind::PLATE, _) => one(self.plate.map(|plate| Event::CarPlate { car, rev, plate })),
+            (kind::DENTS, _) => self.dents.as_ref().map(|d| Dents::events(car, rev, d)).unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// What a receiver that never heard of `car` needs to know all of this.
+    pub fn events(&self, car: CarRef, rev: u16) -> Vec<crate::Event> {
+        (0..kind::ALL).filter(|k| *k != kind::DENTS || !self.bent().is_empty()).flat_map(|k| self.tell(k, car, rev)).collect()
     }
 
     pub fn is_empty(&self) -> bool {
         *self == Sheet::default()
+    }
+
+    /// Its dents, packed; none when nobody said.
+    pub fn bent(&self) -> &[u8] {
+        self.dents.as_deref().unwrap_or(&[])
+    }
+
+    /// Notes that `edit` was done to the car.
+    pub fn edit(&mut self, edit: Edit) {
+        match edit {
+            Edit::Change(c) => {
+                self.condition = Some(c.apply(&self.condition.unwrap_or_default()));
+                if c == Change::Fix {
+                    self.dents = Some(Vec::new().into());
+                }
+            }
+            Edit::Parts(items) => self.parts = Some(items),
+            Edit::Plate(p) => self.plate = Some(p),
+            Edit::Dents(d) => self.dents = Some(d.into()),
+        }
     }
 }
 
@@ -516,6 +622,28 @@ mod tests {
         assert_eq!(Change::All(Condition::default()).apply(&c).fuel, 300);
         let proof = Change::TyresProof(true).apply(&c);
         assert_eq!(Change::Tyre(0, true).apply(&proof).tyres, 0);
+    }
+
+    #[test]
+    fn the_changes_between_two_conditions_lead_from_one_to_the_other() {
+        let a = Condition { lock: 2, doors_open: 1, doors_broken: 4, tyres: 2, windows_gone: 8, windows_down: 1, dirt: 30, body: 400, engine: 0, tank: 900, fuel: 500, ..Default::default() };
+        let b = Condition { doors_open: 2, windows_gone: 12, dirt: 10, fuel: 700, body: 300, ..Default::default() };
+        let fresh = Condition { dirt: 0, fuel: 900, ..Default::default() };
+        for (from, to) in [(a, b), (b, a), (fresh, a), (a, a.fixed()), (a, a), (fresh, b)] {
+            let changes = to.changes_from(&from);
+            let end = changes.iter().fold(from, |c, ch| ch.apply(&c));
+            assert_eq!(end, to, "{changes:?}");
+            assert_eq!(changes.contains(&Change::Fix), to.heals(&from) || from == a && to == a.fixed());
+        }
+        assert!(a.changes_from(&a).is_empty());
+        assert!(Condition::default().changes_from(&fresh).is_empty(), "nothing said of dirt and fuel");
+    }
+
+    #[test]
+    fn dents_differ_when_it_shows() {
+        let d = |x: f32| Dents { groups: vec![1], points: vec![[x, 0.0, 0.0]] }.pack().unwrap();
+        assert!(!Dents::differ(&d(0.5), &d(0.51)));
+        assert!(Dents::differ(&d(0.5), &d(0.6)) && Dents::differ(&d(0.5), &[]) && !Dents::differ(&[], &[]));
     }
 
     #[test]

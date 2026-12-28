@@ -20,6 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use revived_net::proto::car::{Change, Edit, Sheet};
 use revived_net::proto::outfit::Item;
 use revived_net::proto::PlayerState;
 
@@ -257,6 +258,16 @@ pub enum Feature {
     Controls,
     /// SixM v0.4 (protocol 35): reading outfits, and dressing the player and script-made peds (`SixM.SetPedOutfit`).
     Clothes,
+    /// SixM v0.2 (protocol 38): vehicles' locks, doors, windows, tyres, health and dirt.
+    VehicleCondition,
+    /// SixM v0.2 (protocol 38): the parts fitted to vehicles (`SetVehicleMod`, `SixM.GetVehicleParts`).
+    VehicleParts,
+    /// SixM v0.2 (protocol 38): `SetVehicleNumberPlateText`.
+    Plates,
+    /// SixM v0.2 (protocol 38): dents, read and put back.
+    Dents,
+    /// SixM v0.2 (protocol 38): `SetVehicleFuelLevel` and the fuel readers.
+    Fuel,
 }
 
 /// SixM v0.4: the game's controls scripts turned off for a frame. Groups are the game's (0 the player, 1 the camera, 2
@@ -272,7 +283,7 @@ pub struct BlockedControls {
 }
 
 impl Feature {
-    pub const ALL: [Feature; 48] = [
+    pub const ALL: [Feature; 53] = [
         Feature::Entities,
         Feature::Health,
         Feature::Armour,
@@ -321,6 +332,11 @@ impl Feature {
         Feature::NetVehicles,
         Feature::Controls,
         Feature::Clothes,
+        Feature::VehicleCondition,
+        Feature::VehicleParts,
+        Feature::Plates,
+        Feature::Dents,
+        Feature::Fuel,
     ];
 
     pub fn name(self) -> &'static str {
@@ -373,6 +389,11 @@ impl Feature {
             Feature::NetVehicles => "net-vehicles",
             Feature::Controls => "controls",
             Feature::Clothes => "clothes",
+            Feature::VehicleCondition => "vehicle-condition",
+            Feature::VehicleParts => "vehicle-parts",
+            Feature::Plates => "plates",
+            Feature::Dents => "dents",
+            Feature::Fuel => "fuel",
         }
     }
 }
@@ -438,6 +459,24 @@ pub enum VehicleControl {
     Indicator { left: bool, on: bool },
     /// `SetVehicleOnGroundProperly`: back on its wheels where it is, facing the same way.
     OnGround,
+}
+
+/// SixM v0.2 (protocol 38): one slot of a vehicle for parts: the game's hash of the slot, and the hashes of what fits it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PartSlot {
+    pub slot: u32,
+    pub options: Vec<u32>,
+}
+
+/// SixM v0.2 (protocol 38): the group a host must serve for an edit of a vehicle.
+pub fn edit_feature(e: &Edit) -> Feature {
+    match e {
+        Edit::Change(Change::Fuel(_)) => Feature::Fuel,
+        Edit::Change(_) => Feature::VehicleCondition,
+        Edit::Parts(_) => Feature::VehicleParts,
+        Edit::Plate(_) => Feature::Plates,
+        Edit::Dents(_) => Feature::Dents,
+    }
 }
 
 impl VehicleControl {
@@ -1122,6 +1161,31 @@ pub trait GameHost {
         Err(HostError::unsupported("this game host doesn't control boats, aircraft or trains"))
     }
 
+    /// SixM v0.2 (protocol 38): how a vehicle is, as the game last read it; what it can't read is `None` in it. `None`:
+    /// nothing read yet.
+    fn car(&self, _veh: Entity) -> HostResult<Option<Sheet>> {
+        Err(HostError::unsupported("this game host doesn't read vehicles' damage"))
+    }
+
+    /// SixM v0.2 (protocol 38): does something to a vehicle. [`GameHost::car`] shows it once the game did.
+    fn edit_car(&mut self, _veh: Entity, _edit: &Edit) -> HostResult<()> {
+        Err(HostError::unsupported("this game host doesn't change vehicles' damage"))
+    }
+
+    /// SixM v0.2 (protocol 38): the slots a vehicle takes parts in, and what fits each. `None`: asked for, not read yet.
+    fn part_slots(&mut self, _veh: Entity) -> HostResult<Option<Vec<PartSlot>>> {
+        Err(HostError::unsupported("this game host doesn't know what fits vehicles"))
+    }
+
+    /// SixM v0.2 (protocol 38): the car the player drives that scripts and the server have no entity for: a number that
+    /// is another one for another car, its model, and how it is.
+    fn own_car(&self) -> Option<(u64, u32, Sheet)> {
+        None
+    }
+
+    /// SixM v0.2 (protocol 38): the plate and dents of such a car of player `id`, whenever they change.
+    fn player_car(&mut self, _id: u8, _car: &revived_net::netview::PlayerCar) {}
+
     /// SixM v0.2 (protocol 25): whether this player's long guns show on its back, here and to others
     /// (`SixM.ShowBackWeapons`).
     fn show_back_weapons(&mut self, _on: bool) {}
@@ -1490,6 +1554,13 @@ pub struct MockHost {
     /// SixM v0.2 (protocol 11): vehicle models' classes (default: car), and each vehicle's class state.
     pub model_classes: BTreeMap<u64, u8>,
     pub vehicle_states: BTreeMap<Entity, (u8, revived_net::proto::VehicleExt)>,
+    /// SixM v0.2 (protocol 38): how vehicles are; what was done to them; the slots every vehicle has; the player's own
+    /// car, and others'.
+    pub cars: BTreeMap<Entity, Sheet>,
+    pub car_edits: Vec<(Entity, Edit)>,
+    pub slots: Vec<PartSlot>,
+    pub own_car: Option<(u64, u32, Sheet)>,
+    pub player_cars: BTreeMap<u8, revived_net::netview::PlayerCar>,
     /// SixM v0.2 (protocol 25): long guns are kept off the back.
     pub back_hidden: bool,
     /// SixM v0.4: SixM's name tags are off.
@@ -1616,6 +1687,11 @@ impl Default for MockHost {
             remote_peds: BTreeSet::new(),
             model_classes: BTreeMap::new(),
             vehicle_states: BTreeMap::new(),
+            cars: BTreeMap::new(),
+            car_edits: Vec::new(),
+            slots: vec![PartSlot { slot: 0x51, options: vec![101, 102, 103] }, PartSlot { slot: 0x52, options: vec![201, 202] }],
+            own_car: None,
+            player_cars: BTreeMap::new(),
             back_hidden: false,
             tags_hidden: false,
             sounds: BTreeMap::new(),
@@ -1671,6 +1747,17 @@ impl Default for MockHost {
 }
 
 impl MockHost {
+    /// SixM v0.2 (protocol 38): a vehicle as this game makes it.
+    pub fn factory() -> Sheet {
+        use revived_net::proto::car::{Condition, Plate, FULL};
+        Sheet {
+            condition: Some(Condition { dirt: 0, fuel: FULL, capacity: 600, ..Default::default() }),
+            parts: Some(vec![101, 201]),
+            plate: Some(Plate::new("FACTORY")),
+            dents: Some(Vec::new().into()),
+        }
+    }
+
     fn on(&self, f: Feature) -> HostResult<()> {
         self.feature(f).map_err(HostError::Unsupported)
     }
@@ -1731,6 +1818,7 @@ impl MockHost {
             let class = self.model_classes.get(&full).copied().unwrap_or(veh_class::CAR);
             let ext = VehicleExt { gear: if class == veh_class::PLANE { gear::DEPLOYED } else { gear::NONE }, ..Default::default() };
             self.vehicle_states.insert(h, (class, ext));
+            self.cars.insert(h, MockHost::factory());
         }
         Ok(h)
     }
@@ -2112,6 +2200,7 @@ impl GameHost for MockHost {
         self.following.remove(&e);
         self.net_drivers.retain(|_, v| *v != e);
         self.vehicle_states.remove(&e);
+        self.cars.remove(&e);
         self.arms.remove(&e);
         self.playing.remove(&e);
         self.scenarios.remove(&e);
@@ -2497,6 +2586,43 @@ impl GameHost for MockHost {
         }
         Ok(())
     }
+    fn car(&self, veh: Entity) -> HostResult<Option<Sheet>> {
+        self.on(Feature::VehicleCondition)?;
+        let mut s = self.cars.get(&veh).cloned().ok_or_else(|| HostError::failed(format!("entity {veh} is not a vehicle")))?;
+        if self.on(Feature::VehicleParts).is_err() {
+            s.parts = None;
+        }
+        if self.on(Feature::Plates).is_err() {
+            s.plate = None;
+        }
+        if self.on(Feature::Dents).is_err() {
+            s.dents = None;
+        }
+        if let Some(c) = s.condition.as_mut().filter(|_| self.on(Feature::Fuel).is_err()) {
+            (c.fuel, c.capacity) = (revived_net::proto::car::FUEL_UNKNOWN, 0);
+        }
+        Ok(Some(s))
+    }
+    fn edit_car(&mut self, veh: Entity, edit: &Edit) -> HostResult<()> {
+        self.on(edit_feature(edit))?;
+        let hears = self.write(edit_feature(edit));
+        let s = self.cars.get_mut(&veh).ok_or_else(|| HostError::failed(format!("entity {veh} is not a vehicle")))?;
+        if hears {
+            s.edit(edit.clone());
+        }
+        self.car_edits.push((veh, edit.clone()));
+        Ok(())
+    }
+    fn part_slots(&mut self, veh: Entity) -> HostResult<Option<Vec<PartSlot>>> {
+        self.on(Feature::VehicleParts)?;
+        Ok(self.cars.contains_key(&veh).then(|| self.slots.clone()))
+    }
+    fn own_car(&self) -> Option<(u64, u32, Sheet)> {
+        self.own_car.clone()
+    }
+    fn player_car(&mut self, id: u8, car: &revived_net::netview::PlayerCar) {
+        self.player_cars.insert(id, car.clone());
+    }
     fn show_back_weapons(&mut self, on: bool) {
         self.back_hidden = !on;
     }
@@ -2673,7 +2799,12 @@ forward! {
     door(&self, hash: u32) -> HostResult<Option<(u8, f32)>>;
     wanted_level(&self) -> HostResult<u8>;
     motion(&self, e: Entity) -> Option<Motion>;
+    car(&self, veh: Entity) -> HostResult<Option<Sheet>>;
+    own_car(&self) -> Option<(u64, u32, Sheet)>;
     ;
+    edit_car(&mut self, veh: Entity, edit: &Edit) -> HostResult<()>;
+    part_slots(&mut self, veh: Entity) -> HostResult<Option<Vec<PartSlot>>>;
+    player_car(&mut self, id: u8, car: &revived_net::netview::PlayerCar) -> ();
     place(&mut self, e: Entity, m: &Motion) -> HostResult<()>;
     networked(&mut self, all: &BTreeMap<revived_net::proto::NetId, Entity>) -> ();
     follow(&mut self, all: &[(Entity, Motion)]) -> ();

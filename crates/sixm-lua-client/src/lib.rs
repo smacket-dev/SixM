@@ -48,6 +48,7 @@ mod voice; // SixM v0.3: voice natives (protocol 9)
 mod outfit; // SixM v0.4: what peds are to wear (protocol 35)
 mod orders; // SixM v0.4: what server scripts have this game do (protocol 31)
 mod fighter; // SixM v0.2: the server's health and weapons in this game
+mod cars; // SixM v0.2: cars' damage, parts, plates and fuel (protocol 38)
 mod entities; // SixM v0.2: the server's network entities in this game
 mod effects; // SixM v0.2: explosions, fires and particle effects (protocol 18)
 mod game;
@@ -67,6 +68,7 @@ pub use nui::{CALLBACK_EVENT_PREFIX, NUI_JSON};
 pub use sixm_nui;
 pub use host::{
     remote_ped, remote_player, AnimPlay, AttachTo, ScenarioPlay, BONE_TAG, REMOTE_PED_BASE,
+    edit_feature, PartSlot,
     Align, Anchor, Blip, BlipAt, BlipInfo, BlockedControls, ClearArea, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, Frame, FxAt, GameHost, HostError, HostResult, Key, LocalBody, Mapper, Marker,
     MockArms, MockHost, ModelInfo, Motion, Ptfx, SoundHandle, SoundSource, SoundSpec, TextBoxEnd, TextBoxSpec, TextStyle, VehicleControl, Weather, FIRST_BLIP, LOCAL_PED,
 };

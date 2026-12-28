@@ -62,7 +62,7 @@ fn whole() -> Sheet {
 }
 
 fn report(w: &mut World, ci: usize, net: NetId, epoch: u16, rev: u16, s: &Sheet) {
-    s.events(net, epoch, rev).into_iter().for_each(|ev| send(w, ci, ev));
+    s.events(CarRef::Net { net, epoch }, rev).into_iter().for_each(|ev| send(w, ci, ev));
 }
 
 #[test]
