@@ -1,6 +1,6 @@
 # SixM known issues
 
-## Experimental 0.0.92-sixm.10
+## Unreleased
 
 - **Node.js packages.** Server JavaScript isn't Node.js: ES modules, native add-ons, WebSockets, `zlib`, ciphers and `Intl` are missing, so
   discord.js, express, luxon and better-sqlite3 don't run ([list](nodejs.md#packages-that-were-tried)).
