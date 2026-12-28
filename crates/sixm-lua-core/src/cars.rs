@@ -6,7 +6,7 @@
 //! Scripts see FiveM's units: healths up to 1000, dirt up to 15, fuel in litres.
 
 use mlua::{Lua, Table, Value};
-use revived_proto::car::{car_bits, valid_parts, Change, Condition, Dents, Edit, Plate, Sheet, DIRT_UNKNOWN, FUEL_UNKNOWN, FULL, MAX_DIRT, MAX_LOCK, PARTS};
+use revived_proto::car::{car_bits, field, valid_parts, Change, Condition, Dents, Edit, Plate, Sheet, DIRT_UNKNOWN, FUEL_UNKNOWN, FULL, MAX_DIRT, MAX_LOCK, PARTS};
 
 use crate::script_error;
 
@@ -137,39 +137,37 @@ fn dents(native: &str, v: &Value) -> mlua::Result<Vec<u8>> {
 fn properties(native: &str, t: &Table, now: &Sheet) -> mlua::Result<Vec<Edit>> {
     let mut out = Vec::new();
     let mut c = now.condition.unwrap_or_default();
-    let mut any = false;
-    let mut each = |key: &str, f: &mut dyn FnMut(&Value) -> mlua::Result<()>| -> mlua::Result<()> {
+    let mut fields = 0;
+    let mut each = |key: &str, field: u16, f: &mut dyn FnMut(&Value) -> mlua::Result<()>| -> mlua::Result<()> {
         let v: Value = t.raw_get(key)?;
         if !v.is_nil() {
-            any = true;
+            fields |= field;
             f(&v)?;
         }
         Ok(())
     };
     let name = |key: &str| format!("{native}: {key}");
-    each("lockStatus", &mut |v| Ok(c.lock = lock(&name("lockStatus"), v)?))?;
-    each("doorsOpen", &mut |v| Ok(c.doors_open = mask(&name("doorsOpen"), v)?))?;
-    each("doorsBroken", &mut |v| Ok(c.doors_broken = mask(&name("doorsBroken"), v)?))?;
-    each("windowsBroken", &mut |v| Ok(c.windows_gone = mask(&name("windowsBroken"), v)?))?;
-    each("windowsDown", &mut |v| Ok(c.windows_down = mask(&name("windowsDown"), v)?))?;
-    each("tyresBurst", &mut |v| Ok(c.tyres = mask(&name("tyresBurst"), v)?))?;
-    each("tyresCanBurst", &mut |v| Ok(c.bits = c.bits & !car_bits::TYRES_PROOF | if truthy(v) { 0 } else { car_bits::TYRES_PROOF }))?;
-    each("bodyHealth", &mut |v| Ok(c.body = health(&name("bodyHealth"), v)?))?;
-    each("engineHealth", &mut |v| Ok(c.engine = health(&name("engineHealth"), v)?))?;
-    each("tankHealth", &mut |v| Ok(c.tank = health(&name("tankHealth"), v)?))?;
-    each("dirtLevel", &mut |v| Ok(c.dirt = dirt(&name("dirtLevel"), v)?))?;
+    each("lockStatus", field::LOCK, &mut |v| Ok(c.lock = lock(&name("lockStatus"), v)?))?;
+    each("doorsOpen", field::DOORS_OPEN, &mut |v| Ok(c.doors_open = mask(&name("doorsOpen"), v)?))?;
+    each("doorsBroken", field::DOORS_BROKEN, &mut |v| Ok(c.doors_broken = mask(&name("doorsBroken"), v)?))?;
+    each("windowsBroken", field::WINDOWS_GONE, &mut |v| Ok(c.windows_gone = mask(&name("windowsBroken"), v)?))?;
+    each("windowsDown", field::WINDOWS_DOWN, &mut |v| Ok(c.windows_down = mask(&name("windowsDown"), v)?))?;
+    each("tyresBurst", field::TYRES, &mut |v| Ok(c.tyres = mask(&name("tyresBurst"), v)?))?;
+    each("tyresCanBurst", field::BITS, &mut |v| Ok(c.bits = c.bits & !car_bits::TYRES_PROOF | if truthy(v) { 0 } else { car_bits::TYRES_PROOF }))?;
+    each("bodyHealth", field::BODY, &mut |v| Ok(c.body = health(&name("bodyHealth"), v)?))?;
+    each("engineHealth", field::ENGINE, &mut |v| Ok(c.engine = health(&name("engineHealth"), v)?))?;
+    each("tankHealth", field::TANK, &mut |v| Ok(c.tank = health(&name("tankHealth"), v)?))?;
+    each("dirtLevel", field::DIRT, &mut |v| Ok(c.dirt = dirt(&name("dirtLevel"), v)?))?;
     // Nobody measured this car yet, but one like it.
-    each("fuelCapacity", &mut |v| {
+    each("fuelCapacity", field::CAPACITY, &mut |v| {
         if c.capacity == 0 {
             c.capacity = (number(&name("fuelCapacity"), v)? * 10.0).clamp(0.0, f64::from(u16::MAX)).round() as u16;
         }
         Ok(())
     })?;
-    each("fuelLevel", &mut |v| Ok(c.fuel = fuel(&name("fuelLevel"), v, &c)?))?;
-    if any {
-        c.doors_open &= !c.doors_broken;
-        c.windows_down &= !c.windows_gone;
-        out.push(Edit::Change(Change::All(c)));
+    each("fuelLevel", field::FUEL, &mut |v| Ok(c.fuel = fuel(&name("fuelLevel"), v, &c)?))?;
+    if fields != 0 {
+        out.push(Edit::Change(Change::All(c, fields)));
     }
     let given = |key: &str| t.raw_get::<Value>(key).map(|v| Some(v).filter(|v| !v.is_nil()));
     if let Some(v) = given("parts")? {

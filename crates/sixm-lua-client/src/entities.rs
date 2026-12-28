@@ -272,6 +272,7 @@ pub(crate) fn reset(side: &ClientSide) {
     let old = std::mem::take(&mut *side.net.borrow_mut());
     let all: Vec<Entity> = old.bound.values().map(|b| b.entity).chain(old.doomed.iter().map(|d| d.entity)).collect();
     let mut host = side.host.borrow_mut();
+    old.view.player_cars().for_each(|id| host.player_car(id, None));
     if !all.is_empty() {
         host.follow(&[]);
         host.net_drivers(&[]);
@@ -311,6 +312,10 @@ pub(crate) fn on_event(side: &ClientSide, ev: &Event) {
         old.into_iter().for_each(|o| n.unbind(o));
     }
     if !n.view.apply_event(ev) {
+        // Whoever had this number before took their car along.
+        if let Event::Join { id, .. } | Event::Leave { id } = ev {
+            side.host.borrow_mut().player_car(*id, None);
+        }
         return;
     }
     // SixM v0.2 (protocol 38).
@@ -323,7 +328,7 @@ pub(crate) fn on_event(side: &ClientSide, ev: &Event) {
         }
         Event::CarPlate { car: CarRef::Player { id, .. }, .. } | Event::CarDents { car: CarRef::Player { id, .. }, .. } => {
             if let Some(c) = n.view.player_car(*id) {
-                side.host.borrow_mut().player_car(*id, c);
+                side.host.borrow_mut().player_car(*id, Some(c));
             }
         }
         _ => {}
@@ -796,7 +801,7 @@ fn report(side: &ClientSide, me: u8, riding: Entity, driving: Entity) {
     for (net, b) in n.bound.iter_mut().filter(|(_, b)| b.mine.is_some() && now.saturating_sub(b.made_ms) >= APPLIED_MS) {
         let Some(e) = n.view.get(*net).filter(|e| e.kind == net_kind::VEHICLE && e.owner == me) else { continue };
         let (mut said, about) = (e.sheet.clone(), (*net, e.epoch, e.rev));
-        let evs = b.car.report(&**host, b.entity, &mut said, about, &mut n.pace, now);
+        let evs = b.car.report(&mut **host, b.entity, &mut said, about, &mut n.pace, now);
         if !evs.is_empty() {
             n.out.extend(evs);
             n.view.own_sheet(*net, said);

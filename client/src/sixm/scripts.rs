@@ -744,9 +744,12 @@ impl GameHost for TickHost {
     fn own_car(&self) -> Option<(u64, u32, Sheet)> {
         bridge::OWN_CAR.lock().ok()?.clone()
     }
-    fn player_car(&mut self, id: u8, car: &revived_net::netview::PlayerCar) {
+    fn player_car(&mut self, id: u8, car: Option<&revived_net::netview::PlayerCar>) {
         if let Ok(mut all) = bridge::PLAYER_CARS.lock() {
-            all.insert(id, car.clone());
+            match car {
+                Some(c) => all.insert(id, c.clone()),
+                None => all.remove(&id),
+            };
         }
     }
     // SixM v0.2: network entities (`docs/sixm/entity-sync.md`). What moves every frame goes through statics of which

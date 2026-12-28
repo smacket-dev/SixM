@@ -813,10 +813,12 @@ impl ClientScripts {
             LinkEvent::Event(
                 e @ (Event::Explosion { .. } | Event::Fire { .. } | Event::FireOut { .. } | Event::FireClear { .. } | Event::Ptfx { .. } | Event::PtfxStop { .. }),
             ) => effects::on_event(&self.side, e),
-            LinkEvent::Event(Event::Join { id, name }) => {
+            LinkEvent::Event(ev @ Event::Join { id, name }) => {
+                entities::on_event(&self.side, ev);
                 self.side.players.borrow_mut().insert(*id, name.clone());
             }
             LinkEvent::Event(ev @ Event::Leave { id }) => {
+                entities::on_event(&self.side, ev);
                 if self.side.me.get() != Some(*id) {
                     self.side.players.borrow_mut().remove(id);
                     game::anim::player_left(&self.side, *id);

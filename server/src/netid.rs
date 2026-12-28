@@ -363,7 +363,7 @@ impl Registry {
         if e.owner == owner {
             return None;
         }
-        e.owner = owner;
+        let former = std::mem::replace(&mut e.owner, owner);
         e.flown = false;
         e.epoch = next_nonzero(e.epoch);
         // The next owner may not have heard the server's last move: it does now, and until it shows it.
@@ -375,7 +375,7 @@ impl Registry {
         }
         self.stats.migrations += 1;
         let epoch = e.epoch;
-        self.car_new_owner(net);
+        self.car_new_owner(net, former);
         Some(Change::Owner { net, owner, epoch })
     }
 

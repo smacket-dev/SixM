@@ -19,7 +19,7 @@ fn wreck() -> Sheet {
 
 impl Game {
     fn told(&mut self, s: &Sheet, epoch: u16, rev: u16) {
-        s.events(car(epoch), rev).into_iter().for_each(|e| self.ev(e));
+        s.events(car(epoch), [rev; 4]).into_iter().for_each(|e| self.ev(e));
     }
 
     fn has(&self) -> Sheet {
@@ -136,15 +136,19 @@ fn a_report_that_crossed_a_change_is_made_again() {
     g.car(id(1), ME, 5.0);
     g.run(3_000);
     g.reports();
-    g.hurt(|c| c.doors_broken = 1);
+    g.game(|s| s.dents = Some(bent(1.0).into()));
     g.run(300);
     assert_eq!(g.reports().len(), 1);
-    // The server had changed the plate before that arrived, so it refused it.
+    // The server had smoothed the dents before that arrived, so it refused it. The game doesn't manage to.
+    g.host.borrow_mut().deaf.insert(Feature::Dents);
+    Dents::events(car(1), 1, &[]).into_iter().for_each(|e| g.ev(e));
+    g.run(8_000);
+    assert_eq!(g.reports(), Dents::events(car(1), 1, &bent(1.0)));
+    // A new plate has nothing to do with them.
     g.ev(Event::CarPlate { car: car(1), rev: 1, plate: Plate::new("NEW") });
     g.run(5_000);
-    let r = g.reports();
-    assert!(r.iter().any(|e| matches!(e, Event::CarCondition { rev: 1, condition: Condition { doors_broken: 1, .. }, .. })), "{r:?}");
     assert_eq!(g.has().plate, Some(Plate::new("NEW")));
+    assert!(!g.reports().iter().any(|e| matches!(e, Event::CarDents { .. } | Event::CarCondition { .. })));
 }
 
 #[test]
@@ -227,4 +231,49 @@ fn a_plate_the_game_puts_in_the_middle_is_still_the_same() {
     g.run(2_000);
     assert_eq!(g.reports(), [Event::CarPlate { car: car(1), rev: 0, plate: Plate::new(" BOB 2") }]);
     assert_eq!(g.host.borrow().car_edits.len(), n);
+}
+
+#[test]
+fn damage_is_heard_of_while_a_script_sets_the_fuel_all_the_time() {
+    let mut g = Game::new();
+    g.car(id(1), ME, 5.0);
+    g.run(3_000);
+    g.reports();
+    g.hurt(|c| (c.doors_broken, c.engine) = (1, 100));
+    g.host.borrow_mut().deaf.insert(Feature::Fuel);
+    for i in 0..5u16 {
+        g.ev(Event::CarSet { net: id(1), epoch: 1, rev: i + 1, change: Change::Fuel(900 - i * 10) });
+        g.run(200);
+    }
+    let r = g.reports();
+    assert!(matches!(r[..], [Event::CarCondition { condition: Condition { doors_broken: 1, engine: 100, fuel: 900.., .. }, .. }]), "{r:?}");
+}
+
+#[test]
+fn what_happened_to_a_copy_does_not_count_when_its_player_takes_the_car() {
+    let mut g = Game::new();
+    g.car(id(1), BOB, 5.0);
+    g.told(&wreck(), 1, 3);
+    g.run(2_000);
+    // Shot at here only, and its dents never took.
+    g.hurt(|c| c.tyres = 15);
+    g.game(|s| s.dents = Some(Vec::new().into()));
+    g.run(1_000);
+    g.owner(id(1), ME, 2);
+    g.relay(write(id(1), 2, 5.0));
+    g.run(12_000);
+    assert_eq!(g.reports(), []);
+    assert_eq!(g.has(), wreck());
+}
+
+#[test]
+fn a_player_who_left_leaves_no_plate_for_the_next_with_their_number() {
+    let mut g = Game::new();
+    let plate = Event::CarPlate { car: CarRef::Player { id: BOB, model: 5 }, rev: 0, plate: Plate::new("BOB") };
+    for gone in [Event::Leave { id: BOB }, Event::Join { id: BOB, name: "New".into() }] {
+        g.ev(plate.clone());
+        assert_eq!(g.host.borrow().player_cars.len(), 1);
+        g.ev(gone);
+        assert!(g.host.borrow().player_cars.is_empty());
+    }
 }

@@ -22,7 +22,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use revived_proto::car::{car_bits, Change, Condition, Dents, Edit, Plate, Sheet, DIRT_UNKNOWN, FULL, MAX_DENT_GROUPS, MAX_DENT_POINTS, MAX_DIRT, MAX_LOCK};
+use revived_proto::car::{car_bits, Change, Condition, Dents, Doing, Edit, Plate, Sheet, DIRT_UNKNOWN, FULL, MAX_DENT_GROUPS, MAX_DENT_POINTS, MAX_DIRT, MAX_LOCK};
 use sixm_lua_client::{Entity, Feature, PartSlot};
 
 use super::super::mem;
@@ -157,6 +157,12 @@ struct Seen {
     slot: Option<u32>,
     /// How it is: as last read, or as it is about to be.
     sheet: Sheet,
+    /// What it doesn't show yet, by [`ms`].
+    doing: Doing,
+    /// Windows rolled down here: the game has no reader for them.
+    down: u8,
+    /// What it shows since dents wouldn't go on it: those count until it changes.
+    refused: Option<Vec<u8>>,
     /// Not done yet, because the world is still making it.
     todo: VecDeque<Edit>,
     parts: Option<Job<Vec<u32>>>,
@@ -280,6 +286,9 @@ impl World {
         let new = || Seen {
             slot,
             sheet: Sheet::default(),
+            doing: Doing::default(),
+            down: 0,
+            refused: None,
             todo: VecDeque::new(),
             parts: None,
             plate: None,
@@ -387,9 +396,9 @@ impl World {
                 Edit::Change(c) => {
                     self.car_change(v, c);
                     let s = self.car_seen(v);
-                    s.condition_at = Instant::now() + DOING;
+                    s.doing.add(c, ms() + DOING.as_millis() as u64);
                     if c == Change::Fix {
-                        s.dents = None; // from before
+                        (s.dents, s.refused) = (None, None); // from before
                         s.dents_at = Instant::now() + DOING;
                     }
                 }
@@ -400,7 +409,7 @@ impl World {
         }
         if let Some(mut job) = self.car_seen(v).parts.take() {
             // Parts can depend on one another: a second round fits what the first couldn't.
-            let have = car_items(v);
+            let have = car_items(v).unwrap_or_default();
             let done = have == job.want || job.tries >= 4;
             if !done && !*fitted && job.due(Duration::from_secs(2)) {
                 *fitted = true;
@@ -433,7 +442,11 @@ impl World {
                 match self.car_restore_dents(v, &job.want) {
                     Ok(()) => self.car_seen(v).dents_at = Instant::now() + DOING,
                     Err(_) if job.tries < 6 => self.car_seen(v).dents = Some(job),
-                    Err(why) => self.car_say(format!("dents: not put on a vehicle of model {:#x}: {why}", engine::model_of(v))),
+                    Err(why) => {
+                        let shows = self.car_capture(v).ok().and_then(|d| d.pack());
+                        self.car_seen(v).refused = shows;
+                        self.car_say(format!("dents: not put on a vehicle of model {:#x}: {why}", engine::model_of(v)));
+                    }
                 }
             }
         }
@@ -447,7 +460,7 @@ impl World {
         if condition {
             let c = self.car_condition(v);
             let s = self.car_seen(v);
-            s.sheet.condition = c.or(s.sheet.condition);
+            s.sheet.condition = c.map(|c| s.doing.over(&c, ms())).or(s.sheet.condition);
             s.condition_at = now + if driven { LOOK_DRIVEN } else { LOOK };
         }
         if fitted {
@@ -455,7 +468,8 @@ impl World {
             let plate = if self.car_plates_on() { car_read_plate(v) } else { None };
             let s = self.car_seen(v);
             if s.parts.is_none() {
-                s.sheet.parts = Some(parts);
+                // Unknown is not none: others would take theirs off.
+                s.sheet.parts = parts.or(s.sheet.parts.take());
             }
             if s.plate.is_none() {
                 s.sheet.plate = plate;
@@ -466,7 +480,11 @@ impl World {
             let read = if checked(&DENTS_OFF, &DENT_SITES).is_none() { self.car_capture(v) } else { Err("off") };
             let s = self.car_seen(v);
             // What couldn't be read is unknown, not undamaged.
-            s.sheet.dents = read.ok().and_then(|d| d.pack()).map(Into::into);
+            let read = read.ok().and_then(|d| d.pack());
+            if !matches!((&read, &s.refused), (Some(a), Some(b)) if !Dents::differ(a, b)) {
+                s.refused = None;
+                s.sheet.dents = read.map(Into::into);
+            }
             s.dents_at = now + if driven { DENTS_DRIVEN } else { DENTS_LOOK };
         }
         condition || fitted || dented
@@ -475,7 +493,7 @@ impl World {
     unsafe fn car_condition(&mut self, v: usize) -> Option<Condition> {
         let n = VehNatives::get(self)?;
         let h = Handle(engine::script_handle(v));
-        let had = self.car_seen(v).sheet.condition.unwrap_or_default();
+        let down = self.car_seen(v).down;
         let mut get = |hash: u64| self.native(hash).map(|f| cmd::invoke(f, Args::new().handle(h), 1));
         let lock = get(N_GET_LOCK).map_or(0, |r| r.i32());
         let proof = get(N_TYRES_CAN_BURST).is_some_and(|r| !r.bool());
@@ -484,7 +502,7 @@ impl World {
             lock: u8::try_from(lock).unwrap_or(0).min(MAX_LOCK),
             bits: if proof { car_bits::TYRES_PROOF } else { 0 },
             // The game has no reader for these.
-            windows_down: had.windows_down,
+            windows_down: down,
             body: health(cmd::invoke(n.body, Args::new().handle(h), 1).f32()),
             engine: health(cmd::invoke(n.engine, Args::new().handle(h), 1).f32()),
             tank,
@@ -523,6 +541,12 @@ impl World {
         let Some(n) = VehNatives::get(self) else { return };
         let h = Handle(engine::script_handle(v));
         let share = |v: u16| f32::from(v) / f32::from(FULL);
+        let bit = |i: u8, on: bool| u8::from(on) << i;
+        match c {
+            Change::WindowDown(i, on) => self.car_seen(v).down = self.car_seen(v).down & !bit(i, true) | bit(i, on),
+            Change::WindowGone(i) => self.car_seen(v).down &= !bit(i, true),
+            _ => {}
+        }
         let mut set = |hash: u64, f: &dyn Fn(&mut Args)| {
             if let Some(n) = self.native(hash) {
                 let mut a = Args::new();
@@ -581,9 +605,17 @@ impl World {
             Change::Fix => {
                 cmd::invoke(n.fixed, Args::new().handle(h), 0);
             }
-            Change::All(to) => {
+            Change::All(..) => {
                 let had = self.car_condition(v).unwrap_or_default();
-                for c in to.changes_from(&had) {
+                let changes = c.apply(&had).changes_from(&had);
+                // A repair takes the dents out, and nobody asked for that.
+                if changes.contains(&Change::Fix) {
+                    let s = self.car_seen(v);
+                    if s.dents.is_none() && !s.sheet.bent().is_empty() {
+                        s.dents = Some(Job::new(s.sheet.bent().to_vec()));
+                    }
+                }
+                for c in changes {
                     self.car_change(v, c);
                 }
             }
@@ -612,14 +644,16 @@ impl World {
         }
         let slots = match checked(&PARTS_OFF, &PART_SITES) {
             None => part_list(v, None),
-            Some(why) => Err(why),
+            Some(why) => {
+                self.car_say(format!("parts: what fits a vehicle is not known: {why}"));
+                self.car_got_slots(model, Vec::new());
+                return;
+            }
         };
         match slots {
+            Ok(slots) if slots.is_empty() => {} // not ready, or none: whoever asked asks again
             Ok(slots) => self.car_parts.asking = Some((model, v, engine::Pool::Vehicles.slot_of(v), slots, Vec::new())),
-            Err(why) => {
-                self.car_say(format!("parts: what fits model {model:#x} is not known: {why}"));
-                self.car_got_slots(model, Vec::new());
-            }
+            Err(why) => self.car_say(format!("parts: what fits model {model:#x} is not known yet: {why}")),
         }
     }
 
@@ -831,12 +865,21 @@ unsafe fn read_record(id: u32) -> Result<Dents, &'static str> {
     Ok(Dents { groups, points })
 }
 
-/// The parts fitted to a vehicle, as they are sent.
-fn car_items(v: usize) -> Vec<u32> {
+/// The parts fitted to a vehicle, as they are sent; `None` when they can't all be read, or there are none yet.
+fn car_items(v: usize) -> Option<Vec<u32>> {
+    // SAFETY: a live vehicle (`veh_look_comp` checks), its component as the game's own lookup returned it.
+    let count = unsafe { veh_look_comp(v).map(|c| mem::read::<u32>(c + 0x304) as usize) }?;
     let mut all = veh_items(v);
+    let whole = all.len() == count && count <= revived_proto::MAX_LOOK;
     all.retain(|i| *i != 0);
     all.dedup();
-    all
+    (whole && !all.is_empty()).then_some(all)
+}
+
+/// Milliseconds since the first call.
+fn ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
 /// The slots of a vehicle, or the parts that fit one of them.

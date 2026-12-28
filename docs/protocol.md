@@ -678,11 +678,14 @@ others drop), or change bucket (carried to the new bucket); and an entity's when
   body, engine and tank health u16 (0-1000), fuel u16 (thousandths of the tank, 0xffff unknown), capacity u16 (decilitres, 0 unknown).
 - **Dents**, once their parts are joined: groups u16 (≤ 256), points u16 (≤ 2048), groups × u16 (ascending, < 4096), points × i16×3
   (1/512 m from the car's middle). No bytes: no dents.
-- **Change**: what u8, index u8, value u16; what 13 (everything at once) is followed by a condition.
-- **Who may say it.** Only the owner, under the current epoch and revision. The server keeps the newest of each kind and sends it to
-  the bucket's other players who know the vehicle, and to late joiners after its NetSpawn. A script's change raises the revision,
-  so reports from before it are refused; the owner makes them again. Parts, plate and dents a script set go to the
-  owner as well, a changed condition as a CarSet. A new owner has all of it already.
+- **Change**: what u8, index u8, value u16; what 13 (everything at once) is followed by a condition, and value says which of it to
+  take: bit0 lock, 1 doors open, 2 doors broken off, 3 tyres, 4 windows gone, 5 windows down, 6 bits, 7 dirt, 8 body, 9 engine,
+  10 tank, 11 fuel, 12 capacity.
+- **Who may say it.** Only the owner, under the current epoch. Each of the four kinds has a revision of its own. The server keeps the newest of each kind and sends it to
+  the bucket's other players who know the vehicle, and to late joiners after its NetSpawn. A script's change raises the kind's revision
+  (a repair the condition's and the dents'). A condition from up to 64 changes before gets those done to it again; other reports from
+  before a change are refused, and the owner makes them again. Parts, plate and dents a script set go to the
+  owner as well, a changed condition as a CarSet. A new owner has all of it already, and the one before is told all of it.
 - **Limits.** The server passes a car's condition on every 250 ms and its dents every second at most, and takes 40 conditions, 5 parts
   or plates and 6 KB of dents a second from one player, with room for bursts. A world holds 4 MiB of dents.
 

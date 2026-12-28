@@ -9,7 +9,7 @@
 //! The car a player drives that is no network entity is known by the player and its model. The server only keeps what
 //! that player said last, for who joins later.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use revived_net::proto::car::kind::{self, CONDITION, DENTS, PARTS, PLATE};
 use revived_net::proto::car::{valid_parts, CarRef, Change, Condition, DentParts, Dents, Plate, Sheet, DENT_CHUNK};
@@ -28,14 +28,18 @@ const DENTS_EVERY_US: u64 = 1_000_000;
 const CONDITIONS: (f64, f64) = (40.0, 80.0);
 const FITTINGS: (f64, f64) = (5.0, 40.0);
 const DENT_BYTES: (f64, f64) = (6_000.0, 48_000.0);
+/// How many changes to a condition a report may have crossed.
+const CROSSED: usize = 64;
 /// Most bytes of dents the cars of one routing bucket have together.
 pub const MAX_WORLD_DENTS: usize = 4 << 20;
 
 /// What the server holds of one network vehicle.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Car {
-    /// Raised by every change a script makes.
-    pub rev: u16,
+    /// Of each kind: raised by every change a script makes.
+    pub rev: [u16; kind::ALL],
+    /// The newest of them to its condition: they are done again to a report that crossed them.
+    done: VecDeque<Change>,
     pub sheet: Sheet,
     /// When owners' reports of its condition and dents may be passed on again.
     next_us: [u64; 2],
@@ -59,6 +63,8 @@ pub(crate) struct News {
     sets: Vec<(u16, Change)>,
     /// A script's change waits for nothing.
     now: [bool; kind::ALL],
+    /// Who owned it before, and may show what the server never heard or refused.
+    former: u8,
 }
 
 impl NetEntity {
@@ -93,9 +99,17 @@ impl Registry {
             self.stats.car_refused += 1;
         }
         r?;
-        let sheet = &mut self.car_mut(net).expect("checked").sheet;
+        let car = self.car_mut(net).expect("checked");
+        let crossed = match what {
+            CarReport::Condition(_) => car.done.range(car.done.len() - usize::from(car.rev[CONDITION].wrapping_sub(rev))..).copied().collect(),
+            _ => Vec::new(),
+        };
+        let sheet = &mut car.sheet;
         let (kind, same) = match what {
-            CarReport::Condition(c) => (CONDITION, sheet.condition.replace(c) == Some(c)),
+            CarReport::Condition(c) => {
+                let c = crossed.iter().fold(c, |c, done| done.apply(&c));
+                (CONDITION, sheet.condition.replace(c) == Some(c))
+            }
             CarReport::Plate(p) => (PLATE, sheet.plate.replace(p) == Some(p)),
             CarReport::Parts(items) => {
                 let same = sheet.parts.as_ref() == Some(&items);
@@ -122,7 +136,14 @@ impl Registry {
         if from == 0 || e.owner != from {
             return Err(WriteReject::NotOwner);
         }
-        if epoch != e.epoch || rev != e.car.as_ref().map_or(0, |c| c.rev) {
+        let kind = match what {
+            CarReport::Condition(_) => CONDITION,
+            CarReport::Parts(_) => PARTS,
+            CarReport::Plate(_) => PLATE,
+            CarReport::Dents(_) => DENTS,
+        };
+        let (now, crossed) = e.car.as_ref().map_or((0, 0), |c| (c.rev[kind], if kind == CONDITION { c.done.len() } else { 0 }));
+        if epoch != e.epoch || usize::from(now.wrapping_sub(rev)) > crossed {
             return Err(WriteReject::StaleEpoch);
         }
         let ok = match what {
@@ -157,15 +178,23 @@ impl Registry {
         }
         // Its owner is told what to do to it, or, of what is set as a whole, what everyone is told.
         let (kinds, change): (&[(usize, u8)], _) = match &edit {
-            CarEdit::Change(Change::Fix) => (&[(CONDITION, owner), (DENTS, owner)], Some(Change::Fix)),
+            CarEdit::Change(Change::Fix) => (&[(CONDITION, owner), (DENTS, 0)], Some(Change::Fix)),
             CarEdit::Change(c) => (&[(CONDITION, owner)], Some(*c)),
             CarEdit::Parts(_) => (&[(PARTS, 0)], None),
             CarEdit::Plate(_) => (&[(PLATE, 0)], None),
             CarEdit::Dents(_) => (&[(DENTS, 0)], None),
         };
         let car = self.car_mut(net).expect("checked");
-        car.rev = car.rev.wrapping_add(1);
-        let rev = car.rev;
+        for (kind, _) in kinds {
+            car.rev[*kind] = car.rev[*kind].wrapping_add(1);
+        }
+        if let Some(c) = change {
+            car.done.push_back(c);
+            if car.done.len() > CROSSED {
+                car.done.pop_front();
+            }
+        }
+        let rev = car.rev[CONDITION];
         car.sheet.edit(edit);
         let news = self.car_news.entry(net).or_default();
         for &(kind, skip) in kinds {
@@ -173,13 +202,18 @@ impl Registry {
             news.now[kind] = true;
         }
         if let Some(c) = change.filter(|_| owner != 0) {
+            news.sets.retain(|(_, old)| !c.replaces(old));
             news.sets.push((rev, c));
         }
         true
     }
 
     /// `net` has another owner: it hears everything that wasn't told yet as news, not as something to do.
-    pub(crate) fn car_new_owner(&mut self, net: NetId) {
+    /// `former` hears all of it, in place of what its own game made of the car.
+    pub(crate) fn car_new_owner(&mut self, net: NetId, former: u8) {
+        if former != 0 && self.get(net).is_some_and(|e| e.car.is_some()) {
+            self.car_news.entry(net).or_default().former = former;
+        }
         if let Some(n) = self.car_news.get_mut(&net) {
             n.skip.iter_mut().flatten().for_each(|s| *s = 0);
             n.sets.clear();
@@ -187,8 +221,9 @@ impl Registry {
     }
 
     /// What is to be told now: the car, its owner, and for each event who not to tell. The first list is for the owner
-    /// only.
-    fn take_car_news(&mut self, now_us: u64) -> Vec<(NetId, u8, Vec<Event>, Vec<(u8, Vec<Event>)>)> {
+    /// only, the last one for its owner before.
+    #[allow(clippy::type_complexity)]
+    fn take_car_news(&mut self, now_us: u64) -> Vec<(NetId, u8, Vec<Event>, Vec<(u8, Vec<Event>)>, (u8, Vec<Event>))> {
         let mut out = Vec::new();
         let mut later = BTreeMap::new();
         for (net, mut news) in std::mem::take(&mut self.car_news) {
@@ -206,12 +241,14 @@ impl Registry {
                     car.next_us[w] = now_us + every;
                 }
                 news.skip[kind] = None;
-                told.push((skip, car.sheet.tell(kind, CarRef::Net { net, epoch }, car.rev)));
+                told.push((skip, car.sheet.tell(kind, CarRef::Net { net, epoch }, car.rev[kind])));
             }
+            let former = std::mem::take(&mut news.former);
+            let all = if former == 0 || former == owner { Vec::new() } else { (0..kind::ALL).flat_map(|k| car.sheet.tell(k, CarRef::Net { net, epoch }, car.rev[k])).collect() };
             if news.skip.iter().any(Option::is_some) {
                 later.insert(net, News { now: [false; 4], ..news });
             }
-            out.push((net, owner, sets, told));
+            out.push((net, owner, sets, told, (former, all)));
         }
         self.car_news = later;
         out
@@ -223,10 +260,14 @@ impl Registry {
 
     /// Everything `from` knew of a car, for the same car in another world or one that was saved. Nobody is told: it goes
     /// with the spawn.
-    pub(crate) fn bring_car(&mut self, net: NetId, sheet: Sheet) {
+    /// Dents the world has no room for are left out.
+    pub(crate) fn bring_car(&mut self, net: NetId, mut sheet: Sheet) {
+        if self.vehicle(net).is_ok_and(|e| !self.dents_fit(e, sheet.bent())) {
+            sheet.dents = None;
+        }
         if !sheet.is_empty() && self.vehicle(net).is_ok() {
             self.car_mut(net).expect("just found").sheet = sheet;
-            self.car_news.insert(net, News { skip: [Some(0); 4], now: [true; 4], sets: Vec::new() });
+            self.car_news.insert(net, News { skip: [Some(0); 4], now: [true; 4], ..Default::default() });
         }
     }
 }
@@ -277,7 +318,7 @@ impl Player {
         let own = &self.cars.own;
         let mut out: Vec<Event> = [&own.status, &own.look].into_iter().flatten().filter(|(m, _)| *m == model).map(|(_, ev)| ev.clone()).collect();
         if own.model == model {
-            out.extend(own.sheet.events(CarRef::Player { id: self.id, model }, 0));
+            out.extend(own.sheet.events(CarRef::Player { id: self.id, model }, [0; 4]));
         }
         out
     }
@@ -289,6 +330,17 @@ impl Player {
             self.backlog.retain(|b| subject(b) != Some(first));
         }
         self.backlog.extend(evs.iter().cloned());
+    }
+
+    /// Has its game change a car it owns. What still waits and no longer matters is left out, so that a script that sets
+    /// something all the time doesn't fill the queue of a slow player.
+    fn set_car(&mut self, net: NetId, sets: &[Event]) {
+        for set in sets {
+            if let Event::CarSet { change, epoch, .. } = set {
+                self.backlog.retain(|b| !matches!(b, Event::CarSet { net: n, epoch: e, change: old, .. } if *n == net && e == epoch && change.replaces(old)));
+            }
+            self.backlog.push_back(set.clone());
+        }
     }
 }
 
@@ -367,10 +419,15 @@ impl Server {
 
     /// Passes on what changed on cars. Called every tick, before the backlogs drain.
     pub(crate) fn cars_tick(&mut self, now_us: u64) {
-        for (net, owner, sets, told) in self.net.take_car_news(now_us) {
+        for (net, owner, sets, told, (former, all)) in self.net.take_car_news(now_us) {
             for p in self.players.values_mut().filter(|p| p.knows(net)) {
                 if p.id == owner {
-                    p.backlog.extend(sets.iter().cloned());
+                    p.set_car(net, &sets);
+                }
+                if p.id == former {
+                    for evs in all.chunk_by(|a, b| subject(a) == subject(b)) {
+                        p.tell_car(evs);
+                    }
                 }
                 for (skip, evs) in &told {
                     if *skip != p.id {
@@ -398,6 +455,8 @@ mod tests {
             assert_eq!(r.edit_car(last, CarEdit::Dents(worst.clone())), i < fit, "{i}");
         }
         assert!(r.edit_car(last, CarEdit::Dents(Vec::new())));
+        r.bring_car(last, Sheet { plate: Some(Plate::new("A")), dents: Some(worst.clone().into()), ..Default::default() });
+        assert_eq!(r.get(last).unwrap().sheet(), Some(&Sheet { plate: Some(Plate::new("A")), ..Default::default() }));
         assert_eq!(r.report_car(1, last, 1, 1, CarReport::Dents(worst.clone())), Err(WriteReject::BadValue));
         // One that has as many gets others in their place.
         assert!(r.edit_car(NetId { index: 1, gen: 1 }, CarEdit::Dents(worst)));

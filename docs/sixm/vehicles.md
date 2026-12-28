@@ -57,13 +57,13 @@ They work in server and client scripts unless the table says otherwise. The [fun
 
 - **Who decides.** The game of the vehicle's owner, which is its driver, decides its damage and reports it. If someone else
   shoots the car, what happens to their own copy doesn't count. The server keeps the newest report for players who join or
-  come near later and for the next owner. It refuses reports from anyone else, from a former owner, or from before a
-  script's change.
+  come near later and for the next owner, whose copy is first made to match. It refuses reports from anyone else, from a former owner, and changes a script made meanwhile
+  stay.
 - **Server scripts** can change any network vehicle. The owner's game carries it out.
 - **Client scripts** change the vehicles their player owns.
 - **A player's own car** that no script or server made, such as one from the game itself, shows its plate and dents to
   others too. Its doors, tyres, health and parts were synced before.
-- **Limits.** An owner's game sends damage at most four times a second and dents once a second. A car's dents are at most
+- **Limits.** An owner's game sends damage at most four times a second and dents every three seconds. A car's dents are at most
   about 12.8 KB, and one world holds 4 MiB of them.
 
 ### Garages

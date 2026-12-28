@@ -4303,9 +4303,11 @@ impl World {
         for (key, car) in read {
             let bits = unsafe { n.read(car) };
             let last = self.veh_status_sent.get(&key).copied();
+            // SixM v0.2 (protocol 38): of another car of ours we say so even when it is whole: the last one's state is kept for
+            // joiners.
             // Health wobbles by a point or two: a change of less than 8 (of 250) alone is not sent.
             let differs = |a: [u8; 6], b: [u8; 6]| a[..4] != b[..4] || a[4].abs_diff(b[4]) >= 8 || a[5].abs_diff(b[5]) >= 8;
-            let changed = last.map_or(differs(bits, VEH_PRISTINE), |(b, _)| differs(b, bits));
+            let changed = last.map_or(key == 0 && mine.is_some() || differs(bits, VEH_PRISTINE), |(b, _)| differs(b, bits));
             let resend = differs(bits, VEH_PRISTINE) && last.is_some_and(|(_, t)| t.elapsed() >= Duration::from_secs(15));
             if changed || resend {
                 self.veh_status_sent.insert(key, (bits, Instant::now()));

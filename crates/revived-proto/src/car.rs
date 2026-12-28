@@ -30,6 +30,24 @@ pub mod car_bits {
     pub const ALL: u8 = 1;
 }
 
+/// What of a [`Condition`] a [`Change::All`] is about.
+pub mod field {
+    pub const LOCK: u16 = 1;
+    pub const DOORS_OPEN: u16 = 1 << 1;
+    pub const DOORS_BROKEN: u16 = 1 << 2;
+    pub const TYRES: u16 = 1 << 3;
+    pub const WINDOWS_GONE: u16 = 1 << 4;
+    pub const WINDOWS_DOWN: u16 = 1 << 5;
+    pub const BITS: u16 = 1 << 6;
+    pub const DIRT: u16 = 1 << 7;
+    pub const BODY: u16 = 1 << 8;
+    pub const ENGINE: u16 = 1 << 9;
+    pub const TANK: u16 = 1 << 10;
+    pub const FUEL: u16 = 1 << 11;
+    pub const CAPACITY: u16 = 1 << 12;
+    pub const ALL: u16 = (1 << 13) - 1;
+}
+
 /// A car's locks, damage and fuel. In the masks, bit n is door, window or tyre n.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Condition {
@@ -135,8 +153,9 @@ impl Condition {
     pub fn changes_from(&self, had: &Self) -> Vec<Change> {
         let mut out = Vec::new();
         let mut had = *had;
-        // Broken parts only come back with a repair, and a car with no damage left has no scratches either.
-        if self.heals(&had) || *self == self.fixed() && had != had.fixed() {
+        // Broken parts only come back with a repair, and a car with no damage left has no scratches either. An open door
+        // is no damage.
+        if self.heals(&had) || *self == self.fixed() && (Condition { doors_open: 0, ..had }) != had.fixed() {
             out.push(Change::Fix);
             had = had.fixed();
         }
@@ -167,6 +186,16 @@ impl Condition {
         out.extend((self.dirt != had.dirt && self.dirt != DIRT_UNKNOWN).then_some(Change::Dirt(self.dirt)));
         out.extend((self.fuel != had.fuel && self.fuel != FUEL_UNKNOWN).then_some(Change::Fuel(self.fuel)));
         out
+    }
+
+    /// This, with what it doesn't know as `said` has it.
+    pub fn or(&self, said: &Self) -> Self {
+        Condition {
+            dirt: if self.dirt == DIRT_UNKNOWN { said.dirt } else { self.dirt },
+            fuel: if self.fuel == FUEL_UNKNOWN { said.fuel } else { self.fuel },
+            capacity: if self.capacity == 0 { said.capacity } else { self.capacity },
+            ..*self
+        }
     }
 
     /// Whether the difference from `said` is worth telling: a game's healths wobble, and dirt and fuel change all the
@@ -202,8 +231,8 @@ pub enum Change {
     Fuel(u16),
     /// `SetVehicleFixed`: [`Condition::fixed`], and no dents.
     Fix,
-    /// Everything at once (`SixM.SetVehicleProperties`).
-    All(Condition),
+    /// Several at once (`SixM.SetVehicleProperties`): those that the [`field`] bits name.
+    All(Condition, u16),
 }
 
 impl Change {
@@ -222,7 +251,7 @@ impl Change {
             Change::Dirt(v) => (10, 0, v.into()),
             Change::Fuel(v) => (11, 0, v),
             Change::Fix => (12, 0, 0),
-            Change::All(_) => (13, 0, 0),
+            Change::All(_, fields) => (13, 0, fields),
         }
     }
 
@@ -231,7 +260,7 @@ impl Change {
         w.u8(what);
         w.u8(index);
         w.u16(value);
-        if let Change::All(c) = self {
+        if let Change::All(c, _) = self {
             c.encode(w);
         }
     }
@@ -254,7 +283,7 @@ impl Change {
             10 => Change::Dirt(byte?),
             11 => Change::Fuel(v),
             12 => Change::Fix,
-            13 => Change::All(Condition::decode(r)?),
+            13 => Change::All(Condition::decode(r)?, v),
             _ => return Err(Error::BadValue("car change")),
         };
         c.is_valid().then_some(c).ok_or(Error::BadValue("car change"))
@@ -266,7 +295,7 @@ impl Change {
             Change::Lock(v) => v <= MAX_LOCK,
             Change::Body(v) | Change::Engine(v) | Change::Tank(v) | Change::Fuel(v) => v <= FULL,
             Change::Dirt(v) => v <= MAX_DIRT,
-            Change::All(c) => c.is_valid(),
+            Change::All(c, fields) => c.is_valid() && fields & !field::ALL == 0,
             Change::TyresProof(_) | Change::Fix => true,
         }
     }
@@ -296,16 +325,58 @@ impl Change {
             Change::Fuel(v) => c.fuel = v,
             Change::Fix => c = c.fixed(),
             // What it says nothing about stays.
-            Change::All(to) => {
+            Change::All(to, fields) => {
+                let on = |f: u16, said: bool| said && fields & f != 0;
                 c = Condition {
-                    dirt: if to.dirt == DIRT_UNKNOWN { c.dirt } else { to.dirt },
-                    fuel: if to.fuel == FUEL_UNKNOWN { c.fuel } else { to.fuel },
-                    capacity: if to.capacity == 0 { c.capacity } else { to.capacity },
-                    ..to
-                }
+                    lock: if on(field::LOCK, true) { to.lock } else { c.lock },
+                    doors_open: if on(field::DOORS_OPEN, true) { to.doors_open } else { c.doors_open },
+                    doors_broken: if on(field::DOORS_BROKEN, true) { to.doors_broken } else { c.doors_broken },
+                    tyres: if on(field::TYRES, true) { to.tyres } else { c.tyres },
+                    windows_gone: if on(field::WINDOWS_GONE, true) { to.windows_gone } else { c.windows_gone },
+                    windows_down: if on(field::WINDOWS_DOWN, true) { to.windows_down } else { c.windows_down },
+                    bits: if on(field::BITS, true) { to.bits } else { c.bits },
+                    dirt: if on(field::DIRT, to.dirt != DIRT_UNKNOWN) { to.dirt } else { c.dirt },
+                    body: if on(field::BODY, true) { to.body } else { c.body },
+                    engine: if on(field::ENGINE, true) { to.engine } else { c.engine },
+                    tank: if on(field::TANK, true) { to.tank } else { c.tank },
+                    fuel: if on(field::FUEL, to.fuel != FUEL_UNKNOWN) { to.fuel } else { c.fuel },
+                    capacity: if on(field::CAPACITY, to.capacity != 0) { to.capacity } else { c.capacity },
+                };
+                c.doors_open &= !c.doors_broken;
+                c.windows_down &= !c.windows_gone;
             }
         }
         c
+    }
+
+    /// Whether nothing is left of `old` once this was done after it.
+    pub fn replaces(&self, old: &Change) -> bool {
+        match (self, old) {
+            (Change::All(_, new), Change::All(_, old)) => old & !new == 0,
+            (Change::All(..), _) | (_, Change::All(..)) => false,
+            (Change::Fix, Change::DoorOpen(..) | Change::DoorBroken(_) | Change::WindowGone(_) | Change::Tyre(..) | Change::Body(_) | Change::Engine(_) | Change::Tank(_)) => true,
+            _ => {
+                let (a, b) = (self.parts(), old.parts());
+                (a.0, a.1) == (b.0, b.1)
+            }
+        }
+    }
+}
+
+/// Changes a game was asked for and may not show yet, each until a time (in ms).
+#[derive(Clone, Debug, Default)]
+pub struct Doing(Vec<(u64, Change)>);
+
+impl Doing {
+    pub fn add(&mut self, change: Change, until: u64) {
+        self.0.retain(|(_, old)| !change.replaces(old));
+        self.0.push((until, change));
+    }
+
+    /// What the game shows, as it is once they are done.
+    pub fn over(&mut self, shown: &Condition, now: u64) -> Condition {
+        self.0.retain(|(until, c)| *until > now && c.apply(shown) != *shown);
+        self.0.iter().fold(*shown, |c, (_, change)| change.apply(&c))
     }
 }
 
@@ -555,8 +626,9 @@ impl Sheet {
     }
 
     /// What a receiver that never heard of `car` needs to know all of this.
-    pub fn events(&self, car: CarRef, rev: u16) -> Vec<crate::Event> {
-        (0..kind::ALL).filter(|k| *k != kind::DENTS || !self.bent().is_empty()).flat_map(|k| self.tell(k, car, rev)).collect()
+    /// Each kind has a revision of its own.
+    pub fn events(&self, car: CarRef, revs: [u16; kind::ALL]) -> Vec<crate::Event> {
+        (0..kind::ALL).filter(|k| *k != kind::DENTS || !self.bent().is_empty()).flat_map(|k| self.tell(k, car, revs[k])).collect()
     }
 
     /// Whether `other` is a copy of this: cheap for one whose dents nobody touched since.
@@ -623,15 +695,15 @@ mod tests {
         let c = Condition { lock: 2, doors_open: 1, doors_broken: 2, tyres: 4, windows_gone: 8, windows_down: 16, bits: car_bits::TYRES_PROOF, dirt: 150, body: 1, engine: 999, tank: 0, fuel: 500, capacity: 650 };
         let ev = Event::CarCondition { net: NET, epoch: 4, rev: 9, condition: c };
         assert_eq!(back(&ev).unwrap(), ev);
-        for change in [Change::Lock(2), Change::DoorOpen(7, true), Change::DoorBroken(1), Change::WindowGone(3), Change::WindowDown(0, false), Change::Tyre(5, true), Change::TyresProof(true), Change::Body(1000), Change::Engine(0), Change::Tank(5), Change::Dirt(150), Change::Fuel(1000), Change::Fix, Change::All(c)] {
+        for change in [Change::Lock(2), Change::DoorOpen(7, true), Change::DoorBroken(1), Change::WindowGone(3), Change::WindowDown(0, false), Change::Tyre(5, true), Change::TyresProof(true), Change::Body(1000), Change::Engine(0), Change::Tank(5), Change::Dirt(150), Change::Fuel(1000), Change::Fix, Change::All(c, field::ALL)] {
             let ev = Event::CarSet { net: NET, epoch: 4, rev: 9, change };
             assert_eq!(back(&ev).unwrap(), ev);
         }
         for bad in [Condition { lock: 16, ..c }, Condition { bits: 2, ..c }, Condition { dirt: 151, ..c }, Condition { body: 1001, ..c }, Condition { tank: u16::MAX, ..c }, Condition { fuel: 1001, ..c }] {
             assert!(back(&Event::CarCondition { net: NET, epoch: 4, rev: 9, condition: bad }).is_err(), "{bad:?}");
-            assert!(back(&Event::CarSet { net: NET, epoch: 4, rev: 9, change: Change::All(bad) }).is_err());
+            assert!(back(&Event::CarSet { net: NET, epoch: 4, rev: 9, change: Change::All(bad, field::ALL) }).is_err());
         }
-        for bad in [Change::DoorOpen(8, true), Change::Tyre(255, true), Change::Body(1001), Change::Lock(99), Change::Dirt(200)] {
+        for bad in [Change::DoorOpen(8, true), Change::Tyre(255, true), Change::Body(1001), Change::Lock(99), Change::Dirt(200), Change::All(c, field::ALL + 1)] {
             assert!(back(&Event::CarSet { net: NET, epoch: 4, rev: 9, change: bad }).is_err(), "{bad:?}");
         }
     }
@@ -644,7 +716,9 @@ mod tests {
         assert_eq!(Change::DoorOpen(1, true).apply(&c).doors_open, 0, "a door that is off can't open");
         assert!(Condition::default().heals(&c) && !c.heals(&Condition::default()));
         assert_eq!(Change::Fix.apply(&c), Condition { lock: 2, dirt: 40, fuel: 300, capacity: 600, ..Default::default() });
-        assert_eq!(Change::All(Condition::default()).apply(&c).fuel, 300);
+        assert_eq!(Change::All(Condition::default(), field::ALL).apply(&c).fuel, 300);
+        let some = Change::All(Condition { lock: 4, body: 7, tyres: 1, ..Default::default() }, field::LOCK | field::BODY).apply(&c);
+        assert_eq!(some, Condition { lock: 4, body: 7, ..c }, "the rest stays");
         let proof = Change::TyresProof(true).apply(&c);
         assert_eq!(Change::Tyre(0, true).apply(&proof).tyres, 0);
     }
@@ -662,6 +736,30 @@ mod tests {
         }
         assert!(a.changes_from(&a).is_empty());
         assert!(Condition::default().changes_from(&fresh).is_empty(), "nothing said of dirt and fuel");
+    }
+
+    #[test]
+    fn shutting_a_door_is_no_repair() {
+        let open = Condition { doors_open: 1, ..Default::default() };
+        assert_eq!(Condition::default().changes_from(&open), [Change::DoorOpen(0, false)]);
+    }
+
+    #[test]
+    fn what_a_game_does_not_show_yet_hides_nothing_else() {
+        let mut d = Doing::default();
+        for i in 0..1000 {
+            d.add(Change::Fuel(i), 1_000);
+        }
+        d.add(Change::DoorOpen(1, true), 1_000);
+        assert_eq!(d.0.len(), 2);
+        let c = Condition { fuel: 5, body: 100, ..Default::default() };
+        assert_eq!(d.over(&c, 0), Condition { fuel: 999, doors_open: 2, ..c });
+        assert_eq!(d.over(&Condition { fuel: 999, ..c }, 10), Condition { fuel: 999, doors_open: 2, ..c });
+        assert_eq!(d.0.len(), 1, "done");
+        assert_eq!(d.over(&c, 1_000), c, "late");
+        d.add(Change::Tyre(1, true), 9_000);
+        d.add(Change::Fix, 9_000);
+        assert_eq!(d.0.len(), 1);
     }
 
     #[test]

@@ -1214,8 +1214,8 @@ pub trait GameHost {
         None
     }
 
-    /// SixM v0.2 (protocol 38): the plate and dents of such a car of player `id`, whenever they change.
-    fn player_car(&mut self, _id: u8, _car: &revived_net::netview::PlayerCar) {}
+    /// SixM v0.2 (protocol 38): the plate and dents of such a car of player `id`, whenever they change; `None`: they are gone.
+    fn player_car(&mut self, _id: u8, _car: Option<&revived_net::netview::PlayerCar>) {}
 
     /// SixM v0.2 (protocol 25): whether this player's long guns show on its back, here and to others
     /// (`SixM.ShowBackWeapons`).
@@ -2665,8 +2665,11 @@ impl GameHost for MockHost {
     fn own_car(&self) -> Option<(u64, u32, Sheet)> {
         self.own_car.clone()
     }
-    fn player_car(&mut self, id: u8, car: &revived_net::netview::PlayerCar) {
-        self.player_cars.insert(id, car.clone());
+    fn player_car(&mut self, id: u8, car: Option<&revived_net::netview::PlayerCar>) {
+        match car {
+            Some(c) => self.player_cars.insert(id, c.clone()),
+            None => self.player_cars.remove(&id),
+        };
     }
     fn show_back_weapons(&mut self, on: bool) {
         self.back_hidden = !on;
@@ -2851,7 +2854,7 @@ forward! {
     ;
     edit_car(&mut self, veh: Entity, edit: &Edit) -> HostResult<()>;
     part_slots(&mut self, veh: Entity) -> HostResult<Option<Vec<PartSlot>>>;
-    player_car(&mut self, id: u8, car: &revived_net::netview::PlayerCar) -> ();
+    player_car(&mut self, id: u8, car: Option<&revived_net::netview::PlayerCar>) -> ();
     place(&mut self, e: Entity, m: &Motion) -> HostResult<()>;
     networked(&mut self, all: &BTreeMap<revived_net::proto::NetId, Entity>) -> ();
     follow(&mut self, all: &[(Entity, Motion)]) -> ();

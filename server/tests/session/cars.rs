@@ -62,7 +62,7 @@ fn whole() -> Sheet {
 }
 
 fn report(w: &mut World, ci: usize, net: NetId, epoch: u16, rev: u16, s: &Sheet) {
-    s.events(CarRef::Net { net, epoch }, rev).into_iter().for_each(|ev| send(w, ci, ev));
+    s.events(CarRef::Net { net, epoch }, [rev; 4]).into_iter().for_each(|ev| send(w, ci, ev));
 }
 
 #[test]
@@ -130,6 +130,57 @@ fn a_repair_reaches_everyone_and_a_report_from_before_it_does_not_undo_it() {
 }
 
 #[test]
+fn damage_that_crosses_a_scripts_changes_is_not_lost() {
+    let (mut w, net) = world(2);
+    w.loss = 0.0;
+    // A fuel script that is faster than the owner's answers.
+    for i in 0..40u16 {
+        assert!(w.server.edit_car(0, net, CarEdit::Change(Change::Fuel(900 - i))));
+        if i == 20 {
+            let rev = view(&w.clients[0]).get(net).unwrap().rev[0];
+            send(&mut w, 0, Event::CarCondition { net, epoch: 1, rev, condition: Condition { fuel: 1, ..hurt() } });
+        }
+        w.run(1);
+    }
+    w.run(20);
+    let want = Some(Condition { fuel: 861, ..hurt() });
+    assert_eq!((held(&w, net).condition, sheet(&w, 1, net).condition), (want, want));
+    // Ones it never had are refused.
+    send(&mut w, 0, Event::CarCondition { net, epoch: 1, rev: 41, condition: Condition::default() });
+    send(&mut w, 0, Event::CarCondition { net, epoch: 1, rev: 65_500, condition: Condition::default() });
+    w.run(20);
+    assert_eq!(held(&w, net).condition, want);
+}
+
+#[test]
+fn a_slow_owners_queue_does_not_fill_with_old_changes() {
+    let (mut w, net) = world(2);
+    w.loss = 1.0;
+    for i in 0..100u16 {
+        assert!(w.server.edit_car(0, net, CarEdit::Change(Change::Fuel(900 - i))));
+        assert!(w.server.edit_car(0, net, CarEdit::Change(Change::Body(900 - i))));
+        w.run(1);
+    }
+    w.loss = 0.0;
+    let before = w.clients[0].events.len();
+    w.run(60);
+    let sets = w.clients[0].events[before..].iter().filter(|e| matches!(e, LinkEvent::Event(Event::CarSet { .. }))).count();
+    assert!((2..140).contains(&sets), "{sets} of 200");
+    assert_eq!(sheet(&w, 0, net).condition.map(|c| c.fuel), Some(801));
+}
+
+#[test]
+fn who_loses_a_car_hears_what_everyone_else_knows_of_it() {
+    let (mut w, net) = world(2);
+    report(&mut w, 0, net, 1, 0, &whole());
+    w.run(60);
+    assert!(sheet(&w, 0, net).is_empty());
+    assert!(w.server.set_entity_owner(net, 2));
+    w.run(60);
+    assert_eq!(sheet(&w, 0, net), whole());
+}
+
+#[test]
 fn a_script_sets_what_nobody_reported_and_the_owner_is_told_too() {
     let (mut w, net) = world(2);
     for edit in [CarEdit::Change(Change::Lock(2)), CarEdit::Parts(vec![5, 6]), CarEdit::Plate(Plate::new("TAXI")), CarEdit::Dents(dents(3))] {
@@ -144,7 +195,7 @@ fn a_script_sets_what_nobody_reported_and_the_owner_is_told_too() {
     assert_eq!(sheet(&w, 0, net), want);
     assert_eq!(sheet(&w, 1, net), want);
     let rev = |i: usize| view(&w.clients[i]).get(net).unwrap().rev;
-    assert_eq!((rev(0), rev(1)), (4, 4));
+    assert_eq!((rev(0), rev(1)), ([1; 4], [1; 4]));
 }
 
 #[test]
