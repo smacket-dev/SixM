@@ -521,6 +521,29 @@ fn scripts_see_and_cancel_damage_and_explosions() {
     assert!(lines(&log, "look").iter().any(|l| l.ends_with(&format!("look\t0\t200\t0\t{}\ttrue\ttrue", 0x5151))), "{log:?}");
 }
 
+/// Two games that both had an explosion (a car of the traffic they share) both report it: scripts and the others hear
+/// of it once, and of each player's own ones every time.
+#[test]
+fn an_explosion_two_games_report_is_told_once() {
+    let mut a = Arena::new(Config::default(), &["ann", "bob", "cid"]);
+    a.run(10);
+    let boom = |x: f64| Event::Explosion { id: 0, kind: 7, pos: [x, 0.0, 10.0], scale: 1.0, shake: 1.0, flags: 1, owner: 0 };
+    a.w.clients[0].link.send_event(boom(20.0));
+    a.w.clients[1].link.send_event(boom(21.0));
+    // Two grenades of one player side by side are two.
+    a.w.clients[0].link.send_event(boom(60.0));
+    a.w.clients[0].link.send_event(boom(61.0));
+    a.run(20);
+    let seen: Vec<f64> = a.w.clients[2].events.iter().filter_map(|e| match e {
+        LinkEvent::Event(Event::Explosion { pos, .. }) => Some(pos[0]),
+        _ => None,
+    }).collect();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert_eq!(seen.iter().filter(|x| **x < 30.0).count(), 1, "{seen:?}");
+    let s = a.w.server.weapon_stats();
+    assert_eq!((s.explosions_relayed, s.explosions_same, s.explosions_dropped), (3, 1, 0));
+}
+
 /// `GiveWeaponToPed`, `RemoveWeaponFromPed` and `SetPedArmour` reach the player's game and the server's rules.
 #[test]
 fn scripts_give_and_remove_weapons() {

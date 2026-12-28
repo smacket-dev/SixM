@@ -3,6 +3,7 @@
 
 #[cfg(windows)]
 pub mod exit;
+pub mod anim_clip; // v0.2: the game's settings for a scripted animation (protocol 13)
 pub mod addons; // v0.5: whether the server's add-on vehicles, maps and clothing are loaded
 pub mod assets; // v0.4: resource files and streamed assets over HTTP
 pub mod pause;
@@ -12,6 +13,8 @@ pub mod scripts; // v0.4: the server's client scripts
 pub mod host; // v0.1: what the game runs on: VODKA, larp and later ones (protocol 29)
 pub mod input; // v0.4: keys and pads for script key mappings
 pub mod map_rules; // v0.2: what the game side of map state, doors and script fires decides
+pub mod boom; // v0.4: which explosions are ours to tell, and who is kept from others'
+pub mod throws; // v0.4: other players' grenades and rockets in flight
 pub mod steer; // v0.2: how the game side moves the network entities other players own
 pub mod mods; // v0.5: the mod list for servers with a client mod policy (protocol 19)
 pub mod names;

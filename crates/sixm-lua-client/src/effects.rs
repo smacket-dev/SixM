@@ -25,6 +25,8 @@ use crate::game::hash_key;
 use crate::host::{Explosion, FxAt, GameHost, HostError, Ptfx, LOCAL_PED};
 use crate::ClientSide;
 
+/// The last explosion type the game has.
+const MAX_EXPLOSION_KIND: u16 = 82;
 /// The asset `StartParticleFx*` uses when no `UseParticleFxAsset` came first (GTA's shared "core" asset).
 pub const DEFAULT_PTFX_ASSET: &str = "core";
 /// Fires and looped effects one client keeps track of; past that, new ones play locally only.
@@ -427,13 +429,16 @@ pub(crate) fn on_event(side: &ClientSide, ev: &Event) {
             if Some(*id) == me && *id != 0 {
                 return;
             }
+            // What another player's game says is kept to what a game does by itself, as VI:MP keeps it: a bigger blast would
+            // reach past those kept from its harm (client/src/sixm/boom.rs).
+            let theirs = *id != 0;
             let e = Explosion {
-                kind: *kind,
+                kind: if theirs && *kind > MAX_EXPLOSION_KIND { 2 } else { *kind },
                 pos: *pos,
-                scale: *scale,
+                scale: if theirs { scale.clamp(0.0, 1.0) } else { *scale },
                 audible: flags & explosion_flags::AUDIBLE != 0,
                 invisible: flags & explosion_flags::INVISIBLE != 0,
-                shake: *shake,
+                shake: if theirs { shake.clamp(0.0, 1.0) } else { *shake },
                 // A player's explosion: its game deals the damage. A server script's (id 0 with the flag, which the
                 // server strips from players'): every game does.
                 no_damage: *id != 0 || flags & explosion_flags::SERVER == 0,

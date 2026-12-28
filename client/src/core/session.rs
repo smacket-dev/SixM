@@ -544,6 +544,14 @@ impl Session {
                 }
                 None
             }
+            FromNet::Event(Event::Projectile { id, weapon, model, origin, vel }) => {
+                if let Ok(mut q) = crate::game::PROJECTILES_IN.lock() {
+                    if q.len() < 64 {
+                        q.push((id, crate::sixm::throws::Launch { weapon, model, pos: origin, vel }));
+                    }
+                }
+                None
+            }
             FromNet::Event(Event::Hit { id, damage, .. }) => {
                 // B108: the server only delivers hits meant for us (target = us).
                 self.hits_taken += 1;
@@ -1060,6 +1068,8 @@ impl Session {
             crate::game::LOCAL_SHOTS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         // B108: hits too, for the same reason.
         let hits: Vec<(u8, u16, u32)> = crate::game::LOCAL_HITS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        // SixM v0.4: and what blew up or was launched here.
+        let blasts: Vec<Event> = crate::game::BLASTS_OUT.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         let dead = local.is_some_and(|s| s.has(revived_proto::flags::DEAD));
         if !self.in_world && !dead {
             self.shots_dropped += shots.len() as u64;
@@ -1077,6 +1087,7 @@ impl Session {
         self.shots_dropped += shots;
         self.hits_dropped += hits;
         self.hits_sent += sent;
+        queue_blasts(blasts, if joined { self.player_id } else { None }, &mut out);
         if self.phase == Phase::Joined {
             if let Some(s) = self.local {
                 // A77: our outfit, when it changes and every 10 s (late joiners get it within 10 s).
@@ -1341,6 +1352,8 @@ fn forget_server() {
     empty(&g::REMOTE_BACKS);
     empty(&g::REMOTE_SHOTS);
     empty(&g::REMOTE_HITS);
+    empty(&g::BLASTS_OUT);
+    empty(&g::PROJECTILES_IN);
     empty(&g::PVP_IN);
     empty(&g::WANTED_IN);
     empty(&g::OBJECTS_IN);
@@ -1419,6 +1432,17 @@ fn queue_ours(shots: Vec<LocalShot>, hits: Vec<(u8, u16, u32)>, scripts: Vec<Eve
     let sent = (out.len() - before) as u64;
     out.extend(scripts.into_iter().map(ToNet::Raw));
     (shots, dropped, sent)
+}
+
+/// SixM v0.4: what blew up or was launched here, in our name, when joined as `me`.
+fn queue_blasts(blasts: Vec<Event>, me: Option<u8>, out: &mut Vec<ToNet>) {
+    let Some(me) = me else { return };
+    out.extend(blasts.into_iter().map(|mut e| {
+        if let Event::Explosion { owner, .. } = &mut e {
+            *owner = u32::from(me);
+        }
+        ToNet::Raw(e)
+    }));
 }
 
 /// B108: most hits sent per tick (the server allows 20/s, burst 30), and most kept for the game.
@@ -1802,6 +1826,28 @@ mod tests {
         let q: Vec<(u8, u16)> = std::mem::take(&mut *crate::game::REMOTE_HITS.lock().unwrap());
         assert_eq!(q, vec![(2, 40), (2, 25)]);
         assert!(s.summary().contains("hits sent 0 taken 2 (damage 65) dropped 0"));
+    }
+
+    #[test]
+    fn explosions_and_projectiles_go_out_in_our_name_only_when_joined() {
+        let boom = |owner| Event::Explosion { id: 0, kind: 2, pos: [1.0, 2.0, 3.0], scale: 1.0, shake: 1.0, flags: 1, owner };
+        let throw = Event::Projectile { id: 0, weapon: 9, model: 10, origin: [1.0, 2.0, 3.0], vel: [0.0, 20.0, 5.0] };
+        let mut out = Vec::new();
+        queue_blasts(vec![throw.clone(), boom(0)], None, &mut out);
+        assert_eq!(out, []);
+        queue_blasts(vec![throw.clone(), boom(0)], Some(5), &mut out);
+        assert_eq!(out, [ToNet::Raw(throw), ToNet::Raw(boom(5))]);
+    }
+
+    #[test]
+    fn others_projectiles_reach_the_game() {
+        let _one = HITS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = Session::new();
+        s.on_net(FromNet::Joined { player_id: 5, players: vec![(2, "thrower".into())] });
+        crate::game::PROJECTILES_IN.lock().unwrap().clear();
+        s.on_net(FromNet::Event(Event::Projectile { id: 2, weapon: 9, model: 10, origin: [1.0, 2.0, 3.0], vel: [0.0, 20.0, 5.0] }));
+        let launch = crate::sixm::throws::Launch { weapon: 9, model: 10, pos: [1.0, 2.0, 3.0], vel: [0.0, 20.0, 5.0] };
+        assert_eq!(std::mem::take(&mut *crate::game::PROJECTILES_IN.lock().unwrap()), [(2, launch)]);
     }
 
     /// SixM v0.2: once the game shows the server's health, states carry it on the server's scale after saying so, and a

@@ -60,7 +60,7 @@ ac_entity_rate = 5        # entities a second
 ac_entity_burst = 30
 ac_allowed_weapons = "a2719263"   # hex hashes anyone may hold (fists)
 ac_blocked_models = ""            # hex model hashes players may never network
-ac_blocked_explosions = ""        # explosion types players' games may never cause, e.g. "38, 59"
+ac_blocked_explosions = ""        # explosion types players' games may never cause, e.g. "38, 59"; also counts ones their game makes by itself, so keep `log` if honest play can cause them
 ```
 
 `kick` and `ban` act on a player's `ac_strikes`-th finding from the same check within `ac_window`. A single

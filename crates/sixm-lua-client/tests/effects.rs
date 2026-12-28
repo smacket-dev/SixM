@@ -40,6 +40,17 @@ fn h(s: &str) -> u32 {
 }
 
 #[test]
+fn another_players_explosion_is_no_bigger_than_the_games_own() {
+    let ev = |id, flags| LinkEvent::Event(Event::Explosion { id, kind: 9000, pos: [0.0; 3], scale: 50.0, shake: 9.0, flags, owner: 0 });
+    let (mut c, game) = setup();
+    c.on_link_event(&ev(3, explosion_flags::AUDIBLE));
+    c.on_link_event(&ev(0, explosion_flags::SERVER));
+    let g = game.borrow();
+    let got: Vec<_> = g.explosions.iter().map(|e| (e.kind, e.scale, e.shake, e.no_damage)).collect();
+    assert_eq!(got, [(2, 1.0, 1.0, true), (9000, 50.0, 9.0, false)], "a server script's is taken as it is");
+}
+
+#[test]
 fn a_scripts_explosion_shows_here_and_goes_to_the_server() {
     let (mut c, host) = setup();
     deliver(&mut c, "boom", "c.lua", r#"
