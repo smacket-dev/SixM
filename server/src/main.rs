@@ -809,7 +809,7 @@ fn main() -> ExitCode {
             if mirrors_rev != console.file_servers.revision() {
                 mirrors_rev = console.file_servers.revision();
                 a.set_mirrors(console.file_servers.rules());
-                console.file_servers.list().into_iter().for_each(|l| log(format!("assets: mirror {l}")));
+                console.file_servers.list().into_iter().for_each(|l| log(format!("assets: {l}")));
             }
             if now_us() >= next_trouble {
                 next_trouble = now_us() + 1_000_000;

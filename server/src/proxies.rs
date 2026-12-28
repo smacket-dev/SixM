@@ -75,7 +75,7 @@ impl FileServers {
         if self.entries.is_empty() {
             return vec!["file servers: none; players download from this server".into()];
         }
-        self.entries.iter().map(|e| format!("{} {}", e.pattern, e.url)).collect()
+        self.entries.iter().map(|e| format!("file server for {}: {}", e.pattern, e.url)).collect()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -156,7 +156,7 @@ mod tests {
         for ok in ["fileserver_add .* https://a.example/files", "fileserver_add .* https://a.example/files", "fileserver_add map-.*|cars https://b.example", "fileserver_add map-.*|cars https://c.example"] {
             assert_eq!(run(ok), Vec::<String>::new(), "{ok}");
         }
-        assert_eq!(run("fileserver_list"), [".* https://a.example/files", "map-.*|cars https://b.example", "map-.*|cars https://c.example"]);
+        assert_eq!(run("fileserver_list"), ["file server for .*: https://a.example/files", "file server for map-.*|cars: https://b.example", "file server for map-.*|cars: https://c.example"]);
         for bad in [
             "fileserver_add",
             "fileserver_add .*",
