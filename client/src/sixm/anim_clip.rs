@@ -38,7 +38,7 @@ impl Block {
 
 /// FiveM's blend speeds as the seconds this game takes: the usual 8.0 is 1/8 s, which is what ViceHook gives. The sign
 /// (scripts write -8.0) means nothing, and 0 is the usual one.
-fn blend_seconds(speed: f32) -> f32 {
+pub fn blend_seconds(speed: f32) -> f32 {
     let speed = speed.abs();
     if !speed.is_finite() || speed == 0.0 {
         return 0.125;

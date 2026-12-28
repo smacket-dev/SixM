@@ -118,7 +118,9 @@ pub struct Own {
 
 #[derive(Debug)]
 struct Seen {
+    since: u64,
     at: u64,
+    kind: u16,
     pos: [f32; 3],
     theirs: bool,
     /// Theirs, and seen here.
@@ -157,12 +159,17 @@ fn near(a: [f32; 3], b: [f32; 3], m: f32) -> bool {
 impl Blasts {
     /// An explosion is about to be made here for another player, a script or the server: it isn't ours to tell (a
     /// script's own is told by the script side already).
-    pub fn made(&mut self, pos: [f32; 3], now: u64) {
+    pub fn made(&mut self, pos: [f32; 3], kind: u16, now: u64) {
         self.shown += 1;
         if self.seen.len() >= 256 {
             self.seen.remove(0);
         }
-        self.seen.push(Seen { at: now, pos, theirs: true, met: false });
+        self.seen.push(Seen { since: now, at: now, kind, pos, theirs: true, met: false });
+    }
+
+    /// Whether this game had such an explosion by itself just now: then another player's is the same one, had by both.
+    pub fn had(&self, pos: [f32; 3], kind: u16, now: u64) -> bool {
+        self.seen.iter().any(|s| !s.theirs && s.kind == kind && now.saturating_sub(s.since) <= SAME_MS && near(s.pos, pos, SAME_M))
     }
 
     /// Every frame, with the player at `me`: the explosions that are new and this game's own. An error: the game's
@@ -171,6 +178,12 @@ impl Blasts {
         self.allowance = (self.allowance + now.saturating_sub(self.counted) as f64 / 1000.0 * RATE).min(BURST);
         self.counted = now;
         self.seen.retain(|s| now.saturating_sub(s.at) <= if s.theirs { THEIRS_MS } else { SAME_MS });
+        // One that still goes on stays known, however far off it is and however much else explodes.
+        for s in &mut self.seen {
+            if ask.sphere(-1, s.pos, if s.theirs { THEIRS_M } else { SAME_M }) {
+                s.at = now;
+            }
+        }
         if !me.iter().all(|c| c.is_finite()) || !ask.sphere(-1, me, SCAN_M) {
             self.odd = 0;
             return Ok(Vec::new());
@@ -199,7 +212,8 @@ impl Blasts {
             if known {
                 continue;
             }
-            self.seen.push(Seen { at: now, pos, theirs: false, met: false });
+            let kind = kind_at(ask, pos);
+            self.seen.push(Seen { since: now, at: now, kind, pos, theirs: false, met: false });
             let tell = self.allowance >= 1.0;
             if tell {
                 self.allowance -= 1.0;
@@ -207,7 +221,7 @@ impl Blasts {
             } else {
                 self.kept_back += 1;
             }
-            out.push(Own { pos, kind: kind_at(ask, pos), tell });
+            out.push(Own { pos, kind, tell });
         }
         Ok(out)
     }
@@ -342,7 +356,7 @@ mod tests {
     #[test]
     fn one_shown_for_someone_else_is_never_told_however_long_it_burns() {
         let (mut b, mut g) = (Blasts::default(), Game::default());
-        b.made(at(10.0), 1000);
+        b.made(at(10.0), 3, 1000);
         g.on.push((at(12.0), 3)); // the game puts it a little beside
         for t in (1016..30_000).step_by(16) {
             assert_eq!(b.step(&mut g, ME, t), Ok(vec![]), "at {t}");
@@ -351,6 +365,28 @@ mod tests {
         // Ours elsewhere at the same time is ours.
         g.on.push((at(60.0), 0));
         assert_eq!(b.step(&mut g, ME, 30_000).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn one_shown_far_off_is_still_theirs_when_the_player_comes_near() {
+        let (mut b, mut g) = (Blasts::default(), Game::default());
+        b.made(at(300.0), 3, 0);
+        g.on.push((at(300.0), 3));
+        for t in (16..10_000).step_by(16) {
+            assert_eq!(b.step(&mut g, ME, t), Ok(vec![]));
+        }
+        assert_eq!(b.step(&mut g, at(250.0), 10_000), Ok(vec![]));
+    }
+
+    #[test]
+    fn one_both_games_had_is_known() {
+        let (mut b, mut g) = (Blasts::default(), Game::default());
+        g.on.push((at(10.0), 7));
+        b.step(&mut g, ME, 0).unwrap();
+        assert!(b.had(at(11.0), 7, 500));
+        assert!(!b.had(at(11.0), 2, 500) && !b.had(at(20.0), 7, 500) && !b.had(at(11.0), 7, 3000));
+        b.made(at(50.0), 7, 0);
+        assert!(!b.had(at(50.0), 7, 0), "one shown for somebody isn't ours");
     }
 
     #[test]
@@ -363,7 +399,7 @@ mod tests {
             for i in 0..2 {
                 for o in b[i].step(&mut g[i], ME, t).unwrap() {
                     told += 1;
-                    b[1 - i].made(o.pos, t);
+                    b[1 - i].made(o.pos, o.kind, t);
                     g[1 - i].on.push((o.pos, i32::from(o.kind)));
                 }
             }

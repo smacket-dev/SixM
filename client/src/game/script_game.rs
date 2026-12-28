@@ -259,6 +259,8 @@ pub(super) struct ScriptGame {
     /// plays (for `ClearPedSecondaryTask`, which SHVI doesn't name).
     dicts_wanted: BTreeSet<String>,
     dicts_loaded: BTreeSet<String>,
+    /// Given back while a clip waits for them.
+    dicts_leaving: BTreeSet<String>,
     /// Asked for, and not in this game.
     dicts_unknown: BTreeSet<String>,
     anims_waiting: Vec<(Entity, AnimPlay, Instant)>,
@@ -567,6 +569,7 @@ impl World {
         }
         self.script.dicts_loaded.clear();
         self.script.dicts_unknown.clear();
+        self.script.dicts_leaving.clear();
         self.script.anims_waiting.clear();
         self.script.playing.clear();
         // SAFETY: the game thread, inside the tick hook.
@@ -686,7 +689,7 @@ impl World {
                 let at = Vec3::new(e.pos[0] as f32, e.pos[1] as f32, e.pos[2] as f32);
                 let owner = e.owner.and_then(|o| ent(self, o).ok()).map(|(ptr, _)| ptr);
                 // Neither native takes GTA V's "no damage": whoever is near is kept from it instead (boom_game.rs).
-                let scale = self.boom_making(at, e.scale, e.no_damage);
+                let Some(scale) = self.boom_making(at, e) else { return Ok(()) };
                 match (owner, self.native(N_ADD_OWNED_EXPLOSION)) {
                     (Some(ptr), Some(n)) if !e.no_damage => {
                         cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).vec3(at).i32(i32::from(e.kind)).f32(scale).bool(e.audible).bool(e.invisible).f32(e.shake), 0);
@@ -810,6 +813,7 @@ impl World {
             Op::Delete(e) => self.script_delete(*e)?,
             // SixM v0.2 (protocol 13): animations, scenarios and attachments.
             Op::RequestAnimDict(d) => {
+                self.script.dicts_leaving.remove(d);
                 if !self.script.dicts_wanted.contains(d) && !self.script.dicts_unknown.contains(d) {
                     let there = self.native(N_DOES_ANIM_DICT_EXIST).ok_or("DOES_ANIM_DICT_EXIST missing")?;
                     let n = self.native(N_REQUEST_ANIM_DICT).ok_or("REQUEST_ANIM_DICT missing")?;
@@ -825,6 +829,10 @@ impl World {
                     cmd::invoke(n, Args::new().u32(hash), 0);
                     self.script.dicts_wanted.insert(d.clone());
                 }
+            }
+            // One a clip still waits for goes once the clip plays: scripts often give it back right after `TaskPlayAnim`.
+            Op::RemoveAnimDict(d) if self.script.anims_waiting.iter().any(|(_, a, _)| &a.dict == d) => {
+                self.script.dicts_leaving.insert(d.clone());
             }
             Op::RemoveAnimDict(d) => {
                 if self.script.dicts_wanted.remove(d) {
@@ -852,7 +860,7 @@ impl World {
                 }
                 let (ptr, _) = ent(self, *ped)?;
                 let n = self.native(N_STOP_ANIM_TASK).ok_or("STOP_ANIM_TASK missing")?;
-                cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).u32(joaat(dict)).u32(joaat(name)).f32(*blend_out), 0);
+                cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).u32(joaat(dict)).u32(joaat(name)).f32(anim_clip::blend_seconds(*blend_out)), 0);
             }
             Op::ClearTasks(e, how) => {
                 let (ptr, _) = ent(self, *e)?;
@@ -878,6 +886,11 @@ impl World {
                     engine::set_ped_heading(ptr, heading.to_radians());
                 }
                 self.script.playing.remove(e);
+                // A clip is a task of its own and would go on over the scenario, or start in the middle of it.
+                self.script.anims_waiting.retain(|(w, ..)| w != e);
+                if let Some(n) = self.native(N_CLEAR_PED_TASKS) {
+                    cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).bool(true).bool(false), 0);
+                }
                 if ptr == local {
                     self.stance.sit.script_started(); // relayed as the script's scenario already
                 }
@@ -1240,6 +1253,12 @@ impl World {
                         self.script.dicts_loaded.insert(d);
                     }
                 }
+            }
+        }
+        for d in std::mem::take(&mut self.script.dicts_leaving) {
+            // (Kept for later if a clip still waits for it.)
+            if let Err(why) = self.script_apply(local, Op::RemoveAnimDict(d)) {
+                self.script.log.push(format!("scripts: {why}"));
             }
         }
         if self.script.anims_waiting.is_empty() {

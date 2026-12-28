@@ -11,7 +11,7 @@
 //! the launch on the same curve, comes to rest on the ground, and goes when an explosion is shown near it. The blast
 //! itself comes as `Event::Explosion`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Faster is no projectile (m/s).
 pub const MAX_SPEED: f32 = 250.0;
@@ -27,6 +27,8 @@ pub const BOOM_M: f32 = 6.0;
 pub const REST_ABOVE_M: f32 = 0.05;
 /// Stand-ins at once; more aren't shown.
 pub const MAX_FLIGHTS: usize = 8;
+/// Of one player at most.
+pub const MAX_FLIGHTS_EACH: usize = 4;
 /// What is thrown by hand leaves slower than this and falls; what is launched faster flies straight on. A guess: the
 /// message doesn't say, and a slow rocket or a fast launched grenade is drawn on the wrong curve.
 pub const THROWN_MPS: f32 = 40.0;
@@ -144,6 +146,14 @@ pub fn facing(v: [f32; 3]) -> (f32, f32) {
 /// How long the first shot of a weapon waits for word that it was a projectile.
 pub const SHOT_WAIT_MS: u64 = 250;
 
+/// A player and a weapon. What one player's game says of a weapon counts for that player's shots alone.
+type Arm = (u8, u32);
+/// This many shots in a row without a projectile, and the weapon is one that fires bullets after all: the hand had changed
+/// weapons when the projectile was told.
+const LONE_SHOTS: u8 = 5;
+/// Kept at most.
+const MAX_ARMS: usize = 1024;
+
 /// Other players' shots, without those that were throws.
 ///
 /// A thrown grenade costs its player a round, so it also arrives as a shot, and a body's shot is played with a real
@@ -151,40 +161,55 @@ pub const SHOT_WAIT_MS: u64 = 250;
 /// that launched a projectile is never played as a shot; one not known yet waits [`SHOT_WAIT_MS`], once.
 #[derive(Debug)]
 pub struct Shots<S> {
-    throws: BTreeSet<u32>,
-    bullets: BTreeSet<u32>,
-    waiting: Vec<(u32, u64, S)>,
+    /// With the shots since its last projectile.
+    throws: BTreeMap<Arm, u8>,
+    bullets: BTreeSet<Arm>,
+    waiting: Vec<(Arm, u64, S)>,
 }
 
 impl<S> Default for Shots<S> {
     fn default() -> Self {
-        Self { throws: BTreeSet::new(), bullets: BTreeSet::new(), waiting: Vec::new() }
+        Self { throws: BTreeMap::new(), bullets: BTreeSet::new(), waiting: Vec::new() }
     }
 }
 
 impl<S> Shots<S> {
-    /// This weapon launched a projectile, here or in another game.
-    pub fn threw(&mut self, weapon: u32) {
-        if weapon != 0 {
-            self.throws.insert(weapon);
-            self.waiting.retain(|w| w.0 != weapon);
+    /// This player's weapon launched a projectile.
+    pub fn threw(&mut self, player: u8, weapon: u32) {
+        if weapon == 0 {
+            return;
         }
+        if self.throws.len() + self.bullets.len() >= MAX_ARMS {
+            self.throws.clear();
+            self.bullets.clear();
+        }
+        self.throws.insert((player, weapon), 0);
+        self.bullets.remove(&(player, weapon));
+        self.waiting.retain(|w| w.0 != (player, weapon));
     }
 
     /// A shot arrived.
-    pub fn arrived(&mut self, weapon: u32, shot: S, now: u64) {
-        if !self.throws.contains(&weapon) && self.waiting.len() < 256 {
-            self.waiting.push((weapon, now, shot));
+    pub fn arrived(&mut self, player: u8, weapon: u32, shot: S, now: u64) {
+        let arm = (player, weapon);
+        if let Some(n) = self.throws.get_mut(&arm) {
+            *n += 1;
+            if *n <= LONE_SHOTS {
+                return;
+            }
+            self.throws.remove(&arm);
+        }
+        if self.waiting.len() < 256 {
+            self.waiting.push((arm, now, shot));
         }
     }
 
     /// The shots to play now, in the order they came.
     pub fn due(&mut self, now: u64) -> Vec<S> {
         let bullets = &mut self.bullets;
-        bullets.extend(self.waiting.iter().filter(|w| w.0 != 0 && now.saturating_sub(w.1) >= SHOT_WAIT_MS).map(|w| w.0));
-        let (go, wait) = std::mem::take(&mut self.waiting).into_iter().partition(|w| w.0 == 0 || bullets.contains(&w.0));
+        bullets.extend(self.waiting.iter().filter(|w| w.0 .1 != 0 && now.saturating_sub(w.1) >= SHOT_WAIT_MS).map(|w| w.0));
+        let (go, wait) = std::mem::take(&mut self.waiting).into_iter().partition(|w| w.0 .1 == 0 || bullets.contains(&w.0));
         self.waiting = wait;
-        let go: Vec<(u32, u64, S)> = go;
+        let go: Vec<(Arm, u64, S)> = go;
         go.into_iter().map(|w| w.2).collect()
     }
 }
@@ -308,27 +333,45 @@ mod tests {
     fn a_throw_is_not_played_as_a_shot() {
         let mut s = Shots::default();
         // The shot of a grenade never seen before, and its projectile a moment later.
-        s.arrived(7, "grenade", 0);
+        s.arrived(1, 7, "grenade", 0);
         assert!(s.due(100).is_empty());
-        s.threw(7);
+        s.threw(1, 7);
         assert!(s.due(1000).is_empty(), "it was a throw");
-        s.arrived(7, "grenade", 2000);
+        s.arrived(1, 7, "grenade", 2000);
         assert!(s.due(9000).is_empty());
+        // Nobody else's shots go with it.
+        s.arrived(2, 7, "rifle", 9000);
+        assert_eq!(s.due(9000 + SHOT_WAIT_MS), ["rifle"]);
+    }
+
+    #[test]
+    fn a_gun_taken_for_a_launcher_is_heard_again() {
+        let mut s = Shots::default();
+        s.threw(1, 5);
+        for i in 0..20 {
+            s.arrived(1, 5, i, 1000);
+        }
+        assert_eq!(s.due(1000 + SHOT_WAIT_MS), (i32::from(LONE_SHOTS)..20).collect::<Vec<_>>());
+        for i in 0..20 {
+            s.threw(1, 6);
+            s.arrived(1, 6, i, 2000 + i as u64);
+        }
+        assert!(s.due(9000).is_empty(), "a launcher's stay out");
     }
 
     #[test]
     fn a_gun_waits_once() {
         let mut s = Shots::default();
-        s.arrived(5, 1, 0);
-        s.arrived(5, 2, 100);
-        s.arrived(0, 9, 100);
+        s.arrived(1, 5, 1, 0);
+        s.arrived(1, 5, 2, 100);
+        s.arrived(1, 0, 9, 100);
         assert_eq!(s.due(100), [9], "no weapon named: played at once");
         assert_eq!(s.due(SHOT_WAIT_MS), [1, 2]);
-        s.arrived(5, 3, 300);
+        s.arrived(1, 5, 3, 300);
         assert_eq!(s.due(300), [3], "known now");
         // Word that came too late (a script held the event back) counts from then on.
-        s.threw(5);
-        s.arrived(5, 4, 400);
+        s.threw(1, 5);
+        s.arrived(1, 5, 4, 400);
         assert!(s.due(5000).is_empty());
     }
 

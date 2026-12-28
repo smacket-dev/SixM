@@ -76,6 +76,7 @@ impl Same {
 
 /// A stand-in for another player's projectile.
 struct StandIn {
+    by: u8,
     flight: Flight,
     model: u64,
     id: u32,
@@ -158,24 +159,34 @@ impl World {
 
     // ---- The shield ----
 
-    /// An explosion is about to be made here at `at`. Returns the damage scale to make it with.
+    /// An explosion is about to be made here at `at`. Returns the damage scale to make it with, `None` for one
+    /// this game had by itself already.
     ///
     /// # Safety
     /// The game thread, inside the tick hook.
-    pub(super) unsafe fn boom_making(&mut self, at: Vec3, scale: f32, no_damage: bool) -> f32 {
+    pub(super) unsafe fn boom_making(&mut self, at: Vec3, e: &sixm_lua_client::Explosion) -> Option<f32> {
         let now = self.boom_now();
-        self.boom.blasts.made(f3(at), now);
+        let had = e.no_damage && self.boom.blasts.had(f3(at), e.kind, now);
+        if !had {
+            self.boom.blasts.made(f3(at), e.kind, now);
+        }
         for s in &mut self.boom.flying {
             if s.flight.near_boom(f3(at), now) {
                 s.flight.end();
             }
         }
-        if !no_damage {
-            return scale;
+        if had {
+            return None;
+        }
+        if !e.no_damage {
+            return Some(e.scale);
+        }
+        if e.invisible || e.scale <= 0.0 {
+            return Some(0.0); // nothing to see, so nobody has to be proof against it
         }
         // SAFETY: the caller's promise.
         match self.boom_shield(at, now) {
-            Ok(()) => scale,
+            Ok(()) => Some(e.scale),
             Err(why) => {
                 if !std::mem::replace(&mut self.boom.no_shield, true) {
                     self.script.log.push(format!("explosions: others' are only hinted at, so that they harm nobody here: {why}"));
@@ -184,7 +195,7 @@ impl World {
                         self.boom_proof(who, false);
                     }
                 }
-                0.0
+                Some(0.0)
             }
         }
     }
@@ -377,7 +388,6 @@ impl World {
         let weapon = self.boom.held.filter(|(_, t)| t.elapsed() < HELD_FOR).map_or(0, |(w, _)| w);
         // SAFETY: a live object of the pool (`launched_by`).
         let (at, vel) = (engine::position(it.ptr), engine::velocity(it.ptr));
-        self.boom.shots.threw(weapon);
         self.boom.mine.launched(it, weapon, f3(at), now);
         let Some(vel) = vel else { return }; // no physics: it doesn't fly
         let l = Launch { weapon, model: engine::model_of(it.ptr) as u32, pos: f3(at).map(f64::from), vel: f3(vel) };
@@ -423,10 +433,10 @@ impl World {
         let now = self.boom_now();
         // Known before their shots are looked at.
         if let Ok(q) = crate::game::PROJECTILES_IN.lock() {
-            q.iter().for_each(|(_, l)| self.boom.shots.threw(l.weapon));
+            q.iter().for_each(|(by, l)| self.boom.shots.threw(*by, l.weapon));
         }
         for s in shots {
-            self.boom.shots.arrived(s.3, s, now);
+            self.boom.shots.arrived(s.0, s.3, s, now);
         }
         self.boom.shots.due(now)
     }
@@ -460,8 +470,8 @@ impl World {
                 return;
             }
         };
-        for (_, l) in new {
-            if !l.sane() || self.boom.flying.len() >= throws::MAX_FLIGHTS {
+        for (by, l) in new {
+            if !l.sane() || self.boom.flying.len() >= throws::MAX_FLIGHTS || self.boom.flying.iter().filter(|s| s.by == by).count() >= throws::MAX_FLIGHTS_EACH {
                 continue;
             }
             let models = self.boom.models.get_or_insert_with(|| {
@@ -469,7 +479,7 @@ impl World {
                 engine::all_models().into_iter().filter(|(_, kind)| plain(*kind)).map(|(h, _)| (h as u32, h)).collect()
             });
             let Some((model, info)) = models.get(&l.model).and_then(|h| Some((*h, engine::lookup_model(*h)?))) else { continue };
-            self.boom.flying.push(StandIn { flight: Flight::new(l, now), model, id: info.id, request: engine::request_model(info.id), made: None });
+            self.boom.flying.push(StandIn { by, flight: Flight::new(l, now), model, id: info.id, request: engine::request_model(info.id), made: None });
         }
         for mut s in std::mem::take(&mut self.boom.flying) {
             // SAFETY: the caller's promise; `moves` are this game's own handlers.

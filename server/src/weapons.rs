@@ -443,17 +443,34 @@ impl GameEvent {
 
 /// SixM v0.4: the explosions players reported lately in one world, to tell each only once.
 #[derive(Debug, Default)]
-pub(crate) struct RecentExplosions(Vec<(u64, u8, [f64; 3])>);
+pub(crate) struct RecentExplosions(Vec<Told>);
+
+#[derive(Debug)]
+struct Told {
+    at_us: u64,
+    by: u8,
+    pos: [f64; 3],
+    kind: u16,
+    scale: f32,
+    flags: u8,
+}
 
 impl RecentExplosions {
-    /// Whether `sender`'s explosion is new, and not one another player reported.
-    fn take(&mut self, sender: u8, pos: [f64; 3], now_us: u64) -> bool {
-        self.0.retain(|(at, ..)| now_us.saturating_sub(*at) < EXPLOSION_SAME_US);
-        let new = !self.0.iter().any(|(_, by, p)| *by != sender && dist(*p, pos) < EXPLOSION_SAME_M);
-        if new {
-            self.0.push((now_us, sender, pos));
+    /// Whether this explosion is new, and not one another player reported: of the same type and flags, and no weaker, so
+    /// that nobody hides another's explosion behind one that is hardly there.
+    fn take(&mut self, new: Told) -> bool {
+        self.0.retain(|r| new.at_us.saturating_sub(r.at_us) < EXPLOSION_SAME_US);
+        let same = |r: &Told| r.by != new.by && r.kind == new.kind && r.flags == new.flags && r.scale >= new.scale && dist(r.pos, new.pos) < EXPLOSION_SAME_M;
+        if self.0.iter().any(same) {
+            return false;
         }
-        new
+        self.0.push(new);
+        true
+    }
+
+    /// An explosion that was refused after all hides no other.
+    fn forget(&mut self, by: u8, at: [f64; 3]) {
+        self.0.retain(|r| r.by != by || r.pos != at);
     }
 }
 
@@ -789,13 +806,14 @@ impl Server {
 
     /// A projectile from player `id` (handle_local): checked like a shot, then gated.
     pub(crate) fn projectile(&mut self, id: u8, ev: GameEvent, now_us: u64) {
-        let GameEvent::Projectile { origin, vel, .. } = &ev else { return };
+        let GameEvent::Projectile { origin, vel, model, .. } = &ev else { return };
         let near = self.pos(id).is_none_or(|p| dist(p, *origin) <= crate::combat::SHOT_ORIGIN_SLACK_M);
         let speed = vel.iter().map(|v| v * v).sum::<f32>().sqrt();
         let ok = origin.iter().all(|c| c.is_finite())
             && speed.is_finite()
             && speed <= MAX_PROJECTILE_SPEED
             && near
+            && !(self.cfg.anticheat.on && self.cfg.anticheat.blocked_models.contains(model))
             && self.players.get_mut(&id).is_some_and(|p| p.fighter.alive() && p.projectiles.take(now_us, PROJECTILE_RATE, PROJECTILE_BURST));
         if !ok {
             self.weapons.projectiles_dropped += 1;
@@ -806,12 +824,12 @@ impl Server {
 
     /// An explosion from player `id` (handle_local): checked, then gated.
     pub(crate) fn explosion(&mut self, id: u8, ev: GameEvent, now_us: u64) {
-        let GameEvent::Explosion { kind, pos, scale, shake, .. } = &ev else { return };
+        let GameEvent::Explosion { kind, pos, scale, shake, flags, .. } = &ev else { return };
         let near = self.pos(id).is_none_or(|p| dist(p, *pos) <= EXPLOSION_RANGE_M);
         let sane = pos.iter().all(|c| c.is_finite()) && scale.is_finite() && shake.is_finite();
         // SixM v0.2 (protocol 18): explosion types the server refuses from players (`ac_blocked_explosions`).
         let blocked = self.cfg.anticheat.on && self.cfg.anticheat.blocked_explosions.contains(kind);
-        let (kind, pos) = (*kind, *pos);
+        let (kind, pos, scale, flags) = (*kind, *pos, *scale, *flags);
         let ok = sane && near && !blocked && self.players.get_mut(&id).is_some_and(|p| p.explosions.take(now_us, EXPLOSION_RATE, EXPLOSION_BURST));
         if !ok {
             self.weapons.explosions_dropped += 1;
@@ -830,11 +848,13 @@ impl Server {
             }
             return;
         }
-        if !self.recent_explosions.take(id, pos, now_us) {
+        if !self.recent_explosions.take(Told { at_us: now_us, by: id, pos, kind, scale, flags }) {
             self.weapons.explosions_same += 1;
             return;
         }
-        self.gate(ev, now_us);
+        if !self.gate(ev, now_us) {
+            self.recent_explosions.forget(id, pos);
+        }
     }
 
     /// A checked game event: to the scripts first while they run, else applied now.
@@ -935,6 +955,7 @@ impl Server {
             GameEvent::Fire { sender, handle, .. } => self.fire_refused(sender, handle),
             GameEvent::Ptfx { .. } => self.effects.stats.ptfx_dropped += 1,
             GameEvent::Pickup { sender, pickup, .. } => self.pickup_refused(sender, pickup, now_us),
+            GameEvent::Explosion { sender, pos, .. } => self.recent_explosions.forget(sender, pos),
             _ => {}
         }
     }
@@ -1183,11 +1204,23 @@ mod tests {
 
     #[test]
     fn one_explosion_two_games_had_is_told_once() {
+        let boom = |by, x, at_us| Told { at_us, by, pos: [x, 0.0, 5.0], kind: 7, scale: 1.0, flags: 1 };
         let mut r = RecentExplosions::default();
-        assert!(r.take(1, [10.0, 0.0, 5.0], S));
-        assert!(!r.take(2, [12.0, 1.0, 5.0], S + 200_000), "the other game had it too");
-        assert!(r.take(1, [12.0, 1.0, 5.0], S + 200_000), "a player's own next one is another");
-        assert!(r.take(2, [20.0, 0.0, 5.0], S + 200_000), "elsewhere");
-        assert!(r.take(2, [10.0, 0.0, 5.0], 3 * S), "later");
+        assert!(r.take(boom(1, 10.0, S)));
+        assert!(!r.take(boom(2, 12.0, S + 200_000)), "the other game had it too");
+        assert!(r.take(boom(1, 12.0, S + 200_000)), "a player's own next one is another");
+        assert!(r.take(boom(2, 20.0, S + 200_000)), "elsewhere");
+        assert!(r.take(boom(2, 10.0, 3 * S)), "later");
+    }
+
+    #[test]
+    fn nobody_hides_anothers_explosion_behind_a_lesser_one() {
+        let boom = |by, kind, scale, flags| Told { at_us: S, by, pos: [1.0, 2.0, 3.0], kind, scale, flags };
+        let mut r = RecentExplosions::default();
+        assert!(r.take(boom(1, 7, 0.0, 1)) && r.take(boom(1, 7, 1.0, 2)) && r.take(boom(1, 8, 1.0, 1)));
+        assert!(r.take(boom(2, 7, 1.0, 1)), "weaker, invisible or another type: not the same");
+        assert!(!r.take(boom(3, 7, 1.0, 1)));
+        r.forget(2, [1.0, 2.0, 3.0]);
+        assert!(r.take(boom(3, 7, 1.0, 1)), "the one before was cancelled");
     }
 }

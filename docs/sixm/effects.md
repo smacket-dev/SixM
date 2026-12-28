@@ -18,7 +18,7 @@ hashed like `GetHashKey`.
 
 | | Who decides | Notes |
 | --- | --- | --- |
-| A player's explosion | Its game, checked by the server | Range (1000 m), rate (10/s, burst 30), `ac_blocked_explosions`, then `explosionEvent`, then to players within 400 m, who show it without damage (the causing game deals and reports it). One that another player reported within 4 m and 1.5 s before is the same one and is dropped. The server strips the server flag from players' explosions, and games honour it only on explosions from player id 0. |
+| A player's explosion | Its game, checked by the server | Range (1000 m), rate (10/s, burst 30), `ac_blocked_explosions`, then `explosionEvent`, then to players within 400 m, who show it without damage (the causing game deals and reports it). One of the same type and flags, and no stronger, that another player reported within 4 m and 1.5 s before is the same one and is dropped. The server strips the server flag from players' explosions, and games honour it only on explosions from player id 0. |
 | A server script's explosion | Server | `AddExplosion` and `AddOwnedExplosion` on the server go to players within 400 m; every game deals its damage itself, as for a fall. |
 | Fires | Server | Every fire has the world's number. A player's fire is checked (300 m, 2/s burst 8, 16 a player, 128 a world), waits for `fireEvent`, then burns for everyone in the routing bucket, also players who arrive later. A refused fire goes out in its starter's game. It goes out when removed, cleared, its starter leaves the world (a player moving to another bucket hears its own fires go out too), its resource stops, or after 10 minutes. A player's `StopFireInRange` puts out only its own fires for the others; a server script's clears every fire in range for everyone. |
 | Networked particle effects | Starter's game, checked by the server | Range (500 m, or a 50 m offset on the player's own ped: effects on other entities are refused), scale at most 10, rate (10/s burst 30), looped caps (32 a player, 256 a world, checked again after `ptFxEvent`), then `ptFxEvent`. One-shots go to players within 400 m; looped ones to the whole world and to arrivals, until stopped or their owner leaves. |
@@ -134,5 +134,10 @@ two questions. [Session test](../../server/tests/session/weapons.rs): an explosi
   once, with the right type; that script fires burn, stay lit and go out, and that looped effects show and stop.
 - Fire children and gas fires, effect colours, mirrored axes, bones, and networked effects on vehicles and objects.
 - The game's own fires (a burning car) reported by the game client; wreckage sync.
+- The shield keeps out every explosion while it lasts. Someone hit by a rocket in the half second after another player's explosion is
+  shown nearby isn't hurt by it, and a cheater could cause explosions near themselves for that. Invisible ones and ones without
+  damage don't shield anybody. Such a player shows up in `explosionEvent`.
+- One of your grenades that goes off within 8 m of another player's explosion that still burns counts as part of that one.
+- Another player's explosion is shown at a scale and shake of 1 at most.
 - Another player's explosion does nothing to your car: everyone near is shielded, and the message doesn't say whether its
   player may harm you. It doesn't throw your character about either. Damage to players comes from the causing game.

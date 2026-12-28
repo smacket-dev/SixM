@@ -3258,7 +3258,7 @@ impl World {
                     || cmd::invoke(n_melee, Args::new().handle(h), 1).bool()
                     || cmd::invoke(n_shoot, Args::new().handle(h), 1).bool();
                 if rogue {
-                    cmd::invoke(n_clear, Args::new().handle(h), 0);
+                    cmd::invoke(n_clear, Args::new().handle(h).bool(false).bool(false), 0);
                     ROGUE_COPIES.fetch_add(1, Relaxed);
                 }
             }

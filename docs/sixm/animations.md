@@ -16,7 +16,7 @@ no one has watched it in GTA VI with SixM yet. ViceHook's author saw clips play 
 | Server Lua/JS | `TaskPlayAnim`, `StopAnimTask`, `ClearPedTasks`, `ClearPedTasksImmediately`, `ClearPedSecondaryTask`, `TaskStartScenarioInPlace`, `TaskStartScenarioAtPosition`, `AttachEntityToEntity`, `DetachEntity` on players' peds (`GetPlayerPed`) and network entities |
 
 FiveM's argument order is kept. Animation flags 1 (loop), 2 (hold the last frame), 16 (upper body) and 32 (player
-control) are understood by the server for replay; other bits pass through to the game.
+control) are understood by the server for replay; other bits do nothing.
 
 ## What syncs
 
@@ -62,6 +62,9 @@ control) are understood by the server for replay; other bits pass through to the
 
 - Flags 2 (hold the last frame) and 32 (player control) do nothing in the game itself: how GTA VI spells them isn't known. A
   clip that should hold its last frame ends instead. `TaskPlayAnim`'s start time and axis locks aren't passed on either.
+- The server still replays a clip with flag 2 to late joiners, who see it once.
+- A clip from a dictionary the game lacks counts as playing for `IsEntityPlayingAnim`, and `DoesAnimDictExist` always says yes.
+- A whole-body clip may also end an upper-body clip in the game, while SixM and late joiners still count that one. Not known yet.
 - `AttachEntityToEntity`'s `fixedRot` does nothing, because GTA VI's native has no such argument.
 - A remote player's ped copy made again (after a stream-out and in) doesn't get its clips again until the next
   report. Facial animations and synced scenes are not done.
