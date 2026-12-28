@@ -1,4 +1,4 @@
-//! SixM (protocol 38): the card a server shows a player who is still joining (`deferrals.presentCard`), drawn by a page of
+//! SixM (protocol 39): the card a server shows a player who is still joining (`deferrals.presentCard`), drawn by a page of
 //! SixM's own, `card.html`, ported from VI:MP (see there and LEGAL.md section 10).
 //!
 //! The card is the server's and isn't trusted. The page gets it as data and makes every element itself; nothing in it can

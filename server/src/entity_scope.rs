@@ -48,6 +48,8 @@ fn dist2(a: [f64; 3], b: [f64; 3]) -> f64 {
 fn is_about(ev: &Event, gone: impl Fn(NetId) -> bool) -> bool {
     match ev {
         Event::NetSpawn { net, .. } | Event::NetVehicle { net, .. } => gone(*net),
+        Event::CarCondition { net, .. } | Event::CarParts { net, .. } | Event::CarSet { net, .. } => gone(*net),
+        Event::CarPlate { car, .. } | Event::CarDents { car, .. } => car.net().is_some_and(gone),
         Event::StateSet { bag, .. } => matches!(bag, BagId::Entity(net) if gone(*net)),
         _ => anims::about(ev, |e| matches!(e, EntityRef::Net(net) if gone(net))),
     }
@@ -224,6 +226,7 @@ impl Server {
                 p.backlog.push_back(ev);
             }
         }
+        p.backlog.extend(self.net.get(net).map(NetEntity::car_events).unwrap_or_default()); // SixM v0.2 (protocol 38)
         let bag = BagId::Entity(net);
         let mut state: Vec<_> = self.state.keys(bag).filter(|(_, e)| e.replicated).collect();
         state.sort_by_key(|(_, e)| e.rev);

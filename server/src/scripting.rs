@@ -235,7 +235,7 @@ impl Scripting {
             }
             // SixM v0.3 (protocol 8): playerConnecting with deferrals, and the end of a join that never got in.
             LogLine::Connecting { temp, name, identifiers, .. } => m.runtime_mut().player_connecting(*temp, name, identifiers.clone()),
-            // SixM (protocol 38): deferrals.presentCard's callback.
+            // SixM (protocol 39): deferrals.presentCard's callback.
             LogLine::CardAnswer { temp, card, data } => m.runtime_mut().card_answered(*temp, *card, data),
             LogLine::ConnectEnded { temp, .. } => m.runtime_mut().connect_ended(*temp),
             // SixM v0.2 (protocol 7): `sixm:playerDied` (source = the dead player; killer's id or 0, weapon hash).

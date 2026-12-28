@@ -38,7 +38,7 @@ pub enum FromNet {
     Refused { reason: RefuseReason, text: String },
     /// SixM v0.3 (protocol 8): server scripts' progress text while they check our join, and our queue place.
     Connecting { text: String, position: u16, queued: u16 },
-    /// SixM (protocol 38): the form a script shows us while we join (its number and Adaptive Card), or none any more.
+    /// SixM (protocol 39): the form a script shows us while we join (its number and Adaptive Card), or none any more.
     Card(Option<(u32, String)>),
     /// Other players' states, each with the server time it was taken at.
     Snapshot(Vec<(u8, u64, PlayerState)>),
@@ -127,7 +127,7 @@ pub const STOP_HOLD_US: u64 = 1_000_000;
 /// Tick → net thread.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToNet {
-    /// SixM (protocol 38): the player's answer to a form: its number and a JSON object.
+    /// SixM (protocol 39): the player's answer to a form: its number and a JSON object.
     Card(u32, String),
     State(PlayerState),
     /// SixM v0.2: the game shows the health the server sent under this revision; states after this one say so.

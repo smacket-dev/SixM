@@ -133,6 +133,62 @@ function GetVehicleIndicatorLights(vehicle)
     local s = N.vehicle_state('GetVehicleIndicatorLights', vehicle)
     return s and (s.left and 1 or 0) + (s.right and 2 or 0) or 0
 end
+-- SixM v0.2 (protocol 38): parts by slot. FiveM's mod types are GTA V's; here a slot is the game's own hash for it
+-- (SixM.GetVehicleModSlots), and a number that is none of the car's slots has no mods. Options count from 0, -1 is none.
+-- The game has no mod kits: every car takes what fits it.
+function SetVehicleModKit(_vehicle, _modKit) end
+function GetVehicleModKit(_vehicle) return 0 end
+local function mod_options(native, vehicle, modType)
+    local slot = hash(modType)
+    for _, s in ipairs(N.car_slots(native, vehicle) or {}) do
+        if s.slot == slot then return s.options end
+    end
+    return {}
+end
+local function fitted(vehicle, options)
+    local parts = SixM.GetVehicleParts(vehicle) or {}
+    for i, option in ipairs(options) do
+        for _, p in ipairs(parts) do
+            if p == option then return i - 1, parts end
+        end
+    end
+    return -1, parts
+end
+function GetNumVehicleMods(vehicle, modType) return #mod_options('GetNumVehicleMods', vehicle, modType) end
+function GetVehicleMod(vehicle, modType) return (fitted(vehicle, mod_options('GetVehicleMod', vehicle, modType))) end
+local function fit(native, vehicle, modType, index)
+    local options = mod_options(native, vehicle, modType)
+    if index >= #options then return end
+    local now, parts = fitted(vehicle, options)
+    if index == now or index < 0 and now < 0 then return end
+    local list = {}
+    for _, p in ipairs(parts) do
+        if p ~= options[now + 1] then list[#list + 1] = p end
+    end
+    if index >= 0 then list[#list + 1] = options[index + 1] end
+    N.car_edit(native, vehicle, 'parts', list)
+end
+function SetVehicleMod(vehicle, modType, modIndex, _customTires) fit('SetVehicleMod', vehicle, modType, tonumber(modIndex) or -1) end
+function RemoveVehicleMod(vehicle, modType) fit('RemoveVehicleMod', vehicle, modType, -1) end
+-- SixM: a list of { slot = , options = { ... } }, or nil while the game hasn't read them.
+SixM = SixM or {}
+function SixM.GetVehicleModSlots(vehicle) return N.car_slots('SixM.GetVehicleModSlots', vehicle) end
+
+-- Fuel. The game burns it; these say how fast (this player's car only), and FiveM's default of not burning any isn't
+-- GTA VI's: until a script says otherwise the state is on.
+function SetFuelConsumptionState(state) N.burn(state and state ~= 0 and true or false) end
+function GetFuelConsumptionState() return (N.burn()) end
+function SetFuelConsumptionRateMultiplier(multiplier) N.burn(nil, tonumber(multiplier)) end
+function GetFuelConsumptionRateMultiplier()
+    local _, rate = N.burn()
+    return rate
+end
+function DoesVehicleUseFuel(vehicle) return N.car_capacity('DoesVehicleUseFuel', vehicle) > 0 end
+-- Only the size of the tank: GTA VI's other handling figures aren't known.
+function GetVehicleHandlingFloat(vehicle, _class, fieldName)
+    if fieldName ~= 'fPetrolTankVolume' then return 0.0 end
+    return N.car_capacity('GetVehicleHandlingFloat', vehicle)
+end
 function SetVehicleOnGroundProperly(vehicle) return N.vehicle_control('SetVehicleOnGroundProperly', vehicle, 'on_ground') end
 -- 1.0 upright, 0.0 on its side, -1.0 upside down.
 function GetEntityUprightValue(entity) return N.upright('GetEntityUprightValue', entity) or 0.0 end

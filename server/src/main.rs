@@ -958,7 +958,7 @@ fn main() -> ExitCode {
                     format!("connecting {temp} {name:?} from {addr} as {sixm}{}", if priority != 0 { format!(" (queue priority {priority})") } else { String::new() })
                 }
                 LogLine::Mods { name, addr, mods } => format!("mods of {name:?} from {addr}: {mods}"), // SixM v0.5
-                LogLine::CardAnswer { temp, .. } => format!("connecting {temp} answered a card"), // SixM (protocol 38)
+                LogLine::CardAnswer { temp, .. } => format!("connecting {temp} answered a card"), // SixM (protocol 39)
                 LogLine::ConnectNote { temp, text } => format!("connecting {temp}: {text}"),
                 LogLine::ConnectEnded { temp, why } => format!("connecting {temp} ended: {why}"),
                 LogLine::Chat { id, text } => format!("chat  #{id}: {text}"),

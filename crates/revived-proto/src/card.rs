@@ -1,4 +1,4 @@
-//! SixM (protocol 38): the card a server's scripts show a player who isn't let in yet (`deferrals.presentCard`), and the
+//! SixM (protocol 39): the card a server's scripts show a player who isn't let in yet (`deferrals.presentCard`), and the
 //! player's answer (docs/protocol.md, "Join cards").
 //!
 //! Before Welcome there is no reliable lane. So the client asks for the pieces it lacks, and sends its answer again until

@@ -50,7 +50,7 @@ pub enum LinkEvent {
     /// (FiveM's deferrals), and our place in its join queue (`position` 1 = next; both 0 while not queued). Sent
     /// only when something changed since the last one passed on.
     Connecting { text: String, position: u16, queued: u16 },
-    /// SixM (protocol 38): a script's card to show while we wait, `None`: no more. Answer it with
+    /// SixM (protocol 39): a script's card to show while we wait, `None`: no more. Answer it with
     /// [`ClientLink::answer_card`]. Joining, a refusal or the end of the link takes it away too, without this.
     Card(Option<(u32, String)>),
     /// SixM v0.5 (protocol 19): the server has a client mod policy and waits for the mods loaded in our game: give
@@ -142,7 +142,7 @@ pub struct ClientLink {
     ambient_time: Option<u64>,
     /// SixM v0.3 (protocol 8): the last progress passed on as [`LinkEvent::Connecting`].
     progress: Option<(String, u16, u16)>,
-    /// SixM (protocol 38): the card shown, and the number of the one passed on last.
+    /// SixM (protocol 39): the card shown, and the number of the one passed on last.
     card: revived_proto::card::CardIn,
     card_told: Option<u32>,
     /// SixM v0.5 (protocol 19): our game's mods once known, and the nonce of the server's request for them.
@@ -259,7 +259,7 @@ impl ClientLink {
         mods[..mods.len().min(MAX_MODS)].chunks(MAX_MODS_PER_MSG).enumerate().map(part).collect()
     }
 
-    /// SixM (protocol 38): the player's answer to card `card`, a JSON object. `false`: that card isn't shown any more, or the
+    /// SixM (protocol 39): the player's answer to card `card`, a JSON object. `false`: that card isn't shown any more, or the
     /// answer is too long. It goes out with the next [`ClientLink::poll`].
     pub fn answer_card(&mut self, card: u32, json: &str) -> bool {
         self.state == LinkState::Connecting && self.card.answer(card, json)
@@ -449,7 +449,7 @@ impl ClientLink {
                     evs.push(LinkEvent::Connecting { text: now.0, position: now.1, queued: now.2 });
                 }
             }
-            // SixM (protocol 38). Only once we proved who we are: before that no script knows of us.
+            // SixM (protocol 39). Only once we proved who we are: before that no script knows of us.
             (LinkState::Connecting, Message::Card(m)) if self.proof.is_some() => {
                 self.last_heard_us = Some(now_us);
                 self.card.on(m);

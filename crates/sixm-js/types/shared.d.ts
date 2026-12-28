@@ -152,3 +152,70 @@ declare function GetEntityHeading(entity: number): number;
 declare function GetEntityModel(entity: number): number;
 declare function GetPlayerName(player: number | string): string | null;
 declare function GetPlayerPed(player: number | string): number;
+
+// SixM v0.2 (protocol 38): vehicles' locks, damage, plates and fuel (both sides). Doors, windows and tyres count from 0.
+// A client's changes reach others when this player owns the vehicle.
+/** FiveM's door lock status: 0 none, 1 unlocked, 2 locked, and so on. */
+declare function SetVehicleDoorsLocked(vehicle: number, doorLockStatus: number): void;
+declare function GetVehicleDoorLockStatus(vehicle: number): number;
+declare function SetVehicleDoorOpen(vehicle: number, doorIndex: number, loose: boolean, openInstantly: boolean): void;
+declare function SetVehicleDoorShut(vehicle: number, doorIndex: number, closeInstantly: boolean): void;
+declare function SetVehicleDoorBroken(vehicle: number, doorIndex: number, deleteDoor: boolean): void;
+/** 0 shut, 7 open. */
+declare function GetVehicleDoorStatus(vehicle: number, doorIndex: number): number;
+declare function IsVehicleDoorDamaged(vehicle: number, doorIndex: number): boolean;
+declare function RollDownWindow(vehicle: number, windowIndex: number): void;
+declare function RollUpWindow(vehicle: number, windowIndex: number): void;
+declare function SmashVehicleWindow(vehicle: number, windowIndex: number): void;
+declare function RemoveVehicleWindow(vehicle: number, windowIndex: number): void;
+declare function IsVehicleWindowIntact(vehicle: number, windowIndex: number): boolean;
+declare function SetVehicleTyreBurst(vehicle: number, index: number, onRim: boolean, damage: number): void;
+declare function SetVehicleTyreFixed(vehicle: number, tyreIndex: number): void;
+declare function IsVehicleTyreBurst(vehicle: number, wheelID: number, completely: boolean): boolean;
+declare function SetVehicleTyresCanBurst(vehicle: number, toggle: boolean): void;
+declare function GetVehicleTyresCanBurst(vehicle: number): boolean;
+/** 0 to 1000. */
+declare function SetVehicleBodyHealth(vehicle: number, value: number): void;
+declare function GetVehicleBodyHealth(vehicle: number): number;
+/** 0 to 1000; FiveM's values below 0 count as 0. */
+declare function SetVehicleEngineHealth(vehicle: number, health: number): void;
+declare function GetVehicleEngineHealth(vehicle: number): number;
+declare function SetVehiclePetrolTankHealth(vehicle: number, health: number): void;
+declare function GetVehiclePetrolTankHealth(vehicle: number): number;
+/** 0 to 15. */
+declare function SetVehicleDirtLevel(vehicle: number, dirtLevel: number): void;
+declare function GetVehicleDirtLevel(vehicle: number): number;
+declare function SetVehicleFixed(vehicle: number): void;
+/** Takes the dents out and nothing else. */
+declare function SetVehicleDeformationFixed(vehicle: number): void;
+/** Eight capital letters, digits or spaces. */
+declare function SetVehicleNumberPlateText(vehicle: number, plateText: string): void;
+declare function GetVehicleNumberPlateText(vehicle: number): string | null;
+/** Litres. */
+declare function SetVehicleFuelLevel(vehicle: number, level: number): void;
+declare function GetVehicleFuelLevel(vehicle: number): number;
+
+/** SixM: a vehicle as plain data. What `SetVehicleProperties` isn't given stays as it is. */
+interface SixMVehicleProperties {
+    model?: number;
+    lockStatus?: number;
+    /** Door numbers, and so on. */
+    doorsOpen?: number[];
+    doorsBroken?: number[];
+    windowsBroken?: number[];
+    windowsDown?: number[];
+    tyresBurst?: number[];
+    tyresCanBurst?: boolean;
+    bodyHealth?: number;
+    engineHealth?: number;
+    tankHealth?: number;
+    dirtLevel?: number;
+    /** Litres. */
+    fuelLevel?: number;
+    fuelCapacity?: number;
+    /** The game's hashes of what is fitted. */
+    parts?: number[];
+    plate?: string;
+    /** Text only `SetVehicleProperties` reads. */
+    dents?: string;
+}

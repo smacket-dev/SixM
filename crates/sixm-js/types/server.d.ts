@@ -230,6 +230,13 @@ interface SixMFoundPlayer { identifier: string; name: string; source?: number; l
 interface SixMPlayerAction { id: string; type: 'note' | 'warn' | 'kick' | 'ban'; timestamp: number; author: string; reason: string; expiration?: number | false; confirmed?: boolean; revoked: boolean; revokedBy?: string; state: string }
 interface SixMPlayerRecord extends SixMFoundPlayer { names: string[]; firstVisit: number; visits: number; actions: SixMPlayerAction[] }
 declare namespace SixM {
+    /** SixM (protocol 38): the parts fitted to a vehicle, as the game's hashes; null while not known. */
+    function GetVehicleParts(vehicle: number): number[] | null;
+    /** SixM (protocol 38): fits exactly these parts. */
+    function SetVehicleParts(vehicle: number, parts: number[]): void;
+    /** SixM (protocol 38): a vehicle's damage, parts, plate, dents and fuel as plain data, for a garage to store. */
+    function GetVehicleProperties(vehicle: number): SixMVehicleProperties | null;
+    function SetVehicleProperties(vehicle: number, properties: SixMVehicleProperties): void;
     /** SixM (protocol 35): what a player wears, null while unknown, and whether the server holds it. */
     function GetPlayerOutfit(player: number | string): [SixMOutfitItem[] | null, boolean];
     /** SixM (protocol 35): dresses a player (at most 64 items). The server holds it: others and late joiners see it, and it comes back after a respawn or a model change. False when the player is gone. */

@@ -107,7 +107,7 @@ pub(crate) struct Pending {
     pub card: CardSide,
 }
 
-/// SixM (protocol 38): the card a script shows this player, and their answer to it.
+/// SixM (protocol 39): the card a script shows this player, and their answer to it.
 #[derive(Default)]
 pub(crate) struct CardSide {
     /// Its number and JSON.
@@ -351,7 +351,7 @@ impl Server {
         true
     }
 
-    /// SixM (protocol 38): a waiting player asks for pieces of the card it is shown, or answers it.
+    /// SixM (protocol 39): a waiting player asks for pieces of the card it is shown, or answers it.
     pub(crate) fn connecting_card(&mut self, from: SocketAddr, channel: &ChannelId, m: CardMsg, now_us: u64, out: &mut Vec<(Packet, SocketAddr)>) {
         let Some(p) = self.connecting.iter_mut().find(|p| p.addr == from && p.channel == *channel) else { return };
         let Some((id, json)) = &p.card.shown else { return };
@@ -389,7 +389,7 @@ impl Server {
         }
     }
 
-    /// SixM (protocol 38): shows join `temp` a card (JSON, at most [`card::MAX_CARD`] bytes) in place of any before it, with
+    /// SixM (protocol 39): shows join `temp` a card (JSON, at most [`card::MAX_CARD`] bytes) in place of any before it, with
     /// `text` for players whose game can't draw it. The answer comes as [`LogLine::CardAnswer`]. `false`: no such join is
     /// being checked.
     pub fn connect_card(&mut self, temp: u32, json: String, text: &str) -> bool {

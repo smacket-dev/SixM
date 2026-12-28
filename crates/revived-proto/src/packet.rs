@@ -6,6 +6,7 @@ use crate::statebag::{decode_key, decode_piece, decode_value, encode_value};
 use crate::effects::{valid_clear_radius, valid_ptfx_scale, MAX_FIRE_CHILDREN};
 use crate::anim::{self, EntityRef};
 use crate::mods::{ModEntry, MAX_MODS_PER_MSG};
+use crate::car::{CarRef, Change, Condition, Plate};
 use crate::voice::{valid_range, MAX_TARGET_PLAYERS, MAX_VOICE_CHANNELS, MAX_VOICE_FRAME, MAX_VOICE_TARGET};
 use crate::host::HostInfo;
 use crate::{AmbientEntity, BagId, EntityWrite, NetId, Value, PlayerState, StateDelta, VehicleExt, MAX_AMBIENT_PER_MSG, MAX_WRITES_PER_MSG};
@@ -61,12 +62,14 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"RVV0");
 /// leaving ([`crate::netevent::QUIT_EVENT`]), both internal events of [`crate::netevent`].
 /// 37 (SixM v0.6): moderators' warnings, which the player confirms ([`crate::netevent::WARNING_EVENT`] and the two after it),
 /// internal events of [`crate::netevent`].
-/// 38: where a server's files are when not at its game address (`ServerKey::files`), and cards a player answers before
+/// 38 (SixM v0.2): locks, damage, fuel, parts, plates and dents of cars ([`crate::car`]: `CarCondition`, `CarParts`, `CarPlate`,
+/// `CarDents`, `CarSet`; events 124-128).
+/// 39: where a server's files are when not at its game address (`ServerKey::files`), and cards a player answers before
 /// Welcome ([`crate::card`]; message 23).
 /// The header, Hello (kind 1) and Refuse (kind 4) keep their v0 layout in every version, so a
 /// server can read a Hello of any version and answer it with a Refuse the sender can read
 /// ([`Packet::decode_mismatched`], [`Packet::encode_as`]).
-pub const PROTO: u16 = 38;
+pub const PROTO: u16 = 39;
 /// Largest UDP payload we send or accept.
 pub const MAX_PACKET: usize = 1200;
 /// Header bytes before the reliable part and the body.
@@ -288,17 +291,17 @@ pub enum Message {
     /// X25519 key; nothing in it says who asks. Padded to the size of the answer ([`KEY_REQUEST_PAD`]).
     KeyRequest { key: [u8; 32] },
     /// SixM (protocol 27), s→c, in the clear: the server's key ([`crate::server_public_key`]), its one-time X25519 key, and
-    /// its signature of the channel they make with the client's ([`crate::sign_channel`]). SixM (protocol 38): `files` is
+    /// its signature of the channel they make with the client's ([`crate::sign_channel`]). SixM (protocol 39): `files` is
     /// the address its files are at (at most [`MAX_FILES_ADDRESS`] bytes), empty: its own; the signature covers it.
     ServerKey { server: [u8; 32], key: [u8; 32], signature: [u8; 64], files: String },
-    /// SixM (protocol 38), both ways before Welcome: a script's card and the player's answer.
+    /// SixM (protocol 39), both ways before Welcome: a script's card and the player's answer.
     Card(crate::card::CardMsg),
 }
 
 /// Zero bytes after a [`Message::KeyRequest`]'s key, so a request with a forged address never draws a larger answer.
 pub const KEY_REQUEST_PAD: usize = 96 + 1 + MAX_FILES_ADDRESS;
 
-/// SixM (protocol 38): the longest address of a server's files ([`Message::ServerKey::files`]).
+/// SixM (protocol 39): the longest address of a server's files ([`Message::ServerKey::files`]).
 pub const MAX_FILES_ADDRESS: usize = 128;
 
 /// SixM v0.3: how long an [`Message::AuthChallenge`] nonce stays good.
@@ -780,6 +783,21 @@ pub enum Event {
     /// the owner itself when a script set it. `class` is one of [`crate::veh_class`]; `engine` names the engine
     /// of the train a carriage belongs to (`NetId::NONE` for the engine itself and for anything else).
     NetVehicle { net: NetId, epoch: u16, class: u8, ext: VehicleExt, engine: NetId },
+    /// SixM v0.2 (protocol 38), both ways: the locks, damage and fuel of network vehicle `net`. c→s from its owner under
+    /// its `epoch`, with the car's revision `rev` as last heard; the server drops it otherwise. s→c the newest accepted
+    /// one, to everyone but who said it, and to late joiners after the `NetSpawn`.
+    CarCondition { net: NetId, epoch: u16, rev: u16, condition: Condition },
+    /// SixM v0.2 (protocol 38), both ways, as `CarCondition`: the hashes of the parts fitted to `net`, sorted, at most
+    /// [`MAX_LOOK`]. To its owner too when a script set them.
+    CarParts { net: NetId, epoch: u16, rev: u16, items: Vec<u32> },
+    /// SixM v0.2 (protocol 38), both ways, as `CarParts`: a car's number plate. `rev` is 0 for a player's own car.
+    CarPlate { car: CarRef, rev: u16, plate: Plate },
+    /// SixM v0.2 (protocol 38), both ways, as `CarPlate`: part `part` of the `parts` that make up a car's dents
+    /// ([`crate::car::Dents`]), in order.
+    CarDents { car: CarRef, rev: u16, part: u8, parts: u8, data: Vec<u8> },
+    /// SixM v0.2 (protocol 38), s→c, only to the owner of `net`: a script on the server did this to it. Its revision is
+    /// `rev` from now on.
+    CarSet { net: NetId, epoch: u16, rev: u16, change: Change },
     /// SixM v0.2 (protocol 25), both ways: the long guns player `id` carries on its back, at most
     /// [`MAX_BACK_WEAPONS`], none twice and none 0 (empty: nothing). c→s (`id` ignored) on every change, the gun in
     /// hand included; s→c to everyone else in the routing bucket and to late joiners. A receiver doesn't show the
@@ -1039,6 +1057,11 @@ impl Event {
             Event::PlayerOrderRefused { .. } => 121,
             Event::Dress { .. } => 122,
             Event::Dressed { .. } => 123,
+            Event::CarCondition { .. } => 124,
+            Event::CarParts { .. } => 125,
+            Event::CarPlate { .. } => 126,
+            Event::CarDents { .. } => 127,
+            Event::CarSet { .. } => 128,
         }
     }
 
@@ -1284,6 +1307,39 @@ impl Event {
                 // NONE is allowed here (written raw, 0:0).
                 w.u16(engine.index);
                 w.u16(engine.gen);
+            }
+            Event::CarCondition { net, epoch, rev, condition } => {
+                net.encode(w);
+                w.u16(*epoch);
+                w.u16(*rev);
+                condition.encode(w);
+            }
+            Event::CarParts { net, epoch, rev, items } => {
+                net.encode(w);
+                w.u16(*epoch);
+                w.u16(*rev);
+                let n = items.len().min(MAX_LOOK);
+                w.u8(n as u8);
+                items[..n].iter().for_each(|i| w.u32(*i));
+            }
+            Event::CarPlate { car, rev, plate } => {
+                car.encode(w);
+                w.u16(*rev);
+                w.bytes(&plate.0);
+            }
+            Event::CarDents { car, rev, part, parts, data } => {
+                car.encode(w);
+                w.u16(*rev);
+                w.u8(*part);
+                w.u8(*parts);
+                w.u16(data.len() as u16);
+                w.bytes(data);
+            }
+            Event::CarSet { net, epoch, rev, change } => {
+                net.encode(w);
+                w.u16(*epoch);
+                w.u16(*rev);
+                change.encode(w);
             }
             Event::BackWeapons { id, weapons } => {
                 w.u8(*id);
@@ -1696,6 +1752,24 @@ impl Event {
             121 => Event::PlayerOrderRefused { rev: r.u16()?, why: r.u8()?, text: r.str(crate::order::MAX_ORDER_WHY)? },
             122 => Event::Dress { rev: r.u16()?, items: crate::outfit::decode(r)? },
             123 => Event::Dressed { rev: r.u16()?, why: r.u8()?, refused: crate::outfit::decode_refused(r)?, text: r.str(crate::outfit::MAX_WHY)? },
+            124 => Event::CarCondition { net: NetId::decode(r)?, epoch: r.u16()?, rev: r.u16()?, condition: Condition::decode(r)? },
+            125 => {
+                let (net, epoch, rev, n) = (NetId::decode(r)?, r.u16()?, r.u16()?, r.u8()?);
+                let items = (0..n).map(|_| r.u32()).collect::<Result<Vec<_>>>()?;
+                if !crate::car::valid_parts(&items) {
+                    return Err(Error::BadValue("car parts"));
+                }
+                Event::CarParts { net, epoch, rev, items }
+            }
+            126 => Event::CarPlate { car: CarRef::decode(r)?, rev: r.u16()?, plate: Plate::decode(r)? },
+            127 => {
+                let (car, rev, part, parts, n) = (CarRef::decode(r)?, r.u16()?, r.u8()?, r.u8()?, r.u16()? as usize);
+                if part >= parts || parts > crate::car::MAX_DENT_PARTS || n > crate::car::DENT_CHUNK {
+                    return Err(Error::BadValue("dents"));
+                }
+                Event::CarDents { car, rev, part, parts, data: r.take(n)?.to_vec() }
+            }
+            128 => Event::CarSet { net: NetId::decode(r)?, epoch: r.u16()?, rev: r.u16()?, change: Change::decode(r)? },
             80 => {
                 let (id, sound, at) = (r.u8()?, r.u16()?, crate::sound::SoundAt::decode(r)?);
                 let (name, set) = (r.str(crate::sound::MAX_SOUND_NAME)?, r.str(crate::sound::MAX_SOUND_NAME)?);
@@ -2221,6 +2295,13 @@ mod tests {
             Event::Dress { rev: 2, items: None },
             Event::Dressed { rev: 1, why: crate::outfit::dressed::WORN, refused: vec![0xDEAD_BEEF, 7], text: String::new() },
             Event::Dressed { rev: 2, why: crate::outfit::dressed::OFF, refused: vec![], text: "not in this game".into() },
+            Event::CarCondition { net: NetId { index: 12, gen: 4 }, epoch: 3, rev: 9, condition: Condition { lock: 2, doors_broken: 5, fuel: 640, ..Default::default() } },
+            Event::CarParts { net: NetId { index: 12, gen: 4 }, epoch: 3, rev: 9, items: vec![5, 0xDEAD_BEEF] },
+            Event::CarPlate { car: CarRef::Net { net: NetId { index: 12, gen: 4 }, epoch: 3 }, rev: 9, plate: Plate::new("SIXM 38") },
+            Event::CarPlate { car: CarRef::Player { id: 4, model: 0xDEAD_BEEF }, rev: 0, plate: Plate::new("") },
+            Event::CarDents { car: CarRef::Player { id: 4, model: 1 }, rev: 0, part: 1, parts: 2, data: vec![7; 40] },
+            Event::CarDents { car: CarRef::Net { net: NetId { index: 12, gen: 4 }, epoch: 3 }, rev: 9, part: 0, parts: 1, data: vec![] },
+            Event::CarSet { net: NetId { index: 12, gen: 4 }, epoch: 3, rev: 10, change: Change::Fix },
             crate::convar::convar_events([("game_mode", Some("race")), ("old", None), ("empty", Some(""))]).remove(0),
             Event::SoundPlay { id: 0, sound: 7, at: crate::sound::SoundAt::Coord([1.0, -2.5, 30.0]), name: "Beep".into(), set: "HUD_SOUNDS".into(), range: 0.0 },
             Event::SoundPlay { id: 3, sound: 65535, at: crate::sound::SoundAt::Player { id: 3, pos: [4.0, 5.0, 6.0] }, name: "Horn".into(), set: String::new(), range: 500.0 },

@@ -448,6 +448,15 @@ declare function GetNumberOfPedPropTextureVariations(ped: number, propId: number
 declare function IsPedComponentVariationValid(ped: number, componentId: number, drawableId: number, textureId: number): boolean;
 
 declare namespace SixM {
+    /** SixM (protocol 38): the parts fitted to a vehicle, as the game's hashes; null while not known. */
+    function GetVehicleParts(vehicle: number): number[] | null;
+    /** SixM (protocol 38): fits exactly these parts. */
+    function SetVehicleParts(vehicle: number, parts: number[]): void;
+    /** SixM (protocol 38): a vehicle's damage, parts, plate, dents and fuel as plain data, for a garage to store. */
+    function GetVehicleProperties(vehicle: number): SixMVehicleProperties | null;
+    function SetVehicleProperties(vehicle: number, properties: SixMVehicleProperties): void;
+    /** SixM (protocol 38): the slots a vehicle takes parts in and the hashes of what fits each; null while the game hasn't read them. */
+    function GetVehicleModSlots(vehicle: number): { slot: number; options: number[] }[] | null;
     /** SixM: what this player's ped or a script-made ped wears, as plain data; null while it isn't known. */
     function GetPedOutfit(ped: number): SixMOutfitItem[] | null;
     /** For everyone without a submix of their own, players who join later too; -1 ends it. */
@@ -662,6 +671,24 @@ declare function GetVehicleLightsState(vehicle: number): [boolean, number, numbe
 declare function SetVehicleIndicatorLights(vehicle: number, turnSignal: number, toggle: boolean): void;
 /** 0 none, 1 left, 2 right, 3 both. */
 declare function GetVehicleIndicatorLights(vehicle: number): number;
+// SixM v0.2 (protocol 38): parts by slot, and how fast this player's car burns fuel.
+/** Nothing to choose: GTA VI has no mod kits. */
+declare function SetVehicleModKit(vehicle: number, modKit: number): void;
+declare function GetVehicleModKit(vehicle: number): number;
+/** modType is one of the car's slots (`SixM.GetVehicleModSlots`); FiveM's own numbers name none. */
+declare function GetNumVehicleMods(vehicle: number, modType: number): number;
+/** -1: none. */
+declare function GetVehicleMod(vehicle: number, modType: number): number;
+declare function SetVehicleMod(vehicle: number, modType: number, modIndex: number, customTires: boolean): void;
+declare function RemoveVehicleMod(vehicle: number, modType: number): void;
+/** On until a script turns it off: GTA VI burns fuel by itself. */
+declare function SetFuelConsumptionState(state: boolean): void;
+declare function GetFuelConsumptionState(): boolean;
+declare function SetFuelConsumptionRateMultiplier(multiplier: number): void;
+declare function GetFuelConsumptionRateMultiplier(): number;
+declare function DoesVehicleUseFuel(vehicle: number): boolean;
+/** Only 'fPetrolTankVolume' (litres); 0 for every other field. */
+declare function GetVehicleHandlingFloat(vehicle: number, class_: string, fieldName: string): number;
 /** Puts a vehicle back on its wheels where it is. */
 declare function SetVehicleOnGroundProperly(vehicle: number): boolean;
 /** 1 upright, 0 on its side, -1 upside down. */

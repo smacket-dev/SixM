@@ -40,7 +40,7 @@ pub use sixm_lua_core::{FileSource, Limits, LogLine, ResourceStats, RuntimeUsage
 /// The server, among the peers whose functions scripts here may hold ([`Engine::net_args`]).
 const SERVER_PEER: u8 = 0;
 
-const CLIENT_PRELUDE: &str = include_str!("client.lua");
+const CLIENT_PRELUDE: &str = concat!(include_str!("client.lua"), "\n", include_str!("../../sixm-lua-core/src/cars.lua"));
 
 pub mod warning; // SixM v0.6: moderators' warnings
 pub mod captures; // SixM v0.6: screenshots and crash reports
@@ -48,6 +48,7 @@ mod voice; // SixM v0.3: voice natives (protocol 9)
 mod outfit; // SixM v0.4: what peds are to wear (protocol 35)
 mod orders; // SixM v0.4: what server scripts have this game do (protocol 31)
 mod fighter; // SixM v0.2: the server's health and weapons in this game
+mod cars; // SixM v0.2: cars' damage, parts, plates and fuel (protocol 38)
 mod entities; // SixM v0.2: the server's network entities in this game
 mod effects; // SixM v0.2: explosions, fires and particle effects (protocol 18)
 mod game;
@@ -67,6 +68,7 @@ pub use nui::{CALLBACK_EVENT_PREFIX, NUI_JSON};
 pub use sixm_nui;
 pub use host::{
     remote_ped, remote_player, AnimPlay, AttachTo, ScenarioPlay, BONE_TAG, REMOTE_PED_BASE,
+    edit_feature, PartSlot,
     Align, Anchor, Blip, BlipAt, BlipInfo, BlockedControls, ClearArea, Density, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, Frame, FxAt, GameHost, HostError, HostResult, Key, LocalBody, Mapper, Marker,
     MockArms, MockHost, ModelInfo, Motion, Ptfx, SoundHandle, SoundSource, SoundSpec, Stroke, TextBoxEnd, TextBoxSpec, TextStyle, VehicleControl, Weather, FIRST_BLIP, LOCAL_PED,
 };
@@ -141,6 +143,7 @@ pub(crate) struct ClientSide {
     pickups: RefCell<game::pickup::Props>,
     /// SixM v0.2: network entities and their copies in this game (entities.rs).
     net: RefCell<entities::NetEntities>,
+    burn: RefCell<cars::Burn>,
     /// SixM v0.2: the server's health and weapons for the local player (fighter.rs).
     fighter: RefCell<fighter::Fighter>,
     /// SixM v0.4 (protocol 31): what the server's scripts have this game do (orders.rs).
@@ -425,6 +428,7 @@ impl ClientScripts {
             anims: RefCell::default(),
             pickups: RefCell::default(),
             net: RefCell::default(),
+            burn: RefCell::default(),
             fighter: RefCell::default(),
             orders: RefCell::default(),
             clothes: RefCell::default(),
@@ -792,6 +796,7 @@ impl ClientScripts {
                 self.latent_reset();
                 self.functions_reset();
                 entities::reset(&self.side);
+                *self.side.burn.borrow_mut() = Default::default();
                 self.state.clear();
                 self.engine.clear_entity_bags();
                 textbox::reset(&self.side);
@@ -808,10 +813,12 @@ impl ClientScripts {
             LinkEvent::Event(
                 e @ (Event::Explosion { .. } | Event::Fire { .. } | Event::FireOut { .. } | Event::FireClear { .. } | Event::Ptfx { .. } | Event::PtfxStop { .. }),
             ) => effects::on_event(&self.side, e),
-            LinkEvent::Event(Event::Join { id, name }) => {
+            LinkEvent::Event(ev @ Event::Join { id, name }) => {
+                entities::on_event(&self.side, ev);
                 self.side.players.borrow_mut().insert(*id, name.clone());
             }
             LinkEvent::Event(ev @ Event::Leave { id }) => {
+                entities::on_event(&self.side, ev);
                 if self.side.me.get() != Some(*id) {
                     self.side.players.borrow_mut().remove(id);
                     game::anim::player_left(&self.side, *id);
@@ -1075,6 +1082,7 @@ impl ClientScripts {
         game::pickup::tick(&self.side, now_ms);
         self.log.append(&mut self.side.pickups.borrow_mut().log);
         entities::tick(&self.side, now_ms);
+        cars::tick(&self.side, now_ms);
         self.log.append(&mut self.side.net.borrow_mut().log);
         self.side.fade.borrow_mut().tick(now_ms);
         self.start_held(now_ms);

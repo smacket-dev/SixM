@@ -8,6 +8,7 @@ pub mod admin; // SixM v0.5: bans and the allowlist
 pub mod anticheat; // SixM v0.8: cheat detection (no wire change)
 pub mod ambient;
 pub mod backup; // SixM v0.6: backups of the whole server and restoring them (docs/sixm/backups.md)
+pub mod cars; // SixM v0.2: locks, damage, parts, plates and fuel of cars (protocol 38)
 pub mod carry; // SixM v0.2: long guns on the back (protocol 25)
 pub mod dress; // SixM v0.4: what players wear (protocol 35)
 pub mod orders; // SixM v0.4: what server scripts have a player's game do (protocol 31)
@@ -271,6 +272,8 @@ struct Player {
     orders: orders::Orders,
     /// SixM v0.4 (protocol 35): the outfit scripts put on it (dress.rs).
     dress: dress::Dress,
+    /// SixM v0.2 (protocol 38): what it said about cars, and may say (cars.rs).
+    cars: cars::Reporting,
 }
 
 /// A137: the first version that decodes [`Event::PvpState`].
@@ -372,7 +375,7 @@ pub enum LogLine {
     Connecting { temp: u32, name: String, addr: SocketAddr, identifiers: Vec<String> },
     /// SixM v0.3: join `temp` ended before Welcome: the player left, timed out, was refused or joined again.
     ConnectEnded { temp: u32, why: String },
-    /// SixM (protocol 38): join `temp`'s player answered the card a script showed. For scripts, not for the server's log:
+    /// SixM (protocol 39): join `temp`'s player answered the card a script showed. For scripts, not for the server's log:
     /// it may hold a password or a code.
     CardAnswer { temp: u32, card: u32, data: String },
     /// Something the server's owner may want to know about join `temp`, which goes on.
@@ -933,7 +936,7 @@ impl Server {
             return out;
         }
         if let Message::Card(m) = p.msg {
-            self.connecting_card(from, &p.header.channel, m, now_us, &mut out); // SixM (protocol 38)
+            self.connecting_card(from, &p.header.channel, m, now_us, &mut out); // SixM (protocol 39)
             return out;
         }
         if let Message::ModsReport { nonce, total, part, mods } = p.msg {
@@ -1113,7 +1116,9 @@ impl Server {
                 // an ambient vehicle (key != 0) only from the ambient host, under id 0.
                 Event::VehicleStatus { key, doors_open, doors_broken, tyres, windows, body, engine, .. } => {
                     if key == 0 {
-                        self.broadcast(Event::VehicleStatus { id, key, doors_open, doors_broken, tyres, windows, body, engine }, Some(id));
+                        let ev = Event::VehicleStatus { id, key, doors_open, doors_broken, tyres, windows, body, engine };
+                        self.players.get_mut(&id).into_iter().for_each(|p| p.note_own_car(&ev)); // SixM: for joiners
+                        self.broadcast(ev, Some(id));
                     } else if self.ambient_live() && self.ambient.is_host(id) {
                         // A118: an ambient vehicle's key means something only to the players following this host.
                         for to in self.ambient.dependents(id) {
@@ -1127,7 +1132,9 @@ impl Server {
                 // their id; a host's ambient vehicle goes to its followers under id 0 and is kept for later ones.
                 Event::VehicleLook { key, items, .. } => {
                     if key == 0 {
-                        self.broadcast(Event::VehicleLook { id, key, items }, Some(id));
+                        let ev = Event::VehicleLook { id, key, items };
+                        self.players.get_mut(&id).into_iter().for_each(|p| p.note_own_car(&ev)); // SixM: for joiners
+                        self.broadcast(ev, Some(id));
                     } else if self.ambient_live() && self.ambient.look(id, key, &items) && !self.cfg.scoped_sync { // SixM: as above
                         for to in self.ambient.dependents(id) {
                             if let Some(p) = self.players.get_mut(&to) {
@@ -1263,6 +1270,8 @@ impl Server {
                         self.dropped_events += 1;
                     }
                 }
+                // SixM v0.2 (protocol 38): and its locks, damage, parts, plate, dents and fuel (cars.rs).
+                ev @ (Event::CarCondition { .. } | Event::CarParts { .. } | Event::CarPlate { .. } | Event::CarDents { .. }) => self.car_event(id, ev, now_us),
                 // SixM v0.2: only the owner deletes (a stale id or a non-owner's delete does nothing).
                 Event::NetDelete { net } => match self.net.delete(id, net, now_us) {
                     Some(c) => self.net_changes(&[c]),
@@ -1315,6 +1324,7 @@ impl Server {
         let mut vehicles: Vec<_> = self.net.entities().filter_map(|e| e.vehicle.map(|v| (e.id, e.epoch, v))).collect();
         vehicles.sort_by_key(|(_, _, v)| !v.engine.is_none());
         out.extend(vehicles.into_iter().map(|(net, epoch, v)| vehicle_event(net, epoch, v)));
+        out.extend(self.net.entities().flat_map(|e| e.car_events())); // SixM v0.2 (protocol 38)
         out
     }
 
@@ -1915,7 +1925,7 @@ impl Server {
         self.players.insert(id, Player { occupation: NEXT_OCCUPATION.fetch_add(1, Ordering::Relaxed), position_epoch: next_position_epoch(), position_receipts: 0, scope: Default::default(), movement: Default::default(), ambient_budget: Default::default(), entities: self.cfg.scoped_sync.then(Default::default), around: Default::default(), refresh: (0, 0), // SixM: fresh scope
             id, name: name.clone(), addr: from, conn, salt: joined_salt, last_heard_us: now_us, state: None, shots: combat::Bucket::new(combat::SHOT_BURST), hits: combat::Bucket::new(combat::HIT_BURST), outfit: None, roster, settling: Settling::Sending(backlog.len()), backlog, ambient_combat: combat::Bucket::new(combat::AMBIENT_COMBAT_BURST), wanted: combat::Bucket::new(combat::WANTED_BURST), wanted_level: 0, wanted_forced: None, objects: combat::Bucket::new(combat::OBJECT_BURST), version, game_host: game_host.clone(), pvp_known: BTreeMap::new(), state_writes: combat::Bucket::new(statebag::WRITE_BURST), state_write_bytes: combat::Bucket::new(statebag::WRITE_BYTE_BURST), command_budget: combat::Bucket::new(limiters::COMMAND_BURST), quit_reason: None, script_in: Default::default(), delivery: Default::default(), latent_out: revived_net::latent::LatentSender::new(), latent_turn: false, bulk_broken: 0,
             key, auth_nonce, identifiers: identifiers.clone(), placed: false, chat_muted: false,
-            fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), stance: Default::default(), sounds: combat::Bucket::new(sound::SOUND_BURST), carried: Vec::new(), confiscated: Vec::new(), back: Vec::new(), loadout_reported: false, backs: combat::Bucket::new(carry::BACK_BURST), flying: None, controls: None, took_off_us: None, orders: Default::default(), dress: Default::default() });
+            fighter: Default::default(), loadouts: combat::Bucket::new(weapons::LOADOUT_BURST), projectiles: combat::Bucket::new(weapons::PROJECTILE_BURST), explosions: combat::Bucket::new(weapons::EXPLOSION_BURST), fires: combat::Bucket::new(effects::FIRE_BURST), ptfx: combat::Bucket::new(effects::PTFX_BURST), voice: Default::default(), watch: Default::default(), anims_carry: Vec::new(), stance: Default::default(), sounds: combat::Bucket::new(sound::SOUND_BURST), carried: Vec::new(), confiscated: Vec::new(), back: Vec::new(), loadout_reported: false, backs: combat::Bucket::new(carry::BACK_BURST), flying: None, controls: None, took_off_us: None, orders: Default::default(), cars: Default::default(), dress: Default::default() });
         self.by_addr.insert(from, id);
         if let Some(p) = self.players.get(&id) {
             self.voice_channels.lock().unwrap_or_else(|e| e.into_inner()).joined(id, p.occupation); // SixM v0.3
@@ -1949,6 +1959,7 @@ impl Server {
             for ev in p.stance.roster(p.id) {
                 conn.send_event(ev); // SixM v0.2 (protocol 24)
             }
+            backlog.extend(p.own_car_events()); // SixM v0.2 (protocol 38)
         }
         let host = self.ambient.source_of(id);
         if !self.population {
@@ -2379,6 +2390,7 @@ impl Server {
                 }
             }
         }
+        self.cars_tick(now_us); // SixM v0.2 (protocol 38)
         for p in self.players.values_mut() {
             // B121: the join backlog, a few events at a time.
             let mut most = BACKLOG_MOST_WAITING;

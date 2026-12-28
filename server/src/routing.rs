@@ -452,6 +452,7 @@ impl Server {
         if let Some(class) = e.class {
             let _ = w.net.set_vehicle(0, net, 0, netid::VehicleInfo { class, ext: Default::default(), engine: NetId::NONE });
         }
+        w.net.bring_car(net, e.sheet);
         for (key, s) in e.state {
             if w.apply_state(BagId::Entity(net), &key, Some(s.value), s.replicated, None, 0).is_ok() {
                 w.state.keep_writer(BagId::Entity(net), &key, s.by_client);
@@ -494,6 +495,10 @@ impl Server {
             if let Some(v) = e.vehicle {
                 let _ = dst.net.set_vehicle(0, n, 0, netid::VehicleInfo { engine: NetId::NONE, ..v });
             }
+            // SixM v0.2 (protocol 38): and its damage, parts and plate.
+            if let Some(sheet) = e.sheet() {
+                dst.net.bring_car(n, sheet.clone());
+            }
         }
         dst.bring_bag(BagId::Entity(new), bag);
         self.world_mut(from).delete_entity(net, now_us);
@@ -508,6 +513,11 @@ impl Server {
     /// SixM v0.2 (protocol 11): a script sets vehicle `net`'s class state in `bucket` ([`netid::Registry::set_vehicle`]).
     pub fn set_vehicle_in(&mut self, bucket: u8, net: NetId, info: netid::VehicleInfo) -> bool {
         self.world(bucket).is_some() && self.world_mut(bucket).set_vehicle_info(net, info)
+    }
+
+    /// SixM v0.2 (protocol 38): a script changes vehicle `net` of `bucket` ([`netid::Registry::edit_car`]).
+    pub fn edit_car(&mut self, bucket: u8, net: NetId, edit: crate::cars::CarEdit) -> bool {
+        self.world(bucket).is_some() && self.world_mut(bucket).edit_vehicle(net, edit)
     }
 
     /// `SetRoutingBucketEntityLockdownMode`.
@@ -729,6 +739,7 @@ impl Server {
         self.health_roster(id); // SixM v0.2 (protocol 7): who is hurt or dead here, and how it is
         self.effects_roster(id); // SixM v0.2 (protocol 18)
         self.stance_bring(id); // SixM v0.2 (protocol 24)
+        self.own_car_bring(id); // SixM v0.2 (protocol 38)
         self.wanted_joiner(id); // SixM v0.2 (protocol 17): this bucket's wanted rules; its level, capped here
         self.bring_bag(BagId::Player(id), bag);
         self.adopt_orphans(id);

@@ -645,6 +645,25 @@ function SetRoutingBucketPopulationEnabled(bucket, mode) end
 ---@return number
 function GetEntityPopulationType(entity) end
 
+---SixM (protocol 38): the parts fitted to a vehicle, as the game's hashes; null while not known.
+---@param vehicle number
+---@return number[]|nil
+function SixM.GetVehicleParts(vehicle) end
+
+---SixM (protocol 38): fits exactly these parts.
+---@param vehicle number
+---@param parts number[]
+function SixM.SetVehicleParts(vehicle, parts) end
+
+---SixM (protocol 38): a vehicle's damage, parts, plate, dents and fuel as plain data, for a garage to store.
+---@param vehicle number
+---@return SixMVehicleProperties|nil
+function SixM.GetVehicleProperties(vehicle) end
+
+---@param vehicle number
+---@param properties SixMVehicleProperties
+function SixM.SetVehicleProperties(vehicle, properties) end
+
 ---SixM (protocol 35): what a player wears, null while unknown, and whether the server holds it.
 ---@param player number|string
 ---@return SixMOutfitItem[]|nil

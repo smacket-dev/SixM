@@ -259,7 +259,7 @@ pub struct Nui {
     /// The newest download progress, and scripts' messages, for a loading screen that opens later.
     progress: Option<f64>,
     early: Vec<String>,
-    /// SixM (protocol 38): the server's form for a player who is still joining.
+    /// SixM (protocol 39): the server's form for a player who is still joining.
     card: card::Card,
     pub stats: NuiStats,
 }
@@ -350,7 +350,7 @@ impl Nui {
         self.reconcile();
     }
 
-    /// SixM (protocol 38): the server shows the joining player this card, in place of the one before.
+    /// SixM (protocol 39): the server shows the joining player this card, in place of the one before.
     /// `over`: over the game's world, which stays visible.
     pub fn show_card(&mut self, id: u32, json: &str, over: bool) {
         self.failed.remove(&ViewId::page(card::VIEW));

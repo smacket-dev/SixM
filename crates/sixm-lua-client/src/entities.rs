@@ -10,9 +10,11 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use revived_net::netview::{NetEntityView, NetView};
+use revived_net::proto::car::CarRef;
 use revived_net::proto::{net_kind, veh_class, EntityWrite, Event, NetId, VehicleExt, HEALTH_UNKNOWN};
 
 use crate::host::{Entity, EntityKind, Feature, HostError, Motion, LOCAL_PED};
+use crate::cars::{OwnCar, Pace, Track};
 use crate::ClientSide;
 
 /// Copies are made within this distance of the player, nearest first, and stay until the second one.
@@ -109,6 +111,8 @@ struct Bound {
     health: Option<u16>,
     vehicle: Option<(u8, VehicleExt)>,
     vehicle_ms: u64,
+    /// SixM v0.2 (protocol 38): its damage, parts, plate and fuel.
+    car: Track,
     seat_until_ms: u64,
     mine: Option<Mine>,
     /// A write of the entity was here before the copy or since: its place is known.
@@ -145,6 +149,9 @@ pub(crate) struct NetEntities {
     not_theirs: BTreeMap<u8, NetId>,
     /// The handles the game was last told of.
     told: BTreeMap<NetId, Entity>,
+    /// SixM v0.2 (protocol 38): this player's own car, and when it may report cars again.
+    own_car: OwnCar,
+    pace: Pace,
     pub(crate) writes: Vec<EntityWrite>,
     pub(crate) out: Vec<Event>,
     pub(crate) log: Vec<String>,
@@ -246,6 +253,11 @@ impl NetEntities {
         self.bound.get(&net).map(|b| b.entity)
     }
 
+    /// SixM v0.2 (protocol 38): whether `e` is a network entity whose owner is someone else.
+    pub(crate) fn is_others(&self, e: Entity) -> bool {
+        self.ids.get(&e).and_then(|n| self.bound.get(n)).is_some_and(|b| b.mine.is_none())
+    }
+
     pub(crate) fn net_id(&self, e: Entity) -> Option<NetId> {
         self.ids.get(&e).copied()
     }
@@ -260,6 +272,7 @@ pub(crate) fn reset(side: &ClientSide) {
     let old = std::mem::take(&mut *side.net.borrow_mut());
     let all: Vec<Entity> = old.bound.values().map(|b| b.entity).chain(old.doomed.iter().map(|d| d.entity)).collect();
     let mut host = side.host.borrow_mut();
+    old.view.player_cars().for_each(|id| host.player_car(id, None));
     if !all.is_empty() {
         host.follow(&[]);
         host.net_drivers(&[]);
@@ -299,7 +312,26 @@ pub(crate) fn on_event(side: &ClientSide, ev: &Event) {
         old.into_iter().for_each(|o| n.unbind(o));
     }
     if !n.view.apply_event(ev) {
+        // Whoever had this number before took their car along.
+        if let Event::Join { id, .. } | Event::Leave { id } = ev {
+            side.host.borrow_mut().player_car(*id, None);
+        }
         return;
+    }
+    // SixM v0.2 (protocol 38).
+    match ev {
+        Event::CarSet { net, change, .. } => {
+            let now = n.now_ms;
+            if let Some(b) = n.bound.get_mut(net) {
+                b.car.change(&mut **side.host.borrow_mut(), b.entity, *change, now);
+            }
+        }
+        Event::CarPlate { car: CarRef::Player { id, .. }, .. } | Event::CarDents { car: CarRef::Player { id, .. }, .. } => {
+            if let Some(c) = n.view.player_car(*id) {
+                side.host.borrow_mut().player_car(*id, Some(c));
+            }
+        }
+        _ => {}
     }
     if let Event::NetDelete { net } = ev {
         // At once: in another routing bucket the same id can name another entity, in this very batch.
@@ -370,6 +402,9 @@ fn step(side: &ClientSide, now_ms: u64) {
         let dt = now_ms.saturating_sub(n.now_ms);
         n.now_ms = now_ms;
         n.clock(dt);
+        // SixM v0.2 (protocol 38): this player's own car, whether there are network entities or not.
+        let NetEntities { own_car, pace, out, .. } = &mut *n;
+        out.extend(own_car.report(&**side.host.borrow(), pace, now_ms));
         if n.view.is_empty() && n.bound.is_empty() && n.doomed.is_empty() && n.requested.is_empty() {
             return;
         }
@@ -569,6 +604,7 @@ fn bind(side: &ClientSide, me: u8, e: &NetEntityView, entity: Entity, now: u64) 
             health: None,
             vehicle: None,
             vehicle_ms: 0,
+            car: Track::default(),
             seat_until_ms: 0,
             mine: None,
             placed: e.last.is_some(),
@@ -688,6 +724,13 @@ fn follow(side: &ClientSide, me: u8, driving: Entity, dt_ms: u64) {
         b.vehicle_ms = now;
         let _ = host.set_vehicle_state(b.entity, class, &ext);
     }
+    // SixM v0.2 (protocol 38): and its damage, parts, plate and fuel.
+    for (net, b) in &mut n.bound {
+        let Some(e) = n.view.get(*net).filter(|e| !e.sheet.is_empty()) else { continue };
+        if host.entity(b.entity).is_some() {
+            b.car.follow(&mut **host, b.entity, &e.sheet, now);
+        }
+    }
 }
 
 /// Reports the entities this player owns.
@@ -752,6 +795,16 @@ fn report(side: &ClientSide, me: u8, riding: Entity, driving: Entity) {
                 b.vehicle = Some((class, ext));
                 b.vehicle_ms = now.saturating_sub(APPLIED_MS - VEHICLE_MS);
             }
+        }
+    }
+    // SixM v0.2 (protocol 38): what became of its damage, parts, plate and fuel.
+    for (net, b) in n.bound.iter_mut().filter(|(_, b)| b.mine.is_some() && now.saturating_sub(b.made_ms) >= APPLIED_MS) {
+        let Some(e) = n.view.get(*net).filter(|e| e.kind == net_kind::VEHICLE && e.owner == me) else { continue };
+        let (mut said, about) = (e.sheet.clone(), (*net, e.epoch, e.rev));
+        let evs = b.car.report(&mut **host, b.entity, &mut said, about, &mut n.pace, now);
+        if !evs.is_empty() {
+            n.out.extend(evs);
+            n.view.own_sheet(*net, said);
         }
     }
     // Noted in the view too, for when someone else takes over or the entity goes out of range.
