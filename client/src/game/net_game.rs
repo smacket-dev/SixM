@@ -14,7 +14,8 @@ use crate::sixm::{game_bridge as bridge, steer};
 use revived_proto::{veh_class, VehicleExt};
 use sixm_lua_client::{Entity, EntityKind, Motion, LOCAL_PED};
 
-/// `SET_ENTITY_ROTATION(entity, vector3 degrees, order, p3)` as both native databases have it (docs/sixm/natives.md).
+/// `SET_ENTITY_ROTATION(entity, vector3 radians, order, p3)` as both native databases have it (docs/sixm/natives.md).
+/// Radians, unlike GTA V: ViceHook and VI:MP both found that in the game.
 /// Without it, entities are only turned about the vertical.
 const N_SET_ENTITY_ROTATION: u64 = 0x0121_BBE1_6337_CEB2;
 /// Pitch, then roll, then yaw, as GTA V's scripts number it.
@@ -191,7 +192,7 @@ impl World {
             let turn = self.native(N_SET_ENTITY_ROTATION).filter(|_| pitch.abs() > 1.0 || roll.abs() > 1.0 || super::super::vehicle::upright(ptr) < 0.99);
             match turn {
                 Some(n) => {
-                    cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).vec3(Vec3::new(pitch, roll, yaw)).i32(ROTATION_ORDER).bool(true), 0);
+                    cmd::invoke(n, Args::new().handle(Handle(engine::script_handle(ptr))).vec3(Vec3::new(pitch.to_radians(), roll.to_radians(), yaw.to_radians())).i32(ROTATION_ORDER).bool(true), 0);
                 }
                 None => {
                     engine::set_entity_heading(ptr, (m.heading() as f32).to_radians());

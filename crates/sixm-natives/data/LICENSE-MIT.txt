@@ -1,4 +1,5 @@
-Names from ViceHook and gtavi-natives-db (see README.md) are used under this licence.
+Names from ViceHook and gtavi-natives-db (see README.md), and client/src/sixm/anim_clip.rs and the arguments of game
+calls in client/src/game, both from ViceHook, are used under this licence.
 
 MIT License
 

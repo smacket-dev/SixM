@@ -124,6 +124,8 @@ if (Get-Command dotnet -ErrorAction SilentlyContinue) {
 [IO.File]::AppendAllText("$dir\NOTICE.md", "`n`n" + [IO.File]::ReadAllText("$root\client\src\overlay\nametags\DejaVu-LICENSE"))
 # SixM v0.5: the browser UI links Microsoft's WebView2 loader (BSD-3-Clause), whose notice binaries must carry.
 [IO.File]::AppendAllText("$dir\NOTICE.md", "`n`n" + [IO.File]::ReadAllText("$root\client\src\sixm\nui\WebView2-LICENSE.txt"))
+# Code and names from ViceHook, and names from gtavi-natives-db (MIT), whose notices binaries must carry.
+[IO.File]::AppendAllText("$dir\NOTICE.md", "`n`n" + [IO.File]::ReadAllText("$root\crates\sixm-natives\data\LICENSE-MIT.txt"))
 $commit = git rev-parse --verify HEAD
 if ($LASTEXITCODE) { throw 'Cannot determine source revision' }
 @"

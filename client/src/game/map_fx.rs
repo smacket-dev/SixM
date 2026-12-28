@@ -134,7 +134,7 @@ fn f64s(v: Vec3) -> [f64; 3] {
 }
 
 /// The first of these sites that isn't as VIper pins it.
-fn differs(sites: &[Site]) -> Option<String> {
+pub(super) fn differs(sites: &[Site]) -> Option<String> {
     let base = viper_rt::link::game_addr(0);
     sites.iter().find_map(|site| {
         let mut bytes = vec![0; site.bytes.len()];

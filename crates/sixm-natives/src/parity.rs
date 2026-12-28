@@ -15,17 +15,9 @@ pub struct Off {
 
 pub const OFF: &[Off] = &[
     Off {
-        what: "Animations",
-        functions: &[
-            "RequestAnimDict", "HasAnimDictLoaded", "RemoveAnimDict", "TaskPlayAnim", "TaskPlayAnimAdvanced", "StopAnimTask",
-            "ClearPedTasks", "ClearPedTasksImmediately", "ClearPedSecondaryTask",
-        ],
-        candidates: &["TASK_PLAY_ANIM", "TASK_PLAY_ANIM_ADVANCED"],
-    },
-    Off {
         what: "Sounds",
         functions: &["PlaySound", "PlaySoundFrontend", "PlaySoundFromCoord", "PlaySoundFromEntity", "StopSound", "HasSoundFinished", "SetVariableOnSound"],
-        candidates: &["PLAY_SOUND", "PLAY_SOUND_FRONTEND", "PLAY_SOUND_FROM_COORD", "PLAY_SOUND_FROM_ENTITY", "STOP_SOUND"],
+        candidates: &["PLAY_SOUND", "PLAY_SOUND_FRONTEND", "PLAY_SOUND_FROM_COORD", "PLAY_SOUND_FROM_ENTITY", "STOP_SOUND", "VI_LOAD_SOUND_ITEM_SET", "VI_CREATE_SOUND_ITEM", "VI_PLAY_SOUND_ITEM", "VI_PLAY_SOUND_ITEM_FROM_ENTITY", "VI_STOP_SOUND_ITEM"],
     },
     Off {
         what: "GPS routes to blips",
@@ -56,7 +48,7 @@ pub const OFF: &[Off] = &[
             "SetDefaultVehicleNumberPlateTextPattern", "SetAmbientVehicleRangeMultiplierThisFrame", "SetRichPresence",
             "SetDiscordAppId", "SetDiscordRichPresenceAsset", "SetDiscordRichPresenceAssetText", "SetDiscordRichPresenceAction",
         ],
-        candidates: &["SET_ENTITY_COLLISION", "SET_PED_CONFIG_FLAG", "SET_AUDIO_FLAG"],
+        candidates: &["SET_ENTITY_COLLISION", "SET_PED_CONFIG_FLAG", "VI_SET_AUDIO_FLAG_BY_ID"],
     },
 ];
 
@@ -173,9 +165,8 @@ pub fn generate(db: &Database, fivem: &FiveM, client_calls: &[Call]) -> String {
 
     o.push_str(
         "## Functions that are off in the game, and natives that could turn them on\n\n\
-         Scripts can call these functions, but the game client doesn't carry them out on build 1.0.2.1. Animations work once a\n\
-         tester sets `SIXM_NATIVE_TASK_PLAY_ANIM` ([animations](animations.md)). Test a candidate's arguments in game before\n\
-         using it. Those marked *not named* still have to be found.\n\n\
+         Scripts can call these functions, but the game client doesn't carry them out on build 1.0.2.1.\n\
+         Test a candidate's arguments in game before using it. Those marked *not named* still have to be found.\n\n\
          | Functions | Candidates |\n| --- | --- |\n",
     );
     for f in OFF {
