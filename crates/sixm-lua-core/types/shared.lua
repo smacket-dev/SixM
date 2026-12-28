@@ -161,7 +161,6 @@ function vector_length(v) end
 ---@field visits integer
 ---@field actions SixMPlayerAction[]
 
----One thing a ped wears: a GTA VI item and its variant, as hashes.
 ---@class SixMVehicleProperties # what SixM.GetVehicleProperties gives; SetVehicleProperties leaves alone what is missing
 ---@field model? number
 ---@field lockStatus? number
@@ -181,6 +180,7 @@ function vector_length(v) end
 ---@field plate? string
 ---@field dents? string # text only SetVehicleProperties reads
 
+---One thing a ped wears: a GTA VI item and its variant, as hashes.
 ---@class SixMOutfitItem
 ---@field item integer
 ---@field variant integer
