@@ -23,17 +23,23 @@ pub mod build;
 pub mod cache;
 pub mod http;
 pub mod manifest;
+pub mod mirrors; // SixM: download mirrors
 pub mod pages; // SixM: /info.json, /players.json and /dynamic.json
+pub mod proxies; // SixM: callers behind a reverse proxy
 pub mod serve;
 pub mod ui; // SixM v0.5: ui_page and loadscreen index for the browser UI
 pub mod upload; // SixM v0.6: players' screenshots and crash reports for one-time tickets
+pub mod url; // SixM: other addresses files are at
 
 pub use build::{build, DigestMemo, Problem, Published};
 pub use cache::{ActiveSet, Cache, EvictReport, Fetch, HttpFetch, Progress, SyncError, SyncOptions, SyncReport};
 pub use manifest::{AssetFile, AssetKind, AssetManifest, ManifestError};
-pub use serve::{serve, AssetServer, ServeConfig, ServeStats};
+pub use mirrors::Mirrors;
+pub use proxies::IpRanges;
+pub use serve::{serve, Access, AssetServer, ServeConfig, ServeStats};
 pub use ui::{PageSource, UiEntry, UiIndex};
 pub use upload::{post, Received, Ticket, Uploads, UPLOAD_PREFIX};
+pub use url::Url;
 
 /// A SHA-256 digest.
 pub type Digest = [u8; 32];

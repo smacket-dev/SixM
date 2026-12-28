@@ -99,6 +99,24 @@ pub fn enabled() -> bool {
     !matches!(std::env::var("SIXM_NUI").as_deref().map(str::trim), Ok("0") | Ok("off") | Ok("false"))
 }
 
+/// Opens a web page in the player's own browser. Only an address [`sixm_lua_client::sixm_nui::card::web_address`] lets by.
+pub fn open_in_browser(url: &str) {
+    if !sixm_lua_client::sixm_nui::card::web_address(url) {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use windows::core::{w, HSTRING};
+        let url = HSTRING::from(url);
+        // Starting a program can take a while; the game doesn't wait for it.
+        let _ = std::thread::Builder::new().name("sixm-link".into()).spawn(move || {
+            // SAFETY: a plain call with strings that outlive it. The address starts with http:// or https://, so Windows
+            // hands it to the default browser and to no other program.
+            unsafe { windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), &url, None, None, windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL) };
+        });
+    }
+}
+
 /// Starts the browser thread. `Err` says why there's no browser; the caller tells scripts with
 /// [`Event::Gone`].
 pub fn start(log: impl Fn(String) + Send + Sync + 'static) -> Result<Link, String> {

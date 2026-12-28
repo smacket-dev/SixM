@@ -18,7 +18,7 @@ function RegisterServerEvent(eventName, callback) end
 ---@class SixMDeferrals
 ---@field defer fun()
 ---@field update fun(text: string)
----@field presentCard fun(card: table|string, callback?: function) Shows the card's text only.
+---@field presentCard fun(card: table|string, callback?: fun(data: table, rawData: string)) Shows an Adaptive Card (a table or JSON); the callback gets each answer.
 ---@field done fun(reason?: string)
 ---@field handover fun(data: table)
 

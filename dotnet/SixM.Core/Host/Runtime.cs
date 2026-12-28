@@ -503,10 +503,15 @@ namespace CitizenFX.Core.Host
         public void update(string message) => Act(1, message);
         public void done(string? failureReason = null) => Act(2, failureReason);
         public void handover(object data) => Act(4, data);
+        /// <summary>Shows an Adaptive Card: JSON, or an object or dictionary of it. <c>callback(data, rawData)</c> gets each
+        /// answer as an <c>IDictionary&lt;string, object&gt;</c> (also <c>dynamic</c>) and as the JSON the player sent.</summary>
+        public void presentCard(object card, Delegate? callback = null) =>
+            Runtime.Request(Op.ConnectingAction, new object?[] { (long)_token, 5, card, callback });
         public void Defer() => defer();
         public void Update(string message) => update(message);
         public void Done(string? failureReason = null) => done(failureReason);
         public void Handover(object data) => handover(data);
+        public void PresentCard(object card, Delegate? callback = null) => presentCard(card, callback);
     }
 
     /// <summary>Console output, sent to the server's log under the resource's name.</summary>

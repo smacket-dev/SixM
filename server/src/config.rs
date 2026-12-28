@@ -63,6 +63,7 @@
 //! mods_refuse = ""            #   such as "trainer*.asi, sha256:<64 hex digits>"
 //! deferral_timeout = 120      # SixM v0.3: seconds scripts may take to check a join before it is refused
 //! assets = true               # SixM v0.4: send resources' files and stream/ folders over HTTP (TCP, same port); see docs/sixm/assets.md
+//! files_address = ""          # SixM: "https://files.example.com" when a proxy there passes on the files; see docs/sixm/proxies.md
 //! info_pages = true           # SixM: /info.json, /players.json and /dynamic.json for tools and server lists, on assets' port; see docs/sixm/server-info.md
 //! assets_connections = 64     # SixM v0.4: most asset downloads at once
 //! assets_per_address = 4      # SixM v0.4: most asset downloads at once from one address
@@ -194,6 +195,8 @@ pub struct Config {
     pub assets: bool,
     /// SixM: the public JSON pages on the asset server (docs/sixm/server-info.md).
     pub info_pages: bool,
+    /// SixM: where players get files, when it isn't the game's own address and port (docs/sixm/proxies.md). Empty: it is.
+    pub files_address: String,
     pub assets_connections: usize,
     pub assets_per_address: usize,
     pub assets_rate_kib: u64,
@@ -263,6 +266,7 @@ impl Default for Config {
             mods: Default::default(),
             assets: true,
             info_pages: true,
+            files_address: String::new(),
             assets_connections: 64,
             assets_per_address: 4,
             assets_rate_kib: 0,
@@ -567,6 +571,14 @@ impl Config {
                     if c.records.days > 3650 {
                         return Err(err("player_records_days must be 0 (never) to 3650".into()));
                     }
+                }
+                // SixM: files at another address than the game's (docs/sixm/proxies.md).
+                "files_address" => {
+                    let v = string()?;
+                    if !v.is_empty() {
+                        sixm_assets::Url::parse(&v).map_err(|e| err(format!("files_address: {e}")))?;
+                    }
+                    c.files_address = v;
                 }
                 "info_pages" => c.info_pages = v.parse().map_err(|_| err("info_pages expects true or false".into()))?,
                 "assets" => c.assets = v.parse().map_err(|_| err("assets expects true or false".into()))?,

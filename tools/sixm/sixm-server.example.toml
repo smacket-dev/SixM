@@ -24,6 +24,8 @@ health_port = 0
 http_handlers = false
 # docs/sixm/server-info.md: /info.json, /players.json and /dynamic.json on the game's TCP port, for websites and server lists.
 info_pages = true
+# docs/sixm/proxies.md: where players get files when a web proxy passes them on ("" = this server's own address and port).
+files_address = ""
 restart_times = ""
 restart_warnings = "30, 15, 10, 5, 4, 3, 2, 1"
 # SixM v0.6 (docs/sixm/updates.md): signed server updates from an https address or folder ("" = off).

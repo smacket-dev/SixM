@@ -50,6 +50,9 @@ pub enum LinkEvent {
     /// (FiveM's deferrals), and our place in its join queue (`position` 1 = next; both 0 while not queued). Sent
     /// only when something changed since the last one passed on.
     Connecting { text: String, position: u16, queued: u16 },
+    /// SixM (protocol 39): a script's card to show while we wait, `None`: no more. Answer it with
+    /// [`ClientLink::answer_card`]. Joining, a refusal or the end of the link takes it away too, without this.
+    Card(Option<(u32, String)>),
     /// SixM v0.5 (protocol 19): the server has a client mod policy and waits for the mods loaded in our game: give
     /// them with [`ClientLink::set_mods`]. Repeated until then.
     ModsWanted,
@@ -139,6 +142,9 @@ pub struct ClientLink {
     ambient_time: Option<u64>,
     /// SixM v0.3 (protocol 8): the last progress passed on as [`LinkEvent::Connecting`].
     progress: Option<(String, u16, u16)>,
+    /// SixM (protocol 39): the card shown, and the number of the one passed on last.
+    card: revived_proto::card::CardIn,
+    card_told: Option<u32>,
     /// SixM v0.5 (protocol 19): our game's mods once known, and the nonce of the server's request for them.
     mods: Option<Vec<ModEntry>>,
     mods_asked: Option<[u8; 32]>,
@@ -188,6 +194,8 @@ impl ClientLink {
             retired: Default::default(),
             ambient_time: None,
             progress: None,
+            card: Default::default(),
+            card_told: None,
             mods: None,
             mods_asked: None,
             health_rev: None,
@@ -249,6 +257,16 @@ impl ClientLink {
             return vec![part((0, &[]))];
         }
         mods[..mods.len().min(MAX_MODS)].chunks(MAX_MODS_PER_MSG).enumerate().map(part).collect()
+    }
+
+    /// SixM (protocol 39): the player's answer to card `card`, a JSON object. `false`: that card isn't shown any more, or the
+    /// answer is too long. It goes out with the next [`ClientLink::poll`].
+    pub fn answer_card(&mut self, card: u32, json: &str) -> bool {
+        self.state == LinkState::Connecting && self.card.answer(card, json)
+    }
+
+    fn card_due(&mut self, now_us: u64) -> Vec<Packet> {
+        self.card.due(now_us).into_iter().map(|m| raw(Message::Card(m))).collect()
     }
 
     /// SixM v0.3 (protocol 8): the newest progress text and queue place the server sent while we wait to join.
@@ -319,6 +337,9 @@ impl ClientLink {
                 out.push(self.conn.build(Message::Ping { t0: now_us }));
             }
             _ => {}
+        }
+        if self.state == LinkState::Connecting {
+            out.extend(self.card_due(now_us));
         }
         if self.player_id().is_some() {
             out.extend(self.conn.bulk_poll(now_us)); // SixM v0.4 (protocol 23)
@@ -427,6 +448,17 @@ impl ClientLink {
                     self.progress = Some(now.clone());
                     evs.push(LinkEvent::Connecting { text: now.0, position: now.1, queued: now.2 });
                 }
+            }
+            // SixM (protocol 39). Only once we proved who we are: before that no script knows of us.
+            (LinkState::Connecting, Message::Card(m)) if self.proof.is_some() => {
+                self.last_heard_us = Some(now_us);
+                self.card.on(m);
+                let now = self.card.card();
+                if now.map(|(id, _)| id) != self.card_told {
+                    self.card_told = now.map(|(id, _)| id);
+                    evs.push(LinkEvent::Card(now.map(|(id, json)| (id, json.to_string()))));
+                }
+                out.extend(self.card_due(now_us));
             }
             // SixM v0.5 (protocol 19): the server's mod policy. Asked again with every resent proof, so a lost report
             // is sent again. Only the join we proved may ask.

@@ -1331,6 +1331,32 @@ impl Scripts {
         self.rt.on_link_event(ev);
     }
 
+    /// SixM (protocol 39): the server's form for the joining player ([`sixm_lua_client::sixm_nui::card`]).
+    pub fn show_card(&mut self, id: u32, json: &str, in_world: bool) {
+        self.rt.with_nui(|n| n.show_card(id, json, in_world));
+        // The game may have been without pages so far.
+        if !crate::sixm::nui::enabled() || (self.nui_tried && self.nui.is_none()) {
+            self.rt.nui_event(sixm_lua_client::sixm_nui::Event::Gone("SixM's pages are off".into()));
+        }
+    }
+
+    pub fn hide_card(&mut self) {
+        self.rt.with_nui(|n| n.hide_card());
+    }
+
+    pub fn end_card(&mut self) {
+        self.rt.with_nui(|n| n.end_card());
+    }
+
+    #[cfg(test)]
+    pub fn nui_views(&self) -> Vec<String> {
+        self.rt.with_nui(|n| n.views()).into_iter().map(|(v, _)| v.resource).collect()
+    }
+
+    pub fn take_card_asks(&mut self) -> Vec<sixm_lua_client::sixm_nui::card::Ask> {
+        self.rt.with_nui(|n| n.take_card_asks())
+    }
+
     /// SixM v0.4: the player left this server for good: its pages and files are nothing to the next one.
     pub fn forget_server(&mut self) {
         (self.set, self.ui) = (None, None);

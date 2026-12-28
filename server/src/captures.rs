@@ -85,13 +85,19 @@ pub struct Who {
     pub name: String,
     pub endpoint: String,
     pub identifiers: Vec<String>,
+    /// SixM: their uploads can come from another address than their game does (docs/sixm/proxies.md).
+    pub any_address: bool,
 }
 
 impl Who {
     fn sixm(&self) -> String {
         self.identifiers.iter().find(|i| i.starts_with("sixm:")).cloned().unwrap_or_else(|| "sixm:?".into())
     }
+    /// The address uploads have to come from.
     fn ip(&self) -> Option<IpAddr> {
+        if self.any_address {
+            return None;
+        }
         self.endpoint.parse::<SocketAddr>().ok().map(|a| a.ip())
     }
 }

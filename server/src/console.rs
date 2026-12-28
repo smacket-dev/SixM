@@ -69,7 +69,13 @@ fn operator_only(word: &str, sets: Option<&str>) -> Option<&'static str> {
     if word == "profiler" {
         return Some("Error: only the operator can use the profiler (the console or the dashboard)");
     }
+    if crate::proxies::COMMANDS.contains(&word) {
+        return Some("Error: only the operator can choose where players download from (server.cfg or the console)");
+    }
     let name = sets?;
+    if name == crate::proxies::RANGES || name == crate::proxies::PROXY_ONLY {
+        return Some("Error: only the operator can say which proxies to trust (server.cfg or the console)");
+    }
     if name.starts_with("sixm_http") {
         return Some("Error: sixm_http* convars can only be set by the operator (server.cfg or the console)");
     }
@@ -122,20 +128,25 @@ const SETTINGS: &[(&str, Option<&str>)] = &[
     ("sv_authmaxvariance", Some(NOT_YET)),
     ("sv_authmintrust", Some(NOT_YET)),
     ("sv_devmode", Some(NOT_YET)),
-    ("sv_endpoints", Some(NOT_YET)),
+    ("sv_endpoints", Some("players join the address they are given; files_address in sixm-server.toml says where the files are (docs/sixm/proxies.md)")),
+    ("sv_forceindirectlisting", Some(LISTING_NOTE)),
+    ("sv_listingipoverride", Some(LISTING_NOTE)),
+    ("sv_listinghostoverride", Some(LISTING_NOTE)),
     ("sv_filterrequestcontrol", Some(CONTROL_NOTE)),
     ("sv_filterrequestcontrolsettletimer", Some(CONTROL_NOTE)),
     ("sv_clientconnectedtimeoutmilliseconds", None),
     ("sv_clientconnectingtimeoutmilliseconds", Some("deferral_timeout in sixm-server.toml says how long a join may take")),
     ("sv_pingintervalmilliseconds", Some("SixM's games always report often enough to be missed quickly")),
     ("sv_resourcefiledownloadtimeout", Some("a download goes on for as long as data comes, and picks up where it stopped")),
-    ("sv_proxyipranges", Some(NOT_YET)),
+    (crate::proxies::RANGES, None),
+    (crate::proxies::PROXY_ONLY, None),
     ("sv_requestparanoia", None),
     ("sv_synctickrate", Some(NOT_YET)),
 ];
 const PROCESS_NOTE: &str = "Lua and JavaScript in SixM can't start programs or workers at all";
 const VOICE_NOTE: &str = "SixM's server always carries voice itself";
 const CONTROL_NOTE: &str = "no player's game can ask for another's entity in SixM, which is FiveM's strictest setting (4)";
+const LISTING_NOTE: &str = "a directory lists the address the server calls it from, so leave directory in sixm-server.toml empty to keep that hidden (docs/sixm/proxies.md)";
 const NOT_YET: &str = "SixM has nothing like it yet";
 const PORT_NOTE: &str = "SixM listens on the port in sixm-server.toml, or --port";
 const MODS_NOTE: &str = "mods_default and mods_allow in sixm-server.toml say which client mods may join";
@@ -181,7 +192,7 @@ pub fn is_setting(word: &str) -> bool {
 const RESOURCES_OFF: &str = "Error: resources are off; set resources = \"FOLDER\" in sixm-server.toml";
 /// Never run for a player.
 const CONSOLE_ONLY: &[&str] =
-    &["exec", "quit", "resource_limit", "profiler", "add_convar_permission", "add_filesystem_permission", "saved_entities", "add_ace", "remove_ace", "add_principal", "remove_principal", "test_ace", "list_aces", "list_principals"];
+    &["exec", "quit", "resource_limit", "profiler", "add_convar_permission", "add_filesystem_permission", "saved_entities", "add_ace", "remove_ace", "add_principal", "remove_principal", "test_ace", "list_aces", "list_principals", "fileserver_add", "fileserver_remove", "fileserver_list"];
 /// What a player's role is and may do ([`Perms::command`]). Players only: the console has the ACE commands.
 const ROLES: &[&str] = &["role", "perms"];
 const OTHER: &[&str] = &["cmdlist", "resmon", "block_net_game_event", "unblock_net_game_event"];
@@ -413,6 +424,8 @@ pub struct Console<R: Runtime> {
     stack: Vec<PathBuf>,
     /// Which of the server's web services run, for what is said about their settings.
     pub web: Web,
+    /// SixM: the download mirrors (docs/sixm/proxies.md).
+    pub file_servers: crate::proxies::FileServers,
     /// SixM v0.5: bans and the allowlist, shared with the server (`Server::set_access`).
     pub access: Shared,
     /// SixM v0.6: what the server remembers of its players.
@@ -447,6 +460,7 @@ impl<R: Runtime> Console<R> {
             started: std::time::Instant::now(),
             stack: Vec::new(),
             web: Web::default(),
+            file_servers: Default::default(),
             access: admin::Access::default().shared(),
             records: records::Records::default().shared(),
             audits: Vec::new(),
@@ -817,6 +831,14 @@ impl<R: Runtime> Console<R> {
                 let dir = self.base.join("profiles");
                 let Some(m) = &mut self.resources else { return vec![RESOURCES_OFF.into()] };
                 m.runtime_mut().profiler(args, &dir).unwrap_or_else(|e| vec![format!("Error: {e}")])
+            }
+            // SixM: FiveM's download mirrors (docs/sixm/proxies.md).
+            w if crate::proxies::COMMANDS.contains(&w) => {
+                let mut out = self.file_servers.command(w, args);
+                if !self.web.assets && w == "fileserver_add" && out.is_empty() {
+                    out.push("Note: this does nothing here: assets = false in sixm-server.toml".into());
+                }
+                out
             }
             w if CONSOLE_ONLY.contains(&w) => self.perms.console(line).into_iter().collect(),
             w if ADMIN.contains(&w) => {

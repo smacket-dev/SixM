@@ -113,6 +113,10 @@ impl sixm_assets::Fetch for WhileCurrent<'_> {
         let digest = *digest;
         self.get(move |f, sink| f.blob(&digest, size, from, sink), sink)
     }
+
+    fn refused(&self, digest: &sixm_assets::Digest) -> bool {
+        self.0.refused(digest)
+    }
 }
 
 /// SixM: joined the server the thread runs for again; its files may have changed. Loading screens wait for the answer.
@@ -176,8 +180,9 @@ fn publish(run: u64, set: ActiveSet) {
     });
 }
 
-/// Starts the download thread for `server`, once it proved `key`: only lists and pages signed with that count. Logs with `log`; stops when `stop` is set.
-pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBool>, log: impl Fn(String) + Send + 'static) {
+/// Starts the download thread for `server`, once it proved `key`: only lists and pages signed with that count. `files`: where the
+/// server says its files are; empty: at `server`. Logs with `log`; stops when `stop` is set.
+pub fn start(server: SocketAddr, key: [u8; 32], files: &str, dir: PathBuf, stop: Arc<AtomicBool>, log: impl Fn(String) + Send + 'static) {
     self::stop();
     let run = *RUN.lock().unwrap_or_else(|e| e.into_inner());
     // A new session: the last server's pages and readiness don't carry over.
@@ -190,6 +195,7 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
     if let Ok(mut p) = PROGRESS.lock() {
         *p = None;
     }
+    let files = files.to_string();
     let spawned = std::thread::Builder::new().name("sixm-assets".into()).spawn(move || {
         let cache = match Cache::open(&dir, cache_limit()) {
             Ok(c) => c,
@@ -198,7 +204,13 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
                 return if_current(run, gave_up);
             }
         };
-        let fetch = HttpFetch::signed_by(server, key);
+        let fetch = match HttpFetch::signed_by(server, key).files_at(&files) {
+            Ok(f) => f,
+            Err(e) => {
+                log(format!("assets: off: the server's address for its files is no good: {e}"));
+                return if_current(run, gave_up);
+            }
+        };
         let slot = sixm_assets::cache::server_key(&server);
         let mut addons = super::addons::Watch::new(&dir); // SixM v0.5
         // A set kept from an earlier session is usable before the first sync finishes, if it came from this same server.
@@ -246,6 +258,7 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
             if !current(run) {
                 return;
             }
+            fetch.mirrors.take_notes().into_iter().for_each(|l| log(format!("assets: {l}")));
             match synced {
                 Ok(r) if r.activated => {
                     quiet_until_change = false;
@@ -354,7 +367,7 @@ mod tests {
         // Nobody serves files yet: tried once, then quiet until the next look.
         let addr = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
-        start(addr, id.server_key(), base.join("cache"), stop.clone(), |_| {});
+        start(addr, id.server_key(), "", base.join("cache"), stop.clone(), |_| {});
         soon("first look", ready);
         check_again();
         assert!(!ready() && COMING.load(Ordering::Relaxed), "scripts wait for the files again");

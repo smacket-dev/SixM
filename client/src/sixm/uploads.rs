@@ -13,6 +13,9 @@ use sixm_lua_client::captures::Upload;
 /// The server this session talks to (the asset port has its number). Set once it proved its key.
 pub static SERVER: Mutex<Option<SocketAddr>> = Mutex::new(None);
 
+/// Where that server says its files are, if not at [`SERVER`].
+pub static FILES: Mutex<Option<sixm_assets::Url>> = Mutex::new(None);
+
 /// How long one upload may take.
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -22,9 +25,10 @@ pub fn send(u: Upload, reports: Option<sixm_crash::Reports>, log: impl Fn(String
         log("upload: no server address; dropped".into());
         return;
     };
+    let files = FILES.lock().ok().and_then(|f| f.clone());
     let spawned = std::thread::Builder::new().name("sixm-upload".into()).spawn(move || {
         let what = if u.report.is_some() { "crash report" } else { "screenshot" };
-        match sixm_assets::post(to, &u.path, u.content_type, &u.body, TIMEOUT) {
+        match sixm_assets::post(to, files.as_ref(), &u.path, u.content_type, &u.body, TIMEOUT) {
             Ok(200) => {
                 log(format!("upload: {what} sent ({} KiB)", u.body.len().div_ceil(1024)));
                 if let (Some(r), Some(name)) = (reports, &u.report) {

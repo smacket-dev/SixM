@@ -85,6 +85,9 @@ pub struct Scripting {
     pub audit: Option<crate::dashboard::audit::SharedAudit>,
     /// SixM v0.6: moderation screenshots and players' crash reports (needs [`Scripting::assets`] for uploads).
     pub captures: crate::captures::Captures,
+    /// SixM: `sv_proxyIPRanges`, and whether `files_address` is set (docs/sixm/proxies.md).
+    pub proxies: sixm_assets::IpRanges,
+    pub files_elsewhere: bool,
     /// SixM v0.6: the permissions revision and players `IsPlayerAceAllowed`'s copy of the access list was made for.
     ace_key: Option<(u64, Vec<(u8, String)>)>,
     /// SixM v0.4: the convars' revision the server was last given.
@@ -202,7 +205,7 @@ impl Scripting {
         });
         // SixM v0.2 (protocol 7): hits, explosions and projectiles wait for the scripts' verdict (one pass).
         server.set_script_gate(true);
-        Self { changes: rx, unregistered_events: 0, malformed_events: 0, client_sig: Vec::new(), client_files: BTreeMap::new(), world: Default::default(), now_us: 0, deferrals: false, http: None, assets: None, audit: None, captures: Default::default(), ace_key: None, convars_at: 0, blocked_at: Default::default(), pages_at: None }
+        Self { changes: rx, unregistered_events: 0, malformed_events: 0, client_sig: Vec::new(), client_files: BTreeMap::new(), world: Default::default(), now_us: 0, deferrals: false, http: None, assets: None, audit: None, captures: Default::default(), proxies: Default::default(), files_elsewhere: false, ace_key: None, convars_at: 0, blocked_at: Default::default(), pages_at: None }
     }
 
     /// SixM v0.4: passes requests from `rx` to resources' `SetHttpHandler` handlers on every pump.
@@ -232,6 +235,8 @@ impl Scripting {
             }
             // SixM v0.3 (protocol 8): playerConnecting with deferrals, and the end of a join that never got in.
             LogLine::Connecting { temp, name, identifiers, .. } => m.runtime_mut().player_connecting(*temp, name, identifiers.clone()),
+            // SixM (protocol 39): deferrals.presentCard's callback.
+            LogLine::CardAnswer { temp, card, data } => m.runtime_mut().card_answered(*temp, *card, data),
             LogLine::ConnectEnded { temp, .. } => m.runtime_mut().connect_ended(*temp),
             // SixM v0.2 (protocol 7): `sixm:playerDied` (source = the dead player; killer's id or 0, weapon hash).
             LogLine::Died { id, killer, weapon } => {
@@ -313,8 +318,16 @@ impl Scripting {
         use crate::captures::Who;
         let uploads = self.assets.as_ref().map(|a| a.uploads());
         let uploads = uploads.as_deref();
+        // A plain UDP proxy hides who plays, and a files address can be IPv6 for someone who plays over IPv4: then the
+        // ticket itself, which only the player's encrypted session carries, has to do.
+        let (proxies, elsewhere) = (self.proxies.clone(), self.files_elsewhere);
         let who = |console: &Console<LuaRuntime>, id: u8| {
-            console.online().find(|(i, _)| *i == id).map(|(_, p)| Who { name: p.name.clone(), endpoint: p.endpoint.clone(), identifiers: p.identifiers.clone() })
+            console.online().find(|(i, _)| *i == id).map(|(_, p)| Who {
+                name: p.name.clone(),
+                any_address: elsewhere || p.endpoint.parse::<std::net::SocketAddr>().is_ok_and(|a| proxies.contains(a.ip())),
+                endpoint: p.endpoint.clone(),
+                identifiers: p.identifiers.clone(),
+            })
         };
         let mut notes = Vec::new();
         let online: std::collections::BTreeSet<u8> = console.online().map(|(id, _)| id).collect();
@@ -640,6 +653,9 @@ impl Scripting {
                 match o {
                     ConnectOutcome::Update { temp, text } => {
                         server.connect_update(temp, &text);
+                    }
+                    ConnectOutcome::Card { temp, json, text } => {
+                        server.connect_card(temp, json, &text);
                     }
                     ConnectOutcome::Done { temp, verdict } => {
                         if let Err(why) = &verdict {

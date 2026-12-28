@@ -98,6 +98,8 @@
 //! `--client-scripts on|DIR` (SixM v0.4, protocol 6) downloads the server's client scripts and runs them as a
 //! player's game would, against a stand-in game whose local player is the bot (keeping downloads in DIR, or in
 //! memory with `on`). Script output is logged as `script: ...`.
+//! SixM: `--card-answer JSON` fills in the form of a script's `deferrals.presentCard`; given again, the next form.
+//!
 //! Logs go to stdout. Exit code 0 on a clean stop, 3 if refused, 4 if the server went silent, 5 if its key is not --server-key.
 
 mod addons; // SixM v0.5
@@ -114,7 +116,7 @@ use revived_net::proto::{parse_hex32, sha256, Event};
 use revived_net::secure::Dialed;
 use revived_net::{ClientConfig, ClientLink, LinkEvent, Socket};
 
-const USAGE: &str = "usage: revived-bot [--server HOST:PORT] [--relay HOST:PORT] [--server-key HEX] [--local-bind IP] [--name NAME] [--password PW] [--path FILE] \
+const USAGE: &str = "usage: revived-bot [--server HOST:PORT] [--relay HOST:PORT] [--server-key HEX] [--card-answer JSON]... [--local-bind IP] [--name NAME] [--password PW] [--path FILE] \
 [--identity FILE] [--circle X,Y,Z] [--offset X,Y,Z] [--exe-sha256 HEX] [--seconds N] [--chat TEXT] [--mods NAME[=SHA256],...|silent] [--game-host NAME[/VERSION][@BUILD][+addons]] [--addons MODS_DIR] \
 [--latency-ms MS] [--jitter-ms MS] [--loss FRACTION] [--seed N] [--bandwidth-kbit N [--queue-ms MS]] [--die-at S] [--respawn-after S] [--rejoin-after S] [--model HEX32] [--speed M/S] [--vehicle HEX32 --drive-from S --drive-to S] [--vehicle-shape bot|client|client-0.0.34] [--outfit H:V,...] [--weapon HEX --shoot-every S [--shoot-at NAME_OR_ID]] [--hit-target NAME_OR_ID --hit-every S --hit-damage N] [--vehicle-colours P,S,PE,W] [--vehicle-class TYPE] [--engine on|off] [--lights off|on|high] [--indicators left|right|hazard] [--siren on|silent] [--back-weapons HEX,HEX] [--wanted N] [--stance crouch|cover|sit:HEX|drive-by] [--weapon-look HEX,...] [--ambient-host N] [--ambient-models HEX32,...] [--ambient-swap-every S] [--ambient-paths DIR] [--ride-with NAME_OR_ID [--ride-seat N] [--ride-lag-ms MS]] [--state-every S [--state-count N]] [--net-event NAME[=TEXT]] [--listen NAME,...] [--client-scripts on|DIR] [--cheat KIND,...] [--voice-tone HZ [--voice-target N]] [--voice-range M] [--voice-channel N] [--voice-listen on]";
 const SEND_EVERY_US: u64 = 50_000;
@@ -125,6 +127,8 @@ struct Args {
     relay: Option<SocketAddr>,
     /// SixM (protocol 27): the key the server must prove; `None`: any.
     server_key: Option<[u8; 32]>,
+    /// SixM: the answers to the server's forms, in turn; the last one again for the rest.
+    card_answers: Vec<String>,
     bind: SocketAddr,
     name: String,
     password: String,
@@ -271,6 +275,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut server = "127.0.0.1:7777".to_string();
     let mut relay: Option<String> = None;
     let mut server_key = None;
+    let mut card_answers = Vec::new();
     let mut local_bind = None;
     let (mut name, mut password) = ("bot".to_string(), String::new());
     let (mut path_file, mut circle, mut offset) = (None, [0.0; 3], [0.0; 3]);
@@ -319,6 +324,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         match flag {
             "--server" => server = v,
             "--relay" => relay = Some(v),
+            "--card-answer" => card_answers.push(v),
             "--server-key" => server_key = Some(revived_net::proto::parse_hex32(&v).ok_or("--server-key: expected 64 hex digits")?),
             "--local-bind" => local_bind = Some(v.parse::<IpAddr>().map_err(|_| "--local-bind: expected a numeric IP address")?),
             "--name" => name = v,
@@ -492,7 +498,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         Some(f) => revived_net::Identity::load_or_create(std::path::Path::new(&f)).map_err(|e| format!("--identity {f}: {e}"))?.0,
         None => revived_net::Identity::for_bot(&name),
     };
-    Ok(Args { server, relay, server_key, bind, name, password, identity, path, exe, mods, game_host, addons, seconds, chat, cheat, net_event, listen, client_scripts, bad, die_at, vanish_at, return_after, rejoin_after, respawn_after, model, vehicle: veh.map(|m| (m, drive_from, drive_to)), shape, outfit, lights, back_weapons, weapon, shoot_every, shoot_at, hit: hit_target.map(|t| (t, hit_every, hit_damage)), colours, veh_class, wanted, stance, weapon_look, ambient_host, state_every, state_count, ambient_models, ambient_swap_every, ambient_paths, ride: ride_with.map(|r| (r, ride_seat, ride_lag_us)), voice_tone, voice_target, voice_range, voice_channel, voice_listen })
+    Ok(Args { server, relay, server_key, card_answers, bind, name, password, identity, path, exe, mods, game_host, addons, seconds, chat, cheat, net_event, listen, client_scripts, bad, die_at, vanish_at, return_after, rejoin_after, respawn_after, model, vehicle: veh.map(|m| (m, drive_from, drive_to)), shape, outfit, lights, back_weapons, weapon, shoot_every, shoot_at, hit: hit_target.map(|t| (t, hit_every, hit_damage)), colours, veh_class, wanted, stance, weapon_look, ambient_host, state_every, state_count, ambient_models, ambient_swap_every, ambient_paths, ride: ride_with.map(|r| (r, ride_seat, ride_lag_us)), voice_tone, voice_target, voice_range, voice_channel, voice_listen })
 }
 
 /// B113: every readable path file directly in `dir`, by file name. Errors if there is none.
@@ -924,6 +930,8 @@ fn main() -> ExitCode {
     let mut link = new_link();
     // SixM: direct, hole punched or relayed (docs/sixm/hosting.md).
     let route = std::cell::RefCell::new(revived_net::route::Route::new(args.server, args.relay));
+    let mut cards_answered = 0; // SixM: forms filled in while joining
+    let mut files_url: Option<sixm_assets::Url> = None; // SixM: where the server says its files are
     let mut warned: Option<String> = None; // SixM v0.6: the warning last logged
     let mut path_logged = None;
     let send = |sock: &Socket, p: &revived_net::proto::Packet| {
@@ -1138,13 +1146,17 @@ fn main() -> ExitCode {
         let mut events = Vec::new();
         let to = route.borrow_mut().target(t);
         match sock.dial_poll(to) {
-            Some(Dialed::Ready { key, from }) => {
+            Some(Dialed::Ready { key, from, files }) => {
                 route.borrow_mut().answered(from);
                 if let Some(s) = client_scripts.as_mut() {
                     s.set_server(Some(key));
                     if let Some(f) = &script_files {
-                        f.fetch(key, s);
+                        f.fetch(key, &files, s);
                     }
+                }
+                files_url = sixm_assets::Url::parse(&files).ok();
+                if let Some(u) = &files_url {
+                    log(format!("the server's files are at {u}"));
                 }
                 log(format!("server key {} ({})", revived_net::proto::fingerprint(&key), revived_net::proto::hex32(&key)));
             }
@@ -1233,10 +1245,10 @@ fn main() -> ExitCode {
             }
             // SixM v0.6: a screenshot the server asked for (the mock game's picture), sent off the bot's loop.
             for u in cs.take_uploads() {
-                let to = args.server;
+                let (to, files) = (args.server, files_url.clone());
                 let t0 = start;
                 let _ = std::thread::Builder::new().name("bot-upload".into()).spawn(move || {
-                    let r = sixm_assets::post(to, &u.path, u.content_type, &u.body, std::time::Duration::from_secs(10));
+                    let r = sixm_assets::post(to, files.as_ref(), &u.path, u.content_type, &u.body, std::time::Duration::from_secs(10));
                     let r = r.map_or_else(|e| format!("failed: {e}"), |s| s.to_string());
                     println!("[{:9.3}] upload: {} bytes ({}): {r}", t0.elapsed().as_secs_f64(), u.body.len(), u.content_type);
                 });
@@ -1295,6 +1307,14 @@ fn main() -> ExitCode {
                     }
                 }
                 // SixM v0.3 (protocol 8): deferral progress and queue place while the server decides.
+                LinkEvent::Card(None) => log("the server took its card away".into()),
+                LinkEvent::Card(Some((id, json))) => {
+                    log(format!("card {id}: {} bytes: {}", json.len(), json.chars().take(200).collect::<String>()));
+                    if let Some(answer) = args.card_answers.get(cards_answered.min(args.card_answers.len().max(1) - 1)) {
+                        cards_answered += 1;
+                        log(format!("card {id}: answered: {}", link.answer_card(id, answer)));
+                    }
+                }
                 LinkEvent::Connecting { text, position, queued } => {
                     if position == 0 {
                         log(format!("connecting: {text}"));

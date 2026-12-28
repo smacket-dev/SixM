@@ -96,7 +96,7 @@ impl Rig {
                     self.w.clients[*wi].link.send_event(e);
                 }
                 for u in rt.take_uploads() {
-                    let status = sixm_assets::post(addr, &u.path, u.content_type, &u.body, Duration::from_secs(5)).unwrap();
+                    let status = sixm_assets::post(addr, None, &u.path, u.content_type, &u.body, Duration::from_secs(5)).unwrap();
                     self.answers[c].push(status);
                 }
             }

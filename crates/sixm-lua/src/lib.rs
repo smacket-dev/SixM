@@ -16,7 +16,7 @@ use std::time::Instant;
 use std::rc::Rc;
 
 use sixm_lua_core::mlua::{self, Lua, MultiValue, Table, Value};
-use sixm_lua_core::{latent, script_error as lua_err, ConnectingAction, ConnectingEffect, Engine, Extension, ResHandle, Side};
+use sixm_lua_core::{latent, script_error as lua_err, ConnectingAction, ConnectingEffect, Engine, Extension, FuncRef, ResHandle, Side};
 use sixm_resources::{PreparedRestartSources, Resource, RestartSourceBudget, Runtime, ScriptKind};
 
 pub use sixm_lua_core::latent::Progress as LatentProgress;
@@ -79,8 +79,11 @@ pub struct ClientEvent {
 /// SixM v0.3 (protocol 8): what scripts decided about a connecting player, for the host to apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectOutcome {
-    /// `deferrals.update` (or `presentCard`, as text): progress the player sees.
+    /// `deferrals.update`: progress the player sees, in place of any card.
     Update { temp: u32, text: String },
+    /// `deferrals.presentCard`: an Adaptive Card as JSON, and its words for players whose game can't draw it. Answers go to
+    /// [`LuaRuntime::card_answered`] with the number of the card, which counts this join's cards from 1.
+    Card { temp: u32, json: String, text: String },
     /// Every resource that deferred called `done()` (or none deferred and nobody canceled): `Ok`; a `done(reason)`,
     /// `CancelEvent`, a script error or a stopped resource: `Err(reason)`.
     Done { temp: u32, verdict: Result<(), String> },
@@ -99,6 +102,9 @@ struct Connect {
     dispatched: bool,
     decided: bool,
     kick_reason: Option<String>,
+    /// SixM (protocol 39): how many cards were shown, and the last one's callback and its resource while it is shown.
+    cards: u32,
+    card_cb: Option<(String, FuncRef)>,
     handover: Vec<(ScriptValue, ScriptValue)>,
 }
 
@@ -254,6 +260,45 @@ fn size_of(v: &ScriptValue) -> usize {
     }
 }
 
+/// The largest card, as JSON: a logo as a `data:` address fits.
+pub const MAX_CARD: usize = revived_proto::card::MAX_CARD;
+
+/// A script's card as compact JSON, and the words on it.
+fn read_card(card: &ScriptValue) -> Result<(String, String), String> {
+    let json = match card {
+        ScriptValue::Str(s) if s.len() > MAX_CARD => return Err(format!("a card has at most {MAX_CARD} bytes, this one has {}", s.len())),
+        ScriptValue::Str(s) => serde_json::from_slice(s).map_err(|e| format!("the card isn't JSON: {e}"))?,
+        other => other.to_json(),
+    };
+    if !json.is_object() {
+        return Err("a card is a table or a string of JSON with an Adaptive Card".into());
+    }
+    let text = card_text(&json);
+    let json = json.to_string();
+    if json.len() > MAX_CARD {
+        return Err(format!("a card has at most {MAX_CARD} bytes, this one has {}", json.len()));
+    }
+    Ok((json, text))
+}
+
+/// The `text` and `title` of a card's parts, for the progress line of a game that can't draw it.
+fn card_text(card: &serde_json::Value) -> String {
+    fn walk<'a>(v: &'a serde_json::Value, out: &mut Vec<&'a str>) {
+        match v {
+            _ if out.len() >= 20 => {}
+            serde_json::Value::Object(o) => {
+                out.extend(["title", "text"].iter().filter_map(|k| o.get(*k)?.as_str()).filter(|s| !s.trim().is_empty()));
+                o.values().for_each(|v| walk(v, out));
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+            _ => {}
+        }
+    }
+    let mut parts = Vec::new();
+    walk(card, &mut parts);
+    parts.join(" | ")
+}
+
 impl ServerSide {
     /// Decides join `temp` once: the outcome goes to the host.
     fn decide(&self, temp: u32, verdict: Result<(), String>) {
@@ -262,6 +307,7 @@ impl ServerSide {
                 return;
             }
             c.decided = true;
+            c.card_cb = None;
             self.connect_out.borrow_mut().push(ConnectOutcome::Done { temp, verdict });
         }
     }
@@ -281,9 +327,24 @@ impl ServerSide {
     }
 
     fn update_connect(&self, temp: u32, text: String) {
-        if self.connecting.borrow().get(&temp).is_some_and(|c| !c.decided) {
-            self.connect_out.borrow_mut().push(ConnectOutcome::Update { temp, text });
-        }
+        let mut map = self.connecting.borrow_mut();
+        let Some(c) = map.get_mut(&temp).filter(|c| !c.decided) else { return };
+        let old = c.card_cb.take();
+        drop(map);
+        drop(old); // may let go of the function
+        self.connect_out.borrow_mut().push(ConnectOutcome::Update { temp, text });
+    }
+
+    fn present_card(&self, temp: u32, owner: &str, card: &ScriptValue, cb: Option<FuncRef>) -> Result<(), String> {
+        let (json, text) = read_card(card).map_err(|e| format!("deferrals.presentCard: {e}"))?;
+        let mut map = self.connecting.borrow_mut();
+        let Some(c) = map.get_mut(&temp).filter(|c| !c.decided) else { return Ok(()) };
+        c.cards = c.cards.wrapping_add(1).max(1);
+        let old = std::mem::replace(&mut c.card_cb, cb.map(|cb| (owner.to_string(), cb)));
+        drop(map);
+        drop(old);
+        self.connect_out.borrow_mut().push(ConnectOutcome::Card { temp, json, text });
+        Ok(())
     }
 
     fn done_connect(&self, temp: u32, owner: &str, reason: Option<String>) {
@@ -386,6 +447,7 @@ impl Extension for ServerExt {
                 ConnectingAction::Update(text) => side.update_connect(temp, text),
                 ConnectingAction::Done(reason) => side.done_connect(temp, &owner, reason),
                 ConnectingAction::KickReason(reason) => side.set_connect_kick_reason(temp, reason),
+                ConnectingAction::PresentCard { card, cb } => return side.present_card(temp, &owner, &card, cb),
                 ConnectingAction::Handover(pairs) => return side.handover_connect(temp, pairs),
                 ConnectingAction::CallbackFailed => side.connect_callback_failed(temp, &owner),
             }
@@ -517,6 +579,14 @@ fn server_natives(side: &Rc<ServerSide>, res: &ResHandle, lua: &Lua, n: &Table) 
         let (side, _) = c()?;
         if let Some(t) = any_id(&temp) { side.update_connect(t, text); }
         Ok(())
+    })?)?;
+    let c = ctx.clone();
+    n.set("connect_card", lua.create_function(move |_, (temp, card, cb): (Value, Value, Option<mlua::Function>)| {
+        let (side, res) = c()?;
+        let Some(t) = any_id(&temp) else { return Ok(()) };
+        let card = ScriptValue::from_lua(&card).map_err(|e| lua_err(format!("deferrals.presentCard: {e}")))?;
+        let cb = cb.map(|f| res.reference(&f)).transpose().map_err(lua_err)?;
+        side.present_card(t, res.name(), &card, cb).map_err(lua_err)
     })?)?;
     let c = ctx.clone();
     n.set("connect_done", lua.create_function(move |_, (temp, reason): (Value, Option<String>)| {
@@ -958,6 +1028,29 @@ impl LuaRuntime {
     /// SixM v0.3: join `temp` ended before it was admitted (left, timed out, refused): its deferrals are forgotten.
     pub fn connect_ended(&mut self, temp: u32) {
         self.side.connecting.borrow_mut().remove(&temp);
+    }
+
+    /// SixM (protocol 39): the player joining as `temp` answered card number `card` with `raw`, a JSON object: the callback
+    /// of its `presentCard` gets it as a table and as it came. An answer to a card that isn't shown any more is dropped.
+    pub fn card_answered(&mut self, temp: u32, card: u32, raw: &str) {
+        fn depth(v: &serde_json::Value) -> usize {
+            match v {
+                serde_json::Value::Object(o) => 1 + o.values().map(depth).max().unwrap_or(0),
+                serde_json::Value::Array(a) => 1 + a.iter().map(depth).max().unwrap_or(0),
+                _ => 0,
+            }
+        }
+        let cb = self.side.connecting.borrow().get(&temp).filter(|c| !c.decided && c.cards == card).and_then(|c| c.card_cb.clone());
+        let Some((owner, f)) = cb else { return };
+        let data = serde_json::from_str(raw).ok().filter(|v: &serde_json::Value| v.is_object() && depth(v) <= MAX_DEPTH);
+        let Some(data) = data else {
+            self.engine.log(&owner, true, format!("a card's answer from {temp} was ignored: it isn't a JSON object"));
+            return;
+        };
+        if let Err(e) = self.engine.call_ref(&f, vec![ScriptValue::from_json(&data), ScriptValue::str(raw)]) {
+            self.engine.log(&owner, true, format!("presentCard's callback: {e}"));
+            self.side.connect_callback_failed(temp, &owner);
+        }
     }
 
     /// SixM v0.3: deferral updates and verdicts since the last call, in order, for the host to apply.

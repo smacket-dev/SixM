@@ -32,7 +32,7 @@ use std::result::Result;
 use std::sync::{mpsc, Arc};
 
 use sixm_lua_client::sixm_nui::route::{self, route, Request, Route, Snapshot, MAX_CALLBACK_BODY};
-use sixm_lua_client::sixm_nui::{Command, Event, FocusState, Response, ViewId};
+use sixm_lua_client::sixm_nui::{card, Command, Event, FocusState, Response, ViewId};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
 use windows::core::{Interface, BOOL, HSTRING, PCWSTR, PWSTR};
@@ -655,6 +655,9 @@ fn add_script(webview: &ICoreWebView2, script: &str) -> windows::core::Result<()
 
 /// The page's own origin, for file pages (navigation elsewhere is cancelled).
 fn file_origins(view: &ViewId, url: &str) -> Option<[String; 2]> {
+    if view.resource == card::VIEW {
+        return Some([card::URL.into(), card::URL.into()]);
+    }
     let o = route::origin(&view.resource)?;
     url.starts_with(&o).then(|| [o, format!("https://{}{}/", route::COMPAT_HOST_PREFIX, view.resource.to_ascii_lowercase())])
 }
@@ -889,6 +892,7 @@ fn on_request(st: &Shared, view: &ViewId, args: ICoreWebView2WebResourceRequeste
                 Err(_) => answer(&env, &args, 404, &cors(origin, "text/plain"), b"not in the cache"),
             }
         }
+        Route::Page { html } => answer(&env, &args, 200, &cors(origin, "text/html; charset=utf-8"), html.as_bytes()),
         Route::Preflight => answer(&env, &args, 204, &cors(origin, "text/plain"), b""),
         Route::Refuse { status, why } => {
             let s = st.borrow();

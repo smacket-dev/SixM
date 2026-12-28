@@ -300,9 +300,9 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
     // player didn't accept must not get to show pages in the game.
     let (alog, astop, adir) = (log.clone(), stop.clone(), dir.clone());
     let mut on_server = None;
-    let at = move |to: Option<(std::net::SocketAddr, [u8; 32])>| {
+    let at = move |to: Option<(std::net::SocketAddr, [u8; 32], String)>| {
         // SixM v0.4: the player left with the console's `disconnect`, `connect` or `quit`.
-        let Some((server, key)) = to else {
+        let Some((server, key, files)) = to else {
             on_server = None;
             crate::sixm::assets::stop();
             if let Ok(mut s) = crate::sixm::uploads::SERVER.lock() {
@@ -311,7 +311,7 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
             return;
         };
         // Back on the same server (the net thread takes no other key): the download thread still runs.
-        if on_server.replace((server, key)) == Some((server, key)) {
+        if on_server.replace((server, key, files.clone())) == Some((server, key, files.clone())) {
             crate::sixm::assets::check_again();
             return;
         }
@@ -323,12 +323,15 @@ unsafe extern "system" fn main_thread(_: *mut c_void) -> u32 {
         if let Ok(mut s) = crate::sixm::uploads::SERVER.lock() {
             *s = Some(server);
         }
+        if let Ok(mut f) = crate::sixm::uploads::FILES.lock() {
+            *f = sixm_assets::Url::parse(&files).ok();
+        }
         // SixM v0.4: resources' files and streamed assets.
         if std::env::var("SIXM_ASSETS").map_or(true, |v| v != "0") {
             let cache = adir.join("sixm-cache").join("assets");
             alog.line(&format!("assets on: kept in {} (up to {} MiB)", cache.display(), crate::sixm::assets::cache_limit() >> 20));
             let log = alog.clone();
-            crate::sixm::assets::start(server, key, cache, astop.clone(), move |l| log.line(&l));
+            crate::sixm::assets::start(server, key, &files, cache, astop.clone(), move |l| log.line(&l));
         } else {
             alog.line("assets off (SIXM_ASSETS=0)");
         }

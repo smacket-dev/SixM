@@ -293,6 +293,38 @@ fn csharp_defers_connections() {
 }
 
 #[test]
+fn csharp_shows_cards_and_gets_their_answers() {
+    let Some((_, fixture)) = built() else { return };
+    let dir = folder(fixture, &[("gate", "", &[("Fixture.net.dll", "@fixture")])]);
+    let mut m = manager(&dir, limits());
+    m.runtime_mut().tick(1000);
+    ensure(&mut m, "gate");
+    let (kim, eve) = (65536, 65537);
+    m.runtime_mut().player_connecting(kim, "Card Kim", vec![]);
+    m.runtime_mut().player_connecting(eve, "Card Eve", vec![]);
+    m.runtime_mut().tick(1050);
+    let cards = |m: &mut Manager<LuaRuntime>| -> Vec<(u32, serde_json::Value, String)> {
+        let card = |o| if let ConnectOutcome::Card { temp, json, text } = o { Some((temp, serde_json::from_str(&json).unwrap(), text)) } else { None };
+        m.runtime_mut().take_connect_outcomes().into_iter().filter_map(card).collect()
+    };
+    let first = cards(&mut m);
+    assert_eq!(first.iter().map(|c| c.0).collect::<Vec<_>>(), [kim, eve]);
+    assert_eq!(first[0].1, serde_json::json!({"type": "AdaptiveCard", "body": [{"type": "Input.Text", "id": "code", "label": "Code"}]}));
+    m.runtime_mut().card_answered(kim, 1, r#"{"code":"7"}"#);
+    assert_eq!(cards(&mut m), [(kim, serde_json::json!({"type": "AdaptiveCard", "title": "Again"}), "Again".into())]);
+    // The first card's answer again, once the second is shown, is nobody's.
+    m.runtime_mut().card_answered(kim, 1, r#"{"code":"42"}"#);
+    assert_eq!(m.runtime_mut().take_connect_outcomes(), []);
+    m.runtime_mut().card_answered(kim, 2, r#"{"code":"42"}"#);
+    assert_eq!(m.runtime_mut().take_connect_outcomes(), [ConnectOutcome::Done { temp: kim, verdict: Ok(()) }]);
+    m.runtime_mut().card_answered(eve, 1, r#"{"code":"boom"}"#);
+    let out = m.runtime_mut().take_connect_outcomes();
+    assert!(matches!(&out[..], [ConnectOutcome::Done { temp, verdict: Err(_) }] if *temp == eve), "{out:?}");
+    let l = log(&mut m);
+    assert!(l.contains(&r#"gate: card 42 {"code":"42"}"#.to_string()) && l.iter().any(|l| l.contains("card broke")), "{l:?}");
+}
+
+#[test]
 fn the_managed_heap_is_capped_at_the_memory_limit() {
     let Some((_, fixture)) = built() else { return };
     let dir = folder(fixture, &[("hog", "", &[("Fixture.net.dll", "@fixture")])]);

@@ -709,6 +709,14 @@ impl DnRes {
                         Some(ScriptValue::Table(t)) => ConnectingAction::Handover(t),
                         _ => return Err("handover takes a table".into()),
                     },
+                    5 => ConnectingAction::PresentCard {
+                        card: arg.ok_or("presentCard needs a card")?,
+                        cb: match next() {
+                            None | Some(ScriptValue::Nil) => None,
+                            Some(ScriptValue::Func(f)) => Some(f),
+                            Some(_) => return Err("presentCard's callback isn't a function".into()),
+                        },
+                    },
                     _ => return Err("unknown connection action".into()),
                 };
                 if kind == 2 {

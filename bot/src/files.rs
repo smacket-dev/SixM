@@ -30,14 +30,17 @@ impl Files {
     }
 
     /// Connected to the server with this key: fetches on a thread of its own, and scripts wait.
-    pub fn fetch(&self, key: [u8; 32], scripts: &mut ClientScripts) {
+    pub fn fetch(&self, key: [u8; 32], files: &str, scripts: &mut ClientScripts) {
         scripts.files_coming(true);
-        let (tx, dir, server) = (self.tx.clone(), self.dir.clone(), self.server);
+        let (tx, dir, server, files) = (self.tx.clone(), self.dir.clone(), self.server, files.to_string());
         std::thread::spawn(move || {
             let get = || {
                 let cache = Cache::open(&dir, CACHE).map_err(|e| e.to_string())?;
                 let slot = sixm_assets::cache::server_key(&server);
-                cache.sync(&HttpFetch::signed_by(server, key), &slot, &SyncOptions::default(), &mut |_| {}).map_err(|e| e.to_string())?;
+                let from = HttpFetch::signed_by(server, key).files_at(&files)?;
+                let synced = cache.sync(&from, &slot, &SyncOptions::default(), &mut |_| {}).map_err(|e| e.to_string());
+                from.mirrors.take_notes().into_iter().for_each(|l| println!("files: {l}"));
+                println!("files: {} bytes downloaded, {} of them from mirrors", synced?.downloaded_bytes, from.mirrors.bytes());
                 cache.active(&slot).ok_or_else(|| "no files".to_string())
             };
             let _ = tx.send(get());

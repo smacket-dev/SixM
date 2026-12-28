@@ -1,0 +1,610 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https: data:; worker-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Server form</title>
+<!--
+  SixM (protocol 39): the form a server shows before it lets a player in, deferrals.presentCard, an Adaptive Card
+  (crates/sixm-nui/src/card.rs, docs/sixm/joining.md). The card is written by the server, so it is not trusted: it
+  becomes elements made here, one by one, and its words only ever go in as text. It brings no HTML, no script and no
+  style of its own; pictures come from https: or data:. A link opens only after the player has seen where it goes.
+
+  Ported from VI:MP, client/joincard.html (https://github.com/VI-MP/VI-MP, commit
+  20f8e410826e1e9a85990f3d9f6d190247a7b68b, GPL-3.0-or-later); see LEGAL.md section 10. Changed for SixM: its look and
+  words, how it reaches the game, links to web pages only, and a list of what it cannot draw for the player's log.
+-->
+<style>
+:root { --back: #11131e; --panel: #191d2c; --raised: #25283a; --soft: #2e3248; --line: #35394d; --text: #ffffff;
+  --dim: #bdc1d1; --faint: #8f95ab; --accent: #ff8658; --go: #ff713b; --link: #ffad89; --ok: #6fe3c1; --warn: #ffc46b; --danger: #ff7d8a; }
+html { font-size: clamp(13px, 1.48vh, 34px); }
+* { box-sizing: border-box; }
+body { margin: 0; height: 100vh; overflow: hidden; color: var(--text); font: 1rem/1.45 "Segoe UI", system-ui, sans-serif; }
+[hidden] { display: none !important; }
+#screen { position: fixed; inset: 0; display: grid; place-items: center; background: var(--back); }
+#screen.over { background: rgb(17 19 30 / .72); }
+#panel { width: min(40rem, 94vw); max-height: 88vh; display: flex; flex-direction: column; background: var(--panel);
+  border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: 10px; overflow: hidden; box-shadow: 0 12px 40px rgb(0 0 0 / .5); }
+#from { display: flex; gap: .6rem; align-items: center; padding: .7rem 1.4rem; border-bottom: 1px solid var(--line); background: linear-gradient(110deg, #522337, var(--panel) 80%); color: var(--dim); font-size: .85rem; }
+#from svg { width: 1.5rem; height: 1.5rem; flex: none; }
+#card { padding: 1.3rem 1.4rem; overflow: auto; overflow-wrap: anywhere; }
+#foot { display: flex; align-items: center; gap: 1rem; padding: .7rem 1.4rem; border-top: 1px solid var(--line); font-size: .85rem; color: var(--dim); }
+#say { flex: 1; } #say.bad { color: var(--danger); }
+::-webkit-scrollbar { width: .5rem; height: .5rem; } ::-webkit-scrollbar-thumb { background: var(--line); }
+
+.stack { display: flex; flex-direction: column; }
+.stack > .stretch { flex: 1 1 auto; }
+.gap-none { margin-top: 0; } .gap-small { margin-top: .35rem; } .gap-default { margin-top: .75rem; } .gap-medium { margin-top: 1.1rem; }
+.gap-large { margin-top: 1.6rem; } .gap-extralarge { margin-top: 2.2rem; } .gap-padding { margin-top: 1.3rem; }
+.stack > .first { margin-top: 0; }
+.rule { border-top: 1px solid var(--line); padding-top: .75rem; }
+.first.rule { border-top: 0; padding-top: 0; }
+.text { white-space: pre-line; } .text, .facts { margin-bottom: 0; }
+.s-small { font-size: .85rem; } .s-medium { font-size: 1.15rem; } .s-large { font-size: 1.4rem; line-height: 1.3; } .s-extralarge { font-size: 1.8rem; line-height: 1.2; }
+.w-lighter { font-weight: 300; } .w-bolder { font-weight: 700; } .mono { font-family: Consolas, monospace; }
+.subtle { color: var(--dim); } .c-dark { color: var(--faint); } .c-accent { color: var(--link); } .c-good { color: var(--ok); } .c-warning { color: var(--warn); } .c-attention { color: var(--danger); }
+.a-center { text-align: center; } .a-right { text-align: right; }
+.clamp { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
+.link { color: var(--link); text-decoration: underline; cursor: pointer; background: none; border: 0; padding: 0; font: inherit; text-align: inherit; }
+.box { padding: .85rem 1rem; background: var(--raised); border-radius: 6px; }
+.box-accent { background: #482631; } .box-good { background: #1d3b3a; } .box-warning { background: #3d3222; } .box-attention { background: #4a1f29; }
+.back { background-size: cover; background-position: center; }
+.cols { display: flex; gap: 1rem; } .cols > * { margin-top: 0; min-width: 0; }
+.v-center { justify-content: center; } .v-bottom { justify-content: flex-end; }
+.press { cursor: pointer; } .press:hover { filter: brightness(1.15); }
+.pic { display: block; max-width: 100%; object-fit: contain; }
+.pic.person { border-radius: 50%; object-fit: cover; aspect-ratio: 1; }
+.pic.at-center { margin-inline: auto; } .pic.at-right { margin-left: auto; }
+.pics { display: flex; flex-wrap: wrap; gap: .6rem; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: .3rem 1.2rem; } .facts dt { font-weight: 600; } .facts dd { margin: 0; }
+table { border-collapse: collapse; width: 100%; table-layout: fixed; } td { padding: .45rem .6rem; vertical-align: top; } .grid td { border: 1px solid var(--line); } .head td { font-weight: 700; background: var(--raised); }
+
+.label { display: block; margin-bottom: .3rem; font-weight: 600; font-size: .92rem; } .label i { color: var(--accent); font-style: normal; }
+input:not([type=checkbox]):not([type=radio]), textarea, .pick { width: 100%; font: inherit; color: var(--text); background: var(--back); border: 1px solid var(--line); border-radius: 6px; padding: .55rem .7rem; text-align: left; color-scheme: dark; }
+textarea { min-height: 6rem; resize: none; }
+::placeholder { color: var(--faint); }
+::-webkit-calendar-picker-indicator { display: none; }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
+.bad input, .bad textarea, .bad .pick { border-color: var(--danger); }
+.why { color: var(--danger); font-size: .85rem; margin-top: .3rem; }
+.choice { display: flex; gap: .6rem; align-items: flex-start; padding: .25rem 0; cursor: pointer; }
+.choice input { width: 1.1rem; height: 1.1rem; margin: .18rem 0 0; accent-color: var(--accent); flex: none; }
+.pick { display: flex; justify-content: space-between; cursor: pointer; } .pick::after { content: "\25be"; color: var(--dim); }
+.opts { border: 1px solid var(--line); border-radius: 0 0 6px 6px; border-top: 0; max-height: 13rem; overflow: auto; background: var(--back); }
+.opts button { display: block; width: 100%; padding: .5rem .7rem; font: inherit; color: var(--text); background: none; border: 0; text-align: left; cursor: pointer; }
+.opts button:hover, .opts button[aria-selected=true] { background: var(--soft); }
+.with { display: flex; gap: .5rem; } .with > :first-child { flex: 1; }
+
+.acts { display: flex; flex-wrap: wrap; gap: .6rem; } .acts.vertical { flex-direction: column; } .acts.right { justify-content: flex-end; } .acts.center { justify-content: center; }
+.act { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 2.4rem; padding: .4rem 1.1rem; font: 600 1rem/1.2 "Segoe UI", system-ui, sans-serif; color: var(--text); background: var(--soft); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.act:hover { border-color: var(--accent); } .act img { height: 1.2rem; }
+.act.go { background: var(--go); border-color: var(--go); color: #1c1016; } .act.go:hover { background: #ff8658; }
+.act.destructive { border-color: var(--danger); color: var(--danger); }
+.act.open { border-color: var(--link); }
+.act:disabled { opacity: .5; cursor: default; } .act.quiet { background: none; min-height: 2rem; padding: .2rem .8rem; font-size: .85rem; }
+.sub { margin-top: .75rem; padding: 1rem; background: var(--raised); border-radius: 6px; }
+#ask { position: fixed; inset: 0; display: grid; place-items: center; background: rgb(17 19 30 / .8); }
+#ask > div { width: min(32rem, 90vw); padding: 1.3rem 1.4rem; background: var(--panel); border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: 10px; }
+#where { margin: .8rem 0 1.1rem; padding: .6rem .7rem; background: var(--back); border-radius: 6px; font-family: Consolas, monospace; font-size: .9rem; overflow-wrap: anywhere; max-height: 9rem; overflow: auto; user-select: text; }
+.long * { text-rendering: optimizeSpeed; }
+</style>
+</head>
+<body>
+<div id="screen" hidden>
+  <div id="panel" role="dialog" aria-label="A form from the server">
+    <div id="from"><svg viewBox="0 0 100 100" aria-hidden="true"><path fill="white" fill-rule="evenodd" d="M48 3H71L56 28 25 42ZM19 52 71 29 92 95H9L5 84ZM32 78H68L61 58 39 68Z"/></svg><span>A form from the server</span></div>
+    <div id="card"></div>
+    <div id="foot"><span id="say" role="status"></span><button class="act quiet" id="leave">Leave the server</button></div>
+  </div>
+</div>
+<div id="ask" hidden><div role="dialog" aria-label="Open a link">
+  <div>This link opens in your browser:</div><div id="where"></div>
+  <div class="acts right"><button class="act" id="stay">Cancel</button><button class="act go" id="open">Open</button></div>
+</div></div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const MAX_NODES = 3000, MAX_DEPTH = 30, MAX_ANSWER = 16000;
+// What the card has that this page does not draw, for the player's log.
+const odd = new Set();
+let shown = 0, nodes = 0, byId = new Map(), waiting = false, timer = 0, link = '';
+
+// ---- reading what the server wrote: every value is checked for its type before it is used ----
+const obj = v => v !== null && typeof v === 'object' && !Array.isArray(v) ? v : null;
+const list = v => Array.isArray(v) ? v : [];
+const str = v => typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : '';
+const word = v => str(v).toLowerCase().replace(/[^a-z]/g, '');  // for a class name
+const yes = v => v === true || v === 'true';
+// The names of the card's schema are not case sensitive to FiveM's renderer: Action.Submit, action.submit.
+const kind = v => str(v).toLowerCase();
+const px = v => { const m = /^(\d{1,4})(px)?$/.exec(str(v)); return m ? m[1] / 16 + 'rem' : ''; };
+const picture = v => { const u = str(v), good = /^(https:\/\/|data:image\/)/i.test(u); if (u && !good) odd.add('a picture that is not https or data'); return good ? u : ''; };
+const address = v => { const u = str(v).trim(); return /^https?:\/\/[^\/]/i.test(u) && !/[\s"<>\\^`|]/.test(u) && u.length <= 2048 ? u : ''; };
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function button(cls, text, press) {
+  const b = el('button', cls, text);
+  b.type = 'button';
+  b.addEventListener('click', press);
+  return b;
+}
+
+// The little Markdown an Adaptive Card's text may have: **bold**, _italic_ and [links](address).
+function marked(into, text) {
+  // Every part ends where another could begin and has a longest length, so no text takes long to read.
+  const re = /\*\*([^*\n]{1,2000})\*\*|\b_([^_\n]{1,2000})_\b|(?<![*\w])\*([^*\s][^*\n]{0,2000})\*(?![*\w])|\[([^\[\]\n]{1,500})\]\(([^)\[\s]{1,2048})\)/g;
+  let at = 0;
+  for (const m of text.matchAll(re)) {
+    into.append(text.slice(at, m.index));
+    at = m.index + m[0].length;
+    if (m[1]) into.append(el('b', '', m[1]));
+    else if (m[2] || m[3]) into.append(el('em', '', m[2] || m[3]));
+    else if (address(m[5])) into.append(button('link', m[4], () => askLink(m[5])));
+    else into.append(m[4]);
+  }
+  into.append(text.slice(at));
+  return into;
+}
+
+function look(e, t) {
+  const add = (p, v, set) => { const w = word(v); if (set.includes(w)) e.classList.add(p + w); };
+  add('s-', t.size, ['small', 'medium', 'large', 'extralarge']);
+  add('w-', t.weight, ['lighter', 'bolder']);
+  add('c-', t.color, ['dark', 'accent', 'good', 'warning', 'attention']);
+  if (yes(t.isSubtle)) e.classList.add('subtle');
+  if (word(t.fontType) === 'monospace') e.classList.add('mono');
+  return e;
+}
+const align = (e, v) => { const w = word(v); if (w === 'center' || w === 'right') e.classList.add('a-' + w); return e; };
+
+// ---- elements ----
+// `form`: the inputs a button here sends; a ShowCard's own come after those of the card around it.
+const makers = {
+  'textblock'(t) {
+    const e = align(look(el('p', 'text'), t), t.horizontalAlignment);
+    if (word(t.style) === 'heading') e.setAttribute('role', 'heading');
+    if (t.maxLines > 0) { e.classList.add('clamp'); e.style.webkitLineClamp = String(Math.min(99, t.maxLines | 0)); }
+    return marked(e, str(t.text));
+  },
+  'richtextblock'(t, form) {
+    const e = align(el('p', 'text'), t.horizontalAlignment);
+    for (const r of list(t.inlines).slice(0, 500)) {
+      if (typeof r === 'string') { e.append(r); continue; }
+      if (!obj(r)) continue;
+      const s = look(el('span', '', str(r.text)), r);
+      if (yes(r.italic)) s.style.fontStyle = 'italic';
+      const d = [yes(r.underline) && 'underline', yes(r.strikethrough) && 'line-through'].filter(Boolean).join(' ');
+      if (d) s.style.textDecoration = d;
+      if (yes(r.highlight)) s.style.background = 'var(--line)';
+      e.append(pressable(s, r.selectAction, form));
+    }
+    return e;
+  },
+  'image'(t, form) {
+    const u = picture(t.url);
+    if (!u) return null;
+    const e = el('img', 'pic');
+    e.alt = str(t.altText);
+    e.referrerPolicy = 'no-referrer';
+    const size = { small: '2.5rem', medium: '5rem', large: '10rem', stretch: '100%' }[word(t.size)];
+    if (size) e.style.width = size;
+    if (px(t.width)) e.style.width = px(t.width);
+    if (px(t.height)) e.style.height = px(t.height);
+    if (word(t.style) === 'person') e.classList.add('person');
+    const a = word(t.horizontalAlignment);
+    if (a === 'center' || a === 'right') e.classList.add('at-' + a);
+    e.addEventListener('error', () => { if (e.alt) e.replaceWith(el('p', 'text subtle', e.alt)); else e.hidden = true; });
+    e.src = u;
+    return pressable(e, t.selectAction, form);
+  },
+  'imageset'(t, form, depth) {
+    const e = el('div', 'pics');
+    for (const i of list(t.images)) {
+      const p = obj(i) && make({ ...i, type: 'Image', size: i.size || t.imageSize || 'medium' }, form, depth + 1);
+      if (p) e.append(p);
+    }
+    return e;
+  },
+  'container'(t, form, depth) { return holder(t, t.items, form, depth); },
+  'columnset'(t, form, depth) {
+    const e = el('div', 'cols');
+    for (const c of list(t.columns)) {
+      if (!obj(c)) continue;
+      const k = make({ ...c, type: 'Column' }, form, depth + 1);
+      if (!k) continue;
+      const w = str(c.width).toLowerCase();
+      if (/^\d+px$/.test(w)) k.style.flex = '0 0 ' + px(w);
+      else if (w === 'auto') k.style.flex = '0 1 auto';
+      else k.style.flex = (w > 0 ? Math.min(1000, +w) : 1) + ' 1 0';
+      e.append(k);
+    }
+    return pressable(e, t.selectAction, form);
+  },
+  'column'(t, form, depth) { return holder(t, t.items, form, depth); },
+  'factset'(t) {
+    const e = el('dl', 'facts');
+    for (const f of list(t.facts)) if (obj(f)) e.append(marked(el('dt'), str(f.title)), marked(el('dd'), str(f.value)));
+    return e;
+  },
+  'table'(t, form, depth) {
+    const e = el('table', t.showGridLines === false ? '' : 'grid'), cols = el('colgroup');
+    const widths = list(t.columns).map(c => obj(c) ? c.width : 1), all = widths.reduce((n, w) => n + (+w || 0), 0);
+    for (const w of widths) {
+      const c = el('col');
+      c.style.width = /px$/.test(str(w)) ? px(w) : +w && all ? 100 * w / all + '%' : '';
+      cols.append(c);
+    }
+    e.append(cols);
+    list(t.rows).forEach((r, i) => {
+      if (!obj(r)) return;
+      const tr = el('tr', i === 0 && t.firstRowAsHeader !== false ? 'head' : '');
+      for (const c of list(r.cells)) if (obj(c)) { const td = el('td'); td.append(holder(c, c.items, form, depth + 1)); tr.append(td); }
+      e.append(tr);
+    });
+    return e;
+  },
+  'actionset'(t, form, depth) { return actions(t.actions, form, depth, t.horizontalAlignment); },
+
+  'input.text'(t, form, depth) {
+    const long = yes(t.isMultiline), i = el(long ? 'textarea' : 'input');
+    if (!long) i.type = { password: 'password', email: 'email', tel: 'tel', url: 'url' }[word(t.style)] || 'text';
+    i.autocomplete = 'off';
+    i.spellcheck = false;
+    if (t.maxLength > 0) i.maxLength = Math.min(MAX_ANSWER, t.maxLength | 0);
+    i.placeholder = str(t.placeholder);
+    i.value = str(t.value).slice(0, MAX_ANSWER);
+    if (!long) i.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); inline ? inline.click() : form.enter(); } });
+    let inline = null, body = i;
+    if (obj(t.inlineAction)) {
+      const a = actions([t.inlineAction], form, depth + 1);
+      inline = a.querySelector('button');
+      body = el('div', 'with');
+      body.append(i, a);
+    }
+    return field(t, form, body, i, () => i.value, () => '', null, str(t.regex));
+  },
+  'input.number'(t, form) {
+    const i = el('input');
+    i.type = 'number';
+    i.step = 'any';
+    i.placeholder = str(t.placeholder);
+    i.value = str(t.value);
+    const min = parseFloat(t.min), max = parseFloat(t.max);
+    i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); form.enter(); } });
+    return field(t, form, i, i, () => i.value, () => i.validity.badInput ? 'This is not a number.'
+      : i.value !== '' && i.valueAsNumber < min ? 'At least ' + min + '.' : i.value !== '' && i.valueAsNumber > max ? 'At most ' + max + '.' : '');
+  },
+  'input.date'(t, form) { return moment('date', t, form, v => new Date(v + 'T00:00').toLocaleDateString()); },
+  'input.time'(t, form) { return moment('time', t, form, v => v); },
+  'input.toggle'(t, form) {
+    const on = t.valueOn === undefined ? 'true' : str(t.valueOn), off = t.valueOff === undefined ? 'false' : str(t.valueOff);
+    const row = el('label', 'choice'), i = el('input');
+    i.type = 'checkbox';
+    i.checked = str(t.value) === on;
+    row.append(i, marked(el('span'), str(t.title)));
+    // Required: it has to be ticked (accepting the rules).
+    return field(t, form, row, i, () => i.checked ? on : off, () => '', () => !i.checked);
+  },
+  'input.choiceset'(t, form) {
+    const many = yes(t.isMultiSelect), had = str(t.value).split(',').map(s => s.trim());
+    const choices = list(t.choices).filter(obj).slice(0, 1000).map(c => ({ title: str(c.title), value: str(c.value) }));
+    const chosen = new Set(choices.filter(c => many ? had.includes(c.value) : c.value === str(t.value)).map(c => c.value));
+    const value = () => chosen.size ? choices.map(c => c.value).filter(v => chosen.has(v)).join(',') : undefined;
+    const box = el('div');
+    let first;
+    if (many || word(t.style) === 'expanded') {
+      const group = 'g' + nodes;
+      for (const c of choices) {
+        const row = el('label', 'choice'), i = el('input');
+        i.type = many ? 'checkbox' : 'radio';
+        i.name = group;
+        i.checked = chosen.has(c.value);
+        i.addEventListener('change', () => { if (!many) chosen.clear(); if (i.checked) chosen.add(c.value); else chosen.delete(c.value); });
+        row.append(i, marked(el('span'), c.title));
+        box.append(row);
+        first = first || i;
+      }
+    } else {
+      // Not a <select>: its list is a window of its own, which is not in the picture the game draws.
+      const now = choices.find(c => chosen.has(c.value)), opts = el('div', 'opts');
+      const b = first = button('pick', now ? now.title : str(t.placeholder) || 'Choose', () => { opts.hidden = !opts.hidden; });
+      opts.hidden = true;
+      opts.setAttribute('role', 'listbox');
+      for (const c of choices) {
+        const o = button('', c.title, () => {
+          chosen.clear();
+          chosen.add(c.value);
+          b.textContent = c.title;
+          for (const x of opts.children) x.setAttribute('aria-selected', String(x === o));
+          opts.hidden = true;
+          b.focus();
+        });
+        o.setAttribute('role', 'option');
+        o.setAttribute('aria-selected', String(c === now));
+        opts.append(o);
+      }
+      box.append(b, opts);
+    }
+    return field(t, form, box, first || box, value, () => '');
+  },
+};
+
+function moment(type, t, form, tell) {
+  const i = el('input');
+  i.type = type;
+  i.value = str(t.value);
+  const min = str(t.min), max = str(t.max);
+  return field(t, form, i, i, () => i.value, () => i.validity.badInput ? 'This is not complete.'
+    : i.value && min && i.value < min ? 'Not before ' + tell(min) + '.' : i.value && max && i.value > max ? 'Not after ' + tell(max) + '.' : '');
+}
+
+function holder(t, items, form, depth) {
+  const e = stack(items, form, depth), s = word(t.style);
+  if (['emphasis', 'accent', 'good', 'warning', 'attention'].includes(s)) e.classList.add('box', 'box-' + s);
+  const v = word(t.verticalContentAlignment);
+  if (v === 'center' || v === 'bottom') e.classList.add('v-' + v);
+  if (px(t.minHeight)) e.style.minHeight = px(t.minHeight);
+  background(e, t.backgroundImage);
+  return pressable(e, t.selectAction, form);
+}
+function background(e, v) {
+  const u = picture(obj(v) ? v.url : v);
+  if (!u || /[\s"\\]/.test(u)) return;
+  e.classList.add('back');
+  e.style.backgroundImage = 'url("' + u + '")';
+}
+
+function stack(items, form, depth) {
+  const e = el('div', 'stack');
+  for (const i of list(items)) { const k = make(i, form, depth + 1); if (k) e.append(k); }
+  firsts(e);
+  return e;
+}
+// The first one showing has no gap above it.
+function firsts(e) {
+  let seen = false;
+  for (const k of e.children) { k.classList.toggle('first', !seen && !k.hidden); seen = seen || !k.hidden; }
+}
+
+// One element of the card, or its fallback when it is of a kind we do not draw; null: left out.
+function make(t, form, depth) {
+  t = obj(t);
+  if (!t || depth > MAX_DEPTH || ++nodes > MAX_NODES) return null;
+  const maker = Object.hasOwn(makers, kind(t.type)) && makers[kind(t.type)];
+  if (!maker) {
+    odd.add(str(t.type) || 'an element without a type');
+    return make(t.fallback, form, depth + 1);
+  }
+  const e = maker(t, form, depth);
+  if (!e) return null;
+  const gap = word(t.spacing);
+  e.classList.add('gap-' + (['none', 'small', 'medium', 'large', 'extralarge', 'padding'].includes(gap) ? gap : 'default'));
+  if (yes(t.separator)) e.classList.add('rule');
+  if (word(t.height) === 'stretch') e.classList.add('stretch');
+  if (t.isVisible === false) e.hidden = true;
+  if (t.id !== undefined) byId.set(str(t.id), e);
+  return e;
+}
+
+// An input: its label, its control, and why it cannot be sent as it is.
+function field(t, form, body, control, value, wrong, empty, regex) {
+  const e = el('div'), why = el('div', 'why');
+  why.hidden = true;
+  if (t.label) {
+    const l = marked(el('label', 'label'), str(t.label));
+    control.id = 'f' + nodes;
+    l.htmlFor = control.id;
+    if (yes(t.isRequired)) l.append(' ', el('i', '', '*'));
+    e.append(l);
+  } else control.setAttribute('aria-label', str(t.placeholder || t.title || t.id));
+  e.append(body, why);
+  const clear = () => { why.hidden = true; e.classList.remove('bad'); };
+  e.addEventListener('input', clear);
+  e.addEventListener('click', clear);
+  form.inputs.push({
+    id: str(t.id), value, control, regex,
+    check() {
+      const none = empty ? empty() : !value(), w = yes(t.isRequired) && none ? 'This is needed.' : wrong();
+      return this.tell(w);
+    },
+    tell(w) {
+      why.textContent = w ? str(t.errorMessage) || w : '';
+      why.hidden = !w;
+      e.classList.toggle('bad', !!w);
+      return !w;
+    },
+  });
+  return e;
+}
+
+// ---- actions ----
+function newForm(outer) {
+  const f = { inputs: [], submits: [], outer };
+  f.enter = () => { if (f.submits.length === 1) f.submits[0].click(); };  // Enter: only when it is clear which button
+  return f;
+}
+
+function actions(all, form, depth, at) {
+  const e = el('div', 'stack'), row = el('div', 'acts'), a = word(at);
+  if (a === 'center' || a === 'right') row.classList.add(a);
+  e.append(row);
+  for (let t of list(all)) {
+    for (let i = 0; obj(t) && !Object.hasOwn(runs, kind(t.type)) && i < 5; ++i) { odd.add(str(t.type) || 'an action without a type'); t = t.fallback; }
+    if (!obj(t) || !Object.hasOwn(runs, kind(t.type)) || depth > MAX_DEPTH || ++nodes > MAX_NODES) continue;
+    const act = t, b = button('act', str(t.title) || 'OK', () => run(act, form, b));
+    const s = word(t.style), k = kind(t.type), sends = k === 'action.submit' || k === 'action.execute';
+    if (sends) { b.dataset.sends = '1'; form.submits.push(b); }
+    if (s === 'destructive') b.classList.add(s);
+    else if (s === 'positive' || (sends && form.submits.length === 1)) b.classList.add('go');
+    if (t.tooltip) b.title = str(t.tooltip);
+    if (t.isEnabled === false) { b.disabled = true; b.dataset.off = '1'; }
+    if (picture(t.iconUrl)) { const i = el('img'); i.alt = ''; i.referrerPolicy = 'no-referrer'; i.src = t.iconUrl; b.prepend(i); }
+    row.append(b);
+    if (k === 'action.showcard') {
+      const inner = obj(t.card) || {}, f = newForm(form), sub = el('div', 'sub');
+      sub.append(whole(inner, f, depth + 1));
+      sub.hidden = true;
+      b.showing = sub;
+      e.append(sub);
+    }
+    if (t.id !== undefined) byId.set(str(t.id), b);
+  }
+  return e;
+}
+
+const runs = {
+  'action.submit': submit,
+  'action.execute': submit,
+  'action.openurl'(t) { askLink(str(t.url)); },
+  'action.showcard'(t, form, b) {
+    if (!b || !b.showing) return;
+    const open = b.showing.hidden;
+    for (const o of b.parentElement.children) if (o.showing) { o.showing.hidden = true; o.classList.remove('open'); }
+    b.showing.hidden = !open;
+    b.classList.toggle('open', open);
+  },
+  'action.togglevisibility'(t) {
+    for (const x of list(t.targetElements)) {
+      const e = byId.get(str(obj(x) ? x.elementId : x));
+      if (!e) continue;
+      e.hidden = obj(x) && x.isVisible !== undefined ? !yes(x.isVisible) : !e.hidden;
+      if (e.parentElement.classList.contains('stack')) firsts(e.parentElement);
+    }
+  },
+};
+function run(t, form, b) {
+  const f = obj(t) && Object.hasOwn(runs, kind(t.type)) && runs[kind(t.type)];
+  if (f) f(t, form, b);
+}
+function pressable(e, action, form) {
+  if (!obj(action) || !Object.hasOwn(runs, kind(action.type)) || kind(action.type) === 'action.showcard') return e;
+  e.classList.add('press');
+  e.tabIndex = 0;
+  e.setAttribute('role', 'button');
+  if (action.title) e.title = str(action.title);
+  e.addEventListener('click', ev => { if (ev.target === e || !ev.target.closest('button, input, textarea, label')) { ev.stopPropagation(); run(action, form); } });
+  e.addEventListener('keydown', ev => { if (ev.target === e && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); run(action, form); } });
+  return e;
+}
+
+function whole(card, form, depth) {
+  const e = stack(card.body, form, depth);
+  if (list(card.actions).length) { const a = actions(card.actions, form, depth); a.classList.add('gap-medium'); e.append(a); firsts(e); }
+  background(e, card.backgroundImage);
+  return pressable(e, card.selectAction, form);
+}
+
+// Which of the values don't fit their pattern. The patterns are the server's, and one can take for ever: they run beside the
+// page and for half a second at most. What isn't checked by then goes to the server as it is.
+function misfits(asked) {
+  return new Promise(done => {
+    if (!asked.length) return done([]);
+    let url, w, t;
+    const end = r => { clearTimeout(t); if (w) w.terminate(); URL.revokeObjectURL(url); done(r); };
+    try {
+      url = URL.createObjectURL(new Blob(["onmessage = e => postMessage(e.data.map(([p, v]) => { try { return !new RegExp(p).test(v); } catch (x) { return false; } }));"]));
+      w = new Worker(url);
+      w.onmessage = e => end(e.data);
+      w.onerror = () => end([]);
+      t = setTimeout(() => end([]), 500);
+      w.postMessage(asked);
+    } catch (e) { end([]); }
+  });
+}
+
+// What FiveM's callback gets: the button's data, over it each input by its id (always text), and submitId.
+async function submit(t, form) {
+  if (waiting || !shown) return;
+  const data = Object.assign(Object.create(null), obj(t.data) || {});
+  if (word(t.associatedInputs) !== 'none') {
+    const inputs = [];
+    for (let f = form; f; f = f.outer) inputs.unshift(...f.inputs);
+    // An input the card hides is not the player's to correct.
+    const seen = inputs.filter(i => i.control.offsetParent !== null), mark = wrong => { wrong[0].control.focus(); say('Check the fields marked above.', true); };
+    let wrong = seen.filter(i => !i.check());
+    if (wrong.length) return mark(wrong);
+    const patterns = seen.filter(i => i.regex && i.value());
+    if (patterns.length) {
+      const card = shown;
+      wait(true);
+      const no = await misfits(patterns.map(i => [i.regex, i.value()]));
+      if (shown !== card || !waiting) return;
+      wait(false);
+      wrong = patterns.filter((i, n) => no[n]);
+      wrong.forEach(i => i.tell('This is not in the right format.'));
+      if (wrong.length) return mark(wrong);
+    }
+    for (const i of inputs) { const v = i.value(); if (i.id && v !== undefined) data[i.id] = String(v); }
+  }
+  if (t.id !== undefined) data.submitId = str(t.id);
+  const json = JSON.stringify(data);
+  if (new TextEncoder().encode(json).length > MAX_ANSWER) return say('That is too long to send.', true);
+  wait(true);
+  say('Sending...');
+  call('submit', shown + ' ' + json);
+}
+
+function wait(on) {
+  waiting = on;
+  clearTimeout(timer);
+  for (const b of document.querySelectorAll('#card [data-sends]')) b.disabled = on || b.dataset.off === '1';
+}
+function say(text, bad) { $('say').textContent = text; $('say').classList.toggle('bad', !!bad); }
+function call(name, body) { return fetch('/' + name, { method: 'POST', body }).catch(() => {}); }
+
+function askLink(url) {
+  link = address(url);
+  if (!link) return say('This link cannot be opened.', true);
+  $('where').textContent = link;
+  $('screen').inert = true;
+  $('ask').hidden = false;
+  $('stay').focus();
+}
+function closeAsk() { $('screen').inert = false; $('ask').hidden = true; }
+$('stay').addEventListener('click', closeAsk);
+$('open').addEventListener('click', () => { closeAsk(); call('open', link); });
+$('leave').addEventListener('click', () => call('leave', ''));
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAsk(); });
+
+function show(m) {
+  const card = obj(m.card);
+  odd.clear();
+  shown = m.id;
+  nodes = 0;
+  byId = new Map();
+  closeAsk();
+  const form = newForm(null), body = whole(card || {}, form, 0);
+  // Some fonts take seconds to fit a long text's letters together.
+  $('card').classList.toggle('long', body.textContent.length > 5000);
+  $('card').replaceChildren(body);
+  if (!body.childElementCount) body.append(el('p', 'text', card && str(card.fallbackText) || 'The server sent a form that SixM cannot show.'));
+  $('card').scrollTop = 0;
+  $('screen').classList.toggle('over', !!m.over);
+  $('screen').hidden = false;
+  wait(false);
+  say(document.querySelector('#card input, #card textarea') ? 'What you write here goes to this server. Never enter a password you use elsewhere.' : '');
+  const first = form.inputs.find(i => i.control.offsetParent !== null);
+  (first ? first.control : document.querySelector('#card .act') || $('leave')).focus();
+  if (nodes > MAX_NODES) odd.add('more than ' + MAX_NODES + ' parts');
+  if (odd.size) call('unknown', JSON.stringify([...odd].slice(0, 20).map(s => s.slice(0, 60))));
+}
+
+window.addEventListener('message', e => {
+  const m = obj(e.data);
+  if (!m) return;
+  if (m.type === 'card') show(m);
+  else if (m.type === 'hide') { shown = 0; closeAsk(); $('screen').hidden = true; $('card').replaceChildren(); }
+  else if (m.type === 'sent' && waiting) {
+    say('Sent. Waiting for the server...');
+    // A server that leaves the same form up (a wrong password, say) lets the player try again.
+    timer = setTimeout(() => wait(false), 1500);
+  }
+});
+</script>
+</body>
+</html>

@@ -181,6 +181,19 @@ impl ScriptValue {
         }
     }
 
+    /// A JSON value as scripts see it: arrays count from 1, as `json.decode` makes them. Depth is up to the parser.
+    pub fn from_json(v: &serde_json::Value) -> Self {
+        use serde_json::Value as Json;
+        match v {
+            Json::Null => ScriptValue::Nil,
+            Json::Bool(b) => ScriptValue::Bool(*b),
+            Json::Number(n) => n.as_i64().map(ScriptValue::Int).unwrap_or_else(|| ScriptValue::Num(n.as_f64().unwrap_or_default())),
+            Json::String(s) => ScriptValue::str(s),
+            Json::Array(a) => ScriptValue::Table(a.iter().zip(1..).map(|(v, i)| (ScriptValue::Int(i), Self::from_json(v))).collect()),
+            Json::Object(o) => ScriptValue::Table(o.iter().map(|(k, v)| (ScriptValue::str(k), Self::from_json(v))).collect()),
+        }
+    }
+
     pub fn from_state(v: &StateValue) -> Self {
         match v {
             StateValue::Bool(b) => ScriptValue::Bool(*b),

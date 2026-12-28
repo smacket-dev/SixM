@@ -436,3 +436,69 @@ fn a_resource_that_starts_while_playing_brings_no_loading_screen() {
     n.set_snapshot(snap(vec![entry("welcome", "index.html", true, true)]));
     assert!(n.views().is_empty());
 }
+
+fn card_view() -> ViewId {
+    ViewId::page(card::VIEW)
+}
+
+fn posts(c: &[Command]) -> Vec<&str> {
+    c.iter().filter_map(|c| if let Command::Post { json, .. } = c { Some(json.as_str()) } else { None }).collect()
+}
+
+#[test]
+fn a_join_card_has_the_keyboard_until_the_join_is_over() {
+    let mut n = Nui::new();
+    n.tick(1_000);
+    n.show_card(1, r#"{"body":[]}"#, false);
+    let c = cmds(&mut n);
+    assert!(matches!(&c[..], [Command::Open { url, .. }] if url == card::URL), "{c:?}");
+    n.on_event(Event::Loaded(card_view()));
+    let c = cmds(&mut n);
+    assert!(posts(&c)[0].contains(r#""id":1"#));
+    assert!(matches!(c.last(), Some(Command::Focus(f)) if f.keyboard && f.cursor && f.blocks_game_input()), "{c:?}");
+    // The page's requests: only an answer to the card that shows goes on.
+    let ask = |n: &mut Nui, name: &str, body: &str| {
+        n.on_event(Event::Callback { request: 5, view: card_view(), name: name.into(), body: body.into() });
+        let status = cmds(n).iter().find_map(|c| if let Command::Respond { response, .. } = c { Some(response.status) } else { None });
+        (status.unwrap(), n.take_card_asks())
+    };
+    assert_eq!(ask(&mut n, "submit", r#"1 {"a":"b"}"#), (200, vec![card::Ask::Submit { card: 1, json: r#"{"a":"b"}"#.into() }]));
+    assert_eq!(ask(&mut n, "submit", r#"2 {"a":"b"}"#), (409, vec![]));
+    assert_eq!(ask(&mut n, "unknown", r#"["Media"]"#), (200, vec![]));
+    ask(&mut n, "unknown", r#"["More"]"#);
+    assert_eq!(n.take_log(), ["the server's card has parts SixM doesn't draw: Media"], "once a card");
+    // A server that sends cards all the time gets the newest drawn, a few times a second.
+    for i in 2..100 {
+        n.show_card(i, "{}", false);
+    }
+    assert!(posts(&cmds(&mut n)).is_empty());
+    n.tick(1_300);
+    assert!(posts(&cmds(&mut n))[0].contains(r#""id":99"#));
+    // Taken away: the game has the keyboard again, and the page stays for the next card.
+    n.hide_card();
+    let c = cmds(&mut n);
+    assert_eq!(posts(&c), [r#"{"type":"hide"}"#]);
+    assert!(matches!(c.last(), Some(Command::Focus(f)) if f.view.is_none()));
+    assert_eq!(ask(&mut n, "submit", "99 {}"), (409, vec![]));
+    n.show_card(100, "{}", false);
+    n.end_card();
+    assert!(cmds(&mut n).iter().any(|c| matches!(c, Command::Close { view } if *view == card_view())));
+    assert!(n.views().is_empty() && n.focus().view.is_none());
+}
+
+#[test]
+fn a_card_that_cannot_be_shown_is_said() {
+    let mut n = Nui::new();
+    n.show_card(1, "[]", false);
+    assert!(matches!(&n.take_card_asks()[..], [card::Ask::CantShow(_)]));
+    n.show_card(2, "{}", false);
+    n.on_event(Event::Failed { view: card_view(), why: "crashed".into() });
+    assert_eq!(n.take_card_asks(), [card::Ask::CantShow("crashed".into())]);
+    assert!(n.focus().view.is_none());
+    cmds(&mut n);
+    n.show_card(3, "{}", false);
+    assert_eq!(opened(&cmds(&mut n)).len(), 1, "the next one gets a new page");
+    n.on_event(Event::Gone("no browser".into()));
+    n.show_card(4, "{}", false);
+    assert_eq!(n.take_card_asks(), [card::Ask::CantShow("no browser".into()), card::Ask::CantShow("no browser".into())]);
+}

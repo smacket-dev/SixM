@@ -9,6 +9,7 @@
 //!   (`Range: bytes=N-` or `N-M`, 206). A blob not in the current manifest is 404, and so is one whose file
 //!   changed on disk since it was listed (the server logs that the resource needs a restart).
 //!
+//! - `GET /sixm/assets/v1/mirrors`: which download mirrors have which resources ([`crate::mirrors`]), signed likewise.
 //! - SixM v0.5: `GET /sixm/assets/v1/ui`: the [`UiIndex`](crate::UiIndex) of the running resources' pages.
 //! - `GET /info.json`, `/players.json` and `/dynamic.json`: the server's public pages ([`crate::pages`]).
 //! - SixM v0.6: `POST /sixm/upload/v1/<token>`: a player's upload for a one-time ticket ([`crate::upload`]).
@@ -17,6 +18,8 @@
 //! `Retry-After`), a 10 second timeout on every read and write, heads up to 8 KiB, and optional pacing of
 //! each connection to `bytes_per_second`. Every connection runs on its own short-lived thread, so the game
 //! loop never waits for it.
+//!
+//! Behind a reverse proxy ([`Access`]) the limits for one address go by the address the proxy names.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -27,6 +30,8 @@ use std::time::{Duration, Instant};
 
 use crate::build::Published;
 use crate::pages::Answer;
+use crate::mirrors::{MirrorList, Rule, MIRRORS_PATH};
+use crate::proxies::{Caller, IpRanges};
 use crate::http::{parse_range, read_head, Head, KEY_HEADER, SIGNATURE_HEADER};
 use crate::{from_hex, hex, BLOB_PREFIX, MANIFEST_PATH};
 
@@ -58,39 +63,80 @@ pub struct ServeStats {
     pub bad_requests: AtomicU64,
 }
 
+/// Who may reach the port how.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Access {
+    /// Proxies whose word counts on who is asking (`sv_proxyIPRanges`).
+    pub proxies: IpRanges,
+    /// Players' files only through them (`sv_httpFileServerProxyOnly`).
+    pub files_through_proxy_only: bool,
+}
+
+/// What every connection sees.
+struct Shared {
+    current: RwLock<Arc<Published>>,
+    stats: Arc<ServeStats>,
+    uploads: Arc<crate::upload::Uploads>,
+    signer: OnceLock<crate::Signer>,
+    pages: Arc<crate::pages::Pages>,
+    /// The mirrors, and the list of them for the current set.
+    mirrors: RwLock<(Vec<Rule>, Arc<str>)>,
+    access: RwLock<Arc<Access>>,
+    /// Why a trusted proxy's request was refused last.
+    proxy_trouble: Mutex<Option<String>>,
+    slots: Slots,
+    stop: AtomicBool,
+    cfg: ServeConfig,
+}
+
 /// A running asset server.
 pub struct AssetServer {
-    current: Arc<RwLock<Arc<Published>>>,
+    shared: Arc<Shared>,
     pub stats: Arc<ServeStats>,
     pub addr: SocketAddr,
     /// SixM v0.6: tickets and bodies of players' uploads.
     pub uploads: Arc<crate::upload::Uploads>,
-    signer: Arc<OnceLock<crate::Signer>>,
     /// SixM: `/info.json` and the others.
     pub pages: Arc<crate::pages::Pages>,
-    stop: Arc<AtomicBool>,
 }
 
 impl AssetServer {
     /// SixM v0.5: signs manifests from now on for clients that ask. Only the first call counts.
     pub fn sign_with(&self, signer: crate::Signer) {
-        let _ = self.signer.set(signer);
+        let _ = self.shared.signer.set(signer);
     }
 
     /// Serves `p` from now on. Downloads already running finish with the set they started with.
     pub fn publish(&self, p: Published) {
-        *self.current.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(p);
+        *self.shared.current.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(p);
+        let rules = self.shared.mirrors.read().unwrap_or_else(|e| e.into_inner()).0.clone();
+        self.set_mirrors(rules);
+    }
+
+    /// Tells players about these mirrors from now on.
+    pub fn set_mirrors(&self, rules: Vec<Rule>) {
+        let list = MirrorList::of(&rules, &self.current().manifest).render();
+        *self.shared.mirrors.write().unwrap_or_else(|e| e.into_inner()) = (rules, list.into());
+    }
+
+    pub fn set_access(&self, access: Access) {
+        *self.shared.access.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(access);
+    }
+
+    /// Why a trusted proxy's request was refused, once: its settings don't fit.
+    pub fn take_proxy_trouble(&self) -> Option<String> {
+        self.shared.proxy_trouble.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     /// The set served now.
     pub fn current(&self) -> Arc<Published> {
-        self.current.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.shared.current.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
 impl Drop for AssetServer {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.shared.stop.store(true, Ordering::Relaxed);
         // Wake the accept loop so it sees the flag.
         let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(200));
     }
@@ -108,28 +154,65 @@ fn serve_inner(
 ) -> io::Result<AssetServer> {
     let listener = TcpListener::bind(bind)?;
     let addr = listener.local_addr()?;
-    let current = Arc::new(RwLock::new(Arc::new(Published::new(Default::default(), HashMap::new()))));
-    let stats = Arc::new(ServeStats::default());
-    let stop = Arc::new(AtomicBool::new(false));
-    let uploads = Arc::new(crate::upload::Uploads::default());
-    let signer = Arc::new(OnceLock::new());
-    let pages = Arc::new(crate::pages::Pages::default());
-    let (c, s, st, up, sg, pg) = (current.clone(), stats.clone(), stop.clone(), uploads.clone(), signer.clone(), pages.clone());
-    std::thread::Builder::new().name("sixm-assets".into()).spawn(move || accept_loop(listener, c, s, st, up, sg, pg, cfg, #[cfg(test)] admitted_signal))?;
-    Ok(AssetServer { current, stats, addr, uploads, signer, pages, stop })
+    let shared = Arc::new(Shared {
+        current: RwLock::new(Arc::new(Published::new(Default::default(), HashMap::new()))),
+        stats: Default::default(),
+        uploads: Default::default(),
+        signer: OnceLock::new(),
+        pages: Default::default(),
+        mirrors: RwLock::new((Vec::new(), MirrorList::default().render().into())),
+        access: Default::default(),
+        proxy_trouble: Mutex::new(None),
+        slots: Slots::default(),
+        stop: AtomicBool::new(false),
+        cfg,
+    });
+    let sh = shared.clone();
+    std::thread::Builder::new().name("sixm-assets".into()).spawn(move || accept_loop(listener, sh, #[cfg(test)] admitted_signal))?;
+    Ok(AssetServer { stats: shared.stats.clone(), uploads: shared.uploads.clone(), pages: shared.pages.clone(), shared, addr })
 }
 
+#[derive(Default)]
 struct Slots {
     total: AtomicUsize,
     by_ip: Mutex<HashMap<IpAddr, usize>>,
 }
 
-struct Slot<'a>(&'a Slots, IpAddr);
+/// One of all connections.
+struct Slot(Arc<Shared>);
 
-impl Drop for Slot<'_> {
+impl Slot {
+    fn take(sh: &Arc<Shared>) -> Option<Self> {
+        let n = sh.slots.total.fetch_add(1, Ordering::Relaxed);
+        let slot = Self(sh.clone());
+        (n < sh.cfg.max_connections).then_some(slot)
+    }
+}
+
+impl Drop for Slot {
     fn drop(&mut self) {
-        self.0.total.fetch_sub(1, Ordering::Relaxed);
-        let mut m = self.0.by_ip.lock().unwrap_or_else(|e| e.into_inner());
+        self.0.slots.total.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// One of an address's connections.
+struct AddressSlot(Arc<Shared>, IpAddr);
+
+impl AddressSlot {
+    fn take(sh: &Arc<Shared>, ip: IpAddr) -> Option<Self> {
+        let mut m = sh.slots.by_ip.lock().unwrap_or_else(|e| e.into_inner());
+        let n = m.get(&ip).copied().unwrap_or(0);
+        if n >= sh.cfg.per_address {
+            return None;
+        }
+        m.insert(ip, n + 1);
+        Some(Self(sh.clone(), ip))
+    }
+}
+
+impl Drop for AddressSlot {
+    fn drop(&mut self) {
+        let mut m = self.0.slots.by_ip.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(n) = m.get_mut(&self.1) {
             *n -= 1;
             if *n == 0 {
@@ -139,67 +222,51 @@ impl Drop for Slot<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn accept_loop(
-    listener: TcpListener,
-    current: Arc<RwLock<Arc<Published>>>,
-    stats: Arc<ServeStats>,
-    stop: Arc<AtomicBool>,
-    uploads: Arc<crate::upload::Uploads>,
-    signer: Arc<OnceLock<crate::Signer>>,
-    pages: Arc<crate::pages::Pages>,
-    cfg: ServeConfig,
-    #[cfg(test)] admitted_signal: Option<std::sync::mpsc::Sender<SocketAddr>>,
-) {
-    let slots = Arc::new(Slots { total: AtomicUsize::new(0), by_ip: Mutex::new(HashMap::new()) });
+const BUSY: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+
+/// Answers that there is no room now, without reading the request; the client retries after the pause.
+fn busy(s: &mut TcpStream, stats: &ServeStats) {
+    stats.busy.fetch_add(1, Ordering::Relaxed);
+    let _ = s.write_all(BUSY);
+    // Take what request bytes already arrived, without waiting, so closing doesn't reset the
+    // connection before the client reads the answer.
+    let _ = s.shutdown(std::net::Shutdown::Write);
+    if s.set_nonblocking(true).is_ok() {
+        let mut sink = [0u8; 4096];
+        for _ in 0..4 {
+            if !matches!(s.read(&mut sink), Ok(n) if n > 0) {
+                break;
+            }
+        }
+    }
+}
+
+fn accept_loop(listener: TcpListener, sh: Arc<Shared>, #[cfg(test)] admitted_signal: Option<std::sync::mpsc::Sender<SocketAddr>>) {
     for conn in listener.incoming() {
-        if stop.load(Ordering::Relaxed) {
+        if sh.stop.load(Ordering::Relaxed) {
             return;
         }
         let Ok(mut s) = conn else { continue };
         let Ok(peer) = s.peer_addr() else { continue };
-        if pages.blocked(peer.ip(), Instant::now()) {
+        let ip = peer.ip().to_canonical();
+        let access = sh.access.read().unwrap_or_else(|e| e.into_inner()).clone();
+        // A trusted proxy brings many callers: who this one is comes with the request.
+        let proxy = access.proxies.contains(ip);
+        if !proxy && sh.pages.blocked(ip, Instant::now()) {
             continue; // closes it
         }
-        let _ = s.set_read_timeout(Some(cfg.timeout));
-        let _ = s.set_write_timeout(Some(cfg.timeout));
-        let ip = peer.ip();
-        let admitted = {
-            let mut m = slots.by_ip.lock().unwrap_or_else(|e| e.into_inner());
-            let n = m.entry(ip).or_insert(0);
-            if slots.total.load(Ordering::Relaxed) >= cfg.max_connections || *n >= cfg.per_address {
-                if *n == 0 {
-                    m.remove(&ip);
-                }
-                false
-            } else {
-                *n += 1;
-                slots.total.fetch_add(1, Ordering::Relaxed);
-                true
-            }
-        };
-        if !admitted {
-            stats.busy.fetch_add(1, Ordering::Relaxed);
-            // Answer without reading the request; the client retries after the pause.
-            let _ = s.write_all(b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-            // Take what request bytes already arrived, without waiting, so closing doesn't reset the
-            // connection before the client reads the answer.
-            let _ = s.shutdown(std::net::Shutdown::Write);
-            if s.set_nonblocking(true).is_ok() {
-                let mut sink = [0u8; 4096];
-                for _ in 0..4 {
-                    if !matches!(s.read(&mut sink), Ok(n) if n > 0) {
-                        break;
-                    }
-                }
-            }
+        let _ = s.set_read_timeout(Some(sh.cfg.timeout));
+        let _ = s.set_write_timeout(Some(sh.cfg.timeout));
+        let own = if proxy { Some(None) } else { AddressSlot::take(&sh, ip).map(Some) };
+        let (Some(own), Some(slot)) = (own, Slot::take(&sh)) else {
+            busy(&mut s, &sh.stats);
             continue;
-        }
-        let pg = pages.clone();
-        let (set, st, sl, up, sg) = (current.read().unwrap_or_else(|e| e.into_inner()).clone(), stats.clone(), slots.clone(), uploads.clone(), signer.clone());
+        };
+        // If the thread can't start, its closure is dropped and gives the slots back.
+        let sh = sh.clone();
         let spawned = std::thread::Builder::new().name("sixm-asset-conn".into()).spawn(move || {
-            let _slot = Slot(&sl, ip);
-            let _ = handle(&mut s, ip, &set, &st, &up, sg.get(), &pg, &cfg);
+            let _slots = (slot, own);
+            let _ = handle(&mut s, ip, &sh, &access);
         });
         #[cfg(test)]
         if spawned.is_ok() {
@@ -207,27 +274,46 @@ fn accept_loop(
                 let _ = signal.send(peer);
             }
         }
-        if spawned.is_err() {
-            // The slot was taken for a thread that never ran; give it back.
-            drop(Slot(&slots, ip));
-        }
+        drop(spawned);
     }
 }
 
 fn reply(s: &mut TcpStream, status: &str, extra: &str, body: &[u8]) -> io::Result<()> {
-    write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n", body.len())?;
+    // A cache in front must not keep an error for a file that comes a moment later.
+    let fresh = if status.starts_with('2') { "" } else { "Cache-Control: no-store\r\n" };
+    write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{fresh}{extra}\r\n", body.len())?;
     s.write_all(body)
 }
 
-fn handle(s: &mut TcpStream, peer: IpAddr, p: &Published, stats: &ServeStats, uploads: &crate::upload::Uploads, signer: Option<&crate::Signer>, pages: &crate::pages::Pages, cfg: &ServeConfig) -> io::Result<()> {
+fn handle(s: &mut TcpStream, peer: IpAddr, sh: &Arc<Shared>, access: &Access) -> io::Result<()> {
+    let (stats, cfg, signer) = (&*sh.stats, &sh.cfg, sh.signer.get());
     let Some(raw) = read_head(s)? else { return Ok(()) };
     stats.requests.fetch_add(1, Ordering::Relaxed);
     let Some(head) = Head::parse(&raw).filter(|h| h.first.len() == 3 && h.first[2].starts_with("HTTP/1.")) else {
         stats.bad_requests.fetch_add(1, Ordering::Relaxed);
         return reply(s, "400 Bad Request", "", b"");
     };
+    let from = match crate::proxies::caller(peer, &head, &access.proxies) {
+        Ok(from) => from,
+        Err(why) => {
+            stats.bad_requests.fetch_add(1, Ordering::Relaxed);
+            *sh.proxy_trouble.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("{why} (from the proxy {peer})"));
+            return reply(s, "400 Bad Request", "", b"");
+        }
+    };
+    let _behind = match from {
+        Caller::Behind(ip) if sh.pages.blocked(ip, Instant::now()) => return Ok(()),
+        Caller::Behind(ip) => match AddressSlot::take(sh, ip) {
+            Some(slot) => Some(slot),
+            None => {
+                stats.busy.fetch_add(1, Ordering::Relaxed);
+                return s.write_all(BUSY);
+            }
+        },
+        _ => None,
+    };
     // SixM: `sv_requestParanoia` looks at every request, so this comes first.
-    if let Some(answer) = pages.answer(peer, if head.first[0] == "GET" { &head.first[1] } else { "" }, &head, Instant::now()) {
+    if let Some(answer) = sh.pages.answer(from, if head.first[0] == "GET" { &head.first[1] } else { "" }, &head, Instant::now()) {
         const JSON: &str = "Content-Type: application/json; charset=utf-8\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\n";
         const TEXT: &str = "Content-Type: text/plain; charset=utf-8\r\n";
         return match answer {
@@ -242,7 +328,7 @@ fn handle(s: &mut TcpStream, peer: IpAddr, p: &Published, stats: &ServeStats, up
     }
     // SixM v0.6: players' uploads for one-time tickets.
     if head.first[0] == "POST" && head.first[1].starts_with(crate::upload::UPLOAD_PREFIX) {
-        let status = uploads.receive(peer, &head.first[1], &head, s);
+        let status = sh.uploads.receive(from.ip(), &head.first[1], &head, s);
         reply(s, status, "", b"")?;
         if !status.starts_with("200") {
             // A refusal may come before the body was read: take some of what's still coming, briefly, so
@@ -265,6 +351,10 @@ fn handle(s: &mut TcpStream, peer: IpAddr, p: &Published, stats: &ServeStats, up
         return reply(s, "405 Method Not Allowed", "Allow: GET, POST\r\n", b"");
     }
     let path = head.first[1].as_str();
+    if access.files_through_proxy_only && matches!(from, Caller::Direct(_)) {
+        return reply(s, "403 Forbidden", "Content-Type: text/plain; charset=utf-8\r\n", b"This server's files are at its files address.\n");
+    }
+    let p = sh.current.read().unwrap_or_else(|e| e.into_inner()).clone();
     // For a client that sent a nonce: the signature of the text with this SHA-256.
     let signature = |id: &crate::Digest| match (signer, head.header("x-sixm-nonce").and_then(from_hex)) {
         (Some(sign), Some(nonce)) => {
@@ -279,12 +369,17 @@ fn handle(s: &mut TcpStream, peer: IpAddr, p: &Published, stats: &ServeStats, up
         stats.bytes_sent.fetch_add(p.ui_text.len() as u64, Ordering::Relaxed);
         return reply(s, "200 OK", &head, &p.ui_text);
     }
+    if path == MIRRORS_PATH {
+        let list = sh.mirrors.read().unwrap_or_else(|e| e.into_inner()).1.clone();
+        let head = format!("Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-cache\r\n{}", signature(&crate::digest(list.as_bytes())));
+        return reply(s, "200 OK", &head, list.as_bytes());
+    }
     if path == MANIFEST_PATH {
         let etag = format!("ETag: \"{}\"\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-cache\r\n{}", hex(&p.id), signature(&p.id));
         stats.bytes_sent.fetch_add(p.text.len() as u64, Ordering::Relaxed);
         return reply(s, "200 OK", &etag, &p.text);
     }
-    let Some(blob) = path.strip_prefix(BLOB_PREFIX).and_then(from_hex).and_then(|d| p.blobs.get(&d)) else {
+    let Some((d, blob)) = path.strip_prefix(BLOB_PREFIX).and_then(from_hex).and_then(|d| Some((d, p.blobs.get(&d)?))) else {
         stats.not_found.fetch_add(1, Ordering::Relaxed);
         return reply(s, "404 Not Found", "", b"");
     };
@@ -317,7 +412,7 @@ fn handle(s: &mut TcpStream, peer: IpAddr, p: &Published, stats: &ServeStats, up
     };
     let len = end - start;
     let range = if status.starts_with("206") { format!("Content-Range: bytes {start}-{}/{size}\r\n", end.saturating_sub(1)) } else { String::new() };
-    write!(s, "HTTP/1.1 {status}\r\nContent-Length: {len}\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\n{range}Connection: close\r\n\r\n")?;
+    write!(s, "HTTP/1.1 {status}\r\nContent-Length: {len}\r\nContent-Type: application/octet-stream\r\nX-Content-Type-Options: nosniff\r\nETag: \"{}\"\r\nCache-Control: public, max-age=31536000, immutable\r\nAccept-Ranges: bytes\r\n{range}Connection: close\r\n\r\n", hex(&d))?;
     f.seek(SeekFrom::Start(start))?;
     let mut f = f.take(len);
     let mut buf = vec![0u8; 64 * 1024];
@@ -382,7 +477,7 @@ mod tests {
             }
             drop(held);
         });
-        let got = HttpFetch { addr: server.addr, timeout: limit, busy_retries: 3, signed_by: None }.manifest();
+        let got = HttpFetch { addr: server.addr, timeout: limit, busy_retries: 3, ..HttpFetch::new(server.addr) }.manifest();
         release.join().unwrap();
         assert_eq!(got.unwrap(), server.current().text);
         assert!(server.stats.busy.load(Ordering::Relaxed) >= 2);

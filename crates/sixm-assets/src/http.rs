@@ -1,10 +1,15 @@
 //! The little HTTP/1.1 both sides need: the server reads one request head, the client sends a `GET`
 //! (optionally with `Range: bytes=N-`) and reads a response with a `Content-Length`. No chunked
-//! encoding, no redirects, no TLS: every byte delivered is checked against the manifest's SHA-256.
+//! encoding, no redirects: every byte delivered is checked against the manifest's SHA-256. Files at another address than
+//! the game's ([`Target::at`]) may come over TLS, because proxies and file hosts often speak nothing else.
 
+use std::cell::Cell;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use crate::url::Url;
 
 /// Longest request or response head read.
 pub const MAX_HEAD: usize = 8 * 1024;
@@ -63,6 +68,11 @@ impl Head {
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
     }
+
+    /// Every header with this name, in order.
+    pub fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
+        self.headers.iter().filter(move |(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
 }
 
 /// `bytes=N-` or `bytes=N-M` (one range only).
@@ -107,6 +117,120 @@ fn parse_signed(head: &Head) -> Option<crate::Signed> {
     Some((key, sig))
 }
 
+/// Where requests go.
+#[derive(Clone, Debug)]
+pub struct Target {
+    addrs: Vec<SocketAddr>,
+    host: String,
+    /// The name the certificate has to be for, over TLS.
+    tls: Option<String>,
+    /// The folder before every path.
+    prefix: String,
+}
+
+impl Target {
+    /// The server's own port.
+    pub fn direct(addr: SocketAddr) -> Self {
+        let host = match addr {
+            SocketAddr::V4(a) => format!("{}:{}", a.ip(), a.port()),
+            SocketAddr::V6(a) => format!("[{}]:{}", a.ip(), a.port()),
+        };
+        Self { addrs: vec![addr], host, tls: None, prefix: String::new() }
+    }
+
+    /// Another address the server at `server` named. See [`Url::resolve`] for which it may.
+    pub fn at(url: &Url, server: SocketAddr) -> io::Result<Self> {
+        Ok(Self { addrs: url.resolve(server)?, host: url.authority(), tls: url.https.then(|| url.host.clone()), prefix: url.path.clone() })
+    }
+
+    /// The server's files address if it has one, or else its own port.
+    pub fn of(server: SocketAddr, files: Option<&Url>) -> io::Result<Self> {
+        files.map_or_else(|| Ok(Self::direct(server)), |url| Self::at(url, server))
+    }
+
+    /// Connects, within `timeout` for each address.
+    fn connect<'a>(&self, timeout: Duration, end: &'a Cell<Option<Instant>>) -> io::Result<Conn<'a>> {
+        let mut last = None;
+        for addr in &self.addrs {
+            let s = match TcpStream::connect_timeout(addr, timeout) {
+                Ok(s) => s,
+                Err(e) => {
+                    last = Some(e);
+                    continue;
+                }
+            };
+            s.set_read_timeout(Some(timeout))?;
+            s.set_write_timeout(Some(timeout))?;
+            let _ = s.set_nodelay(true);
+            let s = Until { inner: s, end };
+            return Ok(match &self.tls {
+                None => Conn::Plain(s),
+                Some(name) => {
+                    let name = rustls::pki_types::ServerName::try_from(name.clone()).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+                    let c = rustls::ClientConnection::new(tls()?, name).map_err(io::Error::other)?;
+                    Conn::Tls(Box::new(rustls::StreamOwned::new(c, s)))
+                }
+            });
+        }
+        Err(last.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no address")))
+    }
+}
+
+/// A PEM file with more certificate authorities to trust for files, for a proxy with a certificate of its own making.
+pub const TLS_CA_ENV: &str = "SIXM_TLS_CA";
+
+fn tls() -> io::Result<Arc<rustls::ClientConfig>> {
+    use rustls::pki_types::{pem::PemObject, CertificateDer};
+    static CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+    let made = CONFIG.get_or_init(|| {
+        let mut roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+        if let Some(path) = std::env::var_os(TLS_CA_ENV) {
+            let bad = |e: &dyn std::fmt::Display| format!("{TLS_CA_ENV}: {e}");
+            for cert in CertificateDer::pem_file_iter(path).map_err(|e| bad(&e))? {
+                roots.add(cert.map_err(|e| bad(&e))?).map_err(|e| bad(&e))?;
+            }
+        }
+        // The deprecation is about keys a quantum computer couldn't break. What comes over this connection is public.
+        #[allow(deprecated)]
+        let config = rustls::ClientConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?;
+        Ok(Arc::new(config.with_root_certificates(roots).with_no_client_auth()))
+    });
+    made.clone().map_err(io::Error::other)
+}
+
+/// An open connection.
+enum Conn<'a> {
+    Plain(Until<'a, TcpStream>),
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, Until<'a, TcpStream>>>),
+}
+
+impl Read for Conn<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Conn::Plain(s) => s.read(buf),
+            Conn::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for Conn<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Conn::Plain(s) => s.write(buf),
+            Conn::Tls(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Conn::Plain(s) => s.flush(),
+            Conn::Tls(s) => s.flush(),
+        }
+    }
+}
+
 /// Sends `GET path` to `addr`, starting at byte `from` if it isn't 0, and passes the body to `sink` as it
 /// arrives. A body over `max_body` is refused before reading. On anything but 200 or 206, the body is not
 /// read and `sink` is not called.
@@ -118,70 +242,130 @@ pub fn get(
     timeout: Duration,
     sink: &mut dyn FnMut(&[u8]) -> io::Result<()>,
 ) -> io::Result<Response> {
-    get_observed(addr, path, from, max_body, timeout, None, sink, &mut true)
+    let ask = Ask { path, from, max_body, timeout, ..Ask::default() };
+    get_observed(&Target::direct(addr), &ask, sink, &mut true)
 }
 
-/// Longest wait for a whole response head, and for a whole body up to the manifest's size. The socket's timeout only
-/// limits each read, so a server sending a byte now and then could otherwise hold a download for hours.
+/// Longest wait for a whole response head or for the next piece of a file, and for a whole body up to the manifest's size.
+/// The socket's timeout only limits each read, so a server sending a byte now and then could otherwise hold a download for
+/// hours.
 const HEAD_TIME: Duration = Duration::from_secs(30);
 const SMALL_BODY_TIME: Duration = Duration::from_secs(120);
 
-/// A reader that gives up at a time that can move.
-struct Until<'a, R> {
-    inner: R,
-    end: &'a std::cell::Cell<Option<std::time::Instant>>,
+/// A connection that gives up at a time that can move. It is under the TLS, so a handshake that never ends counts too.
+struct Until<'a, S> {
+    inner: S,
+    end: &'a Cell<Option<Instant>>,
 }
 
-impl<R: Read> Read for Until<'_, R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.end.get().is_some_and(|t| std::time::Instant::now() >= t) {
+impl<S> Until<'_, S> {
+    fn check(&self) -> io::Result<()> {
+        if self.end.get().is_some_and(|t| Instant::now() >= t) {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "the server answers too slowly"));
         }
+        Ok(())
+    }
+}
+
+impl<S: Read> Read for Until<'_, S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.check()?;
         self.inner.read(buf)
     }
 }
 
-/// `nonce` asks for a signature. Marks failures retryable by phase only during the exchange before the first response byte.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn get_observed(
-    addr: SocketAddr,
-    path: &str,
-    from: u64,
-    max_body: u64,
-    timeout: Duration,
-    nonce: Option<&[u8; 32]>,
-    sink: &mut dyn FnMut(&[u8]) -> io::Result<()>,
-    outside_pre_response: &mut bool,
-) -> io::Result<Response> {
-    *outside_pre_response = true;
-    let mut s = TcpStream::connect_timeout(&addr, timeout)?;
-    s.set_read_timeout(Some(timeout))?;
-    s.set_write_timeout(Some(timeout))?;
-    let _ = s.set_nodelay(true);
-    let host = match addr {
-        SocketAddr::V4(a) => format!("{}:{}", a.ip(), a.port()),
-        SocketAddr::V6(a) => format!("[{}]:{}", a.ip(), a.port()),
-    };
-    let range = if from > 0 { format!("Range: bytes={from}-\r\n") } else { String::new() };
-    let nonce = nonce.map(|n| format!("{NONCE_HEADER}: {}\r\n", crate::hex(n))).unwrap_or_default();
-    *outside_pre_response = false;
-    let sent = write!(s, "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: SixM\r\n{range}{nonce}Connection: close\r\n\r\n");
-    // A busy server answers 503 and closes without reading: the write may fail, but its answer is there.
-    let now = std::time::Instant::now();
-    let end = std::cell::Cell::new(Some(now + HEAD_TIME));
-    // Files may be large: their time is up to the caller, who sees every piece.
-    let body_end = (!path.starts_with(crate::BLOB_PREFIX)).then(|| now + SMALL_BODY_TIME);
-    let mut sink = |b: &[u8]| {
-        end.set(body_end);
-        sink(b)
-    };
-    read_response(&mut Until { inner: s, end: &end }, sent, max_body, &mut sink, outside_pre_response)
+impl<S: Write> Write for Until<'_, S> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.check()?;
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
 }
 
+/// Looks at an answer's head and says no before its body is read.
+type Check<'a> = &'a dyn Fn(&Response) -> io::Result<()>;
+
+/// One `GET`.
+#[derive(Clone, Copy)]
+pub(crate) struct Ask<'a> {
+    pub path: &'a str,
+    pub from: u64,
+    pub max_body: u64,
+    pub timeout: Duration,
+    /// Asks for a signature.
+    pub nonce: Option<&'a [u8; 32]>,
+    /// Files may be large: their whole time is up to the caller, who sees every piece.
+    pub file: bool,
+    pub check: Check<'a>,
+}
+
+impl Default for Ask<'_> {
+    fn default() -> Self {
+        Self { path: "/", from: 0, max_body: 0, timeout: Duration::from_secs(10), nonce: None, file: false, check: &|_| Ok(()) }
+    }
+}
+
+/// Marks failures retryable by phase only during the exchange before the first response byte.
+pub(crate) fn get_observed(to: &Target, ask: &Ask<'_>, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>, outside_pre_response: &mut bool) -> io::Result<Response> {
+    *outside_pre_response = true;
+    let began = Instant::now();
+    let end = Cell::new(None);
+    let mut s = to.connect(ask.timeout, &end)?;
+    end.set(Some(Instant::now() + HEAD_TIME));
+    let range = if ask.from > 0 { format!("Range: bytes={}-\r\n", ask.from) } else { String::new() };
+    let nonce = ask.nonce.map(|n| format!("{NONCE_HEADER}: {}\r\n", crate::hex(n))).unwrap_or_default();
+    let request = format!("GET {}{} HTTP/1.1\r\nHost: {}\r\nUser-Agent: SixM\r\n{range}{nonce}Connection: close\r\n\r\n", to.prefix, ask.path, to.host);
+    *outside_pre_response = false;
+    // A busy server answers 503 and closes without reading: the write may fail, but its answer is there.
+    let sent = s.write_all(request.as_bytes()).and_then(|_| s.flush());
+    let mut sink = |b: &[u8]| {
+        end.set(Some(if ask.file { Instant::now() + HEAD_TIME } else { began + SMALL_BODY_TIME }));
+        sink(b)
+    };
+    read_checked(&mut s, sent, ask.max_body, ask.check, &mut sink, outside_pre_response)
+}
+
+/// Sends `body` as `POST path`. Returns the answer's status.
+pub(crate) fn post(to: &Target, path: &str, content_type: &str, body: &[u8], timeout: Duration) -> io::Result<u16> {
+    let end = Cell::new(None);
+    let mut s = to.connect(timeout, &end)?;
+    let head = format!(
+        "POST {}{path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: SixM\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        to.prefix,
+        to.host,
+        body.len()
+    );
+    let sent = s.write_all(head.as_bytes()).and_then(|_| s.write_all(body)).and_then(|_| s.flush());
+    end.set(Some(Instant::now() + HEAD_TIME));
+    // A refusal can come before the body is read: its answer still counts.
+    let head = match read_head(&mut s) {
+        Ok(Some(h)) => h,
+        Ok(None) => return Err(sent.err().unwrap_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "no answer"))),
+        Err(e) => return Err(sent.err().unwrap_or(e)),
+    };
+    let head = Head::parse(&head).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad response head"))?;
+    head.first.get(1).and_then(|s| s.parse().ok()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad status line"))
+}
+
+#[cfg(test)]
 fn read_response(
     s: &mut impl Read,
     sent: io::Result<()>,
     max_body: u64,
+    sink: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+    saw_response: &mut bool,
+) -> io::Result<Response> {
+    read_checked(s, sent, max_body, &|_| Ok(()), sink, saw_response)
+}
+
+fn read_checked(
+    s: &mut impl Read,
+    sent: io::Result<()>,
+    max_body: u64,
+    check: Check<'_>,
     sink: &mut dyn FnMut(&[u8]) -> io::Result<()>,
     saw_response: &mut bool,
 ) -> io::Result<Response> {
@@ -218,6 +402,7 @@ fn read_response(
     if status != 200 && status != 206 {
         return Ok(resp);
     }
+    check(&resp)?;
     if length > max_body {
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the server sent {length} bytes where at most {max_body} were expected")));
     }
@@ -295,11 +480,11 @@ mod tests {
 
     #[test]
     fn a_trickling_server_is_given_up_on() {
-        let end = std::cell::Cell::new(Some(std::time::Instant::now() + Duration::from_secs(60)));
+        let end = Cell::new(Some(Instant::now() + Duration::from_secs(60)));
         let mut r = Until { inner: &b"HTTP"[..], end: &end };
         let mut b = [0u8; 1];
         assert_eq!(r.read(&mut b).unwrap(), 1);
-        end.set(Some(std::time::Instant::now()));
+        end.set(Some(Instant::now()));
         assert_eq!(r.read(&mut b).unwrap_err().kind(), io::ErrorKind::TimedOut);
         end.set(None);
         assert_eq!(r.read(&mut b).unwrap(), 1);

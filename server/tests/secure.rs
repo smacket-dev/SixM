@@ -27,7 +27,7 @@ struct Host {
 impl Host {
     fn new(seed: u8, config: Config) -> Self {
         let mut sock = Socket::bind("127.0.0.1:0").unwrap();
-        sock.serve(Identity::from_seed([seed; 32]));
+        sock.serve(Identity::from_seed([seed; 32]), "");
         Self { sock, server: Server::new(config, V), next_tick: 0 }
     }
 
@@ -180,7 +180,7 @@ fn a_server_cannot_pass_a_players_proof_or_password_on() {
         let mut real = Host::new(1, Config { password: password.into(), identity_scope: Some([9; 32]), ..Config::default() });
         // The impostor: one socket players join, one joining the real server.
         let mut front = Socket::bind("127.0.0.1:0").unwrap();
-        front.serve(Identity::from_seed([2; 32]));
+        front.serve(Identity::from_seed([2; 32]), "");
         let mut back = Socket::bind("127.0.0.1:0").unwrap();
         back.dial(Some(key(1)), V).unwrap();
         let mut victim = Player::new("alice", password, front.local_addr().unwrap(), None);
@@ -268,7 +268,7 @@ fn passing_a_session_on_gives_nothing_to_read_replay_or_take_over() {
             host.step(now);
             matches!(m.to_server.recv_from(b), Ok((n, _)) if Packet::decode(&b[..n]).is_ok())
         });
-        let (_, theirs) = (0..b.len()).find_map(|n| Packet::decode(&b[..n]).ok()).and_then(|a| offer.accept(&a)).unwrap();
+        let (_, theirs, _) = (0..b.len()).find_map(|n| Packet::decode(&b[..n]).ok()).and_then(|a| offer.accept(&a)).unwrap();
         for msg in [Message::Bye { reason: 0 }, Message::Ping { t0: 1 }] {
             m.to_server.send_to(&theirs.seal(&raw(msg), false).unwrap(), host.addr()).unwrap();
         }

@@ -56,12 +56,14 @@ Left out, with a line in the server log (`[race] not delivered to players: ...`)
 
 It answers HTTP on **TCP**, at the same address and port number as the game's UDP socket (so a
 server on UDP 7777 serves files on TCP 7777). Forward or allow both on the firewall. The game
-protocol is unchanged: clients find the server by its game address.
+protocol is unchanged: clients find the server by its game address, or where `files_address` says.
+Files can also come from [download mirrors and through a web proxy](proxies.md).
 
 | Request | Answer |
 | --- | --- |
 | `GET /sixm/assets/v1/manifest` | The manifest (plain text), `ETag` = its SHA-256; with `X-SixM-Nonce`, also its [signature](#signature) |
 | `GET /sixm/assets/v1/blob/<sha256>` | One listed file; `Range: bytes=N-` gives 206 from byte N |
+| `GET /sixm/assets/v1/mirrors` | The [download mirrors](proxies.md#download-mirrors) and the resources each has, signed like the manifest |
 
 Anything else is 404 (unknown or unlisted file), 405 (not `GET`), 416 (bad range) or 400. A
 file that changed on disk after it was listed is refused (404) until its resource restarts, so
@@ -72,6 +74,7 @@ players never get bytes that don't match the manifest.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `assets` | `true` | `false` turns delivery off |
+| `files_address` | none | Where players get files instead, such as `https://files.example.com`: see [proxies](proxies.md#a-web-proxy) |
 | `info_pages` | true | [`/info.json`, `/players.json` and `/dynamic.json`](server-info.md) on the same port |
 | `assets_connections` | 64 | Downloads at once; more get 503 with `Retry-After` |
 | `assets_per_address` | 4 | Downloads at once from one address |
@@ -79,8 +82,8 @@ players never get bytes that don't match the manifest.
 | `assets_max_file_mib` | 256 | Largest delivered file |
 | `assets_max_total_mib` | 4096 | Largest total |
 
-Every read and write has a 10 second timeout and a request head is at most 8 KiB. There is no
-TLS: integrity comes from the SHA-256 pins, and nothing private is served (only files that
+Every read and write has a 10 second timeout and a request head is at most 8 KiB. The server
+itself has no TLS ([a proxy](proxies.md#a-web-proxy) adds it): integrity comes from the SHA-256 pins, and nothing private is served (only files that
 resources declare for players).
 
 ### Signature

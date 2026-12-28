@@ -8,7 +8,14 @@
 - **New:** chat shows on screen while playing, at the top left, each line for 12 seconds. It only showed on the F8 menu's PvP
   page. `chat:clear` and the new `SixM.ClearChat` empty it. Not verified in game.
 - **Changed:** the street race's reset key is Home. F5 also switches a mode of LarpMoreBetter.
-- **Protocol 38.** Players, server and bots need the same version.
+- **Protocol 39.** Players, server and bots need the same version.
+- **New:** download mirrors (docs/sixm/proxies.md): `fileserver_add`, `fileserver_remove` and `fileserver_list`. Players get files from a cache or
+  another machine. Each is checked against the server's signed list, and what a mirror lacks, spoils or sends too slowly comes from the server.
+- **New:** servers behind a proxy: files over HTTPS under your own name (`files_address`), `sv_proxyIPRanges` and `sv_httpFileServerProxyOnly`, and
+  `sixm-relay forward` for the game port, so players don't learn the server's address and bans and limits still see theirs. With tested
+  Caddy and nginx examples. Not verified in game.
+- **New:** `deferrals.presentCard` shows a form while joining, in Lua, JavaScript and C# (docs/sixm/joining.md#forms-while-joining): text, pictures, fields, choices and
+  buttons, with the answer to the callback. The page is ported from [VI:MP](https://github.com/VI-MP/VI-MP). Not verified in game.
 - **New:** network vehicles look the same to everyone: locks, doors, windows, tyres, health, dirt, dents, parts, number plates and
   fuel, with FiveM's functions for server and client scripts (docs/sixm/vehicles.md#damage-parts-plates-and-fuel). Players who join
   later see them too, and saved entities keep them. `SixM.GetVehicleProperties` and `SixM.SetVehicleProperties` save and

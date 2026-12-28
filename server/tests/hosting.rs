@@ -46,7 +46,7 @@ fn run_expecting(known: u8, nat: NatMode, with_relay: bool, download: usize) -> 
     let mut relay = Relay::bind(Options { bind: "127.0.0.1:0".parse().unwrap(), ports: None, secret: Some(b"secret".to_vec()), ..Default::default() }).unwrap();
     let mut ssock = Socket::bind("127.0.0.1:0").unwrap();
     ssock.emulate_nat(nat);
-    ssock.serve(Identity::from_seed([1; 32]));
+    ssock.serve(Identity::from_seed([1; 32]), "");
     let server_addr = ssock.local_addr().unwrap();
     if with_relay {
         ssock.set_relay(Link::new(relay.local_addr().unwrap(), Some(b"secret".to_vec())));

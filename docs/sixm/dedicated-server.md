@@ -189,3 +189,4 @@ folder, or restore a [backup](backups.md) on the new one. Bring `sixm-server.key
 that players notice nothing.
 
 To let web pages or other services reach your scripts over HTTPS, see [the reverse proxy](http.md#behind-a-reverse-proxy).
+To serve players' downloads from a cache or another machine, or to hide the server's address, see [proxies and download mirrors](proxies.md).

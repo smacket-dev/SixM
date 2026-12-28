@@ -58,8 +58,9 @@ const ANSWERS_PER_HOST_S: u32 = 20;
 /// Most hosts counted in one second; past it only the limit for all applies.
 const MAX_HOSTS: usize = 4096;
 
-fn channel_id(server: &[u8; 32], client_key: &[u8; 32], server_key: &[u8; 32]) -> ChannelId {
-    revived_proto::sha256(&[CHANNEL_CONTEXT, &PROTO.to_le_bytes(), server, client_key, server_key].concat())
+/// `files` (the address the server says its files are at) is in it, so the signature of the channel covers that too.
+fn channel_id(server: &[u8; 32], client_key: &[u8; 32], server_key: &[u8; 32], files: &str) -> ChannelId {
+    revived_proto::sha256(&[CHANNEL_CONTEXT, &PROTO.to_le_bytes(), server, client_key, server_key, files.as_bytes()].concat())
 }
 
 /// Which copies of a counter arrived: the newest 960 or more, any order.
@@ -186,14 +187,15 @@ impl Offer {
         crate::raw(Message::KeyRequest { key: self.key })
     }
 
-    /// The server's answer: its proven key and the channel. `None`: not an answer to this request, or not signed.
-    pub fn accept(&self, answer: &Packet) -> Option<([u8; 32], Channel)> {
-        let Message::ServerKey { server, key, signature } = &answer.msg else { return None };
-        let id = channel_id(server, &self.key, key);
+    /// The server's answer: its proven key, the channel, and where its files are (empty: at its own address). `None`: not an
+    /// answer to this request, or not signed.
+    pub fn accept(&self, answer: &Packet) -> Option<([u8; 32], Channel, String)> {
+        let Message::ServerKey { server, key, signature, files } = &answer.msg else { return None };
+        let id = channel_id(server, &self.key, key, files);
         if !revived_proto::verify_channel(server, signature, &id) {
             return None;
         }
-        Some((*server, Channel::new(id, self.secret, *key, false)?))
+        Some((*server, Channel::new(id, self.secret, *key, false)?, files.clone()))
     }
 }
 
@@ -214,6 +216,7 @@ struct Held {
 /// The server's side: its key and every channel it holds.
 pub struct Channels {
     identity: Identity,
+    files: String,
     held: HashMap<[u8; 4], Held>,
     allowance: u64, // answers, in millionths
     allowance_at_us: u64,
@@ -230,8 +233,9 @@ fn host(addr: SocketAddr) -> IpAddr {
 }
 
 impl Channels {
-    pub fn new(identity: Identity) -> Self {
-        Self { identity, held: HashMap::new(), allowance: ANSWERS_BURST * 1_000_000, allowance_at_us: 0, asked: HashMap::new(), swept_us: 0 }
+    /// `files`: where the server's files are, for clients; empty: at its own address.
+    pub fn new(identity: Identity, files: String) -> Self {
+        Self { identity, files, held: HashMap::new(), allowance: ANSWERS_BURST * 1_000_000, allowance_at_us: 0, asked: HashMap::new(), swept_us: 0 }
     }
 
     /// The answer to a [`Message::KeyRequest`] from `from`, as a datagram.
@@ -253,13 +257,13 @@ impl Channels {
         let secret = random_bytes().ok()?;
         let key = x25519(secret, X25519_BASEPOINT_BYTES);
         let server = self.identity.server_key();
-        let id = channel_id(&server, &request, &key);
+        let id = channel_id(&server, &request, &key, &self.files);
         let channel = Channel::new(id, secret, request, true)?;
         let tag = channel.tag();
         if self.held.contains_key(&tag) {
             return None; // one in four billion: the client asks again
         }
-        let answer = crate::raw(Message::ServerKey { server, key, signature: self.identity.sign_channel(&id) }).encode().ok()?;
+        let answer = crate::raw(Message::ServerKey { server, key, signature: self.identity.sign_channel(&id), files: self.files.clone() }).encode().ok()?;
         self.make_room(false, host(from));
         self.held.insert(tag, Held { channel, addr: from, used: false, kept: false, since_us: now_us, request, answer: answer.clone() });
         Some(answer)
@@ -310,6 +314,11 @@ impl Channels {
         self.held.values().any(|h| h.kept && h.addr == addr)
     }
 
+    /// Everyone with a channel.
+    pub fn players(&self) -> std::collections::HashSet<SocketAddr> {
+        self.held.values().map(|h| h.addr).collect()
+    }
+
     /// The packet in a sealed datagram from `from`.
     pub fn open(&mut self, b: &[u8], from: SocketAddr) -> Option<Packet> {
         let tag = sealed_tag(b)?;
@@ -332,8 +341,9 @@ impl Channels {
 /// How opening a channel to a server went.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Dialed {
-    /// The server proved `key`; packets can go. The first join of a server whose key wasn't known is this too.
-    Ready { key: [u8; 32], from: SocketAddr },
+    /// The server proved `key`; packets can go. The first join of a server whose key wasn't known is this too. `files` is
+    /// where it says its files are, empty: at its own address.
+    Ready { key: [u8; 32], from: SocketAddr, files: String },
     /// The server proved another key than the one expected. Nothing about the player was sent, and nothing will be.
     Changed { expected: [u8; 32], key: [u8; 32] },
     /// No answer for [`crate::SERVER_TIMEOUT_US`].
@@ -396,12 +406,12 @@ impl Dial {
         if !self.waiting_for(from) {
             return false;
         }
-        let Some((key, channel)) = self.offer.accept(answer) else { return false };
+        let Some((key, channel, files)) = self.offer.accept(answer) else { return false };
         self.result = Some(match self.expected {
             Some(expected) if expected != key => Dialed::Changed { expected, key },
             _ => {
                 self.channel = Some(channel);
-                Dialed::Ready { key, from }
+                Dialed::Ready { key, from, files }
             }
         });
         true
@@ -415,8 +425,9 @@ impl Dial {
 }
 
 /// Asks the server at `server`, or at `relay` if that one stays silent, for its key, without joining. For the launcher,
-/// which checks it before it starts the game. `None`: no answer within `wait`.
-pub fn ask_key(server: SocketAddr, relay: Option<SocketAddr>, wait: std::time::Duration) -> std::io::Result<Option<[u8; 32]>> {
+/// which checks it before it starts the game. Also returns where the server says its files are (empty: at its own
+/// address). `None`: no answer within `wait`.
+pub fn ask_key(server: SocketAddr, relay: Option<SocketAddr>, wait: std::time::Duration) -> std::io::Result<Option<([u8; 32], String)>> {
     let (start, offer) = (std::time::Instant::now(), Offer::new()?);
     let sock = std::net::UdpSocket::bind(if server.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" })?;
     sock.set_read_timeout(Some(std::time::Duration::from_millis(50)))?;
@@ -433,7 +444,7 @@ pub fn ask_key(server: SocketAddr, relay: Option<SocketAddr>, wait: std::time::D
             }
         }
         if let Ok((n, from)) = sock.recv_from(&mut buf) {
-            let key = Packet::decode(&buf[..n]).ok().and_then(|p| offer.accept(&p)).map(|(key, _)| key);
+            let key = Packet::decode(&buf[..n]).ok().and_then(|p| offer.accept(&p)).map(|(key, _, files)| (key, files));
             match key {
                 Some(k) if from == server => return Ok(Some(k)),
                 Some(k) if Some(from) == relay => relayed = Some(k),
@@ -468,7 +479,7 @@ mod tests {
 
     #[test]
     fn both_ends_agree_and_nothing_else_opens() {
-        let mut s = Channels::new(Identity::from_seed([1; 32]));
+        let mut s = Channels::new(Identity::from_seed([1; 32]), String::new());
         let mut c = open(&mut s, at(1));
         let b = c.seal(&ping(7), false).unwrap();
         assert_eq!(b.len(), ping(7).encode().unwrap().len() + SEALED_OVERHEAD);
@@ -493,18 +504,19 @@ mod tests {
 
     #[test]
     fn only_a_signed_answer_to_this_request_counts() {
-        let mut s = Channels::new(Identity::from_seed([1; 32]));
+        let mut s = Channels::new(Identity::from_seed([1; 32]), String::new());
         let (mine, other) = (Offer::new().unwrap(), Offer::new().unwrap());
         let answer = Packet::decode(&s.answer(mine.key, at(1), 0).unwrap()).unwrap();
         assert_eq!(mine.accept(&answer).unwrap().0, Identity::from_seed([1; 32]).server_key());
         assert!(other.accept(&answer).is_none(), "someone else's answer");
         // An impostor can't put a known server's key on its own one-time key, nor its own key on the server's.
-        for change in 0..3 {
+        for change in 0..4 {
             let mut fake = answer.clone();
-            if let Message::ServerKey { server, key, signature } = &mut fake.msg {
+            if let Message::ServerKey { server, key, signature, files } = &mut fake.msg {
                 match change {
                     0 => *key = other.key,
                     1 => *server = Identity::from_seed([2; 32]).server_key(),
+                    2 => *files = "http://25.9.9.9".into(),
                     _ => signature[5] ^= 1,
                 }
             }
@@ -512,14 +524,14 @@ mod tests {
         }
         // A one-time key that makes the secret predictable is refused by both sides.
         assert!(s.answer([0; 32], at(1), 0).is_none());
-        let id = channel_id(&Identity::from_seed([1; 32]).server_key(), &mine.key, &[0; 32]);
-        let zero = Message::ServerKey { server: Identity::from_seed([1; 32]).server_key(), key: [0; 32], signature: Identity::from_seed([1; 32]).sign_channel(&id) };
+        let id = channel_id(&Identity::from_seed([1; 32]).server_key(), &mine.key, &[0; 32], "");
+        let zero = Message::ServerKey { server: Identity::from_seed([1; 32]).server_key(), key: [0; 32], signature: Identity::from_seed([1; 32]).sign_channel(&id), files: String::new() };
         assert!(mine.accept(&crate::raw(zero)).is_none());
     }
 
     #[test]
     fn late_and_shuffled_packets_open_once_and_old_ones_never() {
-        let mut s = Channels::new(Identity::from_seed([1; 32]));
+        let mut s = Channels::new(Identity::from_seed([1; 32]), String::new());
         let c = open(&mut s, at(1));
         let ahead = c.seal(&ping(9), true).unwrap();
         let all: Vec<_> = (0..3000u64).map(|i| c.seal(&ping(i), false).unwrap()).collect();
@@ -542,11 +554,14 @@ mod tests {
 
     #[test]
     fn the_server_repeats_answers_and_bounds_what_it_holds() {
-        let mut s = Channels::new(Identity::from_seed([1; 32]));
+        let mut s = Channels::new(Identity::from_seed([1; 32]), String::new());
         let key = Offer::new().unwrap();
         let a = s.answer(key.key, at(1), 0).unwrap();
         assert_eq!(s.answer(key.key, at(1), 0).unwrap(), a, "asked again: the same channel");
-        assert!(a.len() <= key.request().encode().unwrap().len(), "never larger than the request");
+        let mut far = Channels::new(Identity::from_seed([1; 32]), "x".repeat(revived_proto::MAX_FILES_ADDRESS));
+        for a in [&a, &far.answer(key.key, at(1), 0).unwrap()] {
+            assert!(a.len() <= key.request().encode().unwrap().len(), "never larger than the request");
+        }
         // A used channel survives a flood of requests; unused ones make room, per host and in all.
         let c = open(&mut s, at(2));
         s.open(&c.seal(&ping(1), false).unwrap(), at(2)).unwrap();
@@ -564,7 +579,7 @@ mod tests {
 
     #[test]
     fn one_host_cannot_fill_the_server_or_use_up_its_answers() {
-        let mut s = Channels::new(Identity::from_seed([1; 32]));
+        let mut s = Channels::new(Identity::from_seed([1; 32]), String::new());
         let mine = open(&mut s, at(1));
         s.keep(&[mine.id], 0);
         // As many channels as it gets, all in use.
@@ -595,7 +610,7 @@ mod tests {
     #[test]
     fn a_dial_asks_until_it_knows_the_servers_key() {
         let me = Identity::from_seed([1; 32]);
-        let mut s = Channels::new(me.clone());
+        let mut s = Channels::new(me.clone(), String::new());
         let mut run = |expected| {
             let mut d = Dial::new(expected, [0, 0, 1]).unwrap();
             let (out, none) = d.poll(at(1), 0);
@@ -610,7 +625,7 @@ mod tests {
             assert_eq!(d.poll(at(1), REQUEST_EVERY_US * 9), (Vec::new(), None), "said once");
             (got, d.channel().is_some())
         };
-        let ready = (Dialed::Ready { key: me.server_key(), from: at(1) }, true);
+        let ready = (Dialed::Ready { key: me.server_key(), from: at(1), files: String::new() }, true);
         assert_eq!(run(None), ready);
         assert_eq!(run(Some(me.server_key())), ready);
         assert_eq!(run(Some([7; 32])), (Dialed::Changed { expected: [7; 32], key: me.server_key() }, false));

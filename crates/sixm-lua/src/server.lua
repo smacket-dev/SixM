@@ -225,31 +225,7 @@ end
 -- registered callbacks for each join; each resource's playerConnecting handler gets its own
 -- setKickReason and deferrals, bound to the join's temporary id. CancelEvent() refuses the join with the kick
 -- reason; deferrals.defer() makes the join wait for this resource's deferrals.done([reason]).
--- presentCard shows a card's text for now: every "text" (and "title") of an Adaptive Card, as a table or JSON.
-local function cardText(card)
-    local parts = {}
-    local function walk(t, depth)
-        if depth > 8 or #parts >= 20 then return end
-        for k, v in pairs(t) do
-            if (k == 'text' or k == 'title') and type(v) == 'string' then
-                parts[#parts + 1] = v
-            elseif type(v) == 'table' then
-                walk(v, depth + 1)
-            end
-        end
-    end
-    if type(card) == 'table' then
-        walk(card, 1)
-    elseif type(card) == 'string' then
-        for key, s in card:gmatch('"(%a+)"%s*:%s*"([^"]*)"') do
-            if #parts >= 20 then break end
-            if key == 'text' or key == 'title' then parts[#parts + 1] = s end
-        end
-        if #parts == 0 then parts[1] = card end
-    end
-    return table.concat(parts, ' | ')
-end
-
+-- deferrals.presentCard(card, cb) shows an Adaptive Card (a table or JSON); cb(data, rawData) gets each answer.
 local addHandler = AddEventHandler
 function AddEventHandler(name, fn)
     if name ~= 'playerConnecting' then
@@ -265,7 +241,7 @@ function AddEventHandler(name, fn)
         local deferrals = {
             defer = function() N.connect_defer(temp) end,
             update = function(message) N.connect_update(temp, tostring(message)) end,
-            presentCard = function(card, cb) N.connect_update(temp, cardText(card)) end,
+            presentCard = function(card, cb) N.connect_card(temp, card, cb) end,
             done = function(reason) N.connect_done(temp, reason ~= nil and tostring(reason) or nil) end,
             handover = function(data)
                 if type(data) ~= 'table' then error('deferrals.handover needs a table', 2) end

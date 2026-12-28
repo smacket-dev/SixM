@@ -15,6 +15,7 @@ const CACHE: u64 = 4 << 30;
 pub struct Addons {
     staging: Staging,
     cache: Cache,
+    from: HttpFetch,
     server: SocketAddr,
     at_start: Option<Marker>,
     last: Option<Status>,
@@ -25,11 +26,16 @@ impl Addons {
     pub fn join(mods: &Path, server: SocketAddr) -> Result<(Self, Vec<String>), String> {
         let staging = Staging::new(mods);
         let cache = Cache::open(&staging.cache_dir(), CACHE).map_err(|e| e.to_string())?;
-        let mut a = Self { staging, cache, server, at_start: None, last: None };
+        // As the launcher: only what the key the server proves signed counts, and its mirrors.
+        let from = match revived_net::secure::ask_key(server, None, Duration::from_secs(2)) {
+            Ok(Some((key, files))) => HttpFetch::signed_by(server, key).files_at(&files)?,
+            _ => HttpFetch::new(server),
+        };
+        let mut a = Self { staging, cache, from, server, at_start: None, last: None };
         let mut out = Vec::new();
         let key = server_key(&server);
-        let r = a.cache.sync(&HttpFetch::new(server), &key, &SyncOptions::default(), &mut |_| {}).map_err(|e| e.to_string())?;
-        match HttpFetch::new(server).signed_manifest() {
+        let r = a.cache.sync(&a.from, &key, &SyncOptions::default(), &mut |_| {}).map_err(|e| e.to_string())?;
+        match a.from.signed_manifest() {
             Ok((_, k)) => out.push(format!("add-ons: signed by server key {}", sixm_assets::fingerprint(&k))),
             Err(e) => out.push(format!("add-ons: a launcher would not load these: {e}")),
         }
@@ -46,7 +52,7 @@ impl Addons {
     /// Asks the server again; a line when its add-ons are no longer the ones in place, or are again.
     fn check(&mut self) -> Option<String> {
         let key = server_key(&self.server);
-        self.cache.sync(&HttpFetch { timeout: Duration::from_secs(2), ..HttpFetch::new(self.server) }, &key, &SyncOptions::default(), &mut |_| {}).ok()?;
+        self.cache.sync(&HttpFetch { timeout: Duration::from_secs(2), ..self.from.clone() }, &key, &SyncOptions::default(), &mut |_| {}).ok()?;
         let s = status(&Plan::of(&self.cache.active(&key)?.manifest), self.at_start.as_ref(), &[]);
         if self.last.as_ref() == Some(&s) {
             return None;

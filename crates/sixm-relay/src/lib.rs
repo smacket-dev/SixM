@@ -10,8 +10,11 @@
 //! - [`link::Link`]: the game server's side, which `revived_net::Socket` uses to make relayed players look like
 //!   any other (their real address, so `ip:` identifiers and bans keep working).
 //!
+//! [`forward::Forwarder`] is something else: a proxy in front of a server that hides its address.
+//!
 //! There is no SixM-operated relay network: operators run their own, or use one a friend runs.
 
+pub mod forward;
 pub mod link;
 pub mod relay;
 pub mod wire;

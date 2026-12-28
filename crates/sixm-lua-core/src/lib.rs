@@ -1928,6 +1928,16 @@ impl ResHandle {
         sh.get(&self.name).map(|_| ()).ok_or_else(|| lua_err("this resource has stopped"))
     }
 
+    /// SixM: a reference to this resource's function `f`, for the host to call with [`Engine::call_ref`].
+    pub fn reference(&self, f: &Function) -> Result<FuncRef, String> {
+        let sh = self.sh.upgrade().ok_or("the script runtime has shut down")?;
+        let res = sh.get(&self.name).ok_or("this resource has stopped")?;
+        match sh.reference_to(&res, f) {
+            ScriptValue::Func(f) => Ok(f),
+            _ => Err("this function can't be called from outside".into()),
+        }
+    }
+
     /// Adds a line to the host's log, as this resource.
     pub fn log(&self, error: bool, text: impl Into<String>) {
         if let Some(sh) = self.sh.upgrade() {
@@ -1983,6 +1993,8 @@ pub enum ConnectingAction {
     Defer,
     Update(String),
     Done(Option<String>),
+    /// An Adaptive Card, as JSON or as a table of it, and the function the player's answers go to.
+    PresentCard { card: ScriptValue, cb: Option<FuncRef> },
     KickReason(String),
     Handover(Vec<(ScriptValue, ScriptValue)>),
     CallbackFailed,
@@ -2947,6 +2959,11 @@ impl Engine {
     /// Triggers an event with `source` set to `source` (a player's server ID on the server).
     pub fn trigger_event_from(&mut self, source: u32, event: &str, args: Vec<ScriptValue>) -> bool {
         self.sh.trigger(event, Args::Copied(args), From::Player(source), false).unwrap_or(false)
+    }
+
+    /// SixM: calls a function the host was given. One that waits carries on by itself.
+    pub fn call_ref(&mut self, f: &FuncRef, args: Vec<ScriptValue>) -> Result<(), String> {
+        self.sh.call_ref_copied(f, args, Wait::Abandon).map(drop)
     }
 
     /// Dispatches an already-started server connection check, in registration order.

@@ -157,6 +157,147 @@ fn deferrals_show_progress_then_admit_with_handover() {
     assert!(w.server.connecting().is_empty());
 }
 
+/// A player's client that fills in cards: answers each one with what `answer` makes of it.
+fn answer_cards(w: &mut World, client: usize, seen: &mut Vec<serde_json::Value>, answer: &dyn Fn(&serde_json::Value) -> Option<String>) {
+    let events: Vec<_> = w.clients[client].events.drain(..).collect();
+    for e in events {
+        if let LinkEvent::Card(Some((id, json))) = &e {
+            let card: serde_json::Value = serde_json::from_str(json).unwrap();
+            if let Some(a) = answer(&card) {
+                assert!(w.clients[client].link.answer_card(*id, &a));
+            }
+            seen.push(card);
+        }
+    }
+}
+
+const CARD_LUA: &str = r#"
+    AddEventHandler('playerConnecting', function(name, _, d)
+        d.defer()
+        Wait(0)
+        local function ask(note)
+            d.presentCard({ type = 'AdaptiveCard', body = {
+                { type = 'TextBlock', text = note },
+                { type = 'Input.Text', id = 'code', label = 'Code' },
+            }, actions = { { type = 'Action.Submit', title = 'Join', id = 'go' } } }, function(data, raw)
+                print('lua', data.code, data.submitId, raw)
+                if data.code ~= '42' then return ask('Try again') end
+                d.update('Thanks')
+                Wait(100)
+                d.done()
+            end)
+        end
+        ask('Your code')
+    end)
+"#;
+const CARD_JS: &str = r#"
+    on('playerConnecting', (name, _, d) => {
+        d.defer();
+        setTimeout(() => {
+            const ask = note => d.presentCard(JSON.stringify({ type: 'AdaptiveCard', body: [{ type: 'TextBlock', text: note }, { type: 'Container', items: [] }] }), (data, raw) => {
+                console.log(`js ${data.code} ${data.submitId} ${raw}`);
+                if (data.code !== '42') return ask('Try again');
+                d.done();
+            });
+            try { d.presentCard('no card'); } catch (e) { console.log(String(e)); }
+            ask('Your code');
+        }, 0);
+    });
+"#;
+
+#[test]
+fn a_card_asks_until_the_answer_is_right_over_a_bad_line() {
+    for (what, file, script) in [("lua", "server.lua", CARD_LUA), ("js", "server.js", CARD_JS)] {
+        let (_dir, mut w, mut console, mut s) = with_scripts(&format!("card-{what}"), &[("gate", file, script)], Limits::default(), Config::default());
+        w.loss = 0.2;
+        let a = w.add(cfg("Ari", ""));
+        let (mut cards, mut log) = (Vec::new(), Vec::new());
+        for _ in 0..200 {
+            let (l, _) = run(&mut w, &mut console, &mut s, 1);
+            log.extend(l);
+            answer_cards(&mut w, a, &mut cards, &|card| {
+                let code = if card["body"][0]["text"] == "Try again" { "42" } else { "7" };
+                Some(format!(r#"{{"code":"{code}","submitId":"go"}}"#))
+            });
+        }
+        assert!(w.clients[a].link.player_id().is_some(), "{what}: {log:?}");
+        assert_eq!(cards.len(), 2, "{what}: {cards:?}");
+        assert_eq!(cards[0]["body"][0]["text"], "Your code");
+        let log: Vec<&String> = log.iter().filter(|l| l.contains(r#"{"code""#)).collect();
+        assert_eq!(log.len(), 2, "{what}: each answer arrives once: {log:?}");
+        assert!(log[0].contains('7') && log[1].contains("42") && log[1].contains("go"), "{log:?}");
+    }
+}
+
+#[test]
+fn hostile_answers_reach_no_script_and_end_nothing() {
+    use revived_net::proto::card::CardMsg;
+    let (_dir, mut w, mut console, mut s) = with_script("card-hostile", CARD_LUA, Config { deferral_timeout_s: 10, ..Config::default() });
+    let a = w.add(cfg("Mallory", ""));
+    let mut cards = Vec::new();
+    for _ in 0..10 {
+        run(&mut w, &mut console, &mut s, 1);
+        answer_cards(&mut w, a, &mut cards, &|_| None);
+    }
+    assert_eq!(cards.len(), 1);
+    let addr = w.clients[a].addr;
+    let mut n = 0u16;
+    let mut send = |w: &mut World, card: u32, data: Vec<u8>| {
+        n += 1;
+        let p = revived_net::raw(Message::Card(CardMsg::Answer { card, n, piece: 0, pieces: 1, data }));
+        w.put(None, addr, p);
+    };
+    for bad in [&b"not json"[..], b"[1,2]", b"7", b"\"x\"", b"{\"a\":", b"\xff\xfe", "[".repeat(900).as_bytes(), format!("{{\"a\":{}1{}}}", "[".repeat(40), "]".repeat(40)).as_bytes()] {
+        send(&mut w, 1, bad.to_vec());
+        let (log, _) = run(&mut w, &mut console, &mut s, 12);
+        assert!(!log.iter().any(|l| l.contains("[gate] lua")), "{log:?}");
+    }
+    // An answer to a card that never was, and then a flood of good ones: a few reach the script, the rest are dropped.
+    send(&mut w, 9, br#"{"code":"42"}"#.to_vec());
+    let mut got = 0;
+    for _ in 0..200 {
+        send(&mut w, 1, br#"{"code":"7"}"#.to_vec());
+    }
+    for _ in 0..5 {
+        let (log, _) = run(&mut w, &mut console, &mut s, 1);
+        got += log.iter().filter(|l| l.contains("[gate] lua")).count();
+    }
+    assert!((1..=6).contains(&got), "{got}");
+    assert!(w.clients[a].link.player_id().is_none());
+    // Asking for the card again and again keeps the join alive, but not for ever.
+    let start = w.now;
+    while w.server.connecting().iter().any(|c| matches!(c.stage, Stage::Deferring { .. })) {
+        let p = revived_net::raw(Message::Card(CardMsg::Get { card: 1, from: 0, count: 16 }));
+        w.put(None, addr, p);
+        run(&mut w, &mut console, &mut s, 40);
+        assert!(w.now - start < 1_000_000_000, "still waiting");
+    }
+}
+
+#[test]
+fn a_card_too_large_or_not_a_card_is_a_script_error() {
+    const SCRIPT: &str = r#"
+        AddEventHandler('playerConnecting', function(name, _, d)
+            d.defer()
+            Wait(0)
+            for _, card in ipairs({ 'x', '[]', 5, { type = 'AdaptiveCard', body = { { type = 'TextBlock', text = ('x'):rep(300000) } } } }) do
+                print(pcall(d.presentCard, card))
+            end
+            d.presentCard({ type = 'AdaptiveCard', body = { { type = 'TextBlock', text = ('ab '):rep(50000) } } })
+            Wait(3000)
+            d.done('That is all')
+        end)
+    "#;
+    let (_dir, mut w, mut console, mut s) = with_script("card-size", SCRIPT, Config::default());
+    let a = w.add(cfg("Ari", ""));
+    let (log, _) = run(&mut w, &mut console, &mut s, 40);
+    assert_eq!(log.iter().filter(|l| l.contains("[gate] false") && l.contains("presentCard")).count(), 4, "{log:?}");
+    let shown: Vec<usize> = w.clients[a].events.iter().filter_map(|e| if let LinkEvent::Card(Some((_, json))) = e { Some(json.len()) } else { None }).collect();
+    assert!(shown.len() == 1 && shown[0] > 150_000, "{shown:?}");
+    run(&mut w, &mut console, &mut s, 60);
+    assert_eq!(refusal(&w.clients[a]), Some((RefuseReason::Rejected, "That is all".into())));
+}
+
 #[test]
 fn documented_connecting_handlers_keep_order_and_removal_after_restart() {
     const SCRIPT: &str = r#"

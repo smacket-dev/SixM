@@ -112,6 +112,8 @@ http_handlers = true
 
 ### Behind a reverse proxy
 
+This is about scripts' own endpoints. For players' downloads and the game port, see [proxies and download mirrors](proxies.md).
+
 A proxy such as [Caddy](https://caddyserver.com/docs/) or nginx on the server's machine gives an endpoint a public
 name and HTTPS. It has to send `Host: localhost`, or the listener refuses the request with 403. Pass on only the
 resources you mean to publish: the same port serves `/health` and `/metrics`.

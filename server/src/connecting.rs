@@ -22,6 +22,7 @@
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use revived_net::proto::card::{self, AnswerIn, CardMsg};
 use revived_net::proto::{ChannelId, Message, Packet, RefuseReason, MAX_CONNECTING_TEXT};
 use revived_net::proto::host::HostInfo;
 use revived_net::proto::mods::ModEntry;
@@ -89,6 +90,8 @@ pub(crate) struct Pending {
     /// SixM (protocol 29): what its game runs on.
     pub game_host: HostInfo,
     pub last_heard_us: u64,
+    /// When it proved itself.
+    pub since_us: u64,
     pub stage: Stage,
     /// The newest progress text (scripts' `deferrals.update`), cut to [`MAX_CONNECTING_TEXT`].
     pub text: String,
@@ -101,9 +104,66 @@ pub(crate) struct Pending {
     /// SixM v0.5: the mod report so far, and the warning to show once in the game.
     pub mods: mods::Report,
     pub warning: Option<String>,
+    pub card: CardSide,
+}
+
+/// SixM (protocol 39): the card a script shows this player, and their answer to it.
+#[derive(Default)]
+pub(crate) struct CardSide {
+    /// Its number and JSON.
+    shown: Option<(u32, String)>,
+    /// How many times what is shown changed.
+    change: u16,
+    last: u32,
+    answer: AnswerIn,
+    /// Bytes of cards that may go out now, and when that was; whole answers taken likewise.
+    room: Option<(f64, u64)>,
+    answered: Option<(f64, u64)>,
+    /// An answer was ignored, and the log says so, once.
+    ignored: bool,
+}
+
+/// Someone may take their time over a form: taking a card and answering it give scripts and player `deferral_timeout` anew,
+/// but no join is checked for longer than this (or than `deferral_timeout`, if that is more).
+pub const MOST_WITH_CARDS_US: u64 = 900_000_000;
+/// How fast a waiting player gets cards, in bytes a second, and how much at once.
+const CARD_RATE: f64 = 512.0 * 1024.0;
+const CARD_BURST: f64 = 128.0 * 1024.0;
+/// How many answers a second reach scripts from one player, and how many at once.
+const ANSWER_RATE: f64 = 2.0;
+const ANSWER_BURST: f64 = 4.0;
+
+/// Takes `cost` from a budget that refills by `rate` a second up to `burst`.
+fn afford(budget: &mut Option<(f64, u64)>, cost: f64, rate: f64, burst: f64, now_us: u64) -> bool {
+    let (left, at) = budget.unwrap_or((burst, now_us));
+    let left = (left + now_us.saturating_sub(at) as f64 / 1e6 * rate).min(burst);
+    let ok = left >= cost;
+    *budget = Some((if ok { left - cost } else { left }, now_us));
+    ok
+}
+
+impl CardSide {
+    fn show(&mut self, json: Option<String>) {
+        self.change = self.change.wrapping_add(1);
+        self.answer = AnswerIn::default();
+        self.shown = json.map(|json| {
+            self.last = self.last.wrapping_add(1).max(1);
+            (self.last, json)
+        });
+    }
+
+    /// What is shown now; `None`: there never was a card.
+    fn offer(&self) -> Option<CardMsg> {
+        let (card, size) = self.shown.as_ref().map_or((0, 0), |(id, json)| (*id, json.len() as u32));
+        (self.change != 0 || card != 0).then_some(CardMsg::Offer { card, size, change: self.change })
+    }
 }
 
 impl Pending {
+    fn card_packet(&self, m: CardMsg) -> (Packet, SocketAddr) {
+        (on_channel(raw(Message::Card(m)), self.channel), self.addr)
+    }
+
     /// Why this join ended, for the log. Before the mod check is done no line has named the player yet.
     fn ended(&self, why: &str) -> String {
         if matches!(self.stage, Stage::Mods { .. }) { format!("{why} ({:?} from {}, mods not checked yet)", self.name, self.addr) } else { why.into() }
@@ -225,6 +285,7 @@ impl Server {
             identifiers,
             game_host,
             last_heard_us: now_us,
+            since_us: now_us,
             stage: Stage::Mods { deadline_us: now_us.saturating_add(mods::REPORT_TIMEOUT_US) },
             text: String::new(),
             priority,
@@ -232,6 +293,7 @@ impl Server {
             sent: None,
             mods: Default::default(),
             warning: None,
+            card: Default::default(),
         };
         if self.cfg.mods.active() {
             out.push(p.packet());
@@ -285,7 +347,68 @@ impl Server {
         };
         p.last_heard_us = now_us;
         out.push(p.packet());
+        out.extend(p.card.offer().map(|m| p.card_packet(m)));
         true
+    }
+
+    /// SixM (protocol 39): a waiting player asks for pieces of the card it is shown, or answers it.
+    pub(crate) fn connecting_card(&mut self, from: SocketAddr, channel: &ChannelId, m: CardMsg, now_us: u64, out: &mut Vec<(Packet, SocketAddr)>) {
+        let Some(p) = self.connecting.iter_mut().find(|p| p.addr == from && p.channel == *channel) else { return };
+        let Some((id, json)) = &p.card.shown else { return };
+        let again = matches!(m, CardMsg::Get { card, from: 0, .. } | CardMsg::Answer { card, .. } if card == *id);
+        if let (Stage::Deferring { deadline_us }, true) = (&mut p.stage, again) {
+            let fresh = now_us.saturating_add(u64::from(self.cfg.deferral_timeout_s) * 1_000_000);
+            *deadline_us = (*deadline_us).max(fresh.min(p.since_us.saturating_add(MOST_WITH_CARDS_US)));
+        }
+        match m {
+            CardMsg::Get { card, from, count } if card == *id => {
+                for m in card::pieces(card, json, from, count) {
+                    let CardMsg::Piece { data, .. } = &m else { continue };
+                    if !afford(&mut p.card.room, data.len() as f64, CARD_RATE, CARD_BURST, now_us) {
+                        break; // it asks again
+                    }
+                    out.push((on_channel(raw(Message::Card(m)), p.channel), p.addr));
+                }
+            }
+            CardMsg::Answer { card, n, piece, pieces, data } if card == *id => {
+                let (have, whole) = p.card.answer.push(n, piece, pieces, data);
+                if let Some(have) = have {
+                    out.push(p.card_packet(CardMsg::Got { card, n, have }));
+                }
+                let temp = p.temp;
+                match whole.map(String::from_utf8) {
+                    None => {}
+                    Some(Ok(data)) if afford(&mut p.card.answered, 1.0, ANSWER_RATE, ANSWER_BURST, now_us) => self.log.push(LogLine::CardAnswer { temp, card, data }),
+                    Some(_) if !std::mem::replace(&mut p.card.ignored, true) => {
+                        self.log.push(LogLine::ConnectNote { temp, text: "answers to cards are ignored: they aren't text, or there are too many".into() });
+                    }
+                    Some(_) => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// SixM (protocol 39): shows join `temp` a card (JSON, at most [`card::MAX_CARD`] bytes) in place of any before it, with
+    /// `text` for players whose game can't draw it. The answer comes as [`LogLine::CardAnswer`]. `false`: no such join is
+    /// being checked.
+    pub fn connect_card(&mut self, temp: u32, json: String, text: &str) -> bool {
+        if json.len() > card::MAX_CARD || !self.connect_text(temp, text) {
+            return false;
+        }
+        self.connect_show(temp, Some(json));
+        true
+    }
+
+    fn connect_show(&mut self, temp: u32, json: Option<String>) {
+        let Some(world) = self.connecting_world(temp) else { return };
+        let p = world.connecting.iter_mut().find(|p| p.temp == temp).expect("found above");
+        if json.is_none() && p.card.shown.is_none() {
+            return;
+        }
+        p.card.show(json);
+        let offer = p.card.offer().map(|m| p.card_packet(m));
+        self.outbox.extend(offer);
     }
 
     /// A Bye (session 0) from a waiting player: it left.
@@ -318,9 +441,17 @@ impl Server {
         self.buckets.values_mut().find(|w| w.connecting.iter().any(|p| p.temp == temp))
     }
 
-    /// SixM v0.3: a script's progress text for a join it is checking (`deferrals.update`, `presentCard` as text).
+    /// SixM v0.3: a script's progress text for a join it is checking (`deferrals.update`), in place of any card.
     /// The player hears it at once. `false`: no such join is being checked.
     pub fn connect_update(&mut self, temp: u32, text: &str) -> bool {
+        let is = self.connect_text(temp, text);
+        if is {
+            self.connect_show(temp, None);
+        }
+        is
+    }
+
+    fn connect_text(&mut self, temp: u32, text: &str) -> bool {
         let Some(world) = self.connecting_world(temp) else { return false };
         let p = world.connecting.iter_mut().find(|p| p.temp == temp).expect("found above");
         if !matches!(p.stage, Stage::Deferring { .. }) {
@@ -350,6 +481,11 @@ impl Server {
                 p.stage = Stage::Queued;
                 p.seq.get_or_insert_with(next_seq);
                 p.text = QUEUED_TEXT.into();
+                if p.card.shown.is_some() {
+                    p.card.show(None);
+                    let offer = p.card.offer().map(|m| p.card_packet(m));
+                    world.outbox.extend(offer);
+                }
             }
             Err(reason) => {
                 let p = world.connecting.remove(i);
