@@ -350,11 +350,11 @@ impl Nui {
         self.reconcile();
     }
 
-    /// SixM (protocol 38): the server (`server` names it) shows the joining player this card, in place of the one before.
+    /// SixM (protocol 38): the server shows the joining player this card, in place of the one before.
     /// `over`: over the game's world, which stays visible.
-    pub fn show_card(&mut self, id: u32, json: &str, server: &str, over: bool) {
+    pub fn show_card(&mut self, id: u32, json: &str, over: bool) {
         self.failed.remove(&ViewId::page(card::VIEW));
-        match card::message(id, json, server, over) {
+        match card::message(id, json, over) {
             Ok(m) => {
                 self.card.shown = Some((id, m));
                 (self.card.fresh, self.card.open, self.card.noted) = (true, true, false);

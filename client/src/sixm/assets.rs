@@ -15,7 +15,7 @@ use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sixm_assets::{ActiveSet, Cache, Fetch as _, HttpFetch, SyncError, SyncOptions, UiIndex};
+use sixm_assets::{ActiveSet, Cache, HttpFetch, SyncError, SyncOptions, UiIndex};
 
 /// How often the manifest is checked again.
 pub const POLL: Duration = Duration::from_secs(20);

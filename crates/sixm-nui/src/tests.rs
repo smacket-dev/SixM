@@ -449,7 +449,7 @@ fn posts(c: &[Command]) -> Vec<&str> {
 fn a_join_card_has_the_keyboard_until_the_join_is_over() {
     let mut n = Nui::new();
     n.tick(1_000);
-    n.show_card(1, r#"{"body":[]}"#, "Ours", false);
+    n.show_card(1, r#"{"body":[]}"#, false);
     let c = cmds(&mut n);
     assert!(matches!(&c[..], [Command::Open { url, .. }] if url == card::URL), "{c:?}");
     n.on_event(Event::Loaded(card_view()));
@@ -469,7 +469,7 @@ fn a_join_card_has_the_keyboard_until_the_join_is_over() {
     assert_eq!(n.take_log(), ["the server's card has parts SixM doesn't draw: Media"], "once a card");
     // A server that sends cards all the time gets the newest drawn, a few times a second.
     for i in 2..100 {
-        n.show_card(i, "{}", "Ours", false);
+        n.show_card(i, "{}", false);
     }
     assert!(posts(&cmds(&mut n)).is_empty());
     n.tick(1_300);
@@ -480,7 +480,7 @@ fn a_join_card_has_the_keyboard_until_the_join_is_over() {
     assert_eq!(posts(&c), [r#"{"type":"hide"}"#]);
     assert!(matches!(c.last(), Some(Command::Focus(f)) if f.view.is_none()));
     assert_eq!(ask(&mut n, "submit", "99 {}"), (409, vec![]));
-    n.show_card(100, "{}", "Ours", false);
+    n.show_card(100, "{}", false);
     n.end_card();
     assert!(cmds(&mut n).iter().any(|c| matches!(c, Command::Close { view } if *view == card_view())));
     assert!(n.views().is_empty() && n.focus().view.is_none());
@@ -489,16 +489,16 @@ fn a_join_card_has_the_keyboard_until_the_join_is_over() {
 #[test]
 fn a_card_that_cannot_be_shown_is_said() {
     let mut n = Nui::new();
-    n.show_card(1, "[]", "", false);
+    n.show_card(1, "[]", false);
     assert!(matches!(&n.take_card_asks()[..], [card::Ask::CantShow(_)]));
-    n.show_card(2, "{}", "", false);
+    n.show_card(2, "{}", false);
     n.on_event(Event::Failed { view: card_view(), why: "crashed".into() });
     assert_eq!(n.take_card_asks(), [card::Ask::CantShow("crashed".into())]);
     assert!(n.focus().view.is_none());
     cmds(&mut n);
-    n.show_card(3, "{}", "", false);
+    n.show_card(3, "{}", false);
     assert_eq!(opened(&cmds(&mut n)).len(), 1, "the next one gets a new page");
     n.on_event(Event::Gone("no browser".into()));
-    n.show_card(4, "{}", "", false);
+    n.show_card(4, "{}", false);
     assert_eq!(n.take_card_asks(), [card::Ask::CantShow("no browser".into()), card::Ask::CantShow("no browser".into())]);
 }

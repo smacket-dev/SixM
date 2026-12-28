@@ -38,6 +38,8 @@ pub enum FromNet {
     Refused { reason: RefuseReason, text: String },
     /// SixM v0.3 (protocol 8): server scripts' progress text while they check our join, and our queue place.
     Connecting { text: String, position: u16, queued: u16 },
+    /// SixM (protocol 38): the form a script shows us while we join (its number and Adaptive Card), or none any more.
+    Card(Option<(u32, String)>),
     /// Other players' states, each with the server time it was taken at.
     Snapshot(Vec<(u8, u64, PlayerState)>),
     Event(Event),
@@ -125,6 +127,8 @@ pub const STOP_HOLD_US: u64 = 1_000_000;
 /// Tick → net thread.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToNet {
+    /// SixM (protocol 38): the player's answer to a form: its number and a JSON object.
+    Card(u32, String),
     State(PlayerState),
     /// SixM v0.2: the game shows the health the server sent under this revision; states after this one say so.
     HealthApplied(u8),
@@ -394,6 +398,9 @@ impl Session {
             if let Some(ev) = ev {
                 s.on_link_event(&ev);
             }
+            if matches!(m, FromNet::Joined { .. } | FromNet::Refused { .. } | FromNet::Closed(_) | FromNet::Left { .. } | FromNet::Rejoin(_)) {
+                s.end_card();
+            }
             if matches!(m, FromNet::Left { .. }) {
                 s.forget_server();
             }
@@ -459,6 +466,18 @@ impl Session {
                 self.connecting = Some(line.clone());
                 push_join_alert(&mut self.join_alerts, format!("Connecting  |  {line}"));
                 Some(format!("connecting: {line}"))
+            }
+            FromNet::Card(card) => {
+                let shown = card.is_some() && self.phase == Phase::Connecting;
+                if let Some(s) = &mut self.scripts {
+                    match card.filter(|_| shown) {
+                        Some((id, json)) => s.show_card(id, &json, self.in_world),
+                        None => s.hide_card(),
+                    }
+                } else if shown {
+                    push_join_alert(&mut self.join_alerts, NO_FORMS.into());
+                }
+                shown.then(|| "the server shows a form".to_string())
             }
             FromNet::Refused { reason, text } => {
                 if !matches!(self.phase, Phase::Connecting | Phase::Refused) {
@@ -1051,6 +1070,18 @@ impl Session {
                     .collect(),
             );
             from_scripts = s.tick(in_world, camera, now_us);
+            for ask in s.take_card_asks() {
+                use sixm_lua_client::sixm_nui::card::Ask;
+                match ask {
+                    Ask::Submit { card, json } => out.push(ToNet::Card(card, json)),
+                    Ask::Leave => out.push(ToNet::Leave(Leave::Disconnect)),
+                    Ask::OpenUrl(url) => crate::sixm::nui::open_in_browser(&url),
+                    Ask::CantShow(why) => {
+                        push_join_alert(&mut self.join_alerts, NO_FORMS.into());
+                        self.console.screen.print(crate::sixm::console::Kind::Error, &format!("The server's form can't be shown: {why}"));
+                    }
+                }
+            }
             let writes = s.take_entity_writes();
             if !writes.is_empty() && self.phase == Phase::Joined {
                 out.push(ToNet::Entities(writes));
@@ -1440,6 +1471,9 @@ fn queue_blasts(blasts: Vec<Event>, me: Option<u8>, out: &mut Vec<ToNet>) {
     }));
 }
 
+/// SixM: the alert for a server's form that can't be shown; the console says why.
+const NO_FORMS: &str = "This server asks you to fill in a form, which SixM can't show here";
+
 /// B108: most hits sent per tick (the server allows 20/s, burst 30), and most kept for the game.
 pub const MAX_HITS_PER_TICK: usize = 16;
 const MAX_REMOTE_HITS: usize = 64;
@@ -1667,6 +1701,35 @@ mod tests {
         assert!(!s.status_json("v", None).contains("\"connecting\""));
         assert_eq!(s.join_alerts.last().map(String::as_str), Some("Refused  |  You are not on the list"));
         assert_eq!(connecting_line("", 1, 1), "in the queue: 1 of 1");
+    }
+
+    /// Off Windows there is no browser: the page is asked for, and the player hears that it can't be shown.
+    #[test]
+    #[cfg(not(windows))]
+    fn a_servers_form_is_shown_only_while_joining() {
+        let _one = crate::sixm::scripts::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = Session::new();
+        s.scripts = Some(crate::sixm::scripts::Scripts::new(None));
+        let views = |s: &Session| s.scripts.as_ref().unwrap().nui_views();
+        let card = || FromNet::Card(Some((1, r#"{"type":"AdaptiveCard"}"#.into())));
+        assert!(s.on_net(card()).is_some());
+        assert_eq!(views(&s), ["join.card"]);
+        for end in [FromNet::Refused { reason: RefuseReason::Rejected, text: "no".into() }, FromNet::Joined { player_id: 1, players: vec![] }] {
+            s.phase = Phase::Connecting;
+            s.on_net(card());
+            s.on_net(end);
+            assert!(views(&s).is_empty());
+            assert!(s.on_net(card()).is_none(), "too late");
+            assert!(views(&s).is_empty());
+        }
+        s.phase = Phase::Connecting;
+        s.on_net(card());
+        let mut g = MockGame::new();
+        (g.in_world, g.local) = (true, Some(PlayerState::default()));
+        for t in 1..4 {
+            s.tick(&mut g, t * 100_000);
+        }
+        assert!(s.join_alerts.iter().any(|a| a == NO_FORMS), "{:?}", s.join_alerts);
     }
 
     #[test]

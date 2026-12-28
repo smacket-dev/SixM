@@ -91,7 +91,7 @@ fn card_page(browser: PathBuf, name: &str, script: &str) -> Vec<String> {
     );
     let page = sixm_nui::card::PAGE.replacen("<script>", &format!("{before}<script>"), 1);
     let after = format!(
-        "<script>const card = (id, c) => window.__sixmNuiDeliver({{ type: 'card', id, server: 'Test <i>server</i>', card: c }});\n{script}\n{{ const out = document.createElement('script'); out.type = 'text/plain'; out.id = 'said'; out.textContent = JSON.stringify(said).replaceAll('<', '\\\\u003c'); document.documentElement.append(out); }}</script>"
+        "<script>const card = (id, c) => window.__sixmNuiDeliver({{ type: 'card', id, card: c }});\n{script}\n{{ const out = document.createElement('script'); out.type = 'text/plain'; out.id = 'said'; out.textContent = JSON.stringify(said).replaceAll('<', '\\\\u003c'); document.documentElement.append(out); }}</script>"
     );
     let dom = run(browser, name, &(page + &after));
     let said = dom.split_once("id=\"said\">").unwrap_or_else(|| panic!("{dom}")).1.split_once("</script>").unwrap().0;
@@ -115,7 +115,7 @@ fn a_card_is_filled_in_and_sent() {
             { type: 'Input.Date', id: 'born', value: '2000-02-29' },
             { type: 'Input.Time', id: 'at', value: '20:15' },
         ], actions: [{ type: 'Action.Submit', title: 'Join', id: 'go', data: { from: 'card', code: 'overwritten' } }] });
-        tell('shown', !document.getElementById('screen').hidden, document.getElementById('server').textContent, $$('#card b').length, $$('#card img').length);
+        tell('shown', !document.getElementById('screen').hidden, $$('#card b').length, $$('#card img').length);
         press('Join');
         tell('wrong', $$('.why').filter(w => !w.hidden).map(w => w.textContent));
         const code = $$('#card input')[0];
@@ -135,7 +135,7 @@ fn a_card_is_filled_in_and_sent() {
     assert_eq!(
         said,
         [
-            "shown true Test <i>server</i> 1 1",
+            "shown true 1 1",
             "wrong Digits only",
             "wrong Digits only",
             r#"CALL /submit 7 {"from":"card","code":"42","age":"20","rules":"yes","job":"ems","likes":"a,c","born":"2000-02-29","at":"20:15","submitId":"go"}"#,

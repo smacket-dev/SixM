@@ -27,7 +27,6 @@ body { margin: 0; height: 100vh; overflow: hidden; color: var(--text); font: 1re
   border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: 10px; overflow: hidden; box-shadow: 0 12px 40px rgb(0 0 0 / .5); }
 #from { display: flex; gap: .6rem; align-items: center; padding: .7rem 1.4rem; border-bottom: 1px solid var(--line); background: linear-gradient(110deg, #522337, var(--panel) 80%); color: var(--dim); font-size: .85rem; }
 #from svg { width: 1.5rem; height: 1.5rem; flex: none; }
-#from b { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #card { padding: 1.3rem 1.4rem; overflow: auto; overflow-wrap: anywhere; }
 #foot { display: flex; align-items: center; gap: 1rem; padding: .7rem 1.4rem; border-top: 1px solid var(--line); font-size: .85rem; color: var(--dim); }
 #say { flex: 1; } #say.bad { color: var(--danger); }
@@ -92,7 +91,7 @@ textarea { min-height: 6rem; resize: none; }
 <body>
 <div id="screen" hidden>
   <div id="panel" role="dialog" aria-label="A form from the server">
-    <div id="from"><svg viewBox="0 0 100 100" aria-hidden="true"><path fill="white" fill-rule="evenodd" d="M48 3H71L56 28 25 42ZM19 52 71 29 92 95H9L5 84ZM32 78H68L61 58 39 68Z"/></svg><span>A form from the server</span><b id="server"></b></div>
+    <div id="from"><svg viewBox="0 0 100 100" aria-hidden="true"><path fill="white" fill-rule="evenodd" d="M48 3H71L56 28 25 42ZM19 52 71 29 92 95H9L5 84ZM32 78H68L61 58 39 68Z"/></svg><span>A form from the server</span></div>
     <div id="card"></div>
     <div id="foot"><span id="say" role="status"></span><button class="act quiet" id="leave">Leave the server</button></div>
   </div>
@@ -551,7 +550,6 @@ function show(m) {
   $('card').replaceChildren(body);
   if (!body.childElementCount) body.append(el('p', 'text', card && str(card.fallbackText) || 'The server sent a form that SixM cannot show.'));
   $('card').scrollTop = 0;
-  $('server').textContent = str(m.server);
   $('screen').classList.toggle('over', !!m.over);
   $('screen').hidden = false;
   wait(false);

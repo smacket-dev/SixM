@@ -357,6 +357,10 @@ fn session(
                     rules.answered(now());
                     FromNet::Connecting { text, position, queued }
                 }
+                LinkEvent::Card(card) => {
+                    rules.answered(now());
+                    FromNet::Card(card)
+                }
                 // SixM v0.5 (protocol 19): list our mods in the background; the answer goes out above.
                 LinkEvent::ModsWanted => {
                     if !mods.wanted() {
@@ -455,6 +459,7 @@ fn session(
                     why.into_iter().for_each(|e| link.send_event(e));
                     leaving = Some((l, until));
                 }
+                Ok(ToNet::Card(card, json)) => drop(link.answer_card(card, &json)), // the next poll sends it
                 Ok(ToNet::Chat(text)) => link.send_event(Event::Chat { id: 0, text }),
                 Ok(ToNet::Raw(ev)) => link.send_event(ev), // SixM v0.4: client scripts
                 Ok(ToNet::Outfit(items)) => link.send_event(Event::Outfit { id: 0, items }),
@@ -851,7 +856,7 @@ mod tests {
         let first = Target { server: first, relay: None, trust: Ok(Trust::default()), password: password.into() };
         let (at, log) = (said.clone(), said.clone());
         let net = std::thread::spawn(move || {
-            serve(first, cfg, epoch, in_tx, out_rx, Default::default(), false, move |s| at.send(Said::At(s.map(|(a, _)| a))).unwrap_or(()), move || said.send(Said::Quit).unwrap_or(()), move |l| log.send(Said::Log(l)).unwrap_or(()))
+            serve(first, cfg, epoch, in_tx, out_rx, Default::default(), false, move |s| at.send(Said::At(s.map(|(a, ..)| a))).unwrap_or(()), move || said.send(Said::Quit).unwrap_or(()), move |l| log.send(Said::Log(l)).unwrap_or(()))
         });
         let mut s = Session::new();
         s.console.resolve = Some(Arc::new(|name, password| crate::sixm::console::resolve(std::path::Path::new("unused"), name, password)));

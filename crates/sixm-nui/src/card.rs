@@ -49,13 +49,12 @@ pub(crate) struct Card {
 }
 
 /// The message with a card for the page. `Err`: it is no card.
-pub(crate) fn message(id: u32, card: &str, server: &str, over: bool) -> Result<String, String> {
+pub(crate) fn message(id: u32, card: &str, over: bool) -> Result<String, String> {
     let card: Value = serde_json::from_str(card).map_err(|e| format!("it isn't JSON ({e})"))?;
     if !card.is_object() {
         return Err("it isn't a JSON object".into());
     }
-    let server: String = server.chars().filter(|c| !c.is_control()).take(80).collect();
-    Ok(serde_json::json!({ "type": "card", "id": id, "card": card, "server": server, "over": over }).to_string())
+    Ok(serde_json::json!({ "type": "card", "id": id, "card": card, "over": over }).to_string())
 }
 
 /// Reads one of the page's requests. `Err`: the answer's status.
@@ -136,10 +135,10 @@ mod tests {
 
     #[test]
     fn a_card_reaches_the_page_as_data() {
-        let m = message(4, r#"{"body":[{"text":"</script><b>"}]}"#, "My\u{7} server", false).unwrap();
+        let m = message(4, r#"{"body":[{"text":"</script><b>"}]}"#, false).unwrap();
         let v: Value = serde_json::from_str(&m).unwrap();
-        assert_eq!((&v["id"], &v["server"], &v["card"]["body"][0]["text"]), (&4.into(), &"My server".into(), &"</script><b>".into()));
-        assert!(message(1, "[]", "", false).is_err() && message(1, "{", "", false).is_err());
-        assert!(message(1, &"[".repeat(5000), "", false).is_err());
+        assert_eq!((&v["id"], &v["card"]["body"][0]["text"]), (&4.into(), &"</script><b>".into()));
+        assert!(message(1, "[]", false).is_err() && message(1, "{", false).is_err());
+        assert!(message(1, &"[".repeat(5000), false).is_err());
     }
 }
