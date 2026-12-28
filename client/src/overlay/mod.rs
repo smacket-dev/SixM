@@ -10,6 +10,7 @@
 //!
 //! This file is the layout: plain math on [`Frame`], tested on any OS.
 
+pub mod chat; // SixM v0.6: the chat while playing
 pub mod console; // SixM v0.4: the player's console window
 pub mod figures; // SixM: resmon, netgraph and the frame time
 pub mod warning; // SixM v0.6: a moderator's warning, until the player confirms it

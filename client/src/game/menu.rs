@@ -171,6 +171,7 @@ impl Menu {
             match unsafe { engine::ped_vehicle(local) } {
                 Some(car) => unsafe {
                     engine::set_entity_position(car, Vec3::new(to.x, to.y, to.z + 1.0), true);
+                    super::dedicated::wake_physics(car);
                 },
                 None => unsafe { engine::set_ped_position(local, to, true) },
             }

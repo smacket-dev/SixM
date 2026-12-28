@@ -81,6 +81,9 @@ fn game_natives_players_vectors_and_commands() {
     assert_eq!(log[5], "[demo] SetEntityCoords: no entity 42 (logged once)");
     assert_eq!(log[6], "[demo] true");
     assert_eq!(host.borrow().chat, ["hi there"]);
+    deliver(&mut c, "wipe", &[("client.lua", "SixM.ClearChat()")]);
+    assert!(host.borrow().chat.is_empty());
+    assert_eq!(c.take_log(), ["started wipe"]);
     assert_eq!(host.borrow().teleports, [[5.0, 6.0, 7.0]]);
     assert!(c.run_command("hello world"));
     assert_eq!(c.take_log(), ["[demo] cmd\t7\tworld\thello world"]);

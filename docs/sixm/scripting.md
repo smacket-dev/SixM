@@ -277,7 +277,8 @@ What runs where, and how:
   `GetPlayerServerId(PlayerId())` are the same number, and `GetActivePlayers()` lists server IDs.
   `GetPlayerName`, `GetPlayerFromServerId` and `NetworkIsPlayerActive` take them.
 - **Game functions.** See [Game control on the client](#game-control-on-the-client).
-  `SixM.ChatLine(text)` shows a line in this player's chat list.
+  `SixM.ChatLine(text)` shows a line in this player's chat, on screen for 12 seconds. `SixM.ClearChat()`
+  empties it.
 - **Commands.** `RegisterCommand` in a client script makes a `/command` this player can type; it
   runs in the game and doesn't reach the server.
 - **Output.** `print` and script errors go to the client log as `scripts: [resource] ...`.

@@ -15,7 +15,7 @@ use windows_sys::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POIN
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateFontW, GdiFlush, CreateSolidBrush, DeleteDC, DeleteObject,
     DrawTextW, FillRect, GetDC, GetStockObject, Polygon, ReleaseDC, SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLACK_BRUSH, DIB_RGB_COLORS, DEFAULT_CHARSET, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT, DT_NOCLIP, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_TOP, DT_VCENTER, DT_WORDBREAK, FW_BOLD, FW_NORMAL, HBITMAP,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLACK_BRUSH, DIB_RGB_COLORS, DEFAULT_CHARSET, DT_CALCRECT, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT, DT_NOCLIP, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_TOP, DT_VCENTER, DT_WORDBREAK, FW_BOLD, FW_NORMAL, HBITMAP,
     HDC, HFONT, NULL_PEN, OUT_DEFAULT_PRECIS, PS_SOLID, SRCCOPY, TRANSPARENT, CreatePen, Polyline,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -291,6 +291,9 @@ impl Painter {
         if !frame.hud.is_empty() {
             self.text(&frame.hud, pic.x as i32 + 12, pic.y as i32 + 8, HUD, self.small, false);
         }
+        if frame.in_world {
+            self.chat(pic);
+        }
         for item in layout(frame, self.w as f32, self.h as f32) {
             match item {
                 Item::Tag { x, y, name, dist, faded } => {
@@ -319,6 +322,49 @@ impl Painter {
         }
         if let Some(panel) = &frame.warning {
             self.warning(panel, pic);
+        }
+    }
+
+    /// SixM v0.6: the newest chat lines, from the top down, as many as there is room for.
+    fn chat(&self, pic: super::Rect) {
+        let lines = super::chat::shown();
+        if lines.is_empty() {
+            return;
+        }
+        let (at, px) = super::chat::layout(pic);
+        let size = ((px / 2.0).round() as i32 * 2).clamp(6, 200);
+        let f = *self.fonts.borrow_mut().entry(size).or_insert_with(|| font(size, FW_NORMAL as i32));
+        let (left, right, end) = (at.x as i32, (at.x + at.w) as i32, (at.y + at.h) as i32);
+        let fmt = DT_NOCLIP | DT_TOP | DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX;
+        // How tall each line is once it is broken up; the oldest ones give way.
+        let lines: Vec<(Vec<u16>, i32)> = lines
+            .iter()
+            .map(|l| {
+                let w: Vec<u16> = l.encode_utf16().collect();
+                let mut rc = RECT { left, top: 0, right, bottom: 0 };
+                // SAFETY: our memory DC and a font we keep; DrawTextW reads `w` for its length and only measures.
+                let h = unsafe {
+                    SelectObject(self.dc, f);
+                    DrawTextW(self.dc, w.as_ptr(), w.len() as i32, &mut rc, fmt | DT_CALCRECT)
+                };
+                (w, h)
+            })
+            .collect();
+        let mut skip = 0;
+        while lines[skip..].iter().map(|(_, h)| h).sum::<i32>() > end - at.y as i32 && skip + 1 < lines.len() {
+            skip += 1;
+        }
+        let mut y = at.y as i32;
+        for (w, h) in &lines[skip..] {
+            // SAFETY: as above.
+            unsafe {
+                for (dx, dy, c) in [(1, 1, SHADOW), (-1, 1, SHADOW), (1, -1, SHADOW), (-1, -1, SHADOW), (0, 0, NAME)] {
+                    SetTextColor(self.dc, c);
+                    let mut rc = RECT { left: left + dx, top: y + dy, right: right + dx, bottom: y + h + dy };
+                    DrawTextW(self.dc, w.as_ptr(), w.len() as i32, &mut rc, fmt);
+                }
+            }
+            y += h;
         }
     }
 

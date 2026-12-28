@@ -134,6 +134,16 @@ static OFF: OnceLock<BTreeMap<Feature, String>> = OnceLock::new();
 /// The game's subtitle line matched at install (else subtitles show in SixM's text box).
 static SUBTITLES_OK: AtomicBool = AtomicBool::new(false);
 
+/// Takes every copy of `weapon` out of an inventory, as VIper's `remove_weapon` does; it is gone a moment later. The
+/// game command VIper calls `REMOVE_WEAPON_FROM_PED` only sets whether a ped drops the weapon when it dies (seen in the
+/// game on 2026-12-27). False when the inventory didn't take a removal; none to remove is fine.
+///
+/// # Safety
+/// `inv` must be a live inventory or 0, on the game thread, with `Feature::Weapons` on ([`validate`] checks the routines).
+pub(super) unsafe fn take_weapon(inv: usize, weapon: u32) -> bool {
+    inv == 0 || engine::find_items(inv, weapon).into_iter().all(|item| engine::remove_item(inv, item, g::AMMO_SET_REASONS[0]))
+}
+
 /// Whether a group was turned off at install (or its checks never ran).
 pub(super) fn group_off(f: Feature) -> bool {
     OFF.get().is_none_or(|o| o.contains_key(&f))
@@ -143,7 +153,7 @@ pub(super) fn group_off(f: Feature) -> bool {
 pub(super) fn validate(base: usize) {
     let groups: [(Feature, Vec<viper_rt::layout::Command>); 9] = [
         (Feature::Health, vec![g::SET_ENTITY_HEALTH]),
-        (Feature::Weapons, vec![g::REMOVE_WEAPON_FROM_PED, g::SET_CURRENT_PED_WEAPON]),
+        (Feature::Weapons, vec![g::SET_CURRENT_PED_WEAPON]),
         (Feature::Ammo, vec![g::GET_PED_AMMO_TYPE_FROM_WEAPON, g::SET_PED_AMMO_BY_TYPE, g::GET_AMMO_IN_PED_WEAPON]),
         (Feature::Revive, vec![g::RESURRECT_PED]),
         (Feature::LeaveVehicle, vec![g::TASK_LEAVE_VEHICLE]),
@@ -171,6 +181,9 @@ pub(super) fn validate(base: usize) {
     };
     if !site_ok(&g::INV_ADD_ITEMS) {
         off.insert(Feature::Ammo, "the game's INV_ADD_ITEMS differs from the 1.0.2.1 build SixM checks".into());
+    }
+    if ![g::INV_BEGIN_TXN, g::INV_TXN_REMOVE, g::INV_SUBMIT_TXN].iter().all(site_ok) {
+        off.insert(Feature::Weapons, "the game's inventory routines differ from the 1.0.2.1 build SixM checks".into());
     }
     if ![g::OUTFIT_REQUEST, g::OUTFIT_LOOKUP].iter().all(|s| site_ok(s) || translated_lock(base, *s)) {
         off.insert(Feature::Clothes, "the game's outfit routines differ from the 1.0.2.1 build SixM checks".into());
@@ -694,6 +707,9 @@ impl World {
                     engine::set_ped_position(ptr, at, true);
                 } else {
                     engine::set_entity_position(ptr, at, true);
+                    if kind == EntityKind::Vehicle {
+                        wake_physics(ptr);
+                    }
                 }
             }
             Op::SetHeading(e, deg) => {
@@ -777,14 +793,18 @@ impl World {
             }
             Op::RemoveWeapon(e, w) => {
                 let (ptr, _) = ent(self, *e)?;
-                cmd::call(&g::REMOVE_WEAPON_FROM_PED, Args::new().handle(Handle(engine::script_handle(ptr))).u32(*w), 0);
+                if !take_weapon(engine::inventory(ptr), *w) {
+                    return Err(format!("remove {w:08x}: the inventory refused it"));
+                }
             }
             Op::RemoveAllWeapons(e) => {
                 let (ptr, _) = ent(self, *e)?;
                 let inv = engine::inventory(ptr);
                 if inv != 0 {
                     for h in engine::item_hashes(inv).into_iter().filter(|h| self.script.weapon_types.contains(h)) {
-                        cmd::call(&g::REMOVE_WEAPON_FROM_PED, Args::new().handle(Handle(engine::script_handle(ptr))).u32(h), 0);
+                        if h != WEAPON_UNARMED && !take_weapon(inv, h) {
+                            return Err(format!("remove {h:08x}: the inventory refused it"));
+                        }
                     }
                 }
             }

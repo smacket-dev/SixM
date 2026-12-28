@@ -134,7 +134,7 @@ onNet('race:texts', (lines, lang) => {
     words = lines;
     language = lang;
     RegisterKeyMapping('racejoin', L('keyJoin'), 'keyboard', 'E');
-    RegisterKeyMapping('racereset', L('keyReset'), 'keyboard', 'F5');
+    RegisterKeyMapping('racereset', L('keyReset'), 'keyboard', 'HOME');
     SendNUIMessage({ type: 'words', words, language });
 });
 onNet('race:line', (name, args) => { if (words) say(L(name, ...(args ?? []))); });

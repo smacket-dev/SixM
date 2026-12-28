@@ -625,6 +625,7 @@ function IsScreenFadingIn() local out, done = N.fade_state() return not out and 
 -- SixM: a line in the game's chat box, seen by this player only.
 SixM = SixM or {}
 function SixM.ChatLine(text) N.chat_line(tostring(text)) end
+function SixM.ClearChat() N.clear_chat() end
 -- { sent, total, players } while latent event id is on its way, else nil; cancelling answers whether it was.
 SixM.GetLatentEventProgress = N.latent_progress
 SixM.CancelLatentEvent = N.latent_cancel

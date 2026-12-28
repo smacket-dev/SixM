@@ -471,6 +471,8 @@ declare namespace SixM {
     function CancelLatentEvent(id: number): boolean;
     /** A line in the game's chat box, seen by this player only. */
     function ChatLine(text: string): void;
+    /** SixM v0.6: empties the chat box on this player's screen. */
+    function ClearChat(): void;
     /** SixM v0.6: watch another player (server ID) through the camera; null or false stops. False where the game can't. */
     function SpectatePlayer(serverId: number | false | null): boolean;
     function StopSpectating(): boolean;

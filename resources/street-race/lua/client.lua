@@ -143,7 +143,7 @@ end)
 RegisterNetEvent('race:texts', function(lines, lang)
     words, language = lines, lang
     RegisterKeyMapping('racejoin', L('keyJoin'), 'keyboard', 'E')
-    RegisterKeyMapping('racereset', L('keyReset'), 'keyboard', 'F5')
+    RegisterKeyMapping('racereset', L('keyReset'), 'keyboard', 'HOME')
     SendNUIMessage({ type = 'words', words = words, language = language })
 end)
 RegisterNetEvent('race:text', function(text) say(tostring(text)) end)

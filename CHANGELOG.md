@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Fixed:** cars from the F8 spawner hung in the air and didn't drive, and a car moved by a script while it rested stayed in the
+  air. SixM now wakes their physics. Not verified in game.
+- **Fixed:** `RemoveWeaponFromPed` and `RemoveAllPedWeapons` left the weapons with the player. Not verified in game.
+- **New:** chat shows on screen while playing, at the top left, each line for 12 seconds. It only showed on the F8 menu's PvP
+  page. `chat:clear` and the new `SixM.ClearChat` empty it. Not verified in game.
+- **Changed:** the street race's reset key is Home. F5 also switches a mode of LarpMoreBetter.
 - **Protocol 37.** Players, server and bots need the same version.
 - **New:** voice effects (docs/sixm/voice.md#voice-effects). Client scripts send players' voices through submixes with FiveM's radio
   effect and a volume for each ear. `resources/radio-example` is a radio and a phone. Not verified in game.
