@@ -166,6 +166,8 @@ pub enum ScriptItem {
     Text { x: f32, y: f32, text: String, px: f32, rgb: [u8; 3], align: sixm_lua_client::Align, wrap: [f32; 2], outline: bool },
     Rect { x: f32, y: f32, w: f32, h: f32, rgb: [u8; 3] },
     Lines { pts: Vec<(f32, f32)>, rgb: [u8; 3], closed: bool },
+    /// SixM v0.4: a filled area.
+    Area { pts: Vec<(f32, f32)>, rgb: [u8; 3] },
     /// SixM v0.5: half of an in-world page, for `sixm_nui::raster`. `under`: only where nothing is drawn yet.
     Page { surface: u32, corners: [Vertex; 3], rgb: [u8; 3], under: bool },
 }
@@ -182,9 +184,83 @@ fn faces(c: &[[f64; 3]; 3], eye: [f64; 3]) -> bool {
     n[0] * e[0] + n[1] * e[1] + n[2] * e[2] > 0.0
 }
 
+/// How far inside a point (in clip space) is of what is drawn: in front of the camera, and not further off screen than
+/// half the picture on each side. Negative is outside.
+fn inside([x, y, _, w]: [f32; 4]) -> [f32; 5] {
+    [w - 0.05, 2.0 * w - x, 2.0 * w + x, 2.0 * w - y, 2.0 * w + y]
+}
+
+fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+fn on_picture(c: [f32; 4]) -> [f32; 2] {
+    [(c[0] / c[3] + 1.0) * 0.5, (1.0 - c[1] / c[3]) * 0.5]
+}
+
+/// The parts of a line in the world that can be drawn. One that is seen whole stays one line; whether it is still closed.
+fn clip_line(cam: &crate::game::Camera, points: &[[f64; 3]], closed: bool) -> Vec<(Vec<[f32; 2]>, bool)> {
+    let c: Vec<[f32; 4]> = points.iter().map(|p| cam.clip(*p)).collect();
+    if c.len() < 2 || c.iter().flatten().any(|v| !v.is_finite()) {
+        return Vec::new();
+    }
+    if c.iter().all(|p| inside(*p).iter().all(|d| *d >= 0.0)) {
+        return vec![(c.into_iter().map(on_picture).collect(), closed)];
+    }
+    let mut out: Vec<(Vec<[f32; 2]>, bool)> = Vec::new();
+    // Whether the last piece goes on: the segment before this one was seen to its end.
+    let mut open = false;
+    for i in 0..if closed { c.len() } else { c.len() - 1 } {
+        let (a, b) = (c[i], c[(i + 1) % c.len()]);
+        let (mut from, mut to) = (0.0f32, 1.0f32);
+        for (da, db) in inside(a).into_iter().zip(inside(b)) {
+            match (da >= 0.0, db >= 0.0) {
+                (true, true) => {}
+                (false, false) => to = -1.0,
+                (true, false) => to = to.min(da / (da - db)),
+                (false, true) => from = from.max(da / (da - db)),
+            }
+        }
+        if from > to {
+            open = false;
+            continue;
+        }
+        if !(open && from == 0.0) {
+            out.push((vec![on_picture(mix(a, b, from))], false));
+        }
+        if let Some((line, _)) = out.last_mut() {
+            line.push(on_picture(mix(a, b, to)));
+        }
+        open = to == 1.0;
+    }
+    out
+}
+
+/// The part of an area in the world that can be drawn; fewer than three corners is none.
+fn clip_area(cam: &crate::game::Camera, points: &[[f64; 3]]) -> Vec<[f32; 2]> {
+    let mut c: Vec<[f32; 4]> = points.iter().map(|p| cam.clip(*p)).collect();
+    if c.iter().flatten().any(|v| !v.is_finite()) {
+        return Vec::new();
+    }
+    for side in 0..5 {
+        let was = std::mem::take(&mut c);
+        for (i, a) in was.iter().enumerate() {
+            let b = was[(i + 1) % was.len()];
+            let (da, db) = (inside(*a)[side], inside(b)[side]);
+            if da >= 0.0 {
+                c.push(*a);
+            }
+            if (da >= 0.0) != (db >= 0.0) {
+                c.push(mix(*a, b, da / (da - db)));
+            }
+        }
+    }
+    c.into_iter().map(on_picture).collect()
+}
+
 /// Lays out scripts' draws for a client area of `w` × `h`. `t` (seconds) bobs markers that ask for it.
 pub fn script_items(draws: &[sixm_lua_client::Draw], camera: Option<&crate::game::Camera>, w: f32, h: f32, t: f32) -> Vec<ScriptItem> {
-    use sixm_lua_client::{Anchor, Draw};
+    use sixm_lua_client::{Anchor, Draw, Stroke};
     let pic = picture(w, h);
     let mut out = Vec::new();
     if pic.w < 50.0 {
@@ -195,6 +271,10 @@ pub fn script_items(draws: &[sixm_lua_client::Draw], camera: Option<&crate::game
     let place = |a: &Anchor| match a {
         Anchor::Screen(p) => Some(*p),
         Anchor::World(o, off) => project(*o).map(|p| [p[0] + off[0], p[1] + off[1]]),
+    };
+    let lines = |points: &[[f64; 3]], closed: bool, rgb: [u8; 3]| -> Vec<ScriptItem> {
+        let parts = camera.map(|c| clip_line(c, points, closed)).unwrap_or_default();
+        parts.into_iter().map(|(pts, closed)| ScriptItem::Lines { pts: pts.into_iter().map(px).collect(), rgb, closed }).collect()
     };
     // In-world pages first, the nearest first and each under what's there, so the pixel budget goes to the near
     // ones; everything else covers them. The overlay can't see the game's depth, so walls don't.
@@ -255,31 +335,28 @@ pub fn script_items(draws: &[sixm_lua_client::Draw], camera: Option<&crate::game
                 let bob = if m.bob { (t * 2.0).sin() as f64 * 0.15 } else { 0.0 };
                 let base = [m.pos[0], m.pos[1], m.pos[2] + bob];
                 let (rx, ry, hz) = (f64::from(m.scale[0]) / 2.0, f64::from(m.scale[1]) / 2.0, f64::from(m.scale[2]));
-                let ring = |z: f64| -> Option<Vec<(f32, f32)>> {
+                let ring = |z: f64| -> Vec<[f64; 3]> {
                     (0..20)
                         .map(|i| {
                             let a = i as f64 / 20.0 * std::f64::consts::TAU;
-                            project([base[0] + rx * a.cos(), base[1] + ry * a.sin(), z]).map(px)
+                            [base[0] + rx * a.cos(), base[1] + ry * a.sin(), z]
                         })
                         .collect()
                 };
+                // Cut where they leave the picture: the player often stands in one.
+                let mut line = |points: &[[f64; 3]], closed: bool| out.extend(lines(points, closed, rgb));
                 match m.kind {
                     // Cylinders: both rings and four sides.
                     1 | 23 | 24 => {
-                        if let (Some(lo), Some(hi)) = (ring(base[2]), ring(base[2] + hz)) {
-                            for i in [0, 5, 10, 15] {
-                                out.push(ScriptItem::Lines { pts: vec![lo[i], hi[i]], rgb, closed: false });
-                            }
-                            out.push(ScriptItem::Lines { pts: lo, rgb, closed: true });
-                            out.push(ScriptItem::Lines { pts: hi, rgb, closed: true });
+                        let (lo, hi) = (ring(base[2]), ring(base[2] + hz));
+                        for i in [0, 5, 10, 15] {
+                            line(&[lo[i], hi[i]], false);
                         }
+                        line(&lo, true);
+                        line(&hi, true);
                     }
                     // Flat rings and circles.
-                    6 | 25..=27 => {
-                        if let Some(r) = ring(base[2]) {
-                            out.push(ScriptItem::Lines { pts: r, rgb, closed: true });
-                        }
-                    }
+                    6 | 25..=27 => line(&ring(base[2]), true),
                     // Everything else (cones, chevrons, arrows, numbers...): a pin, point down at the position.
                     _ => {
                         let top = [base[0], base[1], base[2] + hz.max(0.5)];
@@ -289,6 +366,24 @@ pub fn script_items(draws: &[sixm_lua_client::Draw], camera: Option<&crate::game
                         }
                     }
                 }
+            }
+            Draw::Path { points, rgba, how } if rgba[3] >= MIN_ALPHA => {
+                let rgb = [rgba[0], rgba[1], rgba[2]];
+                match how {
+                    Stroke::Filled => {
+                        let pts: Vec<_> = camera.map(|c| clip_area(c, points)).unwrap_or_default().into_iter().map(px).collect();
+                        if pts.len() >= 3 {
+                            out.push(ScriptItem::Area { pts, rgb });
+                        }
+                    }
+                    how => out.extend(lines(points, *how == Stroke::Closed, rgb)),
+                }
+            }
+            Draw::Shape { at, points, rgba, how } if rgba[3] >= MIN_ALPHA && points.len() >= 2 => {
+                let Some(p) = place(at) else { continue };
+                let rgb = [rgba[0], rgba[1], rgba[2]];
+                let pts = points.iter().map(|o| px([p[0] + o[0], p[1] + o[1]])).collect();
+                out.push(if *how == Stroke::Filled { ScriptItem::Area { pts, rgb } } else { ScriptItem::Lines { pts, rgb, closed: *how == Stroke::Closed } });
             }
             _ => {}
         }
@@ -345,6 +440,46 @@ mod tests {
         assert!(matches!(&items[0], Item::Tag { x, y, name, dist, .. } if (*x - 1536.0).abs() < 0.5 && (*y - 583.2).abs() < 0.5 && name == "on" && dist == "9 m"));
         assert!(matches!(&items[1], Item::Arrow { x, edge: Edge::Left, label, .. } if *x == EDGE_MARGIN && label == "left 17 m"));
         assert!(matches!(&items[2], Item::Arrow { x, y, edge: Edge::Bottom, .. } if (*x - 1728.0).abs() < 0.5 && *y == 1080.0 - EDGE_MARGIN));
+    }
+
+    /// At the origin looking along +y: x right, z up, 90 degrees wide.
+    const NORTH: crate::game::Camera =
+        crate::game::Camera { pos: [0.0; 3], view_proj: [[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]] };
+
+    #[test]
+    fn paths_and_shapes_land_in_pixels_and_are_cut_behind_the_camera() {
+        use sixm_lua_client::{Anchor, Draw, Marker, Stroke};
+        let show = |d: Draw| script_items(&[d], Some(&NORTH), 1600.0, 900.0, 0.0);
+        let rgba = [1, 2, 3, 255];
+        let square = |y: f64| vec![[-1.0, y, -1.0], [1.0, y, -1.0], [1.0, y, 1.0], [-1.0, y, 1.0]];
+        let all = vec![(720.0, 495.0), (880.0, 495.0), (880.0, 405.0), (720.0, 405.0)];
+        assert_eq!(show(Draw::Path { points: square(10.0), rgba, how: Stroke::Filled }), [ScriptItem::Area { pts: all.clone(), rgb: [1, 2, 3] }]);
+        assert_eq!(show(Draw::Path { points: square(10.0), rgba, how: Stroke::Closed }), [ScriptItem::Lines { pts: all, rgb: [1, 2, 3], closed: true }]);
+        assert_eq!(show(Draw::Path { points: square(-10.0), rgba, how: Stroke::Closed }), []);
+        assert_eq!(show(Draw::Path { points: square(-10.0), rgba, how: Stroke::Filled }), []);
+        assert_eq!(show(Draw::Path { points: square(10.0), rgba: [1, 2, 3, 10], how: Stroke::Filled }), []);
+        assert!(script_items(&[Draw::Path { points: square(10.0), rgba, how: Stroke::Open }], None, 1600.0, 900.0, 0.0).is_empty(), "no camera");
+
+        // From in front of the camera to behind it: what is seen stays, and stays within twice the picture.
+        let on = |pts: &[(f32, f32)]| pts.iter().all(|(x, y)| (-801.0..=2401.0).contains(x) && (-451.0..=1351.0).contains(y));
+        let floor = vec![[-1.0, 10.0, -1.0], [1.0, 10.0, -1.0], [1.0, -10.0, -1.0], [-1.0, -10.0, -1.0]];
+        let items = show(Draw::Path { points: floor.clone(), rgba, how: Stroke::Filled });
+        assert!(matches!(&items[..], [ScriptItem::Area { pts, .. }] if pts.len() >= 4 && on(pts)), "{items:?}");
+        let items = show(Draw::Path { points: floor, rgba, how: Stroke::Closed });
+        assert!(!items.is_empty() && items.iter().all(|i| matches!(i, ScriptItem::Lines { pts, closed: false, .. } if pts.len() >= 2 && on(pts))), "{items:?}");
+        // A player who stands in a checkpoint sees it around them.
+        let m = Marker { kind: 1, pos: [0.0, 0.0, -1.0], dir: [0.0; 3], rot: [0.0; 3], scale: [8.0, 8.0, 3.0], rgba, bob: false, face_camera: false, rotate: false };
+        let items = show(Draw::Marker(m));
+        assert!(items.len() >= 3 && items.iter().all(|i| matches!(i, ScriptItem::Lines { pts, .. } if on(pts))), "{items:?}");
+        assert!(show(Draw::Path { points: vec![[f64::NAN; 3]; 3], rgba, how: Stroke::Filled }).is_empty());
+
+        let shape = |how| Draw::Shape { at: Anchor::World([0.0, 10.0, 0.0], [0.1, 0.0]), points: vec![[0.0, 0.0], [0.01, 0.0], [0.0, 0.02]], rgba, how };
+        let items = show(shape(Stroke::Filled));
+        let ScriptItem::Area { pts, .. } = &items[0] else { panic!("{items:?}") };
+        for (p, want) in pts.iter().zip([(960.0, 450.0), (976.0, 450.0), (960.0, 468.0)]) {
+            assert!((p.0 - want.0).abs() < 0.01 && (p.1 - want.1).abs() < 0.01, "{pts:?}");
+        }
+        assert!(matches!(&show(shape(Stroke::Closed))[0], ScriptItem::Lines { closed: true, .. }));
     }
 
     #[test]

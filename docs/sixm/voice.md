@@ -42,8 +42,53 @@ Client (Lua and JS): the `Mumble*` voice target family (`MumbleSetVoiceTarget`, 
 `MumbleSetVolumeOverride(ByServerId)`, `MumbleIsPlayerTalking`, `NetworkIsPlayerTalking`, `MumbleIsConnected`,
 `MumbleSetActive`, `NetworkSetVoiceActive`, `NetworkSetTalkerProximity`, `NetworkSetVoiceChannel` and their getters.
 `MumbleGetVoiceChannelFromServerId` only knows the player's own channel (others give -1).
-`MumbleSetAudioInputIntent`, `MumbleSetServerAddress` and `MumbleSetSubmixForServerId` are accepted and do nothing.
+`MumbleSetAudioInputIntent` and `MumbleSetServerAddress` are accepted and do nothing.
 Typings are in `crates/sixm-js/types`.
+
+## Voice effects
+
+A submix is a bus that players' voices go through on their way to your speakers, with effects and a volume for each ear.
+The functions are FiveM's ([submixes](https://docs.fivem.net/docs/scripting-manual/voice/#submixes)), for Lua and
+JavaScript client scripts:
+
+```lua
+local radio = CreateAudioSubmix('Radio')
+SetAudioSubmixEffectRadioFx(radio, 0)
+SetAudioSubmixEffectParamInt(radio, 0, GetHashKey('default'), 1)
+AddAudioSubmixOutput(radio, 0)            -- to the speakers
+MumbleSetSubmixForServerId(player, radio) -- -1 ends it
+```
+
+| Function | What it does |
+| --- | --- |
+| `CreateAudioSubmix(name)` | Makes one, or finds the one with that name. -1 past the limit: 16 a resource, 64 in all |
+| `SetAudioSubmixEffectRadioFx(submix, slot)` | Puts a radio effect into slot 0 to 3, still off |
+| `SetAudioSubmixEffectParamInt`, `...ParamFloat(submix, slot, hash, value)` | Changes it, see below |
+| `AddAudioSubmixOutput(submix, output)` | Sends it to the speakers (0) or another submix. At most 4 outputs, never back into itself |
+| `SetAudioSubmixOutputVolumes(submix, slot, left, right, ...)` | An output's volume for each ear, 0 to 1, before or after it is added. Outputs count from 0 in the order they were added. The other four are for speakers SixM doesn't play on |
+| `MumbleSetSubmixForServerId(player, submix)` | That player's voice goes through it |
+| `SixM.SetSubmixForEveryone(submix)` | SixM's own: everyone's who has none of their own, players who join later too |
+
+Parameters are the `GetHashKey` of these names. `default` set to 1 turns the effect on with the values shown:
+
+| Name | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | 0 | 1 turns the effect on as it is |
+| `freq_low`, `freq_hi` | 300, 3400 | The band of the voice that is kept, in Hz |
+| `fudge` | 0.5 | Overdrive, 0 to 10 |
+| `rm_mod_freq`, `rm_mix` | 0, 0 | Ring modulation: its frequency, and how much of it (0 to 1) |
+| `o_freq_lo`, `o_freq_hi` | 200, 5000 | The band kept afterwards |
+
+FiveM documents the names but not its numbers or how the effect works, so a radio sounds similar, not the same.
+
+- **A submix without an output is silent**, as in FiveM. The log says so once when you give one to a player.
+- **Only voices go through submixes.** Game sounds, browser pages and the game's own submixes don't.
+- They only change what this player hears. Who hears whom is still up to voice targets and the server.
+- When a resource stops, its submixes go and the voices are plain again. The same happens when the session ends.
+- [`resources/radio-example`](../../resources/radio-example/README.md) is a radio with frequencies and a phone.
+
+Mixing 16 people who talk at once takes 0.4 ms for each 20 ms of sound, and 2.2 ms with 64 radio effects (four each) on them:
+a release build on one core of a cloud machine, 2026-12-28.
 
 ## Player settings
 
@@ -68,4 +113,5 @@ be heard, fade with distance and stop beyond the range. Hold the push-to-talk ke
 the frames it hears.
 
 Still to check in game: audio quality and latency through WASAPI, the device pickers, the push-to-talk key while the
-game has focus, falloff by ear, and mute/volume from the player page.
+game has focus, falloff by ear, and mute/volume from the player page. And the radio and phone of `radio-example`: whether they
+sound like one, the phone only at the right ear, and plain voices after `stop radio-example`.

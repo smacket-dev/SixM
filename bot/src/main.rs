@@ -1536,11 +1536,11 @@ fn main() -> ExitCode {
             if args.voice_listen {
                 let n = due.saturating_sub(voice_heard_samples).min(48_000) as usize;
                 if n > 0 {
-                    let mut buf = vec![0f32; n];
+                    let mut buf = vec![[0f32; 2]; n];
                     let mut ctl = v.control.lock().clone();
                     v.mixer.lock().render(&mut ctl, &mut buf);
                     voice_heard_samples += n as u64;
-                    voice_level += (buf.iter().map(|s| s * s).sum::<f32>() / n as f32).sqrt();
+                    voice_level += (buf.iter().flatten().map(|s| s * s).sum::<f32>() / (2 * n) as f32).sqrt();
                     voice_level_n += 1;
                 }
                 if now_us() >= next_voice_log {

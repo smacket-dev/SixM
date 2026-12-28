@@ -236,6 +236,19 @@ impl Painter {
                         DeleteObject(pen);
                     }
                 }
+                ScriptItem::Area { pts, rgb } => {
+                    let p: Vec<POINT> = pts.iter().map(|(x, y)| POINT { x: *x as i32, y: *y as i32 }).collect();
+                    // SAFETY: our memory DC; the brush is made and deleted here; `p` outlives the call.
+                    unsafe {
+                        let b = CreateSolidBrush(Self::script_rgb(rgb));
+                        let ob = SelectObject(self.dc, b);
+                        let op = SelectObject(self.dc, GetStockObject(NULL_PEN));
+                        Polygon(self.dc, p.as_ptr(), p.len() as i32);
+                        SelectObject(self.dc, op);
+                        SelectObject(self.dc, ob);
+                        DeleteObject(b);
+                    }
+                }
                 ScriptItem::Text { x, y, text, px, rgb, align, wrap, outline } => {
                     let size = ((px / 2.0).round() as i32 * 2).clamp(6, 200);
                     let f = *self.fonts.borrow_mut().entry(size).or_insert_with(|| font(size, FW_NORMAL as i32));

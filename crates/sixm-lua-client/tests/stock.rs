@@ -435,6 +435,20 @@ fn playernames_draws_who_is_near() {
     server_event(&mut c, "sixm:playernames:left", &[Arg::Int(7)]);
     run(&mut c, &mut t, 100);
     assert_eq!(said(&host), ["Bea"]);
+    let icons = |h: &Rc<RefCell<MockHost>>| h.borrow().drawn.iter().filter(|d| matches!(d, Draw::Shape { .. })).count();
+    assert_eq!(icons(&host), 0);
+    {
+        let voice = c.voice();
+        let mut v = voice.lock();
+        let now = v.now_ms;
+        v.last_heard.insert(7, now);
+    }
+    run(&mut c, &mut t, 100);
+    assert_eq!(icons(&host), 3, "a loudspeaker while they talk");
+    host.borrow_mut().hidden.insert(sixm_lua_client::remote_ped(7));
+    run(&mut c, &mut t, 100);
+    assert!(said(&host).is_empty(), "behind a wall");
+    host.borrow_mut().hidden.clear();
     c.set_remote_players([(7, other([500.0, 2.0, 3.0]))]);
     run(&mut c, &mut t, 100);
     assert!(said(&host).is_empty(), "too far");

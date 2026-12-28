@@ -1376,6 +1376,8 @@ mod client_scripts;
 mod fivem_scripts; // a shop, a garage and a job as written for FiveM, in every language
 #[path = "session/convars.rs"]
 mod convars; // SixM v0.4: replicated convars (protocol 28)
+#[path = "session/radio_example.rs"]
+mod radio_example; // SixM v0.4: voice submixes at work
 
 // SixM v0.4: server scripts' entities, players and routing buckets (FiveM's server natives).
 #[path = "session/script_world.rs"]

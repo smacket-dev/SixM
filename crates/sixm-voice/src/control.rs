@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use revived_net::proto::voice::{DEFAULT_VOICE_RANGE, MAX_TARGET_PLAYERS, MAX_VOICE_CHANNELS, MAX_VOICE_RANGE, MAX_VOICE_TARGET};
 
 use crate::codec::DEFAULT_BITRATE;
+use crate::submix::Submixes;
 
 /// A speaker counts as talking this long after its last real frame.
 pub const TALKING_MS: u64 = 250;
@@ -51,6 +52,8 @@ pub struct ControlState {
     pub output_distance: f32,
     /// Per-player volume overrides by server id (`MumbleSetVolumeOverrideByServerId`), 0.0 to 1.0+.
     pub volume: BTreeMap<u8, f32>,
+    /// Voice effects scripts set up, and whose voices go through them.
+    pub submixes: Submixes,
     /// Players this player muted locally (the settings page).
     pub muted: BTreeSet<u8>,
     /// Master output and microphone gain.
@@ -93,6 +96,7 @@ impl Default for ControlState {
             targets: BTreeMap::new(),
             output_distance: 0.0,
             volume: BTreeMap::new(),
+            submixes: Submixes::default(),
             muted: BTreeSet::new(),
             output_gain: 1.0,
             input_gain: 1.0,
@@ -122,6 +126,7 @@ impl ControlState {
         self.listen.clear();
         self.targets.clear();
         self.volume.clear();
+        self.submixes.clear();
         self.muted.clear();
         self.last_heard.clear();
         self.server_muted = false;

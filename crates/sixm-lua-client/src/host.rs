@@ -268,6 +268,8 @@ pub enum Feature {
     Dents,
     /// SixM v0.2 (protocol 38): `SetVehicleFuelLevel` and the fuel readers.
     Fuel,
+    /// SixM v0.4: whether a wall is between the player and a ped, for gamer tags.
+    Sight,
 }
 
 /// SixM v0.4: the game's controls scripts turned off for a frame. Groups are the game's (0 the player, 1 the camera, 2
@@ -283,7 +285,7 @@ pub struct BlockedControls {
 }
 
 impl Feature {
-    pub const ALL: [Feature; 53] = [
+    pub const ALL: [Feature; 54] = [
         Feature::Entities,
         Feature::Health,
         Feature::Armour,
@@ -337,6 +339,7 @@ impl Feature {
         Feature::Plates,
         Feature::Dents,
         Feature::Fuel,
+        Feature::Sight,
     ];
 
     pub fn name(self) -> &'static str {
@@ -394,6 +397,7 @@ impl Feature {
             Feature::Plates => "plates",
             Feature::Dents => "dents",
             Feature::Fuel => "fuel",
+            Feature::Sight => "sight",
         }
     }
 }
@@ -722,6 +726,16 @@ pub struct Marker {
     pub rotate: bool,
 }
 
+/// How a line or area is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stroke {
+    Open,
+    /// The last point is joined to the first.
+    Closed,
+    /// The area inside; the corners must go round it once without the line crossing itself.
+    Filled,
+}
+
 /// One thing to draw this frame.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Draw {
@@ -736,6 +750,10 @@ pub enum Draw {
     /// SixM v0.5: `DrawSpritePoly` with an in-world page's texture: a triangle in the world, seen from the side
     /// its corners go round counter-clockwise, and where each corner is on the page (0..1, top left first).
     SpritePoly { surface: u32, corners: [[f64; 3]; 3], uv: [[f32; 2]; 3], rgba: [u8; 4] },
+    /// SixM v0.4: a line or area in the world. What lies behind the camera is cut off.
+    Path { points: Vec<[f64; 3]>, rgba: [u8; 4], how: Stroke },
+    /// SixM v0.4: a line or area on the screen: normalised steps from `at`.
+    Shape { at: Anchor, points: Vec<[f32; 2]>, rgba: [u8; 4], how: Stroke },
 }
 
 /// What a key mapping listens to (FiveM's input mappers, docs.fivem.net "input mapper parameter ids").
@@ -1150,6 +1168,19 @@ pub trait GameHost {
         None
     }
 
+    /// SixM v0.4: where the camera is, if the host can tell.
+    fn camera_pos(&self) -> Option<[f64; 3]> {
+        None
+    }
+
+    /// SixM v0.4 ([`Feature::Sight`]): the peds to keep asking the game about, until the next call. Called when they change.
+    fn watch(&mut self, _peds: &BTreeSet<Entity>) {}
+
+    /// SixM v0.4: whether a wall hides a watched ped. `false` while the host can't tell.
+    fn behind_wall(&self, _ped: Entity) -> bool {
+        false
+    }
+
     /// SixM v0.2 (protocol 11): a vehicle's class (`revived_proto::veh_class`) and its boat, aircraft or train
     /// state as the game has it now.
     fn vehicle_class_state(&self, _veh: Entity) -> HostResult<(u8, revived_net::proto::VehicleExt)> {
@@ -1513,6 +1544,9 @@ pub struct MockHost {
     /// `world_to_screen`: on when set; then a point projects to `((x - cam.x) / 100 + 0.5, 0.5 - (z - cam.z) / 100)`
     /// if `y > cam.y` (the camera looks along +y).
     pub camera: Option<[f64; 3]>,
+    /// SixM v0.4: the peds gamer tags have it watch, and those behind a wall.
+    pub watched: BTreeSet<Entity>,
+    pub hidden: BTreeSet<Entity>,
     /// Keys held now ("KEYBOARD:E", "PAD_DIGITALBUTTON:RDOWN_INDEX"...). The mouse wheel is unsupported.
     pub held: BTreeSet<String>,
     pub frames: u64,
@@ -1659,6 +1693,8 @@ impl Default for MockHost {
             blocked: BlockedControls::default(),
             draw_frames: 0,
             camera: None,
+            watched: BTreeSet::new(),
+            hidden: BTreeSet::new(),
             held: BTreeSet::new(),
             frames: 0,
             next_handle: 0x100,
@@ -2357,6 +2393,15 @@ impl GameHost for MockHost {
             self.blocked.clone_from(blocked);
         }
     }
+    fn camera_pos(&self) -> Option<[f64; 3]> {
+        self.camera
+    }
+    fn watch(&mut self, peds: &BTreeSet<Entity>) {
+        self.watched.clone_from(peds);
+    }
+    fn behind_wall(&self, ped: Entity) -> bool {
+        self.feature(Feature::Sight).is_ok() && self.watched.contains(&ped) && self.hidden.contains(&ped)
+    }
     fn world_to_screen(&self, pos: [f64; 3]) -> Option<[f32; 2]> {
         let c = self.camera.filter(|_| self.feature(Feature::Draw).is_ok())?;
         if pos[1] <= c[1] {
@@ -2785,6 +2830,8 @@ forward! {
     clock(&self) -> HostResult<[u8; 3]>;
     weather(&self) -> HostResult<Weather>;
     world_to_screen(&self, pos: [f64; 3]) -> Option<[f32; 2]>;
+    camera_pos(&self) -> Option<[f64; 3]>;
+    behind_wall(&self, ped: Entity) -> bool;
     key_down(&self, key: &Key) -> HostResult<bool>;
     frozen(&self, e: Entity) -> bool;
     spectating(&self) -> Option<u8>;
@@ -2854,6 +2901,7 @@ forward! {
     set_blip(&mut self, id: Blip, info: &BlipInfo) -> HostResult<()>;
     remove_blip(&mut self, id: Blip) -> ();
     block_controls(&mut self, blocked: &BlockedControls) -> ();
+    watch(&mut self, peds: &BTreeSet<Entity>) -> ();
     draw(&mut self, items: &[Draw]) -> ();
     add_explosion(&mut self, e: &Explosion) -> HostResult<()>;
     start_fire(&mut self, pos: [f64; 3], children: u8, gas: bool) -> HostResult<u32>;

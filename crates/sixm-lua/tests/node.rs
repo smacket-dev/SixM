@@ -480,7 +480,8 @@ fn floods_meet_the_limits_and_a_restart_does_not_reset_them() {
     let script = r#"
         const fs = require('fs'); let code = 'none', open = 0;
         try { for (;;) { fs.openSync('main.js'); open++; } } catch (e) { console.log(open, e.code); }
-        try { for (let i = 0; i < 30000; i++) fs.existsSync('main.js'), fs.statSync('main.js'); } catch (e) { code = e.code; }
+        // Refused before it reaches the disk, but counted: on a slow disk real files don't outrun what a second gives back.
+        for (let i = 0; i < 100000 && code !== 'EAGAIN'; i++) try { fs.statSync('/nowhere'); } catch (e) { code = e.code; }
         console.log(code);
         try { fs.writeFileSync('big', Buffer.alloc(17 << 20)); } catch (e) { console.log(e.code); }
     "#;
