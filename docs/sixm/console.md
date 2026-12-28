@@ -26,6 +26,7 @@ This is roadmap v0.4 item 4 (commands and convars). Replicated convars reach cli
 | `say <message>` | Speaks in the chat as "console". From the stock [`chat`](stock-resources.md#chat) resource. |
 | `exec <file>`, `exec @<resource>/<file>` | Runs each line of a file as console commands. Paths start in the server's working folder (its data folder), or in the folder of a resource, which need not run and may be named by what it `provide`s. A resource's file can't be outside its folder. |
 | `add_ace`, `remove_ace`, `add_principal`, `remove_principal`, `test_ace`, `list_aces`, `list_principals` | Access control. See [permissions.md](permissions.md). |
+| `fileserver_add <resources> <address>`, `fileserver_remove <resources> [address]`, `fileserver_list` | [Download mirrors](proxies.md#download-mirrors). Operator only. |
 | `status`, `clientkick`/`kick`, `ban`, `unban`, `banlist`, `allowlist` | Player management. See [admin.md](admin.md). |
 | `resmon [resource]` | Lists running resources with their time per tick and memory, the busiest first. See [resource-limits.md](resource-limits.md). |
 | `resource_limit [<resource or *> [default \| tick=<ms> memory=<MiB> action=<off\|warn\|stop> after=<seconds>]]` | Shows or changes what resources may use before they are warned about and stopped. Server console, `server.cfg` and the dashboard's Console, never players or scripts. See [resource-limits.md](resource-limits.md). |
@@ -178,6 +179,8 @@ These follow FiveM's names and work at once, also on a running server. A name or
 | `rateLimiter_rcon_rate`, `_burst` | 5, 20 | Commands of the [remote console](#remote-console) |
 | `rateLimiter_http_info_rate` and the like | 4, 10 | Requests for the [public pages](server-info.md#limits) |
 | `sv_requestParanoia` | 0 | [Who may use the server's web port](server-info.md#limits) |
+| `sv_proxyIPRanges` | `127.0.0.0/8 ::1` | [Proxies whose word counts](proxies.md#a-web-proxy) on whom they speak for |
+| `sv_httpFileServerProxyOnly` | false | [Files through those proxies only](proxies.md#a-web-proxy) |
 | `sv_clientConnectedTimeoutMilliseconds` | 10000 | How long a silent game stays in the session, 5000 to 600000 |
 
 FiveM's defaults for events and state bags are higher. A script that sends more than these allow needs the owner to raise them.

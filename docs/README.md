@@ -11,6 +11,7 @@
 - [Web dashboard](sixm/dashboard.md) and [in-game admin menu](sixm/admin-menu.md)
 - [Resource limits and resmon](sixm/resource-limits.md)
 - [Running a dedicated server](sixm/dedicated-server.md) and [hosting behind a home router](sixm/hosting.md)
+- [Download mirrors, web proxies and hiding the server's address](sixm/proxies.md)
 - [Joining and the queue](sixm/joining.md) and [server identity](sixm/server-identity.md)
 - [Client mod policy](sixm/client-mods.md)
 - [Game hosts: VODKA and larp in one session](sixm/hosts.md)

@@ -6,6 +6,8 @@
   discord.js, express, luxon and better-sqlite3 don't run ([list](nodejs.md#packages-that-were-tried)).
 - **Files.** `io` and `fs` read another resource's files only with [`add_filesystem_permission`](files.md#other-resources-files). FiveM
   allows reading without it. They work on the server's own thread, so a slow disk holds up the server.
+- **Proxies and join forms** haven't been [checked in the game](proxies.md#to-check-in-game). Cloudflare Spectrum in front of the game port is untested. A server
+  behind a proxy can't be in a directory without showing its own address. A join form needs WebView2.
 - **World sync.** Clients can't ask for ownership of an entity. Entities and their state bags are culled by distance only with
   [`scoped_sync`](scoped-sync.md). [Saved entities](saved-entities.md) come back after a restart without animations,
   attachments and vehicle details.

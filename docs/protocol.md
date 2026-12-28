@@ -4,7 +4,12 @@ Implemented in `crates/revived-proto` (encoding) and `crates/revived-net` (acks,
 clock sync, interpolation). Any wire change bumps `PROTO` (`revived_proto::PROTO`) in the same commit
 as this file. Client and server refuse a different `PROTO`.
 
-**SixM protocol 37 (v0.6 player records):** `PROTO` is 37. Adds three script events of SixM's own, `__sixm_internal:warning`,
+**SixM protocol 38 (join cards and files elsewhere):** `PROTO` is 38. ServerKey (22) ends with the address the server's files are at,
+which the channel id and so the signature cover, and KeyRequest (21) is as much longer (below, "Encrypted channel"). Adds message 23
+(Card): a script's form before Welcome and the player's answer (below, "Join cards"). Older builds (protocols 0-37) are refused with
+WrongVersion in their own version.
+
+**SixM protocol 37 (v0.6 player records):** `PROTO` was 37. Adds three script events of SixM's own, `__sixm_internal:warning`,
 `__sixm_internal:warning_gone` and `__sixm_internal:warning_read` (below, "Warnings"). Older builds (protocols 0-36) are refused
 with WrongVersion in their own version.
 
@@ -223,8 +228,9 @@ duplicates and delivers events in `rseq` order. Any message kind can carry a rel
 | 18 | ModsReport | c→s | nonce (32, echoed), total u16 (mods loaded; at most 128 are listed), part u8, count u8, count × (name: u8 len + utf8, ≤ 80; sha256 32 bytes, zeros = unreadable). Part *n* holds mods 8n to 8n+7 of those listed, so count must match; no mods is one empty part (protocol 19) |
 | 19 | Bulk | both | seq u32, then to the end of the packet: events as len u16 + (type u8 + body), only ResourceData and Latent. The packet has no reliable part; its header's seq, ack and ackbits are 0 (protocol 23; below, "Bulk lane") |
 | 20 | BulkAck | both | next u32 (every segment before it arrived), sack (64 bytes: bit *i*, lowest first, is segment next + 1 + *i*). Header as in Bulk (protocol 23) |
-| 21 | KeyRequest | c→s | the client's one-time X25519 key (32), then 96 zero bytes. Always in the clear (protocol 27; below, "Encrypted channel") |
-| 22 | ServerKey | s→c | the server's Ed25519 key (32), its one-time X25519 key (32), signature (64). Always in the clear (protocol 27) |
+| 21 | KeyRequest | c→s | the client's one-time X25519 key (32), then 225 zero bytes (96 before protocol 38). Always in the clear (protocol 27; below, "Encrypted channel") |
+| 22 | ServerKey | s→c | the server's Ed25519 key (32), its one-time X25519 key (32), signature (64), files (u8 len + utf8, ≤ 128: the address the server's files are at, empty = its own; protocol 38). Always in the clear (protocol 27) |
+| 23 | Card | both | kind u8 + body, only between the proof and Welcome (protocol 38; below, "Join cards") |
 
 ### Events (reliable part)
 | type | name | body |
@@ -762,6 +768,21 @@ Three network events (event 31's encoding) that no script can send, register or 
 - `__sixm_internal:warning_read` `(id)`, client to server: the player confirmed it. The server takes it only from the player it sent that
   id to, 2 or more whole seconds after it first did. A client that is sent one it confirmed already answers again.
 
+## Join cards (SixM, protocol 38; `revived_proto::card`, `server/src/connecting.rs`, docs/sixm/joining.md)
+A script's `deferrals.presentCard` while a join waits. Message 23 on the encrypted channel, without a reliable part, so each side asks or
+sends again until it has what it needs:
+
+| kind | name | dir | body |
+|---|---|---|---|
+| 0 | Offer | s→c | card u32 (0 = none), size u32 (≤ 262,144), change u16: counts what was shown before; a lower one than the newest is ignored. Sent on every change and with every answer to a resent proof |
+| 1 | Piece | s→c | card u32, index u16, len u16 (1-1000) + JSON. All but the last have 1000 bytes |
+| 2 | Got | s→c | card u32, n u16, have u16: the pieces of answer *n* the server has (bit = index) |
+| 3 | Get | c→s | card u32, from u16, count u8 (≤ 16): send these pieces. Again after 250 ms |
+| 4 | Answer | c→s | card u32, n u16 (from 1), piece u8, pieces u8 (≤ 16), len u16 (1-1000) + JSON |
+
+A player gets 512 KiB of cards a second (128 KiB at once) and may answer twice a second (4 at once); more waits. Answers to another card
+than the one shown are dropped.
+
 ## Replicated convars (SixM v0.4, protocol 28; `revived_proto::convar`, `server/src/convar_sync.rs`, docs/sixm/console.md)
 - Only convars set with `setr` are sent. Those set with `set`, every `sv_` name and names that hold secrets never leave
   the server, and a client's Convars event is dropped.
@@ -957,7 +978,7 @@ answers the Hello with a Refuse. A protocol 27 server ignores the Hello and answ
 than the request. Then, with ‖ for joined bytes:
 
 ```
-channel id   SHA-256("SixM channel v1\0" ‖ PROTO u16 ‖ server key ‖ client one-time key ‖ server one-time key)
+channel id   SHA-256("SixM channel v1\0" ‖ PROTO u16 ‖ server key ‖ client one-time key ‖ server one-time key ‖ files address)
 signature    Ed25519 by the server key over "SixM server proof v1\0" ‖ channel id
 shared       X25519(own one-time secret, the other's one-time key); all zeros is refused
 key c→s      SHA-256("SixM channel to server v1\0" ‖ channel id ‖ shared)

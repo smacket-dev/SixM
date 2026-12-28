@@ -77,7 +77,7 @@ direct path first, then through the relay. The relay still vouches for players' 
 - **A dishonest directory** can list its own server and key for a code you never used.
 - **A malicious server you accept** still runs its scripts in your game's sandbox and sees what you do there. It can also
   claim another server's identity scope and so learn your public `sixm:` identifier there, but can't use it.
-- **Files over TCP** ([assets](assets.md)) aren't encrypted, so others on the way can read them. They can't swap them: the
+- **Files over TCP** ([assets](assets.md)) aren't encrypted unless they come through [a web proxy](proxies.md#a-web-proxy), so others on the way can read them. They can't swap them: the
   launcher and the game take only lists of files and pages signed with the server's key, and check each file's checksum.
   The game asks for them after the server proved its key.
 - **The server list** (names, player counts) is sent in the clear and isn't proof of anything.
