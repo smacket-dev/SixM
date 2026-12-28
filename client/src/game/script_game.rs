@@ -290,6 +290,12 @@ pub(super) struct ScriptGame {
 }
 
 impl ScriptGame {
+    /// SixM v0.2 (protocol 38): the live vehicles scripts and the server know, by handle.
+    pub(super) fn vehicles(&self) -> Vec<(Entity, usize)> {
+        let all = self.ents.iter().chain(&self.borrowed);
+        all.filter(|(_, x)| x.kind == EntityKind::Vehicle && x.slot.is_some() && engine::Pool::Vehicles.slot_of(x.ptr) == x.slot).map(|(e, x)| (*e, x.ptr)).collect()
+    }
+
     /// SixM v0.2: the game pointers of scripts' entities (population control leaves them alone).
     pub(super) fn ent_ptrs(&self) -> impl Iterator<Item = usize> + '_ {
         self.ents.values().map(|e| e.ptr).chain(self.net.emptying())
@@ -378,6 +384,7 @@ impl World {
             off.insert(Feature::Objects, why);
         }
         // SixM v0.2 (protocol 11): boats, aircraft and trains need their natives in this game's table.
+        off.extend(self.car_parts_off());
         for (f, why) in self.class_off() {
             if let Some(why) = why {
                 off.insert(f, why);
@@ -671,6 +678,16 @@ impl World {
                 let ((ped, _), (veh, _)) = (ent(self, *p)?, ent(self, *v)?);
                 if engine::ped_vehicle(ped) == Some(veh) {
                     leave_vehicle(ped, veh, true);
+                }
+            }
+            // SixM v0.2 (protocol 38). A network vehicle someone else drives too: that is how its damage shows here.
+            Op::Car(e, edit) => match ent(self, *e)? {
+                (ptr, EntityKind::Vehicle) => self.car_edit(ptr, edit.clone()),
+                _ => return Err(format!("{op:?}: {e} is not a vehicle")),
+            },
+            Op::PartSlots(e) => {
+                if let (ptr, EntityKind::Vehicle) = ent(self, *e)? {
+                    self.car_want_slots(ptr);
                 }
             }
             Op::VehicleState(e, class, ext) => self.net_vehicle_state(*e, *class, *ext),
@@ -1474,6 +1491,7 @@ impl World {
         let mut weapons = BTreeMap::new();
         let mut vehicles = BTreeMap::new();
         let mut motions = BTreeMap::new();
+        let mut cars = BTreeMap::new();
         for e in handles {
             let Some(info) = self.script_info(local, e, armour_on) else {
                 if e != LOCAL_PED {
@@ -1498,6 +1516,7 @@ impl World {
                 if let Some((ptr, _)) = self.script_ent(local, e) {
                     // SAFETY: a live vehicle, on the game thread.
                     vehicles.insert(e, unsafe { self.class_read(ptr) });
+                    cars.extend(self.car_sheet(ptr).map(|s| (e, s)));
                 }
             }
             if self.script.ents.contains_key(&e) {
@@ -1550,6 +1569,8 @@ impl World {
             weather,
             language,
             vehicles,
+            cars,
+            part_slots: self.car_slots(),
             motions,
             hidden: self.script.sight.hidden(),
             ..Snapshot::default()
@@ -1593,6 +1614,8 @@ fn op_group(op: &Op) -> Option<Feature> {
         Op::Scenario(..) => Feature::ScenarioTasks,
         Op::Attach(..) | Op::Detach(..) => Feature::Attachments,
         Op::Vehicle(_, c) => c.feature(),
+        Op::Car(_, e) => sixm_lua_client::edit_feature(e),
+        Op::PartSlots(..) => Feature::VehicleParts,
         Op::ReleaseModel(..) | Op::Delete(..) | Op::Networked(..) | Op::ReleaseClock | Op::ReleaseWeather | Op::RemoveBlip(..) | Op::RemoveAnimDict(..) | Op::FireOut(..) | Op::PtfxAsset(_, false) | Op::PtfxStop(..) | Op::RemoveDoor(..) => return None,
     })
 }

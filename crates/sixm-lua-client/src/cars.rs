@@ -48,7 +48,7 @@ fn differs(kind: usize, is: &Sheet, was: &Sheet) -> bool {
     match kind {
         CONDITION => is.condition.is_some_and(|c| was.condition.is_none_or(|w| c.differs(&w))),
         PARTS => is.parts.is_some() && is.parts != was.parts,
-        PLATE => is.plate.is_some() && is.plate != was.plate,
+        PLATE => is.plate.is_some_and(|p| was.plate.is_none_or(|w| !p.reads_as(&w))),
         _ => is.dents.is_some() && Dents::differ(is.bent(), was.bent()),
     }
 }

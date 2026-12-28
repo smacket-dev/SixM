@@ -212,3 +212,19 @@ fn a_players_own_car_shows_its_plate_and_dents() {
     Dents::events(bobs, 0, &bent(1.0)).into_iter().for_each(|e| g.ev(e));
     assert_eq!(g.host.borrow().player_cars[&BOB], PlayerCar { model: 5, plate: Some(Plate::new("BOB")), dents: Some(bent(1.0).into()) });
 }
+
+#[test]
+fn a_plate_the_game_puts_in_the_middle_is_still_the_same() {
+    let mut g = Game::new();
+    g.car(id(1), ME, 5.0);
+    g.told(&wreck(), 1, 0);
+    g.run(500);
+    let n = g.host.borrow().car_edits.len();
+    g.game(|s| s.plate = Some(Plate::new(" BOB 1")));
+    g.run(6_000);
+    assert!(g.reports().is_empty());
+    g.game(|s| s.plate = Some(Plate::new(" BOB 2")));
+    g.run(2_000);
+    assert_eq!(g.reports(), [Event::CarPlate { car: car(1), rev: 0, plate: Plate::new(" BOB 2") }]);
+    assert_eq!(g.host.borrow().car_edits.len(), n);
+}

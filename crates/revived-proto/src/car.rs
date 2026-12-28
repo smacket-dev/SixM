@@ -350,6 +350,11 @@ impl Plate {
         std::str::from_utf8(&self.0).unwrap_or("")
     }
 
+    /// Whether both read the same: the game puts a short text in the middle of the plate.
+    pub fn reads_as(&self, other: &Self) -> bool {
+        self.text().trim() == other.text().trim()
+    }
+
     pub fn is_valid(&self) -> bool {
         self.0.iter().all(|c| matches!(c, b' ' | b'0'..=b'9' | b'A'..=b'Z'))
     }

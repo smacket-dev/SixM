@@ -14,7 +14,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use sixm_lua_client::{AnimPlay, AttachTo, BlockedControls, ScenarioPlay, Blip, BlipInfo, ClearArea, Density, Device, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, KeyMapping, LocalBody, Motion, Ptfx, Rebind, VehicleControl, Weather};
+use revived_net::netview::PlayerCar;
+use revived_proto::car::{Edit, Sheet};
+use sixm_lua_client::{PartSlot, AnimPlay, AttachTo, BlockedControls, ScenarioPlay, Blip, BlipInfo, ClearArea, Density, Device, Draw, Entity, EntityInfo, EntityKind, Explosion, Feature, KeyMapping, LocalBody, Motion, Ptfx, Rebind, VehicleControl, Weather};
 
 /// One thing a script asked the game to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -106,6 +108,10 @@ pub enum Op {
     GetOut(Entity, Entity),
     /// SixM v0.2: a network vehicle's class and engine, lights, siren and the rest, as its owner reported them.
     VehicleState(Entity, u8, revived_proto::VehicleExt),
+    /// SixM v0.2 (protocol 38): something done to a vehicle's damage, parts, plate, dents or fuel.
+    Car(Entity, Edit),
+    /// SixM v0.2 (protocol 38): read what fits a vehicle, into [`Snapshot::part_slots`].
+    PartSlots(Entity),
 }
 
 /// `GetInteriorAtCoords` is answered before the game thread has looked: a place gets a handle from here up (past
@@ -177,6 +183,9 @@ pub struct Snapshot {
     pub player_interior: Option<i64>,
     /// SixM v0.2 (protocol 11): the class and boat, aircraft or train state of every vehicle scripts made.
     pub vehicles: BTreeMap<Entity, (u8, revived_proto::VehicleExt)>,
+    /// SixM v0.2 (protocol 38): how each of them is, once read; and what fits a model.
+    pub cars: BTreeMap<Entity, Sheet>,
+    pub part_slots: Arc<BTreeMap<u64, Vec<PartSlot>>>,
     /// SixM v0.2: place, rotation and speed of every live entity scripts or the server made.
     pub motions: BTreeMap<Entity, Motion>,
     /// SixM v0.4 (protocol 35): what the local player and the watched peds wear, as read from the bodies they have now;
@@ -197,6 +206,10 @@ pub static OPS: Mutex<Vec<(u64, Op)>> = Mutex::new(Vec::new());
 pub static FOLLOW: Mutex<Option<(Instant, Vec<(Entity, Motion)>)>> = Mutex::new(None);
 /// SixM v0.2: the network vehicle each other player drives.
 pub static NET_DRIVERS: Mutex<BTreeMap<u8, Entity>> = Mutex::new(BTreeMap::new());
+/// SixM v0.2 (protocol 38): the car the player drives that no script and no server made (a number for it, its model, how it
+/// is); and the plates and dents of other players' own.
+pub static OWN_CAR: Mutex<Option<(u64, u32, Sheet)>> = Mutex::new(None);
+pub static PLAYER_CARS: Mutex<BTreeMap<u8, PlayerCar>> = Mutex::new(BTreeMap::new());
 /// The game side's latest snapshot.
 pub static SNAPSHOT: Mutex<Option<Arc<Snapshot>>> = Mutex::new(None);
 /// Set by the session while client scripts run: only then does the game side read and publish anything.

@@ -106,7 +106,7 @@ impl World {
     ///
     /// # Safety
     /// `ptr` must be a live vehicle, on the game thread.
-    unsafe fn net_ready(&mut self, ptr: usize) -> bool {
+    pub(super) unsafe fn net_ready(&mut self, ptr: usize) -> bool {
         let Some(c) = self.test_cars.iter_mut().find(|c| c.ptr == ptr) else { return true };
         if !(c.live() && c.settle()) {
             return false;
@@ -241,6 +241,7 @@ impl World {
 
     unsafe fn net_delete_now(&mut self, ptr: usize) {
         self.class_forget(ptr);
+        self.car_forget(ptr);
         match self.test_cars.iter().position(|c| c.ptr == ptr) {
             Some(i) => self.test_cars.remove(i).remove(),
             None => release_and_delete(ptr),
