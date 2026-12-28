@@ -1,6 +1,6 @@
 # SixM changelog
 
-## Unreleased
+## 0.0.92-sixm.10 (test build) · Launcher 3.0.9
 
 - **Fixed:** cars from the F8 spawner hung in the air and didn't drive, and a car moved by a script while it rested stayed in the
   air. SixM now wakes their physics. Not verified in game.
