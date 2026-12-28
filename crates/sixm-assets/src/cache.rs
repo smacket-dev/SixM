@@ -134,7 +134,7 @@ impl HttpFetch {
         };
         let path = format!("/{}", hex(d));
         let ask = Ask { path: &path, from, max_body: size, timeout: self.timeout.min(MIRROR_TIME), nonce: None, file: true, check: &check };
-        let (mut at, mut own, mut pace) = (0, None, Pace::new());
+        let (mut at, mut own, mut pace, began) = (0, None, Pace::new(), Instant::now());
         let got = get_observed(
             &to,
             &ask,
@@ -158,7 +158,10 @@ impl HttpFetch {
         );
         match (own, got) {
             (Some(e), _) => Err(Missed::Ours(e)),
-            (_, Ok(r)) if matches!(r.status, 200 | 206) => Ok(()),
+            (_, Ok(r)) if matches!(r.status, 200 | 206) => {
+                self.mirrors.finished(url, at, began.elapsed());
+                Ok(())
+            }
             (_, Ok(r)) if matches!(r.status, 404 | 410) => Err(Missed::Lacks),
             (_, Ok(r)) => Err(Missed::Failed(format!("it answered HTTP {}", r.status))),
             (_, Err(e)) => Err(Missed::Failed(e.to_string())),

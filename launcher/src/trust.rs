@@ -79,12 +79,11 @@ pub fn check(t: &Target) -> (Verdict, String) {
 
 fn check_within(t: &Target, wait: Duration) -> (Verdict, String) {
     let at = addresses(t);
-    if at.is_some_and(|(a, _)| a.ip().to_canonical().is_loopback()) {
-        return (Verdict::Local, String::new());
-    }
     let shown = at.and_then(|(server, relay)| revived_net::secure::ask_key(server, relay, wait).ok().flatten());
     let (key, files) = shown.unzip();
-    (judge(t, key), files.unwrap_or_default())
+    // One on this computer is the player's own: its key doesn't matter, where its files are does.
+    let local = at.is_some_and(|(a, _)| a.ip().to_canonical().is_loopback());
+    (if local { Verdict::Local } else { judge(t, key) }, files.unwrap_or_default())
 }
 
 fn judge(t: &Target, shown: Option<[u8; 32]>) -> Verdict {

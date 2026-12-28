@@ -794,14 +794,14 @@ fn main() -> ExitCode {
             rcon_rev = Some(console.convars.revision());
             let allowed = Allowed::parse(console.convars.value(ALLOWED).unwrap_or_default()).unwrap_or_default();
             let access = revived_server::proxies::access(&console.convars);
-            if trusted.as_ref() != Some(&access) {
-                let ranges = access.proxies.clone();
-                scripting.proxies = ranges.clone();
+            let ranges = revived_server::proxies::game_proxies(&console.convars);
+            if trusted.as_ref() != Some(&(access.clone(), ranges.clone())) {
+                trusted = Some((access.clone(), ranges.clone()));
+                scripting.proxies = access.proxies.clone();
                 sock.proxies = Some(Box::new(move |proxy, player| revived_server::proxies::may_speak(&ranges, proxy, player)));
                 if let Some(a) = &scripting.assets {
-                    a.set_access(access.clone());
+                    a.set_access(access);
                 }
-                trusted = Some(access);
             }
             sock.rcon_from = console.convars.value(PASSWORD).filter(|v| !v.is_empty()).map(|_| Box::new(move |ip| allowed.has(ip)) as _);
         }

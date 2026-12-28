@@ -151,11 +151,12 @@ The card is an [Adaptive Card](https://adaptivecards.io/explorer/), as in FiveM.
   longer shown don't reach the script.
 - **Time.** Showing a card and answering it give script and player `deferral_timeout` anew, up to 15 minutes in all.
 - **Size.** A card has at most 256 KiB. A larger one, or one that isn't a card, is an error in the script. Send large pictures as `https:`.
+- **Patterns.** `regex` is tried for half a second at most. An answer it hasn't judged by then is sent, so check it in the script too.
 - **What SixM doesn't draw,** such as `Media`, shows its `fallback` or nothing, and is named once in the player's log.
 
 The card is data, not a page. It brings no HTML or script and opens nothing by itself. A link shows its address first and opens in the
 player's browser only when they agree; only `http` and `https` do. Pictures from the web come from their own server, which sees the player's
-address. "Leave the server" at the bottom always works.
+address. "Leave the server" is always at the bottom.
 
 The form needs the WebView2 runtime, like all [browser pages](nui.md). A player without it is told that the server shows a form that needs it. The
 page started as VI:MP's ([credits](../../LEGAL.md#10-third-party-work-and-credits)). The bot answers forms with `--card-answer JSON`.

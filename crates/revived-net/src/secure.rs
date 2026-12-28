@@ -314,6 +314,11 @@ impl Channels {
         self.held.values().any(|h| h.kept && h.addr == addr)
     }
 
+    /// Everyone with a channel.
+    pub fn players(&self) -> std::collections::HashSet<SocketAddr> {
+        self.held.values().map(|h| h.addr).collect()
+    }
+
     /// The packet in a sealed datagram from `from`.
     pub fn open(&mut self, b: &[u8], from: SocketAddr) -> Option<Packet> {
         let tag = sealed_tag(b)?;

@@ -119,6 +119,8 @@ pub(crate) struct CardSide {
     /// Bytes of cards that may go out now, and when that was; whole answers taken likewise.
     room: Option<(f64, u64)>,
     answered: Option<(f64, u64)>,
+    /// An answer was ignored, and the log says so, once.
+    ignored: bool,
 }
 
 /// Someone may take their time over a form: taking a card and answering it give scripts and player `deferral_timeout` anew,
@@ -377,7 +379,10 @@ impl Server {
                 match whole.map(String::from_utf8) {
                     None => {}
                     Some(Ok(data)) if afford(&mut p.card.answered, 1.0, ANSWER_RATE, ANSWER_BURST, now_us) => self.log.push(LogLine::CardAnswer { temp, card, data }),
-                    Some(_) => self.log.push(LogLine::ConnectNote { temp, text: "an answer to a card was ignored: it isn't text, or there were too many".into() }),
+                    Some(_) if !std::mem::replace(&mut p.card.ignored, true) => {
+                        self.log.push(LogLine::ConnectNote { temp, text: "answers to cards are ignored: they aren't text, or there are too many".into() });
+                    }
+                    Some(_) => {}
                 }
             }
             _ => {}

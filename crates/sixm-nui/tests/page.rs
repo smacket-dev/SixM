@@ -26,7 +26,7 @@ fn run(browser: PathBuf, name: &str, html: &str) -> String {
     let file = dir.join("page.html");
     std::fs::write(&file, html).unwrap();
     let out = Command::new(browser)
-        .args(["--headless", "--no-sandbox", "--disable-gpu", "--virtual-time-budget=2000", "--dump-dom"])
+        .args(["--headless", "--no-sandbox", "--disable-gpu", "--virtual-time-budget=9000", "--dump-dom"])
         .arg(format!("--user-data-dir={}", dir.join("profile").display()))
         .arg(format!("file://{}", file.display()))
         .output()
@@ -83,15 +83,18 @@ fn a_loading_screen_reads_its_handover_data() {
     }
 }
 
+/// The browser's made-up clock doesn't wait for workers. This one answers at once, and never when a pattern would take for ever.
+const WORKER: &str = "window.Worker = class { postMessage(asked) { if (!asked.some(([p]) => p === '^(a+)+$')) queueMicrotask(() => this.onmessage({ data: asked.map(([p, v]) => { try { return !new RegExp(p).test(v); } catch (x) { return false; } }) })); } terminate() {} };";
+
 /// Runs `script` in the join card's page, with `tell(line)` for what to check and the page's requests in it.
 fn card_page(browser: PathBuf, name: &str, script: &str) -> Vec<String> {
     let before = format!(
-        "<script>{}</script><script>const said = []; const tell = (...a) => said.push(a.join(' ')); window.fetch = (url, o) => {{ tell('CALL', url, o.body); return Promise.resolve(); }}; window.onerror = (m) => tell('ERROR', m);</script>",
+        "<script>{}</script><script>const said = []; const tell = (...a) => said.push(a.join(' ')); window.fetch = (url, o) => {{ tell('CALL', url, o.body); return Promise.resolve(); }}; window.onerror = (m) => tell('ERROR', m); {WORKER}</script>",
         init_script(sixm_nui::card::VIEW)
     );
     let page = sixm_nui::card::PAGE.replacen("<script>", &format!("{before}<script>"), 1);
     let after = format!(
-        "<script>const card = (id, c) => window.__sixmNuiDeliver({{ type: 'card', id, card: c }});\n{script}\n{{ const out = document.createElement('script'); out.type = 'text/plain'; out.id = 'said'; out.textContent = JSON.stringify(said).replaceAll('<', '\\\\u003c'); document.documentElement.append(out); }}</script>"
+        "<script>const card = (id, c) => window.__sixmNuiDeliver({{ type: 'card', id, card: c }});\nconst later = (ms) => new Promise(r => setTimeout(r, ms));\n(async () => {{\n{script}\n}})().catch(e => tell('ERROR', e)).then(() => {{ const out = document.createElement('script'); out.type = 'text/plain'; out.id = 'said'; out.textContent = JSON.stringify(said).replaceAll('<', '\\\\u003c'); document.documentElement.append(out); }});</script>"
     );
     let dom = run(browser, name, &(page + &after));
     let said = dom.split_once("id=\"said\">").unwrap_or_else(|| panic!("{dom}")).1.split_once("</script>").unwrap().0;
@@ -119,12 +122,12 @@ fn a_card_is_filled_in_and_sent() {
         press('Join');
         tell('wrong', $$('.why').filter(w => !w.hidden).map(w => w.textContent));
         const code = $$('#card input')[0];
-        code.value = 'abc'; press('Join');
+        code.value = 'abc'; press('Join'); await later(700);
         tell('wrong', $$('.why').filter(w => !w.hidden).map(w => w.textContent));
         code.value = '42';
         $$('#card input[type=checkbox]')[0].click();
         press('Choose'); press('Medic');
-        press('Join'); press('Join');
+        press('Join'); press('Join'); await later(700);
         tell('waits', $$('#card .go')[0].disabled);
         card(8, { type: 'AdaptiveCard', body: [{ type: 'TextBlock', text: 'Again' }], actions: [{ type: 'Action.Submit', title: 'Join' }] });
         press('Join');
@@ -170,12 +173,18 @@ fn a_hostile_card_does_nothing_but_look_odd() {
         press('web'); tell('web', asking(), document.getElementById('where').textContent);
         press('Cancel'); tell('stays', asking());
         press('web'); press('Open');
-        press('Send');
+        press('Send'); await later(700);
         card(2, { body: Array.from({ length: 20000 }, () => ({ type: 'TextBlock', text: 'x' })) });
         tell('parts', document.querySelectorAll('#card p').length);
         card(3, null); tell(document.getElementById('card').textContent);
         card(4, { type: 'AdaptiveCard', actions: [{ type: 'Action.Submit', title: 'Big', data: { x: 'y'.repeat(20000) } }] });
         press('Big'); tell(document.getElementById('say').textContent);
+        // Text and patterns made to take for ever.
+        const began = performance.now();
+        const slow = ['[', '[a](', '**a', '_a', '*a', '[a', '[a](b'].map(s => ({ type: 'TextBlock', text: s.repeat(36000 / s.length) }));
+        card(5, { type: 'AdaptiveCard', body: [...slow, { type: 'Input.Text', id: 'x', regex: '^(a+)+$', value: 'a'.repeat(40) + '!' }], actions: [{ type: 'Action.Submit', title: 'Go' }] });
+        tell('drawn soon', performance.now() - began < 3000);
+        press('Go'); await later(1500);
     "#);
     assert_eq!(
         said,
@@ -191,6 +200,8 @@ fn a_hostile_card_does_nothing_but_look_odd() {
             "parts 3000",
             "The server sent a form that SixM cannot show.",
             "That is too long to send.",
+            "drawn soon true",
+            r#"CALL /submit 5 {"x":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!"}"#,
         ]
     );
 }

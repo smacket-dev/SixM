@@ -5,7 +5,7 @@
 //! ([`Socket::dial`], [`Socket::dial_poll`]). In the clear there are only those two messages, status queries, and the
 //! Hello and Refuse that tell a peer of another protocol version why it can't join.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
 
@@ -41,11 +41,13 @@ pub type ProxyRule = dyn Fn(IpAddr, Option<IpAddr>) -> bool + Send;
 struct Behind {
     proxy: SocketAddr,
     header: [u8; HEADER],
-    seen_us: u64,
 }
 
-/// Most players followed behind proxies. Past it the one heard longest ago goes.
-const MAX_BEHIND: usize = 4096;
+/// From this many players followed behind proxies on, those without an encrypted channel are forgotten. A server has at most
+/// about a thousand channels, so there is always room.
+const MANY_BEHIND: usize = 2048;
+/// The same for the ways back of questions, of which those still waiting for an answer stay: at most 128.
+const MANY_ASKED: usize = 256;
 
 pub struct Socket {
     inner: UdpSocket,
@@ -71,8 +73,11 @@ pub struct Socket {
     /// SixM: which addresses are this server's own proxies, and whom they may speak for: datagrams with a
     /// [`sixm_relay::forward::Header`] count as the player's it names (docs/sixm/proxies.md). From all others they are noise.
     pub proxies: Option<Box<ProxyRule>>,
-    /// The players who came through one, with the header their answers get.
+    /// The players who came through one, with the header their packets get. Only a packet on a player's own channel gets
+    /// them in here, and they stay as long as the channel does: losing the way would show them this server's address.
     behind: HashMap<SocketAddr, Behind>,
+    /// Who asked something in the clear through one ([`Socket::queries`], [`Socket::mismatched`]), until it is answered.
+    asked_behind: HashMap<SocketAddr, Behind>,
     /// SixM, testing only: a home router stand-in ([`Socket::emulate_nat`]) and what it dropped.
     nat: Option<Nat>,
     pub nat_dropped: u64,
@@ -99,6 +104,7 @@ impl Socket {
             relay_msgs: Vec::new(),
             proxies: None,
             behind: HashMap::new(),
+            asked_behind: HashMap::new(),
             nat: None,
             nat_dropped: 0,
             epoch: std::time::Instant::now(),
@@ -203,7 +209,7 @@ impl Socket {
             }
             return Ok(bytes.len());
         }
-        if let Some(b) = self.behind.get(&to) {
+        if let Some(b) = self.behind.get(&to).or_else(|| self.asked_behind.get(&to)) {
             return self.send_behind(bytes, b.proxy, &b.header);
         }
         if let Some(nat) = &self.nat {
@@ -226,12 +232,22 @@ impl Socket {
     }
 
     /// `player` came through a proxy: answers go the same way.
-    fn saw_behind(&mut self, player: SocketAddr, proxy: SocketAddr, header: [u8; HEADER], now_us: u64) {
-        if self.behind.len() >= MAX_BEHIND && !self.behind.contains_key(&player) {
-            let oldest = self.behind.iter().min_by_key(|(_, b)| b.seen_us).map(|(a, _)| *a);
-            oldest.map(|a| self.behind.remove(&a));
+    fn saw_behind(&mut self, player: SocketAddr, proxy: SocketAddr, header: [u8; HEADER]) {
+        if self.behind.len() >= MANY_BEHIND && !self.behind.contains_key(&player) {
+            let held = self.channels.as_ref().map(Channels::players).unwrap_or_default();
+            self.behind.retain(|a, _| held.contains(a));
         }
-        self.behind.insert(player, Behind { proxy, header, seen_us: now_us });
+        self.asked_behind.remove(&player);
+        self.behind.insert(player, Behind { proxy, header });
+    }
+
+    /// Someone asked something through a proxy that gets its answer later.
+    fn asked_behind(&mut self, who: SocketAddr, proxy: SocketAddr, header: [u8; HEADER]) {
+        if self.asked_behind.len() >= MANY_ASKED {
+            let waiting: HashSet<SocketAddr> = self.queries.iter().map(|q| q.1).chain(self.mismatched.iter().map(|m| m.from)).collect();
+            self.asked_behind.retain(|a, _| waiting.contains(a));
+        }
+        self.asked_behind.insert(who, Behind { proxy, header });
     }
 
     /// The next valid packet, or `None` when nothing is waiting. Invalid datagrams are counted
@@ -273,6 +289,7 @@ impl Socket {
                                     };
                                     if moves {
                                         self.behind.remove(&player);
+                                        self.asked_behind.remove(&player);
                                         if let Some(link) = &mut self.relay {
                                             link.saw_relayed(player, now);
                                         }
@@ -303,17 +320,16 @@ impl Socket {
                         }
                         let (header, payload) = (head.encode(), payload.to_vec());
                         let got = self.take(&payload, player, now);
-                        // As with a relay: what someone could have sent in another's name never moves a player who is in.
-                        let moves = match got {
-                            Got::Packet(_) => true,
-                            Got::Asked(_) => !self.channels.as_ref().is_some_and(|c| c.is_kept(player)),
-                            Got::Nothing => false,
-                        };
-                        if moves {
-                            if let Some(link) = &mut self.relay {
-                                link.saw_direct(player);
+                        match got {
+                            Got::Packet(_) => {
+                                if let Some(link) = &mut self.relay {
+                                    link.saw_direct(player);
+                                }
+                                self.saw_behind(player, from, header);
                             }
-                            self.saw_behind(player, from, header, now);
+                            // As with a relay: what someone could have sent in another's name never moves a player who is in.
+                            Got::Asked(None) if !self.channels.as_ref().is_some_and(|c| c.is_kept(player)) => self.asked_behind(player, from, header),
+                            _ => {}
                         }
                         match got {
                             Got::Packet(p) => return Ok(Some((p, player))),
@@ -337,7 +353,11 @@ impl Socket {
                                 link.saw_direct(from);
                             }
                             self.behind.remove(&from);
+                            self.asked_behind.remove(&from);
                             return Ok(Some((p, from)));
+                        }
+                        Got::Asked(None) => {
+                            self.asked_behind.remove(&from);
                         }
                         // The answer goes back the way the request came, whatever path the player used before.
                         Got::Asked(Some(answer)) => {
@@ -345,7 +365,7 @@ impl Socket {
                                 self.count(true, n);
                             }
                         }
-                        _ => {}
+                        Got::Nothing => {}
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
@@ -613,16 +633,32 @@ mod tests {
         assert_eq!(s.rejected, before + 5);
         // A request in the player's name from elsewhere doesn't move them away from the proxy.
         assert_eq!(s.behind.len(), 1);
-    }
-
-    #[test]
-    fn the_players_followed_behind_proxies_are_bounded() {
-        let mut s = Socket::bind("127.0.0.1:0").unwrap();
-        for i in 0..MAX_BEHIND as u32 + 50 {
-            s.saw_behind(SocketAddr::from((std::net::Ipv4Addr::from(0x1900_0000 + i), 5)), "10.0.0.1:1".parse().unwrap(), [0; HEADER], u64::from(i));
+        // However many ask something through the proxy, and however long this player is quiet: what the server sends them
+        // goes through it, and never shows them the server's address. So do the answers.
+        let who = |i: u32| SocketAddr::from((std::net::Ipv4Addr::from(0x1909_0000 + i), 5));
+        for i in 0..6000 {
+            proxy.send_to(&[&head(who(i))[..], &revived_proto::info::query(i)].concat(), server).unwrap();
+            if i % 50 == 49 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                assert!(s.recv().unwrap().is_none());
+            }
         }
-        assert_eq!(s.behind.len(), MAX_BEHIND);
-        assert!(!s.is_behind("25.0.0.0:5".parse().unwrap()) && s.is_behind("25.0.0.50:5".parse().unwrap()));
+        for i in 0..5000 {
+            s.saw_behind(who(i), at, head(who(i)));
+        }
+        assert!(s.asked_behind.len() <= MANY_ASKED && s.behind.len() <= MANY_BEHIND);
+        let mut b = [0; 2048];
+        while c.recv().unwrap().is_some() || proxy.recv_from(&mut b).is_ok() {}
+        s.send(&Packet { header: Header_ { channel: id, ..Default::default() }, ..ping(9) }, player).unwrap();
+        let (n, _) = proxy.recv_from(&mut b).expect("through the proxy");
+        assert_eq!(Header::split(&b[..n]).unwrap().0.player, player);
+        assert_eq!(s.queries.len(), 64);
+        for (nonce, from) in std::mem::take(&mut s.queries) {
+            assert_eq!(from, who(nonce));
+            s.send_raw(b"answer", from).unwrap();
+            let (n, _) = proxy.recv_from(&mut b).expect("through the proxy");
+            assert_eq!(Header::split(&b[..n]).map(|(h, rest)| (h.player, rest)), Some((from, &b"answer"[..])));
+        }
     }
 
     #[test]

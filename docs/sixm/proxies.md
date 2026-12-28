@@ -38,7 +38,8 @@ Only the console, `server.cfg` and the dashboard's console may use them.
 that file or thrown away. Whatever a mirror doesn't have, sends wrong or sends too slowly comes from the server:
 
 - One that sent a wrong file isn't asked again until the player joins anew.
-- One that doesn't answer, breaks off, lacks 8 files or stays under 16 KiB a second for 10 seconds isn't asked for 5 minutes.
+- One that doesn't answer, breaks off, lacks 8 files, stays under 16 KiB a second for 10 seconds or takes over 2 seconds for each of 3 small
+  files isn't asked for 5 minutes.
 - The player's log names the mirror and the reason (`assets: the mirror ... isn't used ...`).
 
 A mirror sees the player's address and which file they ask for, by its SHA-256. It gets no name, password, key or list. Mirrors on `localhost`
@@ -73,11 +74,13 @@ Tell the server who its proxies are in `server.cfg`:
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `sv_proxyIPRanges` | `127.0.0.0/8 ::1` | Addresses and ranges, separated by spaces, whose `X-Real-IP` and `X-Forwarded-For` are believed, and whose [forwarded game packets](#the-game-port) are taken |
+| `sv_proxyIPRanges` | `127.0.0.0/8 ::1` | Addresses and ranges, separated by spaces, whose `X-Real-IP` and `X-Forwarded-For` are believed, and whose [forwarded game packets](#the-game-port) are taken (only once you set it) |
 | `sv_httpFileServerProxyOnly` | `false` | `true`: files only through those proxies. Anyone else gets 403 |
 
 FiveM trusts every private network by default. SixM trusts this machine only, so that nobody on the same home or hosting network can pass for
 another player. **Name only machines you run**, as narrowly as you can: whoever is in the list can claim any address.
+Does a plain TCP tunnel such as `ssh -R` end on the server's machine? Then players' requests come from this machine with headers they
+wrote themselves. Set `sv_proxyIPRanges ""` to believe nobody.
 
 With that, limits and `sv_requestParanoia` go by players' own addresses. A request from someone else keeps the address it came from,
 whatever it claims. When a trusted proxy's two headers name different addresses the request is refused and the server's log says so: the proxy
@@ -151,7 +154,8 @@ set sv_proxyIPRanges "10.77.0.1"
 ```
 
 Players join the forwarder's address. It puts a short header with the player's address before each packet, so `status`, `ip:` bans and join limits
-work as without it. The server takes such packets only from `sv_proxyIPRanges`, and nothing a player sends can pass for one. The
+work as without it. The server takes such packets only from the addresses in `sv_proxyIPRanges`, and from nobody until you set it. What a
+player sends to the forwarder can't pass for one. The
 forwarder can't read or change what it carries: the connection stays [encrypted](server-identity.md) between player and server.
 
 **Don't use a plain UDP proxy** such as nginx's `stream` or `socat`. Every player would have the proxy's address: one ban would hold them

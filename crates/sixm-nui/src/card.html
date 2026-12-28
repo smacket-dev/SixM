@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https: data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https: data:; worker-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Server form</title>
 <!--
   SixM (protocol 38): the form a server shows before it lets a player in, deferrals.presentCard, an Adaptive Card
@@ -86,6 +86,7 @@ textarea { min-height: 6rem; resize: none; }
 #ask { position: fixed; inset: 0; display: grid; place-items: center; background: rgb(17 19 30 / .8); }
 #ask > div { width: min(32rem, 90vw); padding: 1.3rem 1.4rem; background: var(--panel); border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: 10px; }
 #where { margin: .8rem 0 1.1rem; padding: .6rem .7rem; background: var(--back); border-radius: 6px; font-family: Consolas, monospace; font-size: .9rem; overflow-wrap: anywhere; max-height: 9rem; overflow: auto; user-select: text; }
+.long * { text-rendering: optimizeSpeed; }
 </style>
 </head>
 <body>
@@ -135,7 +136,8 @@ function button(cls, text, press) {
 
 // The little Markdown an Adaptive Card's text may have: **bold**, _italic_ and [links](address).
 function marked(into, text) {
-  const re = /\*\*([^*\n]+)\*\*|\b_([^_\n]+)_\b|(?<![*\w])\*([^*\s][^*\n]*)\*(?![*\w])|\[([^\]\n]+)\]\(([^)\s]+)\)/g;
+  // Every part ends where another could begin and has a longest length, so no text takes long to read.
+  const re = /\*\*([^*\n]{1,2000})\*\*|\b_([^_\n]{1,2000})_\b|(?<![*\w])\*([^*\s][^*\n]{0,2000})\*(?![*\w])|\[([^\[\]\n]{1,500})\]\(([^)\[\s]{1,2048})\)/g;
   let at = 0;
   for (const m of text.matchAll(re)) {
     into.append(text.slice(at, m.index));
@@ -255,9 +257,7 @@ const makers = {
     i.spellcheck = false;
     if (t.maxLength > 0) i.maxLength = Math.min(MAX_ANSWER, t.maxLength | 0);
     i.placeholder = str(t.placeholder);
-    i.value = str(t.value);
-    let re = null;
-    try { if (t.regex) re = new RegExp(str(t.regex)); } catch (e) {}
+    i.value = str(t.value).slice(0, MAX_ANSWER);
     if (!long) i.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); inline ? inline.click() : form.enter(); } });
     let inline = null, body = i;
     if (obj(t.inlineAction)) {
@@ -266,7 +266,7 @@ const makers = {
       body = el('div', 'with');
       body.append(i, a);
     }
-    return field(t, form, body, i, () => i.value, () => i.value === '' ? '' : re && !re.test(i.value) ? 'This is not in the right format.' : '');
+    return field(t, form, body, i, () => i.value, () => '', null, str(t.regex));
   },
   'input.number'(t, form) {
     const i = el('input');
@@ -392,7 +392,7 @@ function make(t, form, depth) {
 }
 
 // An input: its label, its control, and why it cannot be sent as it is.
-function field(t, form, body, control, value, wrong, empty) {
+function field(t, form, body, control, value, wrong, empty, regex) {
   const e = el('div'), why = el('div', 'why');
   why.hidden = true;
   if (t.label) {
@@ -407,11 +407,13 @@ function field(t, form, body, control, value, wrong, empty) {
   e.addEventListener('input', clear);
   e.addEventListener('click', clear);
   form.inputs.push({
-    id: str(t.id), value, control,
+    id: str(t.id), value, control, regex,
     check() {
-      const none = empty ? empty() : !value();
-      const w = yes(t.isRequired) && none ? str(t.errorMessage) || 'This is needed.' : wrong() && (str(t.errorMessage) || wrong());
-      why.textContent = w || '';
+      const none = empty ? empty() : !value(), w = yes(t.isRequired) && none ? 'This is needed.' : wrong();
+      return this.tell(w);
+    },
+    tell(w) {
+      why.textContent = w ? str(t.errorMessage) || w : '';
       why.hidden = !w;
       e.classList.toggle('bad', !!w);
       return !w;
@@ -497,16 +499,46 @@ function whole(card, form, depth) {
   return pressable(e, card.selectAction, form);
 }
 
+// Which of the values don't fit their pattern. The patterns are the server's, and one can take for ever: they run beside the
+// page and for half a second at most. What isn't checked by then goes to the server as it is.
+function misfits(asked) {
+  return new Promise(done => {
+    if (!asked.length) return done([]);
+    let url, w, t;
+    const end = r => { clearTimeout(t); if (w) w.terminate(); URL.revokeObjectURL(url); done(r); };
+    try {
+      url = URL.createObjectURL(new Blob(["onmessage = e => postMessage(e.data.map(([p, v]) => { try { return !new RegExp(p).test(v); } catch (x) { return false; } }));"]));
+      w = new Worker(url);
+      w.onmessage = e => end(e.data);
+      w.onerror = () => end([]);
+      t = setTimeout(() => end([]), 500);
+      w.postMessage(asked);
+    } catch (e) { end([]); }
+  });
+}
+
 // What FiveM's callback gets: the button's data, over it each input by its id (always text), and submitId.
-function submit(t, form) {
+async function submit(t, form) {
   if (waiting || !shown) return;
   const data = Object.assign(Object.create(null), obj(t.data) || {});
   if (word(t.associatedInputs) !== 'none') {
     const inputs = [];
     for (let f = form; f; f = f.outer) inputs.unshift(...f.inputs);
     // An input the card hides is not the player's to correct.
-    const wrong = inputs.filter(i => i.control.offsetParent !== null && !i.check());
-    if (wrong.length) { wrong[0].control.focus(); return say('Check the fields marked above.', true); }
+    const seen = inputs.filter(i => i.control.offsetParent !== null), mark = wrong => { wrong[0].control.focus(); say('Check the fields marked above.', true); };
+    let wrong = seen.filter(i => !i.check());
+    if (wrong.length) return mark(wrong);
+    const patterns = seen.filter(i => i.regex && i.value());
+    if (patterns.length) {
+      const card = shown;
+      wait(true);
+      const no = await misfits(patterns.map(i => [i.regex, i.value()]));
+      if (shown !== card || !waiting) return;
+      wait(false);
+      wrong = patterns.filter((i, n) => no[n]);
+      wrong.forEach(i => i.tell('This is not in the right format.'));
+      if (wrong.length) return mark(wrong);
+    }
     for (const i of inputs) { const v = i.value(); if (i.id && v !== undefined) data[i.id] = String(v); }
   }
   if (t.id !== undefined) data.submitId = str(t.id);
@@ -547,6 +579,8 @@ function show(m) {
   byId = new Map();
   closeAsk();
   const form = newForm(null), body = whole(card || {}, form, 0);
+  // Some fonts take seconds to fit a long text's letters together.
+  $('card').classList.toggle('long', body.textContent.length > 5000);
   $('card').replaceChildren(body);
   if (!body.childElementCount) body.append(el('p', 'text', card && str(card.fallbackText) || 'The server sent a form that SixM cannot show.'));
   $('card').scrollTop = 0;

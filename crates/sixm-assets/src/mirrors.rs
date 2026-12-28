@@ -40,6 +40,11 @@ pub const SLOW_AFTER: Duration = Duration::from_secs(10);
 /// How long a mirror that failed isn't asked again. One that sent wrong bytes isn't until the player joins anew.
 pub const REST: Duration = Duration::from_secs(300);
 
+/// A file is slow when it takes this much longer than it would at [`SLOWEST`]: many small ones never fill [`SLOW_AFTER`].
+pub const LATE: Duration = Duration::from_secs(2);
+/// A mirror slow with this many files rests.
+pub const MOST_LATE: usize = 3;
+
 /// A mirror without this many files rests.
 pub const MOST_LACKING: usize = 8;
 
@@ -118,6 +123,13 @@ struct Plan {
 }
 
 #[derive(Debug, Default)]
+struct Part {
+    /// It was begun in this session, so nothing older is in it.
+    fresh: bool,
+    by: BTreeSet<Url>,
+}
+
+#[derive(Debug, Default)]
 struct State {
     /// The newest manifest. A new one, or the same again, means the mirrors may have changed too.
     manifest: Vec<u8>,
@@ -128,7 +140,9 @@ struct State {
     lacking: HashSet<(Digest, Url)>,
     lacked: HashMap<Url, usize>,
     /// Who sent bytes of a file that isn't finished.
-    parts: HashMap<Digest, BTreeSet<Url>>,
+    parts: HashMap<Digest, Part>,
+    /// How many files each mirror was slow with ([`LATE`]).
+    late: HashMap<Url, usize>,
     /// Files only the server is asked for, because a mirror had them wrong.
     direct: HashSet<Digest>,
     notes: Vec<String>,
@@ -182,14 +196,31 @@ impl Mirrors {
 
     /// A download of `d` begins anew: who sent parts of it before doesn't matter.
     pub(crate) fn afresh(&self, d: &Digest) {
-        self.state().parts.remove(d);
+        self.state().parts.insert(*d, Part { fresh: true, by: BTreeSet::new() });
+    }
+
+    /// `url` sent a file's last `bytes` in `took`.
+    pub(crate) fn finished(&self, url: &Url, bytes: u64, took: Duration) {
+        if took < LATE + Duration::from_secs(bytes / SLOWEST) {
+            return;
+        }
+        let n = {
+            let mut s = self.state();
+            let n = s.late.entry(url.clone()).or_default();
+            *n += 1;
+            *n
+        };
+        if n >= MOST_LATE {
+            self.state().late.remove(url);
+            self.rest(url, "it is too slow");
+        }
     }
 
     /// `url` sent `bytes` of `d`.
     pub(crate) fn sends(&self, d: &Digest, url: &Url, bytes: u64) {
         let mut s = self.state();
         s.bytes += bytes;
-        let by = s.parts.entry(*d).or_default();
+        let by = &mut s.parts.entry(*d).or_default().by;
         if !by.contains(url) {
             by.insert(url.clone());
         }
@@ -217,11 +248,13 @@ impl Mirrors {
         s.notes.push(format!("the mirror {url} isn't used for {} minutes: {why}", REST.as_secs() / 60));
     }
 
-    /// `d` came out wrong. Whether mirrors had a part in it: they aren't asked again, and the server has the file.
+    /// `d` came out wrong. Whether mirrors had a part in it: then the server is asked for the file. A mirror that sent all of
+    /// it isn't asked for anything again. With several, or a part from before, nothing says whose fault it was.
     pub(crate) fn refused(&self, d: &Digest) -> bool {
         let mut s = self.state();
-        let Some(by) = s.parts.remove(d).filter(|by| !by.is_empty()) else { return false };
-        for url in by {
+        let Some(part) = s.parts.remove(d).filter(|p| !p.by.is_empty()) else { return false };
+        let sure = part.fresh && part.by.len() == 1;
+        for url in part.by.into_iter().filter(|_| sure) {
             s.notes.push(format!("the mirror {url} isn't used any more: a file from it isn't the one the server listed"));
             s.resting.insert(url, None);
         }
@@ -311,9 +344,30 @@ mod tests {
         assert_eq!(mirrors.candidates(&[1; 32], || panic!()), [url("https://b.example")]);
         assert!(!mirrors.refused(&[1; 32]), "no mirror sent any of it");
         mirrors.sends(&[1; 32], &url("https://b.example"), 1);
-        assert!(mirrors.refused(&[1; 32]) && !mirrors.refused(&[1; 32]));
+        assert!(mirrors.refused(&[1; 32]) && !mirrors.refused(&[1; 32]), "a part from before may be what was wrong");
+        assert_eq!(mirrors.candidates(&[2; 32], || panic!()), [url("https://b.example")]);
+        mirrors.afresh(&[2; 32]);
+        mirrors.sends(&[2; 32], &url("https://a.example"), 1);
+        mirrors.sends(&[2; 32], &url("https://b.example"), 1);
+        assert!(mirrors.refused(&[2; 32]));
+        mirrors.afresh(&[1; 32]);
+        mirrors.sends(&[1; 32], &url("https://b.example"), 1);
+        assert_eq!(mirrors.take_notes().len(), 1, "neither of two is blamed");
+        assert!(mirrors.refused(&[1; 32]));
         assert!(mirrors.candidates(&[2; 32], || panic!()).is_empty());
-        assert_eq!(mirrors.take_notes().len(), 2);
+        assert!(mirrors.take_notes().len() == 1 && mirrors.state().resting[&url("https://b.example")].is_none());
+    }
+
+    #[test]
+    fn a_mirror_slow_with_every_small_file_rests() {
+        let (mirrors, u) = (Mirrors::default(), url("https://a.example"));
+        for _ in 0..100 {
+            mirrors.finished(&u, 100, Duration::from_millis(300));
+            mirrors.finished(&u, 4 << 20, Duration::from_secs(60));
+        }
+        assert!(mirrors.take_notes().is_empty());
+        (0..MOST_LATE).for_each(|_| mirrors.finished(&u, 100, Duration::from_secs(4)));
+        assert!(mirrors.take_notes()[0].contains("too slow"));
     }
 
     #[test]

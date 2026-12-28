@@ -780,8 +780,8 @@ sends again until it has what it needs:
 | 3 | Get | c→s | card u32, from u16, count u8 (≤ 16): send these pieces. Again after 250 ms |
 | 4 | Answer | c→s | card u32, n u16 (from 1), piece u8, pieces u8 (≤ 16), len u16 (1-1000) + JSON |
 
-A player gets 512 KiB of cards a second (128 KiB at once) and may answer twice a second (4 at once); more waits. Answers to another card
-than the one shown are dropped.
+A player gets 512 KiB of cards a second (128 KiB at once) and may answer twice a second (4 at once). Pieces past that wait until they are asked
+for again; answers past that, and to another card than the one shown, are dropped.
 
 ## Replicated convars (SixM v0.4, protocol 28; `revived_proto::convar`, `server/src/convar_sync.rs`, docs/sixm/console.md)
 - Only convars set with `setr` are sent. Those set with `set`, every `sv_` name and names that hold secrets never leave

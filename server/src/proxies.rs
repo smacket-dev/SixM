@@ -136,6 +136,12 @@ pub fn access(vars: &Convars) -> Access {
     }
 }
 
+/// Whose forwarded game packets to believe: nobody's until the owner says so. A web proxy sets its headers; what a plain
+/// UDP tunnel on this machine passes on is all the player's own words.
+pub fn game_proxies(vars: &Convars) -> IpRanges {
+    vars.value(RANGES).map_or_else(IpRanges::default, |v| IpRanges::parse(v).unwrap_or_default())
+}
+
 /// Whether `proxy` may pass on game packets, and for `player` ([`revived_net::udp::Socket::proxies`]).
 pub fn may_speak(trusted: &IpRanges, proxy: IpAddr, player: Option<IpAddr>) -> bool {
     trusted.contains(proxy) && player.is_none_or(|p| sixm_assets::proxies::believable(p, proxy))
@@ -192,11 +198,13 @@ mod tests {
         assert!(!a.files_through_proxy_only && a.proxies.contains(ip("127.0.0.1")) && !a.proxies.contains(ip("192.168.1.1")));
         assert!(may_speak(&a.proxies, ip("127.0.0.1"), Some(ip("25.1.2.3"))));
         assert!(!may_speak(&a.proxies, ip("192.168.1.1"), Some(ip("25.1.2.3"))));
+        assert!(game_proxies(&vars).is_empty(), "what a tunnel here passes on is the player's own words");
         assert!(vars.set(Kind::Server, "sv_proxyIPRanges", "10.0.0.0/40").is_err());
         assert!(vars.set(Kind::Server, "sv_httpFileServerProxyOnly", "maybe").is_err());
         vars.set(Kind::Server, "sv_proxyIPRanges", "10.0.0.7/32").unwrap();
         vars.set(Kind::Server, "sv_httpFileServerProxyOnly", "true").unwrap();
         let a = access(&vars);
+        assert_eq!(game_proxies(&vars), a.proxies);
         assert!(a.files_through_proxy_only && !a.proxies.contains(ip("127.0.0.1")));
         // Nobody far away is this machine: rcon and the like trust it.
         assert!(may_speak(&a.proxies, ip("10.0.0.7"), None) && !may_speak(&a.proxies, ip("10.0.0.7"), Some(ip("127.0.0.1"))));
