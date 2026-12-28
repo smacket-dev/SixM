@@ -669,6 +669,8 @@ struct World {
     /// REVIVED_TEST_SPAWN_CAR: a car this player spawns (like a menu spawn) for a bot to get into.
     test_car: Option<(u32, Vec3, f32, f32)>,
     test_cars: Vec<Car>,
+    /// The vehicle the local player drove last tick, 0 for none.
+    driven: usize,
     /// death_state of the last killed body, read 1 s after the kill (0 alive .. 5 dying).
     last_death_state: Option<u8>,
     last_alert: Option<Instant>,
@@ -1655,6 +1657,13 @@ impl World {
             let car = unsafe { engine::ped_vehicle(local) };
             if let Some(car) = car.filter(|c| super::vehicle::seat_of(super::mem::base(), *c, local) == Some(0)) {
                 unsafe { self.class_take(car, true) };
+                if self.driven != car {
+                    self.driven = car;
+                    // SAFETY: the live vehicle the local player drives, on the game thread.
+                    unsafe { wake_physics(car) };
+                }
+            } else {
+                self.driven = 0;
             }
             let ext = car
                 .map(|car| unsafe { self.class_read(car) })
@@ -2033,7 +2042,15 @@ impl World {
         self.parked.retain(|c| c.live());
         self.parked.iter_mut().for_each(Car::params_cleanup);
         self.test_cars.retain(|c| c.live());
-        self.test_cars.iter_mut().for_each(Car::params_cleanup);
+        for car in &mut self.test_cars {
+            car.params_cleanup();
+            // Its physics attach some ticks after it was made. Without this the F8 spawner's car hung in the air and
+            // didn't drive (seen in the game on 2026-12-27).
+            if !car.awake && car.settled.is_some() {
+                // SAFETY: a live vehicle (just checked) the world is done with, on the game thread.
+                car.awake = unsafe { engine::add_entity_to_world_and_wake(car.ptr) };
+            }
+        }
         let gone: Vec<u8> = self.cars.keys().copied().filter(|id| !streamed(*id)).collect(); // SixM
         for id in gone {
             if let Some(car) = self.cars.remove(&id) {
@@ -6278,6 +6295,16 @@ fn declutter(marks: &mut [(u8, Mark)], peers: &[Peer]) {
         marks[i].1.at = at;
         placed.push((mk.mode, at, size));
     }
+}
+
+/// Wakes a vehicle whose physics sleep, so that it falls and drives: one put somewhere else while it rested kept
+/// hanging there (seen in the game on 2026-12-27). Does nothing to one that is awake or has no physics yet.
+///
+/// # Safety
+/// `ent` must be a live entity, on the game thread; `PHYS_WAKE` validated in [`install`].
+pub(super) unsafe fn wake_physics(ent: usize) {
+    let f = core::mem::transmute::<usize, extern "C" fn(usize, usize)>(viper_rt::link::game_addr(g::PHYS_WAKE.rva));
+    f(ent, viper_rt::link::game_addr(g::PHYSICS_WORLD));
 }
 
 /// `CPed::SetHealth(ped, health, 1)`, as VIper's `heal` calls it; 0 kills the ped the game's way.

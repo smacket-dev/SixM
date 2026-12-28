@@ -3,7 +3,7 @@
 //!
 //! GTA VI shows the long guns in a ped's inventory on its body by itself, so a gun another player carries is put in
 //! their body's inventory without being drawn, and taken out when they no longer carry it. Uses only calls that
-//! arming a body already uses, plus `REMOVE_WEAPON_FROM_PED`, whose bytes `script_game::validate` checks.
+//! arming a body already uses, plus the inventory's own removal, whose routines `script_game::validate` checks.
 //! NOT verified in game.
 
 use super::*;
@@ -79,7 +79,7 @@ impl World {
             engine::add_weapon_item(inv, w, 1);
         }
         for w in remove {
-            cmd::call(&g::REMOVE_WEAPON_FROM_PED, Args::new().handle(Handle(engine::script_handle(ptr))).u32(w), 0);
+            script_game::take_weapon(inv, w);
         }
     }
 }

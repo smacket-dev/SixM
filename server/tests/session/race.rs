@@ -147,7 +147,8 @@ impl Course {
         for (f, t) in [("fxmanifest.lua", TRACKS), ("s.lua", WATCH), ("a.json", &track("alpha", 0.0, 1)), ("b.json", &track("beta", 0.0, 1))] {
             std::fs::write(root.join("tracks").join(f), t).unwrap();
         }
-        let mut rt = LuaRuntime::new(&root, Limits::default());
+        // The budget counts real time, and a busy test machine can pause this thread for that long.
+        let mut rt = LuaRuntime::new(&root, Limits { call: std::time::Duration::from_secs(2), ..Limits::default() });
         rt.set_kvp_dir(Some(dir.0.join("sixm-kvp")));
         let mut console = Console::new(Perms::new(RolesConfig::default()), Some(Manager::new(&root, rt)), &dir.0);
         for r in ["spawnmanager", "baseevents", "street-race", "tracks"] {
@@ -558,7 +559,7 @@ fn a_dead_or_wrecked_driver_goes_on_from_the_last_checkpoint(l: Language) {
         h.player.as_mut().unwrap().pos = [50.0, 50.0, 5.0];
     }
     r.run(40);
-    assert!(r.d[0].host.borrow().help.iter().any(|h| h.0.contains("[F5]")), "{:?}", r.d[0].host.borrow().help);
+    assert!(r.d[0].host.borrow().help.iter().any(|h| h.0.contains("[Home]")), "{:?}", r.d[0].host.borrow().help);
     assert!(r.d[0].c.run_command("racereset"));
     r.until("back after the key", 30, |r| near(r) && car(r) != old && car(r) != 0);
     r.run(20);

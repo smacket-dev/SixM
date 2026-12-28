@@ -43,7 +43,7 @@ The older `resources/race` and `resources/race-lua` are headless checkpoint samp
 4. When everyone has finished, or 60 seconds after the first, the results show for 10 seconds. Then everyone is back
    where they were when the race began.
 
-`/race leave` leaves. F5 or `/race reset` brings you back to the last checkpoint in a new car. Players can change both keys
+`/race leave` leaves. Home or `/race reset` brings you back to the last checkpoint in a new car. Players can change both keys
 in F8 > Settings > Server key bindings.
 
 What happens when something goes wrong:
@@ -168,6 +168,6 @@ with the JavaScript one.
 3. Each checkpoint is on the road and can be driven through. Note any that isn't, and record the route again if needed.
 4. The clock, lap, position and lap times on the screen follow the race, and the results show at the end.
 5. You are back where you stood when the race began, on foot and able to move.
-6. Race again: F5 brings you back to the last checkpoint. Die once, and burn the car once. Each time the race goes on.
+6. Race again: Home brings you back to the last checkpoint. Die once, and burn the car once. Each time the race goes on.
 7. `restart street-race` from the server console in the middle of a race puts you back, with no blip or marker left.
 8. With `ensure playernames`, names from the script replace SixM's own tags over a bot, and SixM's come back after `stop playernames`.

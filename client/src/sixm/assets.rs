@@ -291,8 +291,8 @@ pub fn start(server: SocketAddr, key: [u8; 32], dir: PathBuf, stop: Arc<AtomicBo
             }
             if let Some((line, chat)) = addons_known.then(|| addons.check(&super::addons::registered())).flatten() {
                 log(line);
-                if let (Some(line), Ok(mut q)) = (chat, crate::game::CHAT_LINES.lock()) {
-                    q.push_back((0, line));
+                if let Some(line) = chat {
+                    crate::game::chat_line(0, None, line);
                 }
             }
             let until = Instant::now() + POLL;

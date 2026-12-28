@@ -823,6 +823,9 @@ pub trait GameHost {
     /// Shows a line in this player's chat box.
     fn chat_line(&mut self, _text: &str) {}
 
+    /// Empties this player's chat box.
+    fn clear_chat(&mut self) {}
+
     /// Sends a `/command` line to the server as if this player had typed it (a client script's `ExecuteCommand` no
     /// client script answers).
     fn send_command(&mut self, _line: &str) {}
@@ -1909,6 +1912,9 @@ impl GameHost for MockHost {
     fn chat_line(&mut self, text: &str) {
         self.chat.push(text.to_string());
     }
+    fn clear_chat(&mut self) {
+        self.chat.clear();
+    }
     fn send_command(&mut self, line: &str) {
         self.commands.push(line.to_string());
     }
@@ -2682,6 +2688,7 @@ forward! {
     begin_frame(&mut self) -> ();
     teleport(&mut self, pos: [f64; 3]) -> bool;
     chat_line(&mut self, text: &str) -> ();
+    clear_chat(&mut self) -> ();
     send_command(&mut self, line: &str) -> ();
     set_coords(&mut self, e: Entity, pos: [f64; 3]) -> HostResult<()>;
     set_heading(&mut self, e: Entity, degrees: f64) -> HostResult<()>;

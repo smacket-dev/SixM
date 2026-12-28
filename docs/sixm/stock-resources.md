@@ -61,7 +61,8 @@ How it differs, and why:
   but not drawn.
 - **Suggestions** are kept and listed by the client command `/help` (or `/help car`), since the chat
   box has no suggestion popup.
-- **`chat:clear`** is logged: scripts can't empty the game's chat list yet.
+- **On screen** the newest lines show at the top left for 12 seconds, and all that are kept (8) while
+  the player types.
 - **`seObject`** on a mode or set by a hook: only players with that ACE object use the mode and get the line.
 - **`say <message>`** in the server console speaks as "console". Players need `command.say`.
 - The author of a typed line is always the player's name on the server, whatever the client sent.
