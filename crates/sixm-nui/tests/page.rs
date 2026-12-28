@@ -19,6 +19,24 @@ fn chromium() -> Option<PathBuf> {
     found
 }
 
+/// What the page is once it ran for a while.
+fn run(browser: PathBuf, name: &str, html: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("sixm-page-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("page.html");
+    std::fs::write(&file, html).unwrap();
+    let out = Command::new(browser)
+        .args(["--headless", "--no-sandbox", "--disable-gpu", "--virtual-time-budget=2000", "--dump-dom"])
+        .arg(format!("--user-data-dir={}", dir.join("profile").display()))
+        .arg(format!("file://{}", file.display()))
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let dom = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(!dom.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+    dom
+}
+
 const PAGE: &str = r#"
 <h1>Welcome, <span id="name"></span></h1>
 <p id="address"></p><p id="tag"></p><p id="proto"></p><p id="progress"></p><p id="frame"></p>
@@ -51,18 +69,7 @@ fn a_loading_screen_reads_its_handover_data() {
     let inner = format!("<script>{script}</script><script>parent.postMessage({{ frame: typeof window.nuiHandoverData }}, '*')</script>");
     let inner = inner.replace('&', "&amp;").replace('"', "&quot;");
     let html = format!("<!DOCTYPE html><meta charset=utf-8><title>fine</title><script>{script}</script>{PAGE}<iframe srcdoc=\"{inner}\"></iframe>");
-    let dir = std::env::temp_dir().join(format!("sixm-page-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("load.html");
-    std::fs::write(&file, html).unwrap();
-    let out = Command::new(browser)
-        .args(["--headless", "--no-sandbox", "--disable-gpu", "--virtual-time-budget=2000", "--dump-dom"])
-        .arg(format!("--user-data-dir={}", dir.join("profile").display()))
-        .arg(format!("file://{}", file.display()))
-        .output()
-        .unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-    let dom = String::from_utf8_lossy(&out.stdout);
+    let dom = run(browser, "load", &html);
     for part in [
         "<title>fine</title>",
         "<span id=\"name\">&lt;b&gt;Ann&lt;/b&gt; \"\\ \u{2028}é</span>",
@@ -72,6 +79,118 @@ fn a_loading_screen_reads_its_handover_data() {
         "<p id=\"progress\">42%</p>",
         "<p id=\"frame\">undefined</p>",
     ] {
-        assert!(dom.contains(part), "{part} is missing in:\n{dom}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(dom.contains(part), "{part} is missing in:\n{dom}");
     }
+}
+
+/// Runs `script` in the join card's page, with `tell(line)` for what to check and the page's requests in it.
+fn card_page(browser: PathBuf, name: &str, script: &str) -> Vec<String> {
+    let before = format!(
+        "<script>{}</script><script>const said = []; const tell = (...a) => said.push(a.join(' ')); window.fetch = (url, o) => {{ tell('CALL', url, o.body); return Promise.resolve(); }}; window.onerror = (m) => tell('ERROR', m);</script>",
+        init_script(sixm_nui::card::VIEW)
+    );
+    let page = sixm_nui::card::PAGE.replacen("<script>", &format!("{before}<script>"), 1);
+    let after = format!(
+        "<script>const card = (id, c) => window.__sixmNuiDeliver({{ type: 'card', id, server: 'Test <i>server</i>', card: c }});\n{script}\n{{ const out = document.createElement('script'); out.type = 'text/plain'; out.id = 'said'; out.textContent = JSON.stringify(said).replaceAll('<', '\\\\u003c'); document.documentElement.append(out); }}</script>"
+    );
+    let dom = run(browser, name, &(page + &after));
+    let said = dom.split_once("id=\"said\">").unwrap_or_else(|| panic!("{dom}")).1.split_once("</script>").unwrap().0;
+    serde_json::from_str(said).unwrap_or_else(|e| panic!("{e}: {said}"))
+}
+
+#[test]
+fn a_card_is_filled_in_and_sent() {
+    let Some(browser) = chromium() else { return };
+    let said = card_page(browser, "card", r#"
+        const $$ = s => [...document.querySelectorAll(s)];
+        const press = t => { const b = $$('#card button').find(b => b.textContent === t); if (!b) tell('no button', t); else b.click(); };
+        card(7, { type: 'AdaptiveCard', body: [
+            { type: 'TextBlock', text: 'Welcome **back**' },
+            { type: 'Image', url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' },
+            { type: 'Input.Text', id: 'code', label: 'Code', isRequired: true, regex: '^[0-9]+$', errorMessage: 'Digits only' },
+            { type: 'Input.Number', id: 'age', min: 18, value: 20 },
+            { type: 'Input.Toggle', id: 'rules', title: 'I agree', valueOn: 'yes', valueOff: 'no' },
+            { type: 'Input.ChoiceSet', id: 'job', choices: [{ title: 'Police', value: 'pd' }, { title: 'Medic', value: 'ems' }] },
+            { type: 'Input.ChoiceSet', id: 'likes', isMultiSelect: true, value: 'a,c', choices: [{ title: 'A', value: 'a' }, { title: 'B', value: 'b' }, { title: 'C', value: 'c' }] },
+            { type: 'Input.Date', id: 'born', value: '2000-02-29' },
+            { type: 'Input.Time', id: 'at', value: '20:15' },
+        ], actions: [{ type: 'Action.Submit', title: 'Join', id: 'go', data: { from: 'card', code: 'overwritten' } }] });
+        tell('shown', !document.getElementById('screen').hidden, document.getElementById('server').textContent, $$('#card b').length, $$('#card img').length);
+        press('Join');
+        tell('wrong', $$('.why').filter(w => !w.hidden).map(w => w.textContent));
+        const code = $$('#card input')[0];
+        code.value = 'abc'; press('Join');
+        tell('wrong', $$('.why').filter(w => !w.hidden).map(w => w.textContent));
+        code.value = '42';
+        $$('#card input[type=checkbox]')[0].click();
+        press('Choose'); press('Medic');
+        press('Join'); press('Join');
+        tell('waits', $$('#card .go')[0].disabled);
+        card(8, { type: 'AdaptiveCard', body: [{ type: 'TextBlock', text: 'Again' }], actions: [{ type: 'Action.Submit', title: 'Join' }] });
+        press('Join');
+        window.__sixmNuiDeliver({ type: 'hide' });
+        tell('hidden', document.getElementById('screen').hidden, $$('#card *').length);
+        document.getElementById('leave').click();
+    "#);
+    assert_eq!(
+        said,
+        [
+            "shown true Test <i>server</i> 1 1",
+            "wrong Digits only",
+            "wrong Digits only",
+            r#"CALL /submit 7 {"from":"card","code":"42","age":"20","rules":"yes","job":"ems","likes":"a,c","born":"2000-02-29","at":"20:15","submitId":"go"}"#,
+            "waits true",
+            "CALL /submit 8 {}",
+            "hidden true 0",
+            "CALL /leave ",
+        ]
+    );
+}
+
+#[test]
+fn a_hostile_card_does_nothing_but_look_odd() {
+    let Some(browser) = chromium() else { return };
+    let said = card_page(browser, "hostile", r#"
+        window.hit = () => tell('RAN');
+        const html = '<img src=x onerror=hit()><script>hit()<\/script>';
+        let deep = { type: 'TextBlock', text: 'deep' };
+        for (let i = 0; i < 400; i++) deep = { type: 'Container', items: [deep] };
+        card(1, { type: 'AdaptiveCard', backgroundImage: 'https://x.example/a");color:red;x:url("', body: [
+            { type: 'TextBlock', text: html }, { type: html, fallback: { type: 'TextBlock', text: 'instead' } }, { type: 'Media', sources: [] },
+            { type: 'constructor' }, { type: '__proto__' }, { type: 'Image', url: 'file:///C:/secret.png' }, { type: 'Image', url: 'javascript:hit()' },
+            { type: 'TextBlock', text: '[a](javascript:hit()) [b](file:///x) [c](https://example.com/c)', size: '"><b>', color: {} },
+            { type: 'Input.Text', id: '__proto__', value: 'p' }, { type: 'Input.Text', id: 'constructor', value: 'c', regex: '(' },
+            { type: 'Input.ChoiceSet', choices: 7 }, { type: 'FactSet', facts: [null, 1, { title: html }] }, { type: 'Table', rows: [null, { cells: [null, {}] }], columns: 'x' },
+            { type: 'ColumnSet', columns: [null, {}, { width: 'expression(1)', items: [null, 3, 'x'] }] }, deep, null, 5, 'text', [],
+        ], actions: [null, { type: 'Action.Run', title: 'x' }, { type: 'Action.OpenUrl', title: 'file', url: 'file:///C:/x.exe' }, { type: 'Action.OpenUrl', title: 'web', url: 'https://example.com/' }, { type: 'Action.Submit', title: 'Send', data: 'text' }] });
+        const press = t => [...document.querySelectorAll('button')].find(b => b.textContent === t).click();
+        const asking = () => !document.getElementById('ask').hidden;
+        tell('scripts', document.querySelectorAll('#card script').length, 'pictures', document.querySelectorAll('#card img').length, 'links', document.querySelectorAll('#card .link').length);
+        press('file'); tell('file', asking());
+        press('web'); tell('web', asking(), document.getElementById('where').textContent);
+        press('Cancel'); tell('stays', asking());
+        press('web'); press('Open');
+        press('Send');
+        card(2, { body: Array.from({ length: 20000 }, () => ({ type: 'TextBlock', text: 'x' })) });
+        tell('parts', document.querySelectorAll('#card p').length);
+        card(3, null); tell(document.getElementById('card').textContent);
+        card(4, { type: 'AdaptiveCard', actions: [{ type: 'Action.Submit', title: 'Big', data: { x: 'y'.repeat(20000) } }] });
+        press('Big'); tell(document.getElementById('say').textContent);
+    "#);
+    assert_eq!(
+        said,
+        [
+            r#"CALL /unknown ["<img src=x onerror=hit()><script>hit()</script>","Media","constructor","__proto__","a picture that is not https or data","Action.Run"]"#,
+            "scripts 0 pictures 0 links 1",
+            "file false",
+            "web true https://example.com/",
+            "stays false",
+            "CALL /open https://example.com/",
+            r#"CALL /submit 1 {"__proto__":"p","constructor":"c"}"#,
+            r#"CALL /unknown ["more than 3000 parts"]"#,
+            "parts 3000",
+            "The server sent a form that SixM cannot show.",
+            "That is too long to send.",
+        ]
+    );
 }

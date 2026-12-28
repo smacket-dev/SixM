@@ -160,6 +160,8 @@ pub struct Problem {
 pub struct Plan {
     pub host: String,
     pub port: u16,
+    /// Where the server says its files are, once its key was checked. Empty: at its own address.
+    pub files: String,
     pub dll: PathBuf,
     pub save: Option<PathBuf>,
     pub env: Vec<(String, String)>,
@@ -273,6 +275,7 @@ pub fn plan(req: &JoinRequest) -> Result<(Plan, Vec<Problem>), Vec<Problem>> {
         Plan {
             host,
             port,
+            files: String::new(),
             dll,
             save: req.save.clone(),
             env: env.unwrap_or_default(),

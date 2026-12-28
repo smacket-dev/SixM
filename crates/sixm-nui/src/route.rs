@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 
+use crate::card;
 use sixm_assets::{ActiveSet, AssetKind, PageSource, UiIndex};
 
 /// The host prefix of a resource's own files.
@@ -134,6 +135,8 @@ pub enum Route {
     Pass,
     /// Answer with this file of the page's own resource.
     File { path: PathBuf, mime: &'static str, head: bool },
+    /// Answer with this page of SixM's own.
+    Page { html: &'static str },
     /// Answer a CORS preflight for a callback.
     Preflight,
     /// Hand to the resource's scripts as callback `name`.
@@ -207,10 +210,33 @@ pub fn name_to_check(url: &str) -> Option<String> {
     (named && host.contains('.')).then_some(host)
 }
 
+/// Routes a request of the join card's page ([`card`]): itself, its requests, and pictures from the web.
+fn route_card(req: &Request) -> Route {
+    let Some((https, host, port, path)) = split_url(&req.url) else { return Route::Pass };
+    if host != card::HOST || !https || port {
+        return match private_host(&host) || !https || !host.contains(['.', '[']) {
+            true => Route::Refuse { status: 403, why: "a card's pictures come from https:// addresses on the web only".into() },
+            false => Route::Pass,
+        };
+    }
+    match (req.method.to_ascii_uppercase().as_str(), path.trim_start_matches('/')) {
+        ("GET" | "HEAD", "") => Route::Page { html: card::PAGE },
+        ("POST", name @ ("submit" | "leave" | "open" | "unknown")) if req.origin.as_deref().is_some_and(is_card) => Route::Callback { name: name.into() },
+        _ => Route::Refuse { status: 404, why: "no such address".into() },
+    }
+}
+
+fn is_card(origin: &str) -> bool {
+    card::URL.strip_suffix('/').is_some_and(|u| origin.eq_ignore_ascii_case(u))
+}
+
 /// Whether a request's `Origin` is `resource`'s own: its files, or the web address its manifest gives as
 /// `ui_page`. Only those may use its callbacks and read the answers. A web page a script opened in the world,
 /// and frames (ads, say) inside any page, may not.
 pub fn own_origin(snap: &Snapshot, resource: &str, from: &str) -> bool {
+    if resource == card::VIEW {
+        return is_card(from);
+    }
     let r = resource.to_ascii_lowercase();
     if [FILE_HOST_PREFIX, COMPAT_HOST_PREFIX].iter().any(|p| from.eq_ignore_ascii_case(&format!("https://{p}{r}"))) {
         return true;
@@ -231,6 +257,9 @@ fn web_origin(url: &str) -> Option<String> {
 
 /// Routes a request made by `view_resource`'s page.
 pub fn route(snap: &Snapshot, view_resource: &str, req: &Request) -> Route {
+    if view_resource == card::VIEW {
+        return route_card(req);
+    }
     let Some((https, host, port, path)) = split_url(&req.url) else { return Route::Pass };
     if private_host(&host) {
         return Route::Refuse { status: 403, why: PRIVATE.into() };
@@ -320,6 +349,39 @@ pub fn mime(path: &str) -> &'static str {
 mod tests {
     use super::*;
     use sixm_assets::UiEntry;
+
+    #[test]
+    fn the_join_card_reaches_only_its_own_requests_and_pictures() {
+        let from_card = |method: &str, url: &str, origin: Option<&str>| route(&snap(), card::VIEW, &Request { method: method.into(), url: url.into(), origin: origin.map(Into::into) });
+        let own = Some("https://sixm-card");
+        assert!(matches!(from_card("GET", card::URL, None), Route::Page { .. }));
+        assert_eq!(from_card("POST", "https://sixm-card/submit", own), Route::Callback { name: "submit".into() });
+        assert_eq!(from_card("GET", "https://example.com/logo.png", None), Route::Pass);
+        for (method, url, origin) in [
+            ("POST", "https://sixm-card/submit", None),
+            ("POST", "https://sixm-card/submit", Some("https://example.com")),
+            ("POST", "https://sixm-card/eval", own),
+            ("GET", "https://sixm-card/submit", own),
+            ("GET", "https://sixm-card:8443/", None),
+            ("GET", "http://sixm-card/", None),
+            ("GET", "http://example.com/logo.png", None),
+            ("GET", "https://127.0.0.1/a", None),
+            ("GET", "https://[::1]/a", None),
+            ("GET", "https://192.168.1.1/a", None),
+            ("GET", "https://localhost/a", None),
+            ("GET", "https://sixm-nui-hud/html/index.html", None),
+            ("POST", "https://hud/buy", own),
+        ] {
+            assert!(matches!(from_card(method, url, origin), Route::Refuse { .. }), "{method} {url} {origin:?}");
+        }
+        // And no resource's page reaches it.
+        for name in ["hud", "sixm-card"] {
+            let r = Request { method: "POST".into(), url: "https://sixm-card/leave".into(), origin: Some(format!("https://{FILE_HOST_PREFIX}{name}")) };
+            assert!(!matches!(route(&snap(), name, &Request { method: "GET".into(), ..r.clone() }), Route::Page { .. }));
+            assert_eq!(matches!(route(&snap(), name, &r), Route::Callback { .. }), name == "sixm-card", "its own scripts' callback, in its own view");
+        }
+        assert!(origin(card::VIEW).is_none(), "no resource can be named so and have a page");
+    }
 
     fn snap() -> Snapshot {
         let mut s = Snapshot::default();

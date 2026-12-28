@@ -924,6 +924,7 @@ fn main() -> ExitCode {
     let mut link = new_link();
     // SixM: direct, hole punched or relayed (docs/sixm/hosting.md).
     let route = std::cell::RefCell::new(revived_net::route::Route::new(args.server, args.relay));
+    let mut files_url: Option<sixm_assets::Url> = None; // SixM: where the server says its files are
     let mut warned: Option<String> = None; // SixM v0.6: the warning last logged
     let mut path_logged = None;
     let send = |sock: &Socket, p: &revived_net::proto::Packet| {
@@ -1138,13 +1139,17 @@ fn main() -> ExitCode {
         let mut events = Vec::new();
         let to = route.borrow_mut().target(t);
         match sock.dial_poll(to) {
-            Some(Dialed::Ready { key, from }) => {
+            Some(Dialed::Ready { key, from, files }) => {
                 route.borrow_mut().answered(from);
                 if let Some(s) = client_scripts.as_mut() {
                     s.set_server(Some(key));
                     if let Some(f) = &script_files {
-                        f.fetch(key, s);
+                        f.fetch(key, &files, s);
                     }
+                }
+                files_url = sixm_assets::Url::parse(&files).ok();
+                if let Some(u) = &files_url {
+                    log(format!("the server's files are at {u}"));
                 }
                 log(format!("server key {} ({})", revived_net::proto::fingerprint(&key), revived_net::proto::hex32(&key)));
             }
@@ -1233,10 +1238,10 @@ fn main() -> ExitCode {
             }
             // SixM v0.6: a screenshot the server asked for (the mock game's picture), sent off the bot's loop.
             for u in cs.take_uploads() {
-                let to = args.server;
+                let (to, files) = (args.server, files_url.clone());
                 let t0 = start;
                 let _ = std::thread::Builder::new().name("bot-upload".into()).spawn(move || {
-                    let r = sixm_assets::post(to, &u.path, u.content_type, &u.body, std::time::Duration::from_secs(10));
+                    let r = sixm_assets::post(to, files.as_ref(), &u.path, u.content_type, &u.body, std::time::Duration::from_secs(10));
                     let r = r.map_or_else(|e| format!("failed: {e}"), |s| s.to_string());
                     println!("[{:9.3}] upload: {} bytes ({}): {r}", t0.elapsed().as_secs_f64(), u.body.len(), u.content_type);
                 });

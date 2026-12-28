@@ -72,17 +72,19 @@ fn addresses(t: &Target) -> Option<(SocketAddr, Option<SocketAddr>)> {
     Some((server, relay))
 }
 
-pub fn check(t: &Target) -> Verdict {
+/// The verdict, and where the server says its files are (empty: at its own address).
+pub fn check(t: &Target) -> (Verdict, String) {
     check_within(t, if t.relay.is_empty() { WAIT } else { WAIT * 2 })
 }
 
-fn check_within(t: &Target, wait: Duration) -> Verdict {
+fn check_within(t: &Target, wait: Duration) -> (Verdict, String) {
     let at = addresses(t);
     if at.is_some_and(|(a, _)| a.ip().to_canonical().is_loopback()) {
-        return Verdict::Local;
+        return (Verdict::Local, String::new());
     }
     let shown = at.and_then(|(server, relay)| revived_net::secure::ask_key(server, relay, wait).ok().flatten());
-    judge(t, shown)
+    let (key, files) = shown.unzip();
+    (judge(t, key), files.unwrap_or_default())
 }
 
 fn judge(t: &Target, shown: Option<[u8; 32]>) -> Verdict {
@@ -106,7 +108,7 @@ pub fn accept(t: &Target, key: [u8; 32]) -> std::io::Result<()> {
 }
 
 /// [`check`] on a thread of its own, for the window.
-pub struct Job(mpsc::Receiver<Verdict>);
+pub struct Job(mpsc::Receiver<(Verdict, String)>);
 
 impl Job {
     pub fn start(t: Target) -> std::io::Result<Self> {
@@ -115,12 +117,12 @@ impl Job {
         Ok(Self(rx))
     }
 
-    /// The verdict, once.
-    pub fn poll(&mut self) -> Option<Verdict> {
+    /// What [`check`] says, once.
+    pub fn poll(&mut self) -> Option<(Verdict, String)> {
         match self.0.try_recv() {
             Ok(v) => Some(v),
             Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => Some(Verdict::Unreadable("the check failed".into())),
+            Err(mpsc::TryRecvError::Disconnected) => Some((Verdict::Unreadable("the check failed".into()), String::new())),
         }
     }
 }
@@ -178,14 +180,14 @@ mod tests {
     #[test]
     fn a_real_server_proves_its_key_and_a_silent_one_does_not() {
         let mut s = Socket::bind("127.0.0.1:0").unwrap();
-        s.serve(Identity::from_seed([1; 32]), "");
+        s.serve(Identity::from_seed([1; 32]), "https://files.example.com");
         let at = s.local_addr().unwrap();
         let ask = std::thread::spawn(move || revived_net::secure::ask_key(at, None, Duration::from_secs(5)));
         while !ask.is_finished() {
             assert!(s.recv().unwrap().is_none());
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(ask.join().unwrap().unwrap(), Some(Identity::from_seed([1; 32]).server_key()));
+        assert_eq!(ask.join().unwrap().unwrap(), Some((Identity::from_seed([1; 32]).server_key(), "https://files.example.com".into())));
         let quiet = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         // Only the relay's port leads to the server, as from outside a home router.
         let ask = std::thread::spawn(move || {
@@ -196,8 +198,8 @@ mod tests {
             let _ = s.recv();
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(ask.join().unwrap(), [None, Some(Identity::from_seed([1; 32]).server_key())]);
+        assert_eq!(ask.join().unwrap(), [None, Some((Identity::from_seed([1; 32]).server_key(), "https://files.example.com".into()))]);
         let local = Target { host: "127.0.0.1".into(), port: at.port(), ..target(&tempfile::tempdir().unwrap()) };
-        assert_eq!(check_within(&local, Duration::from_millis(10)), Verdict::Local);
+        assert_eq!(check_within(&local, Duration::from_millis(10)), (Verdict::Local, String::new()));
     }
 }

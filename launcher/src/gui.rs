@@ -1148,8 +1148,11 @@ impl App {
     }
 
     /// The server's key was checked: on to the launch, or the player is asked.
-    fn key_checked(&mut self, verdict: trust::Verdict) {
+    fn key_checked(&mut self, verdict: trust::Verdict, files: String) {
         use trust::Verdict;
+        if let Some(Live::Key { plan, .. }) = &mut self.live {
+            plan.files = files;
+        }
         if let Verdict::Changed(c) = verdict {
             if let Some(Live::Key { ask, .. }) = &mut self.live {
                 *ask = Some(c);
@@ -1213,6 +1216,7 @@ impl App {
             root: req.larp_root.clone(),
             host: plan.host.clone(),
             port: plan.port,
+            files: plan.files.clone(),
             cache_mib: plan.env.iter().find(|(k, _)| k == "REVIVED_ASSET_CACHE_MIB").and_then(|(_, v)| v.parse().ok()).filter(|m| (1..1 << 24).contains(m)),
             server_key: plan.env.iter().find(|(k, _)| k == trust::KEY_SETTING).and_then(|(_, v)| revived_proto::parse_hex32(v)),
             allowed: self.s.addon_keys.get(&addons::server_name(&plan.host, plan.port)).and_then(|k| sixm_assets::from_hex(k)),
@@ -1361,8 +1365,8 @@ impl App {
     fn poll_live(&mut self) {
         if let Some(Live::Key { job, ask, .. }) = &mut self.live {
             let verdict = if ask.is_none() { job.poll() } else { None };
-            if let Some(v) = verdict {
-                self.key_checked(v);
+            if let Some((v, files)) = verdict {
+                self.key_checked(v, files);
             }
             return;
         }

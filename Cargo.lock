@@ -1984,6 +1984,7 @@ dependencies = [
 name = "sixm-nui"
 version = "0.0.92"
 dependencies = [
+ "revived-proto",
  "serde_json",
  "sixm-assets",
  "sixm-resources",

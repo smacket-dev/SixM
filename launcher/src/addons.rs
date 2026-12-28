@@ -95,6 +95,10 @@ impl Fetch for Stoppable<'_> {
         self.check()?;
         r
     }
+
+    fn refused(&self, digest: &Digest) -> bool {
+        self.inner.refused(digest)
+    }
 }
 
 fn resolve(host: &str, port: u16) -> io::Result<SocketAddr> {
@@ -142,6 +146,8 @@ pub struct Source {
     pub root: PathBuf,
     pub host: String,
     pub port: u16,
+    /// Where the server says its files are. Empty: at its own address.
+    pub files: String,
     pub cache_mib: Option<u64>,
     /// The key the server proved for this join. The list must be signed with it.
     pub server_key: Option<[u8; 32]>,
@@ -177,7 +183,7 @@ fn try_prepare(src: &Source, stop: &Stop, progress: &mut dyn FnMut(&Progress), r
         Loader::TooOld => return Err(format!("{LOADER_DLL} is older than 0.2.5 (Settings > Game)")),
     }
     let addr = resolve(&src.host, src.port).map_err(|e| format!("can't find {}: {e}", src.host))?;
-    let http = HttpFetch { busy_retries: 3, ..HttpFetch::new(addr) };
+    let mut http = HttpFetch { busy_retries: 3, ..HttpFetch::new(addr) }.files_at(&src.files)?;
     let (manifest, key) = match http.signed_manifest() {
         Ok(x) => x,
         Err(SyncError::NoAssets) => return Ok(Outcome::Without(NONE.into())),
@@ -188,6 +194,7 @@ fn try_prepare(src: &Source, stop: &Stop, progress: &mut dyn FnMut(&Progress), r
     if src.server_key.is_some_and(|k| k != key) {
         return Err("its file list is signed with another key than the server's own".into());
     }
+    http.signed_by = Some(key); // its download mirrors too
     let id = sixm_assets::digest(&manifest);
     if src.allowed != Some(key) || src.list.is_some_and(|l| l != id) {
         let manifest = AssetManifest::parse(&manifest, &Limits::default()).map_err(|e| e.to_string())?;
@@ -318,7 +325,7 @@ mod tests {
         std::fs::write(root.join("mods/loose/mine/stream/Banshee.zft"), "mine").unwrap();
         let car = sample_resource(1, 4096);
         let s = server(t.path(), &[("stream/banshee.zft", car.clone()), ("stream/x/banshee.zft", sample_resource(2, 64)), ("stream/cut.zdr", b"RSC8".to_vec())]);
-        let src = Source { root: root.clone(), host: "127.0.0.1".into(), port: s.addr.port(), cache_mib: None, server_key: None, allowed: None, list: None };
+        let src = Source { root: root.clone(), host: "127.0.0.1".into(), port: s.addr.port(), files: String::new(), cache_mib: None, server_key: None, allowed: None, list: None };
         let run = || prepare(&src, &Stop::default(), &mut |_| {});
         let why = |o: Outcome| match o {
             Outcome::Without(w) => w,

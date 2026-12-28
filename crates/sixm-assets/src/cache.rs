@@ -69,6 +69,12 @@ impl HttpFetch {
         Self { signed_by: Some(key), ..Self::new(addr) }
     }
 
+    /// The server's files are at this address, as it said when it proved its key; empty: at the game's own.
+    pub fn files_at(self, files: &str) -> Result<Self, String> {
+        let files = if files.is_empty() { None } else { Some(Url::parse(files)?) };
+        Ok(Self { files, ..self })
+    }
+
     /// Runs `ask` with a fresh nonce and checks its answer's signature. Returns the text and the signer's key.
     fn checked(&self, ask: impl FnOnce(&[u8; 32]) -> Result<(Vec<u8>, Option<crate::Signed>), SyncError>) -> Result<(Vec<u8>, [u8; 32]), SyncError> {
         let mut nonce = [0u8; 32];

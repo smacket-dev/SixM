@@ -22,6 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
+pub mod card;
 pub mod dui;
 pub mod raster;
 pub mod route;
@@ -258,6 +259,8 @@ pub struct Nui {
     /// The newest download progress, and scripts' messages, for a loading screen that opens later.
     progress: Option<f64>,
     early: Vec<String>,
+    /// SixM (protocol 38): the server's form for a player who is still joining.
+    card: card::Card,
     pub stats: NuiStats,
 }
 
@@ -345,6 +348,89 @@ impl Nui {
         self.calls.retain(|c| c.resource != resource);
         self.drop_focus(resource);
         self.reconcile();
+    }
+
+    /// SixM (protocol 38): the server (`server` names it) shows the joining player this card, in place of the one before.
+    /// `over`: over the game's world, which stays visible.
+    pub fn show_card(&mut self, id: u32, json: &str, server: &str, over: bool) {
+        self.failed.remove(&ViewId::page(card::VIEW));
+        match card::message(id, json, server, over) {
+            Ok(m) => {
+                self.card.shown = Some((id, m));
+                (self.card.fresh, self.card.open, self.card.noted) = (true, true, false);
+            }
+            Err(why) => {
+                self.hide_card();
+                self.card.asks.push(card::Ask::CantShow(why));
+            }
+        }
+        self.reconcile();
+        self.draw_card();
+        if self.card.shown.is_some() {
+            if let Some(why) = self.gone.clone() {
+                self.card.asks.push(card::Ask::CantShow(why));
+            }
+        }
+    }
+
+    /// The server took the card away.
+    pub fn hide_card(&mut self) {
+        self.card.fresh = false;
+        if self.card.shown.take().is_some() {
+            self.card.drawn_ms = None;
+            self.post_to(ViewId::page(card::VIEW), r#"{"type":"hide"}"#.into());
+            self.apply_focus();
+        }
+    }
+
+    /// The join is over, one way or the other: no card, and no page for one.
+    pub fn end_card(&mut self) {
+        if self.card.open {
+            self.card = card::Card { asks: std::mem::take(&mut self.card.asks), ..Default::default() };
+            self.reconcile();
+        }
+    }
+
+    /// What the player did with the card since the last call.
+    pub fn take_card_asks(&mut self) -> Vec<card::Ask> {
+        std::mem::take(&mut self.card.asks)
+    }
+
+    /// Gives the page the newest card, at most one every [`card::EVERY_MS`].
+    fn draw_card(&mut self) {
+        if !self.card.fresh || self.card.drawn_ms.is_some_and(|t| self.now.saturating_sub(t) < card::EVERY_MS) {
+            return;
+        }
+        let Some((_, message)) = &self.card.shown else { return };
+        let message = message.clone();
+        if self.post_to(ViewId::page(card::VIEW), message) {
+            (self.card.fresh, self.card.drawn_ms) = (false, Some(self.now));
+        }
+    }
+
+    fn card_request(&mut self, request: u64, name: &str, body: &[u8]) {
+        let response = match card::read(name, body, self.card.shown.as_ref().map(|(id, _)| *id)) {
+            Ok(read) => {
+                match read {
+                    card::Read::Ask(ask) => {
+                        if matches!(ask, card::Ask::Submit { .. }) {
+                            self.post_to(ViewId::page(card::VIEW), r#"{"type":"sent"}"#.into());
+                        }
+                        if self.card.asks.len() < 16 {
+                            self.card.asks.push(ask);
+                        }
+                    }
+                    card::Read::Odd(what) => {
+                        if !what.is_empty() && !std::mem::replace(&mut self.card.noted, true) {
+                            self.log.push(format!("the server's card has parts SixM doesn't draw: {what}"));
+                        }
+                    }
+                }
+                Response::json(b"{}".to_vec())
+            }
+            Err(status) => Response::error(status, "refused"),
+        };
+        self.out.push(Command::Respond { request, response });
     }
 
     /// The player finished joining (every announced resource started). Loading screens without
@@ -549,7 +635,12 @@ impl Nui {
 
     fn apply_focus(&mut self) {
         let mut next = FocusState::default();
-        for r in self.order.iter().rev() {
+        // The join card comes before any page: there is nothing to do but answer it or leave.
+        let form = ViewId::page(card::VIEW);
+        if self.card.shown.is_some() && self.views.get(&form).is_some_and(|v| matches!(v.state, ViewState::Ready)) {
+            next = FocusState { view: Some(form), keyboard: true, cursor: true, keep_input: false };
+        }
+        for r in self.order.iter().rev().filter(|_| !self.card.open || self.card.shown.is_none()) {
             let id = ViewId::page(r);
             let ready = self.views.get(&id).is_some_and(|v| matches!(v.state, ViewState::Ready));
             let w = self.wants.get(r).copied().unwrap_or_default();
@@ -591,7 +682,12 @@ impl Nui {
                     self.out.push(Command::Close { view: view.clone() });
                     let r = view.resource.clone();
                     self.note(&r, format!("page {view} closed: {why}{}", if view.surface.is_none() { "; focus goes back to the game" } else { "" }));
-                    if !view.loadscreen && view.surface.is_none() {
+                    if r == card::VIEW {
+                        self.apply_focus();
+                        if self.card.shown.is_some() {
+                            self.card.asks.push(card::Ask::CantShow(why));
+                        }
+                    } else if !view.loadscreen && view.surface.is_none() {
                         self.drop_focus(&r);
                     } else if view.loadscreen {
                         self.apply_focus();
@@ -611,6 +707,9 @@ impl Nui {
                 if self.gone.is_none() {
                     self.log.push(format!("nui: the browser UI is off: {why}"));
                 }
+                if self.card.shown.is_some() {
+                    self.card.asks.push(card::Ask::CantShow(why.clone()));
+                }
                 self.gone = Some(why);
                 self.views.clear();
                 self.wants.clear();
@@ -620,6 +719,13 @@ impl Nui {
                 self.pending.clear();
                 for id in ids {
                     self.out.push(Command::Respond { request: id, response: Response::error(503, "the browser UI stopped") });
+                }
+            }
+            Event::Callback { request, view, name, body } if view.resource == card::VIEW => {
+                if self.views.contains_key(&view) {
+                    self.card_request(request, &name, &body);
+                } else {
+                    self.out.push(Command::Respond { request, response: Response::error(503, "closed") });
                 }
             }
             Event::Callback { request, view, name, body } => {
@@ -647,6 +753,7 @@ impl Nui {
     /// Once a frame: unanswered callbacks time out, and a loading screen past its cap closes.
     pub fn tick(&mut self, now_ms: u64) {
         self.now = now_ms;
+        self.draw_card();
         let waits = self.joined && self.handover.is_none();
         let late_before = self.handover_late_ms;
         if waits && late_before.is_none() {
@@ -693,6 +800,7 @@ impl Nui {
         self.running.clear();
         self.callbacks.clear();
         self.duis.clear();
+        self.card = card::Card { asks: std::mem::take(&mut self.card.asks), ..Default::default() };
         self.ended = true;
         self.joined = false;
         self.handover = None;
@@ -708,6 +816,9 @@ impl Nui {
     fn reconcile(&mut self) {
         let mut want: BTreeMap<ViewId, String> = BTreeMap::new();
         if self.gone.is_none() {
+            if self.card.open {
+                want.insert(ViewId::page(card::VIEW), card::URL.into());
+            }
             for r in &self.running {
                 if let Some(url) = self.snap.page_url(r, false) {
                     want.insert(ViewId::page(r), url);
